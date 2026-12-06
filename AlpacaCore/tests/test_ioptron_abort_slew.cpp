@@ -436,6 +436,57 @@ TEST_CASE("iOptron AbortSlew - a Park ends the stop check, which sends no more s
     rig.driver->set_connected(false);
 }
 
+// 6.0 rig check (HAE29C over USB, 2026-12-05): ConformU's FindHome 0.8 s after AbortSlew waited for the stop check's
+// resend (:Q#, :qR#, :qD#), 1.84 s against the 1 s target. A FindHome waiting for the wire when the resend is due goes
+// first, and supersedes the check: no stop follows it.
+// Falsified by: ioptron_telescope_driver.cpp run_stop_verify() without hooks.resend_deferred (or find_home() taking
+// StateLock in place of initiator_lock()): the resend's :Q# reaches the mount before :MH#.
+TEST_CASE("iOptron AbortSlew - a FindHome waiting for the wire goes out before the stop check's resend",
+          "[ioptron][telescope][abort][unit][goto-safety]") {
+    RunningMount rig;
+    rig.mount.ignore_stops(10);
+    rig.start_and_abort();
+    // Three polls (750 ms) read the mount still moving; the fourth (1 s) ends the round and would resend. Each step
+    // waits for its poll's :GEP# on the wire (other driver bodies wait on the same clock, so the wait count is no
+    // sign that the check is waiting again), then gives the check its turn to wait for the next poll.
+    const auto position_reads = [&] { return rig.mount.count(":GEP#"); };
+    // The check starts once AbortSlew has let go of its locks: let it reach its first wait.
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    for (int poll = 0; poll < 3; ++poll) {
+        const int before = position_reads();
+        rig.clock.advance(std::chrono::milliseconds(250));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (position_reads() == before && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        REQUIRE(position_reads() > before);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    // The fourth poll's position read, its last read before the resend, is held on the wire while FindHome arrives
+    // and waits for the operation lock (the rig trace: the check kept the lock for its reads, then resent).
+    rig.mount.hold_next_reply_to(":GEP", std::chrono::milliseconds(800));
+    rig.clock.advance(std::chrono::milliseconds(250));
+    REQUIRE(rig.mount.wait_until_holding(std::chrono::seconds(5)));
+    std::thread home([&] { rig.driver->find_home(); });
+    home.join();
+    const auto commands = rig.mount.commands();
+    std::size_t home_at = commands.size();
+    int stops_before_home = 0;
+    for (std::size_t i = 0; i < commands.size(); ++i) {
+        if (commands[i].rfind(":MH", 0) == 0) {
+            home_at = i;
+            break;
+        }
+        if (commands[i] == ":Q#") ++stops_before_home;
+    }
+    REQUIRE(home_at < commands.size());
+    CHECK(stops_before_home == rig.q_before + 1);  // AbortSlew's :Q# only
+    advance_for(rig.clock, std::chrono::seconds(4));
+    CHECK(rig.stops() == 1);  // FindHome owns the mount: the check ended with no stop after it
+    rig.driver->set_connected(false);
+}
+
 // Falsified by: ioptron_telescope_driver.cpp abort_slew() never raising the stop-not-verified failure for Slewing.
 TEST_CASE("iOptron AbortSlew - a mount that ignores every stop gets 3 :Q# and Slewing raises",
           "[ioptron][telescope][abort][unit][goto-safety]") {

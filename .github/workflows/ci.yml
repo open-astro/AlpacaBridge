@@ -396,6 +396,8 @@ jobs:
         # CMake takes CXXFLAGS / LDFLAGS on a fresh configure and
         # run_all_tests.sh wipes its build tree first. -fprofile-update=atomic
         # comes from the compiler wrappers (CC/CXX), not CXXFLAGS.
+        # gold: the -O0 coverage binary's text passed BFD ld's reach for its
+        # aarch64 long-branch stubs (R_AARCH64_CALL26 truncated, #3273).
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -403,8 +405,7 @@ jobs:
           CCACHE_COMPILERCHECK: content
           ALPACACORE_ENABLE_ALL_VENDORS: "ON"
           CXXFLAGS: "--coverage -O0 -g"
-          # Place long-branch stubs within range of calls in the large ARM64 test binary.
-          LDFLAGS: "--coverage -Wl,--stub-group-size=67108864"
+          LDFLAGS: "--coverage -fuse-ld=gold"
           CTEST_SHARD: ${{ matrix.shard }}/3
         # Zeroed first: the statistics live in the cached directory, so they
         # would otherwise add up every run since the cache was first saved.
@@ -584,6 +585,34 @@ jobs:
 
       - name: Require full per-file line coverage
         run: python3 -I scripts/coverage_ratchet.py --pr coverage/combined-raw.json --require-full
+
+  fuzz-request-replay:
+    name: Replay HTTP request fuzz corpus (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-rt-dev cmake ninja-build g++ pkg-config \
+            libsystemd-dev nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
+
+      - name: Build the instrumented request parser
+        run: |
+          cmake -G Ninja -S AlpacaHTTP -B AlpacaHTTP/build-fuzz \
+            -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DALPACAHTTP_BUILD_FUZZERS=ON -DALPACAHTTP_BUILD_TESTS=OFF \
+            -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_BUILD_TESTS=OFF
+          cmake --build AlpacaHTTP/build-fuzz --target fuzz_request_parse
+
+      - name: Replay checked-in inputs
+        run: AlpacaHTTP/build-fuzz/fuzz_request_parse -runs=0 AlpacaHTTP/fuzz/corpus/request_parse
 
   sanitizers:
     name: Sanitizers (ASan + UBSan, arm64)
@@ -1066,8 +1095,7 @@ jobs:
           CCACHE_MAXSIZE: 2G
           CCACHE_COMPILERCHECK: content
           CXXFLAGS: "--coverage -O0 -g"
-          # Match the ARM64 coverage build's long-branch stub grouping.
-          LDFLAGS: "--coverage -Wl,--stub-group-size=67108864"
+          LDFLAGS: "--coverage"
         run: |
           set -euo pipefail
           ccache --zero-stats

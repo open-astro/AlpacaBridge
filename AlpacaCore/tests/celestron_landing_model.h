@@ -24,7 +24,7 @@ namespace alpacacore::test {
 // #2409: the smallest landing model for the NexStar hand-controller fakes. A GOTO the fake accepts on the
 // hand-controller path ('r' or 'R') moves the reported position (the 'e'/'E' reply) to its target, so the driver's
 // landing gate sees the mount arrive; a fake that sets `miss` keeps the old position, a GOTO that came to rest far
-// from its target. A pass-through motor GOTO pair (a forced meridian flip) moves it too.
+// from its target. The fake also lands paired motor GOTOs sent when there is no usable handset.
 class CelestronLanding {
 public:
     explicit CelestronLanding(std::string fixed = "12AB0500,20000500") : fixed_(std::move(fixed)) {}
@@ -57,8 +57,8 @@ public:
     }
 
 private:
-    // A pass-through MC_GOTO_FAST per axis (device 0x10 RA, 0x11 Dec; 24-bit fractions of a turn), as the driver's
-    // forced meridian flip sends them, RA first: the Dec GOTO lands the pair. A Dec encoder past 90 deg is the
+    // The driver sends one MC_GOTO_FAST per axis (device 0x10 RA, 0x11 Dec, 24-bit fractions of a turn).
+    // The RA command arrives first and the Dec command lands the pair. A Dec encoder past 90 deg is the
     // through-the-pole side (RA + 12 h, Dec 180 - encoder).
     void land_motor(const std::string& command) {
         const std::uint32_t raw = (static_cast<std::uint32_t>(static_cast<unsigned char>(command[4])) << 16) |

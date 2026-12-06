@@ -1,0 +1,2 @@
+### Changed (tooling)
+- **Review bot runs on fork PRs from people with write access** (CI): `.github/workflows/claude-review.yml` gains a `trust` job that looks up the PR author's repository permission. A fork PR whose author has admin or write access is now reviewed on every push without the `safe-to-review` label; other fork PRs still need the label. The workflow's gate comments, `ci-gates.instructions.md`, `/pr-checker` and `/submit-pr` describe the new rule.

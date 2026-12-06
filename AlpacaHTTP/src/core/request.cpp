@@ -18,7 +18,7 @@
 #include <cstdlib>
 #include <sstream>
 
-#include "../http/device_call.h"  // to_lower_copy
+#include "request_text.h"
 
 namespace alpacahttp {
 
