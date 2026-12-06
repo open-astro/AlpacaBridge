@@ -528,6 +528,7 @@ TEST_CASE("iOptron iGuider Camera Driver - A stalled stream latches a link fault
     c.start_exposure(0.01, true);
     clock.advance(std::chrono::seconds(11));
     REQUIRE(wait_until([&] { return !c.get_link_fault().empty(); }));
+    CHECK(c.get_link_fault() == "no frame for 10 s");
     CHECK(c.get_connected());  // a fault is not a disconnect (CONTEXT.md)
     CHECK(c.get_camera_state() == CameraState::Error);
     // The exposure has passed its deadline too: it fails instead of hanging.
@@ -804,6 +805,7 @@ TEST_CASE("iOptron iGuider Camera Driver - A failed connect closes the camera", 
         Rig rig("", clock);
         rig.fake.stalled = true;
         require_alpaca_error([&] { rig.camera->set_connected(true); }, AlpacaError::DriverException);
+        CHECK(rig.fake.stalled_reads == 15);  // fifteen 200 ms read slices cover the 3 s deadline
         CHECK(rig.fake.open_handles() == 0);
         CHECK_FALSE(rig.camera->get_connected());
     }
