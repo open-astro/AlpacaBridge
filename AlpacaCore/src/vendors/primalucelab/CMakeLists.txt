@@ -6,6 +6,7 @@ cmake_minimum_required(VERSION 3.20)
 # USB port (9600 8N1, AlpacaCore/external/PrimaLuceLab/ECCO-protocol.md).
 set(PRIMALUCELAB_SOURCES
     primalucelab_json.cpp
+    primalucelab_transport.cpp
     primalucelab_protocol_wrapper.cpp
     primalucelab_focuser_driver.cpp
     primalucelab_rotator_driver.cpp
