@@ -22,6 +22,8 @@ workflow runs with `pull_request_target` (definition always taken from `main`, s
 fork can't alter the bot's prompt/tools), and the residual risk of the bot *reading*
 hostile PR content is accepted by granting write access (someone who could push the branch here
 anyway) or, per PR, by whoever applies the label. A failed permission lookup falls back to the label.
+The action step sets `allow_fork_prs: "true"`, without which the action skips every fork PR before
+the trust job's decision matters.
 
 To let a regular contributor's fork PRs review without the label, give them write access.
 A fork contributor without write access who keeps pushing to a labeled PR must be listed in the
