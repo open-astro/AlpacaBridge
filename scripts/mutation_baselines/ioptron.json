@@ -244,6 +244,36 @@
     ]
   },
   {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_focuser_driver.cpp",
+    "at": 124,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "While disconnected the gate still records the pending Disconnect, and its altered return falls through to the locked disconnected check. While connected the argument is unchanged. Only trace text differs. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      66,
+      0,
+      83,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
+    "at": 423,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (link_) {",
+    "classification": "equivalent",
+    "reason": "The handshake calls the flush only after opening the serial link. Live request callers reach it after the wrapper connection check. Forcing the guard true leaves those calls unchanged. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      13,
+      0,
+      18,
+      "((void)(link_), true)"
+    ]
+  },
+  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
     "at": 49,
     "mutator": "cxx_init_const",
