@@ -322,12 +322,14 @@ TEST_CASE("Celestron SkyPortal beacon - adapters past the cap of 16 are counted 
     // starves for a whole window leaves nothing past the cap to count (#3218). Each listen logs one summary.
     std::vector<AuxBeacon> found;
     std::vector<std::string> lines;
-    for (std::size_t listens = 1; listens <= 10; ++listens) {
+    std::size_t listens = 1;
+    for (; listens <= 10; ++listens) {
         found = listen_for_aux_beacons(milliseconds(400), port);
         lines = capture.lines();
         REQUIRE(lines.size() == listens);
         if (found.size() == 16 && lines.back().find("16 adapter(s), 0 other") == std::string::npos) break;
     }
+    INFO("listens: " << std::min<std::size_t>(listens, 10));
 
     CHECK(found.size() == 16);
     INFO("summary: " << lines.back());

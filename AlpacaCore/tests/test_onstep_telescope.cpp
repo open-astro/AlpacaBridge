@@ -2148,6 +2148,7 @@ struct ParkHomeFake {
     }
     // Refusal for :hP#/:hC#, or 0 when accepted.
     int refusal_locked() {
+        if (parking) return 18;  // OnStepX: a home during a park, "mount parked or parking"; the park runs on
         if (g_locked() || goto_active || homing || pulse_active) return 22;
         if (refuse_in_motion > 0) {
             --refuse_in_motion;
@@ -2184,6 +2185,7 @@ struct ParkHomeFake {
             return "";
         }
         if (chunk.rfind(":MS", 0) == 0) {
+            if (parking) return "4";  // OnStepX: a GOTO during a park is refused and the park runs on
             goto_active = goto_reply == '0';
             return std::string(1, goto_reply);  // a bare digit: '0' accepted
         }
@@ -4381,6 +4383,34 @@ TEST_CASE("OnStep Telescope Driver - a refused GOTO reports the mount's reason",
         CHECK(error.second.find("reply 'X'") != std::string::npos);
     }
 
+    driver->set_connected(false);
+}
+
+// #3018: OnStepX refuses a GOTO (reply 4) or a home (code 18) while a park runs, and the park runs on. The mount is
+// not parked yet, so the refusal is InvalidOperation, not InvalidWhileParked, and nothing stops the park.
+TEST_CASE("OnStep Telescope Driver - a GOTO or FindHome refused during a park is InvalidOperation and the park runs on",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    auto driver = connect_park_home_fake(server, *mount);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    {
+        std::lock_guard<std::mutex> lock(mount->mutex);
+        mount->parking = true;
+    }
+
+    const auto home = alpaca_error_of([&] { on_clock(*mount, *driver, [&] { driver->find_home(); }); });
+    INFO("FindHome: " << home.second);
+    CHECK(home.first == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(home.second.find("(mount parked or parking)") != std::string::npos);
+
+    const auto slew = alpaca_error_of([&] { driver->slew_to_coordinates_async(12.0, 45.0); });
+    INFO("SlewToCoordinatesAsync: " << slew.second);
+    CHECK(slew.first == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(slew.second.find("the mount is parked or parking") != std::string::npos);
+
+    CHECK(mount->count(":Q") == 0);  // the park is left running
     driver->set_connected(false);
 }
 

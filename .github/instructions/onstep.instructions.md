@@ -933,8 +933,11 @@ command channel. Nothing scans the network; the host is typed in.
     `:GE#` right after a refused `:hP#` and after every `:hC#` (any later command replaces the code;
     checked on the HM-17: `22` during braking, `25` after an accepted park, `00` after an accepted
     home), and returns. A park answered `9` (already parked) is ASCOM's no-op and a home answered
-    `18` (mount parked) is `InvalidWhileParked`, as when the call's `:GU#` read shows the mount parked:
-    OnStep 4.x gives them (`Park.ino` `park()`, `Home.ino` `goHome()`) when it parked after that read;
+    `18` (mount parked or parking) is `InvalidWhileParked`, as when the call's `:GU#` read shows the
+    mount parked: OnStep 4.x gives them (`Park.ino` `park()`, `Home.ino` `goHome()`) when it parked
+    after that read. When that read shows a park running (`I`), OnStepX refuses the home with `18`
+    and the park runs on (`181e26da` reference), so the call throws `InvalidOperation` and sends no
+    stop; a GOTO refused with reply `4` while the frame shows `I` is `InvalidOperation` too (#3018);
     OnStepX takes a park of a parked mount as done (`Park::request()`); a refusal a retry cannot change (no park position set, outside limits)
     throws `InvalidOperation` with the reason from the call (HM-17: 0.15 s).
   - **When the mount moves** (the driver's `MoveAxis` flags, or `:GU#` showing `g`, `G`, a GOTO or
