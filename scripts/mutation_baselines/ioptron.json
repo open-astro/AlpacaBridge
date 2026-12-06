@@ -65,6 +65,21 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 60,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "The destructor already joins the worker. A forced disconnect on an already disconnected wheel encounters no in-flight connect and returns at the idempotency check before teardown or logging. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      13,
+      0,
+      30,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
     "at": 161,
     "mutator": "cxx_init_const",
     "line": "int slots = 0;",
@@ -106,6 +121,21 @@
       0,
       41,
       "1"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 276,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++move_seq_;",
+    "classification": "equivalent",
+    "reason": "Position only compares snapshots of the unsigned counter for equality. Increment and decrement have the same wraparound period and preserve every equality decision. The exact ARM64 replay passed.",
+    "identity": [
+      1,
+      17,
+      0,
+      19,
+      "--"
     ]
   },
   {
