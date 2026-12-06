@@ -208,7 +208,12 @@ TEST_CASE("PrimaLuceLab link - a unit in its handshake does not hold up another 
     alpacacore::test::ConnectHoldGate gate;
     FakePrimaLuceLab slow;
     FakePrimaLuceLab other;
-    slow.hold_next_reply(std::chrono::milliseconds(1000));  // the first MODNAME answer waits for the gate
+    // The first MODNAME answer waits for the gate. The hold outlasts the wrapper's 400 ms first try
+    // (kGetFirstTryMs), so the slow handshake asks again (exchange_get_locked) and stays in its attempts,
+    // each with a 1500 ms read, while the gate holds. That keeps it busy well past the other port's open
+    // below. The case checks only that the other port is not held up, not how the slow open ends (the
+    // opener swallows its result).
+    slow.hold_next_reply(std::chrono::milliseconds(1000));
     std::atomic<bool> slow_done{false};
     std::thread opener([&] {
         try {
