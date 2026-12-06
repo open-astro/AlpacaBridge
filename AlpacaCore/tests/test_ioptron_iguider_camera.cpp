@@ -850,10 +850,29 @@ TEST_CASE("iOptron iGuider Camera Driver - An explicit path skips the scan", "[i
 
 TEST_CASE("iOptron iGuider Camera Driver - two cameras found connect to the first and a non-Alpaca failure closes it",
           "[ioptron][iguider][camera][unit]") {
-    SECTION("the first of two") {
+    SECTION("discovery reports a choice only when it finds more than one camera") {
         Rig rig;
-        rig.fake.devices.push_back({"/dev/video2", "iOptron iGuider External: iOptr", "usb-0000:01:02.0-2"});
-        rig.camera->set_connected(true);
+        const bool found_two = GENERATE(false, true);
+        if (found_two) {
+            rig.fake.devices.push_back({"/dev/video2", "iOptron iGuider External: iOptr", "usb-0000:01:02.0-2"});
+        }
+        std::vector<std::string> reports;
+        {
+            // Discovery logs the choice on the Connect thread before the stream worker starts.
+            alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                               [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                   if (message.find("iGuiders found;") != std::string_view::npos) {
+                                                       reports.emplace_back(message);
+                                                   }
+                                               });
+            rig.camera->set_connected(true);
+        }
+        if (found_two) {
+            REQUIRE(reports.size() == 1);
+            CHECK(reports.front() == "2 iGuiders found; using /dev/video0. Set a device path to choose another.");
+        } else {
+            CHECK(reports.empty());
+        }
         CHECK(rig.camera->get_connected());
         CHECK(rig.camera->get_image_array_variant() == "Int32");
         rig.camera->set_connected(false);
