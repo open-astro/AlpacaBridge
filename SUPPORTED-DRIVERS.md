@@ -541,6 +541,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 
 | Model Series | Connection | Linux<br>(arm64) | Status |
 |--------------|------------|------------------|--------|
+| ESATTO 2" | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ESATTO%202/) |
 | ESATTO 2" LP | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ESATTO%202%20LP/) |
 
 <details>
@@ -549,7 +550,8 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 - **Protocol**: PrimaLuceLab JSON serial protocol at 115200 8N1 over the unit's CP210x bridge (no SDK); summary in `AlpacaCore/external/PrimaLuceLab/ESATTO-ARCO-protocol.md`. ESATTO and SESTO SENSO 3 share the driver; one USB link per unit, shared with an ARCO plugged into it (see the Rotator section).
 - **Capabilities**: absolute moves within the calibrated travel (`MaxStep` is the unit's calibrated maximum; a connect is refused on an uncalibrated unit), halt, temperature (external probe when plugged in, else the internal sensor). No temperature compensation; `StepSize` is not reported for the ESATTO 2" LP.
 - **Two-stage finish**: the ESATTO stops a few hundred steps short of the target, pauses under 0.2 s, then makes its final approach; the driver reads a stop short of the target as that pause for 1.5 s before it ends the move.
-- **Tested model**: ESATTO 2" LP on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 81 ms against the 100 ms FAST target).
+- **Tested models**: ESATTO 2" LP and ESATTO 2" (firmware 3.05.28, external temperature probe plugged in) on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 81 ms and 80 ms against the 100 ms FAST target).
+- **Lost and garbled replies**: the tested ESATTO 2" once answered a status read with the first 65 bytes missing and once left one unanswered during a move; a read whose reply is not JSON, or that has no reply within 400 ms, is asked once more. The same unit later stopped answering altogether until its 12 V was power-cycled.
 
 </details>
 
