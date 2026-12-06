@@ -1473,3 +1473,40 @@ TEST_CASE("WandererAstro Box Switch Driver - every sensor reads its own frame fi
     for (int id = 21; id <= 23; ++id) CHECK(driver->get_switch_value(id) == -127.0);  // probes 1-3 unconnected
     driver->set_connected(false);
 }
+
+// Falsified by: wandererastro_box_protocol_wrapper.cpp:547 delete the link_lost_at_.note(clock_.now()) call (no stamp
+// at the loss); wandererastro_box_protocol_wrapper.cpp:413 delete the link_lost_at_.consume() call (the relink keeps
+// the stamp).
+TEST_CASE(
+    "WandererAstro Box Switch Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+    "[wandererastro][switch][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged(kReplugBoxFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged_again(kReplugBoxFrame, std::chrono::milliseconds(300));
+    alpacacore::test::ReplugPort port(box);
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, port.path.string(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+
+    const auto lost_at = clock.now();
+    box.sever_link();
+    REQUIRE(wait_until_box([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    clock.advance(std::chrono::minutes(5));
+    require_alpaca_error([&]() { driver->get_switch_value(14); }, alpacacore::AlpacaError::NotConnected);  // again
+    CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
+
+    // A loss that stands unconsumed is cleared by the relink's Connect.
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    replugged.sever_link();
+    REQUIRE(wait_until_box([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    port.replug(replugged_again);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}

@@ -360,6 +360,7 @@ public:
             protocol.disconnect();
             return;
         }
+        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
         try {
             connect_session(protocol);
             // connect_session() starts the poll (polled_.start()): #2409, a refused start fails the Connect, since
@@ -3777,6 +3778,18 @@ private:
         }
     }
 
+    // The poll's on_lost(), once per loss: the stamp (decision 0009 rule 3, the task clock) and the transport release.
+    void release_lost_link() {
+        link_lost_at_.note(clock_.now());
+        CelestronProtocolWrapper::instance().disconnect();
+    }
+
+public:
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
+private:
     // True when the session ended under the tick (nothing to measure). A port the wrapper released throws instead, so
     // probe()'s catch latches the loss in this tick, not on the next one.
     bool session_gone_locked() const {
@@ -4897,6 +4910,9 @@ private:
     // start(), so a re-sync starts only in a settled connected session and none starts behind a disconnect's join.
     // Lock order: transition_mutex_, this, initiator_mutex_. No body takes it.
     std::mutex clock_resync_gate_mutex_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect. Declared before
+    // polled_, whose on_lost() writes it.
+    util::LinkLostStamp link_lost_at_;
     // The connect's first probe: it returns `seed_` and publishes it (the seed carries nothing known when the mount
     // did not answer). Set by the connect thread alone, around polled_.start().
     PolledFrame seed_;
@@ -4911,7 +4927,7 @@ private:
         poll_generation_,
         {kStatusPollPeriod, kLinkFailureThreshold, kSnapshotMaxAge, "Celestron mount"},
         [this] { return probe(); },
-        [] { CelestronProtocolWrapper::instance().disconnect(); }};
+        [this] { release_lost_link(); }};
     // A change seen while set_connected() held the gate (owed), and the connect's untrusted-clock warning (#2480).
     util::HostClockWriteGate host_clock_gate_{"Celestron"};
     // Declared last, so it is destroyed (and joins) first: its body touches the members above.
@@ -4944,6 +4960,10 @@ std::unique_ptr<TelescopeDriver> create_celestron_telescope_with_site(
     return std::make_unique<CelestronTelescopeDriver>(device_number, connection_info, site_latitude_deg,
                                                       site_longitude_deg, site_elevation_m, sync_time_on_connect,
                                                       alignment, util::ConnectionResolver<ConnectionInfo>{}, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_nexstar_link_lost_at_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<CelestronTelescopeDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {

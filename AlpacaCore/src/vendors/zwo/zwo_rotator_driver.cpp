@@ -68,6 +68,7 @@ public:
           target_position_(0.0),
           has_target_position_(false),
           sync_offset_(0.0),
+          clock_(clock),
           // The TTL and the fault stamp read the injected clock (decision 0005), so a test ages both with advance().
           status_cache_("ZWO CAA", kStatusTtl, 3, "ZWO", clock) {}
 
@@ -165,6 +166,10 @@ public:
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
         // below runs under it and the I/O lock, never under mutex_ (decision 0016).
@@ -191,6 +196,7 @@ public:
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 release_open_locked();  // an open left from a lost link
+                (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
                     lost_reason_.clear();
@@ -475,6 +481,8 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             lost_reason_ = reason;
         }
+        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+        link_lost_at_.note(clock_.now());
         ALPACA_LOG_WARN("ZWO", unit_label_locked() + " lost: status fault stood for " +
                                    std::to_string(util::kLinkStalenessBound.count()) + " s; last angle " +
                                    std::to_string(last_degree_));
@@ -553,6 +561,8 @@ private:
                     std::lock_guard<std::mutex> lock(mutex_);
                     lost_reason_ = reason;
                 }
+                // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+                link_lost_at_.note(clock_.now());
                 // Nothing is re-applied at the next Connect; the last-known angle goes to the log once.
                 ALPACA_LOG_WARN("ZWO", unit_label_locked() + " lost (" + printable(e.what()) + "); last angle " +
                                            std::to_string(last_degree_));
@@ -784,6 +794,9 @@ private:
     // Connected, as epoch << 1 | open bit: begin_transition() and publish_open() in set_connected(), mark_lost() on
     // loss evidence (issue #1668).
     mutable util::LinkEpoch link_;
+    util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     // Under io_mutex_: the open this driver holds (open_link_ 0 = none), the serial every Connect binds once one is
     // known (kept across Disconnect, in memory only: decision 0018), and the last angle read, for the loss log.
     // Mutable: a staleness loss found by a const getter closes the open.
@@ -825,6 +838,10 @@ std::unique_ptr<RotatorDriver> create_zwo_caa_rotator(int device_number, int rot
 
 std::unique_ptr<RotatorDriver> create_zwo_caa_rotator_by_index(int device_number, int rotator_index) {
     return create_zwo_caa_rotator_by_index(device_number, rotator_index, ZWOCAASDKWrapper::instance());
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver) {
+    return dynamic_cast<ZWOCAARotatorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::zwo

@@ -17,6 +17,7 @@
 #include <alpacacore/vendor/zwo/zwo_efw_sdk.h>
 
 #include <memory>
+#include <optional>
 
 namespace alpacacore::vendor::zwo {
 
@@ -54,5 +55,9 @@ std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel(int device_number,
  */
 std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel_by_index(
     int device_number, int wheel_index, ZWOEFWSDK& sdk, util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver);
 
 } // namespace alpacacore::vendor::zwo

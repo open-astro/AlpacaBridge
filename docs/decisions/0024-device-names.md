@@ -58,4 +58,4 @@ Revert the drivers' `get_name()` bodies and `util::branded_name()` calls, remove
 - Issue [#2215](https://github.com/open-astro/AlpacaBridge/issues/2215); the eps source display: [#582](https://github.com/open-astro/AlpacaBridge/issues/582).
 - [Persisted UniqueID](0018-persisted-unique-id.md) (what a client should key on instead of the name).
 - Owner of the shared rule: [ASCOM contract](../../.github/instructions/ascom-contract.instructions.md#name-is-brand-and-model-all-drivers).
-- OnStepX `:GVC#` / `:GVH#`: [command reference](https://github.com/hjd1964/OnStepX/blob/main/docs/COMMAND_REFERENCE.md).
+- OnStepX `:GVC#` / `:GVH#`: [command reference](https://github.com/hjd1964/OnStepX/blob/main/docs/reference/COMMAND_REFERENCE.md).

@@ -14,6 +14,7 @@
 
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/serial_by_id_scan.h>
+#include <alpacacore/util/task_clock.h>
 
 #include <cstdint>
 #include <memory>
@@ -132,7 +133,8 @@ std::optional<std::string> raw_rotator_skip_reason(const std::optional<util::Usb
  */
 class WandererRotatorProtocolWrapper {
 public:
-    WandererRotatorProtocolWrapper();
+    /// The loss stamp (decision 0009 rule 3) reads @p clock; tests pass a FakeTaskClock.
+    explicit WandererRotatorProtocolWrapper(util::TaskClock& clock = util::default_task_clock());
     ~WandererRotatorProtocolWrapper();
 
     WandererRotatorProtocolWrapper(const WandererRotatorProtocolWrapper&) = delete;
@@ -164,6 +166,10 @@ public:
      * Cleared by the next connect() or disconnect().
      */
     bool link_alive() const;
+
+    /// Reads and clears the loss stamp (decision 0009 rule 3): when the link was lost, on the task clock; nullopt when
+    /// none was stamped. A Disconnect keeps it; the next connect() clears it.
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at();
 
     /// The loss reason ("Serial link lost (errno N)") after a loss, empty on a
     /// healthy link; kept until the next connect() or disconnect().

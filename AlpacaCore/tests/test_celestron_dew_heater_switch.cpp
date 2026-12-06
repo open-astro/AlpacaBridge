@@ -59,6 +59,7 @@ using alpacacore::test::alpaca_error_message;
 using alpacacore::test::FakeCelestronDewHeater;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::vendor::celestron::consume_link_lost_at_for_testing;
 using alpacacore::vendor::celestron::create_celestron_dew_heater_switch;
 using namespace std::chrono_literals;
 
@@ -730,6 +731,42 @@ TEST_CASE("Celestron Dew Heater Switch Driver - a fault past the link-loss bound
     rig.driver().set_connected(true);
     CHECK(rig.driver().get_connected());
     CHECK(rig.driver().get_switch_value(0) == 100);
+}
+
+// Falsified by: celestron_dew_heater_switch_driver.cpp: delete the link_lost_at_.note(clock_.now()) call in
+// release_lost_link() (no stamp at the loss), and the link_lost_at_.consume() call in set_connected()'s connect branch
+// (the stamp outlives the relink).
+TEST_CASE(
+    "Celestron Dew Heater Switch Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+    "[celestron][dewheater][switch][fake][link-lost]") {
+    DewRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());  // a young link has no stamp
+
+    const auto lose = [&] {
+        rig.fake().set_muted(true);
+        rig.tick(3);
+        rig.clock().advance(31s);
+        const auto lost_at = rig.clock().now();
+        REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+        REQUIRE_FALSE(rig.driver().get_connected());
+        return lost_at;
+    };
+
+    // The loss is stamped; the Connect that relinks consumes it.
+    lose();
+    rig.clock().advance(5s);
+    rig.fake().set_muted(false);
+    REQUIRE(rig.connect());
+    CHECK(rig.driver().get_connected());
+    CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
+
+    // The first detection wins: time passing while lost does not move the stamp.
+    const auto lost_at = lose();
+    rig.clock().advance(5s);
+    CHECK(consume_link_lost_at_for_testing(rig.driver()) == lost_at);
+    CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
 }
 
 TEST_CASE("Celestron Dew Heater Switch Driver - a write acknowledged before disconnect reports NotConnected",

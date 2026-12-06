@@ -65,7 +65,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 59,
+    "at": 60,
     "mutator": "cxx_remove_void_call",
     "line": "shutdown_connection();",
     "classification": "misreport",
@@ -80,7 +80,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 60,
+    "at": 61,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (connected_.load()) {",
     "classification": "equivalent",
@@ -95,7 +95,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 126,
+    "at": 131,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
     "classification": "equivalent",
@@ -110,7 +110,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 161,
+    "at": 167,
     "mutator": "cxx_init_const",
     "line": "int slots = 0;",
     "classification": "equivalent",
@@ -125,7 +125,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 268,
+    "at": 276,
     "mutator": "cxx_init_const",
     "line": "std::int32_t previous_target = 0;",
     "classification": "equivalent",
@@ -140,7 +140,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 269,
+    "at": 277,
     "mutator": "cxx_init_const",
     "line": "bool previous_moving = false;",
     "classification": "equivalent",
@@ -155,7 +155,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 276,
+    "at": 284,
     "mutator": "cxx_pre_inc_to_pre_dec",
     "line": "++move_seq_;",
     "classification": "equivalent",
@@ -170,7 +170,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 301,
+    "at": 309,
     "mutator": "cxx_remove_void_call",
     "line": "slots_.set_offsets(offsets);",
     "classification": "misreport",
@@ -185,7 +185,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 311,
+    "at": 319,
     "mutator": "cxx_remove_void_call",
     "line": "slots_.set_names(names);",
     "classification": "misreport",
@@ -200,7 +200,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 341,
+    "at": 363,
     "mutator": "cxx_remove_void_call",
     "line": "protocol_.lose_link(\"iEFW Position fault stood for \" + std::to_string(util::kLinkStalenessBound.count()) +",
     "classification": "misreport",
@@ -215,7 +215,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 414,
+    "at": 436,
     "mutator": "cxx_init_const",
     "line": "bool offsets_configured = false;",
     "classification": "equivalent",
@@ -230,7 +230,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 432,
+    "at": 454,
     "mutator": "cxx_remove_void_call",
     "line": "slots_.seed_offsets(std::move(stored));",
     "classification": "misreport",
@@ -245,7 +245,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_focuser_driver.cpp",
-    "at": 60,
+    "at": 61,
     "mutator": "cxx_remove_void_call",
     "line": "shutdown_connection();",
     "classification": "misreport",
@@ -260,7 +260,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_focuser_driver.cpp",
-    "at": 61,
+    "at": 62,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (connected_.load()) {",
     "classification": "equivalent",
@@ -275,7 +275,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_focuser_driver.cpp",
-    "at": 124,
+    "at": 129,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
     "classification": "equivalent",
@@ -1117,7 +1117,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
-    "at": 108,
+    "at": 111,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (connected ? connected_.load() && session_.alive() : !connected_.load()) return;",
     "classification": "equivalent",
@@ -1132,7 +1132,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
-    "at": 105,
+    "at": 108,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) return;",
     "classification": "equivalent",
@@ -1147,7 +1147,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
-    "at": 125,
+    "at": 129,
     "mutator": "cxx_remove_void_call",
     "line": "link.reset();",
     "classification": "equivalent",
@@ -1162,7 +1162,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
-    "at": 130,
+    "at": 134,
     "mutator": "cxx_remove_void_call",
     "line": "session_.publish(std::move(link));",
     "classification": "misreport",
@@ -1477,7 +1477,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
-    "at": 149,
+    "at": 153,
     "mutator": "cxx_remove_void_call",
     "line": "link.reset();",
     "classification": "equivalent",
@@ -1492,7 +1492,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
-    "at": 154,
+    "at": 158,
     "mutator": "cxx_remove_void_call",
     "line": "session_.publish(std::move(link));",
     "classification": "misreport",
@@ -1507,7 +1507,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
-    "at": 38,
+    "at": 43,
     "mutator": "cxx_remove_void_call",
     "line": "close();",
     "classification": "equivalent",
@@ -1522,7 +1522,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
-    "at": 49,
+    "at": 54,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "throw util::StaleEndpoint(e.what(), e.error_code());",
     "classification": "misreport",
@@ -1537,7 +1537,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
-    "at": 49,
+    "at": 54,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "throw util::StaleEndpoint(e.what(), e.error_code());",
     "classification": "misreport",
@@ -1552,7 +1552,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
-    "at": 58,
+    "at": 63,
     "mutator": "cxx_remove_void_call",
     "line": "void publish(std::shared_ptr<IfrLink> link) { link_.store(std::move(link)); }",
     "classification": "misreport",
@@ -1567,7 +1567,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
-    "at": 65,
+    "at": 74,
     "mutator": "cxx_remove_void_call",
     "line": "old.reset();",
     "classification": "equivalent",
@@ -1612,7 +1612,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
-    "at": 128,
+    "at": 131,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (connected ? connected_.load() && session_.alive() : !connected_.load()) return;",
     "classification": "equivalent",
@@ -1627,7 +1627,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
-    "at": 126,
+    "at": 129,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) return;",
     "classification": "equivalent",
@@ -1672,7 +1672,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 202,
+    "at": 206,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (connected && connected_.load() && link_lost_.load()) stop_and_close();",
     "classification": "equivalent",
@@ -1687,7 +1687,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 427,
+    "at": 432,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!image_ready_ || !last_image_) {",
     "classification": "equivalent",
@@ -1702,7 +1702,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 560,
+    "at": 567,
     "mutator": "cxx_remove_void_call",
     "line": "util::check_bin(bin, kRequestTexts);",
     "classification": "equivalent",
@@ -1717,7 +1717,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 620,
+    "at": 627,
     "mutator": "cxx_pre_inc_to_pre_dec",
     "line": "++exposure_token_;",
     "classification": "equivalent",
@@ -1732,7 +1732,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 676,
+    "at": 683,
     "mutator": "cxx_remove_void_call",
     "line": "reset_session_locked(retired_image);",
     "classification": "equivalent",
@@ -1747,7 +1747,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 683,
+    "at": 690,
     "mutator": "cxx_assign_const",
     "line": "handle_ = -1;",
     "classification": "equivalent",
@@ -1762,7 +1762,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 713,
+    "at": 720,
     "mutator": "cxx_init_const",
     "line": "int handle = -1;",
     "classification": "equivalent",
@@ -1777,7 +1777,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 719,
+    "at": 726,
     "mutator": "cxx_assign_const",
     "line": "handle_ = -1;",
     "classification": "equivalent",
@@ -1792,7 +1792,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 748,
+    "at": 755,
     "mutator": "cxx_remove_void_call",
     "line": "latch_link_fault(\"no frame for \" + std::to_string(kStallTimeout.count()) + \" s\", s);",
     "classification": "misreport",
@@ -1807,7 +1807,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 753,
+    "at": 760,
     "mutator": "cxx_remove_void_call",
     "line": "lose_link(handle, e.what());",
     "classification": "misreport",
@@ -1822,7 +1822,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 756,
+    "at": 763,
     "mutator": "cxx_remove_void_call",
     "line": "latch_link_fault(e.what(), s);",
     "classification": "misreport",
@@ -1837,7 +1837,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 761,
+    "at": 768,
     "mutator": "cxx_remove_void_call",
     "line": "lose_link(handle, get_link_fault());",
     "classification": "misreport",
@@ -1852,7 +1852,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 778,
+    "at": 785,
     "mutator": "cxx_assign_const",
     "line": "s.applied_gain = -1;  // write it again once frames flow",
     "classification": "equivalent",
@@ -1867,7 +1867,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 779,
+    "at": 786,
     "mutator": "cxx_assign_const",
     "line": "s.frames_since_change = 0;",
     "classification": "equivalent",
@@ -1882,7 +1882,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 788,
+    "at": 795,
     "mutator": "cxx_init_const",
     "line": "std::int32_t ticks = 0;",
     "classification": "equivalent",
@@ -1897,7 +1897,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 789,
+    "at": 796,
     "mutator": "cxx_init_const",
     "line": "std::int32_t gain = 0;",
     "classification": "equivalent",
@@ -1912,7 +1912,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 818,
+    "at": 825,
     "mutator": "cxx_init_const",
     "line": "std::uint64_t token = 0;",
     "classification": "equivalent",
@@ -1927,7 +1927,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 848,
+    "at": 855,
     "mutator": "cxx_remove_void_call",
     "line": "exposure_failure_.clear();",
     "classification": "equivalent",
@@ -1942,7 +1942,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 868,
+    "at": 875,
     "mutator": "cxx_assign_const",
     "line": "handle_ = -1;",
     "classification": "equivalent",
@@ -1957,7 +1957,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 871,
+    "at": 878,
     "mutator": "cxx_assign_const",
     "line": "exposure_pending_ = false;",
     "classification": "equivalent",
@@ -1972,7 +1972,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 872,
+    "at": 879,
     "mutator": "cxx_pre_inc_to_pre_dec",
     "line": "++exposure_token_;",
     "classification": "equivalent",
@@ -1987,7 +1987,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 900,
+    "at": 911,
     "mutator": "cxx_remove_void_call",
     "line": "dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
@@ -2257,7 +2257,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2765,
+    "at": 2783,
     "mutator": "cxx_assign_const",
     "line": "hemisphere_north_ = site.is_northern_hemisphere;",
     "classification": "equivalent",
@@ -2272,7 +2272,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2766,
+    "at": 2784,
     "mutator": "cxx_assign_const",
     "line": "timezone_offset_minutes_ = site.timezone_offset_minutes;",
     "classification": "equivalent",
@@ -2287,7 +2287,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2767,
+    "at": 2785,
     "mutator": "cxx_assign_const",
     "line": "timezone_offset_valid_ = true;",
     "classification": "equivalent",
@@ -2302,7 +2302,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2768,
+    "at": 2786,
     "mutator": "cxx_assign_const",
     "line": "dst_observed_ = site.dst_observed;",
     "classification": "equivalent",
@@ -2487,7 +2487,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 568,
+    "at": 585,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_)) {",
     "classification": "equivalent",
@@ -2517,7 +2517,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
-    "at": 406,
+    "at": 416,
     "mutator": "cxx_assign_const",
     "line": "has_target_position_ = false;",
     "classification": "equivalent",
@@ -2532,7 +2532,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
-    "at": 407,
+    "at": 417,
     "mutator": "cxx_assign_const",
     "line": "target_position_ = 0.0;",
     "classification": "equivalent",
@@ -2547,7 +2547,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
-    "at": 249,
+    "at": 255,
     "mutator": "cxx_remove_void_call",
     "line": "start_move(connected_link(), wrap(position));",
     "classification": "misreport",

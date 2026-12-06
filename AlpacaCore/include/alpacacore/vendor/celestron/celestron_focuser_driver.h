@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::celestron {
@@ -46,5 +47,9 @@ enum class FocuserCalibrationStartStep : std::uint8_t { BeforeCommandLock, Befor
 /// calibration command lock held after the wire exchange has released its lock.
 void set_focuser_calibration_start_hook_for_testing(FocuserDriver& driver,
                                                     std::function<void(FocuserCalibrationStartStep)> hook);
+
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
 
 }  // namespace alpacacore::vendor::celestron

@@ -1204,3 +1204,43 @@ TEST_CASE("iOptron iEAF protocol wrapper - a write that fails without losing the
     CHECK(wrapper.link_alive());
     wrapper.disconnect();
 }
+
+// Decision 0009 rule 3 (#3251): the stamp is set at the loss, a second failure while lost does not move it, and
+// the next Connect clears it. Each Connect here gets a fresh fake behind the same path.
+// Falsified by: ioptron_ieaf_focuser_driver.cpp:LossStamp::~LossStamp delete the
+// link_lost_at_.note(driver.clock_.now()) call (no stamp at the loss); the (void)link_lost_at_.consume() call in
+// set_connected() (the stamp survives the Connect).
+TEST_CASE("iOptron iEAF - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[ioptron][focuser][unit][fake][link-lost]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    const auto one = std::chrono::seconds(1);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf first;
+    alpacacore::test::FakeIoptronIeaf second;
+    alpacacore::test::FakeIoptronIeaf third;
+    alpacacore::test::ReplugPort port(first);
+    auto driver = ioptron::create_ieaf_focuser(0, port.path.string(), "ieaf", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
+
+    clock.advance(one);
+    const auto lost_at = clock.now();
+    first.unplug();
+    require_alpaca_error([&] { driver->halt(); }, kNotConnected);  // the write meets the dead port
+    clock.advance(10 * one);
+    require_alpaca_error([&] { driver->move(1200); }, kNotConnected);  // fails again, lost
+    CHECK(ioptron::consume_ieaf_link_lost_at_for_testing(*driver) == lost_at);
+
+    port.replug(second);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    clock.advance(one);
+    second.unplug();
+    require_alpaca_error([&] { driver->halt(); }, kNotConnected);
+    port.replug(third);
+    driver->set_connected(true);  // the stamp of the second loss is still held: this Connect consumes it
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}

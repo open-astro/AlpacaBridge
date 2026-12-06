@@ -303,6 +303,9 @@ TEST_CASE("Celestron SkyPortal beacon - garbage datagrams are ignored", "[celest
 // Issue #2542: past the 16-adapter cap a new adapter's beacons are skipped, and the summary line counts them as
 // ignored instead of dropping them from the tally.
 TEST_CASE("Celestron SkyPortal beacon - adapters past the cap of 16 are counted as ignored", "[celestron][beacon]") {
+    // The 17th adapter quiet past one 400 ms window stands in for a sender thread a busy host starves (#3218).
+    const milliseconds last_quiet_for = GENERATE(milliseconds(0), milliseconds(450));
+    INFO("17th adapter quiet for " << last_quiet_for.count() << " ms");
     BeaconLogCapture capture("SkyPortal beacon listen on");
     const int port = free_port();
     REQUIRE(port > 0);
@@ -310,18 +313,28 @@ TEST_CASE("Celestron SkyPortal beacon - adapters past the cap of 16 are counted 
     for (int host = 1; host <= 17; ++host) {
         const std::string source = "127.0.1." + std::to_string(host);
         adapters.push_back(std::make_unique<BeaconSender>(
-            source, port, std::vector<std::string>{beacon_from("1.2.3.4", "Celestron-0001")}));
+            source, port, std::vector<std::string>{beacon_from("1.2.3.4", "Celestron-0001")},
+            host == 17 ? last_quiet_for : milliseconds(0)));
         REQUIRE(adapters.back()->ok());
     }
 
-    const auto found = listen_for_aux_beacons(milliseconds(400), port);
+    // Listen again until the 17th adapter has been heard, not for one fixed window: a sender thread the scheduler
+    // starves for a whole window leaves nothing past the cap to count (#3218). Each listen logs one summary.
+    std::vector<AuxBeacon> found;
+    std::vector<std::string> lines;
+    std::size_t listens = 1;
+    for (; listens <= 10; ++listens) {
+        found = listen_for_aux_beacons(milliseconds(400), port);
+        lines = capture.lines();
+        REQUIRE(lines.size() == listens);
+        if (found.size() == 16 && lines.back().find("16 adapter(s), 0 other") == std::string::npos) break;
+    }
+    INFO("listens: " << std::min<std::size_t>(listens, 10));
 
     CHECK(found.size() == 16);
-    const auto lines = capture.lines();
-    REQUIRE(lines.size() == 1);
-    INFO("summary: " << lines[0]);
-    CHECK(lines[0].find("16 adapter(s), ") != std::string::npos);
-    CHECK(lines[0].find("16 adapter(s), 0 other") == std::string::npos);
+    INFO("summary: " << lines.back());
+    CHECK(lines.back().find("16 adapter(s), ") != std::string::npos);
+    CHECK(lines.back().find("16 adapter(s), 0 other") == std::string::npos);
 }
 
 TEST_CASE("Celestron SkyPortal beacon - another listener on the port is no obstacle", "[celestron][beacon]") {

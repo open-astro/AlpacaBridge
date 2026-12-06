@@ -14,6 +14,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/filterwheel_slots.h>
 #include <alpacacore/util/link_epoch.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/qhy/qhy_filterwheel_driver.h>
 #include <alpacacore/vendor/qhy/qhy_sdk_wrapper.h>
@@ -119,6 +120,10 @@ public:
     }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
 
     void set_connected(bool connected) override {
         // Whole transitions are serialised here, and no getter takes this lock
@@ -356,6 +361,8 @@ private:
             return fn();
         } catch (const std::exception& e) {
             if (util::is_link_loss(e) && link_.mark_lost(word)) {
+                // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+                link_lost_at_.note(clock_.now());
                 lose_link(e.what());
             }
             throw;
@@ -457,6 +464,7 @@ private:
     // published under mutex_ at the end, then Connected flips (decision 0016).
     void connect_locked() {
         link_.begin_transition();
+        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
         std::lock_guard<std::mutex> io(io_mutex_);
         std::optional<std::string> known_id;
         {
@@ -591,6 +599,8 @@ private:
     // connect, closed by a loss or a transition. mutable: a const Position read
     // can lose the link.
     mutable util::LinkEpoch link_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     // Guarded by mutex_. The id whose shared-handle reference this driver holds,
     // set at the end of a connect and taken by whichever comes first, the loss
     // or the teardown, so the reference is released exactly once.
@@ -639,6 +649,11 @@ std::unique_ptr<FilterWheelDriver> create_qhy_filterwheel(int device_number, con
 
 std::unique_ptr<FilterWheelDriver> create_qhy_filterwheel_by_index(int device_number, int camera_index, QHYSDK& sdk) {
     return std::make_unique<QHYFilterWheelDriver>(device_number, std::nullopt, camera_index, sdk);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_integrated_wheel_link_lost_at_for_testing(
+    FilterWheelDriver& driver) {
+    return dynamic_cast<QHYFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::qhy

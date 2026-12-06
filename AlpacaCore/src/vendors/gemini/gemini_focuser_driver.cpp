@@ -15,6 +15,7 @@
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
@@ -68,6 +69,8 @@ public:
               // A port the wrapper saw gone is already released, and its disconnect() would clear the loss
               // reason that get_link_fault() keeps until the client's Connect or Disconnect (decision 0009 rule 5).
               [this] {
+                  // Decision 0009 rule 3: stamped once, on the task clock, by the poll that latched the loss.
+                  link_lost_at_.note(clock_.now());
                   if (protocol_.link_alive()) protocol_.disconnect();
               }) {}
 
@@ -138,6 +141,10 @@ public:
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
     void set_connected(bool connected) override {
         // open-astro#333: the idempotency check below and the protocol_ call
         // that follows it must be one atomic transition. Without this, two
@@ -180,6 +187,7 @@ public:
                 // Stale connection over a lost link: start from a clean driver.
                 teardown_locked();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             // An auto-detected focuser resolves its port here, not in the factory (#659).
             util::connect_resolved(
                 config_, connection_resolved_, connection_resolver_,
@@ -498,6 +506,8 @@ private:
     std::atomic<int> max_step_{0};             // :08# read at each connect, served by MaxStep/MaxIncrement/Move (#1840)
     std::atomic<bool> poll_cancelled_{false};  // set by teardown before the poll join; probe() stops between exchanges
     GeminiProtocolWrapper protocol_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    util::LinkLostStamp link_lost_at_;
     // Poll thread, and connect before it starts; never concurrent.
     std::optional<util::TaskClock::clock::time_point> temperature_retry_at_;
     std::optional<util::TaskClock::clock::time_point> temp_comp_retry_at_;
@@ -574,6 +584,10 @@ std::unique_ptr<FocuserDriver> create_gemini_focuser_by_index(int device_number,
     // The serial scan runs at connect time (#659), not here.
     return create_gemini_focuser_deferred(device_number,
                                           [focuser_index] { return resolve_gemini_focuser_by_index(focuser_index); });
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<GeminiFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::gemini
