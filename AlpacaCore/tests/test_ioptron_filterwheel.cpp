@@ -1305,6 +1305,30 @@ TEST_CASE("iOptron iEFW protocol wrapper - a refused ack is logged and an overlo
     wheel.disconnect();
 }
 
+TEST_CASE("iOptron iEFW protocol wrapper - transmits both valid two-digit slot boundaries",
+          "[ioptron][filterwheel][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    fake.override_reply(":WO", "1");
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wheel;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    wheel.connect(config);
+
+    // The wire admits 00 through 99; the driver checks the particular
+    // wheel's physical slot count before it reaches this wrapper.
+    REQUIRE_NOTHROW(wheel.move_to(0));
+    REQUIRE_NOTHROW(wheel.move_to(99));
+    CHECK(wheel.get_stored_offset(0) == 0);
+    CHECK(wheel.get_stored_offset(99) == 0);
+    REQUIRE_NOTHROW(wheel.set_stored_offset(0, -99999));
+    REQUIRE_NOTHROW(wheel.set_stored_offset(99, 99999));
+    for (const char* command : {":WM00#", ":WM99#", ":WF00#", ":WF99#", ":WO00-99999#", ":WO99+99999#"}) {
+        CAPTURE(command);
+        CHECK(fake.count(command) == 1);
+    }
+}
+
 TEST_CASE("iOptron iEFW protocol wrapper - slot and offset ranges are InvalidValue and :WO carries sign and padding",
           "[ioptron][filterwheel][unit]") {
     alpacacore::test::FakeIoptronIeaf fake;
