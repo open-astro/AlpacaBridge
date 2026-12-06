@@ -1045,10 +1045,13 @@ TEST_CASE("iEFW Link - a fault just under the staleness bound does not lose the 
 // Falsified by: ioptron_filterwheel_driver.cpp publish_connect_state() using iefw_slot_count(info.model) unchecked.
 TEST_CASE("iOptron iEFW - an unknown model code connects with the configured slot count (#2204)",
           "[ioptron][filterwheel][unit]") {
+    const bool configure_eight_slots = GENERATE(false, true);
+    CAPTURE(configure_eight_slots);
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_model(97);
-    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw18", clock);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(
+        0, fake.slave_path(), configure_eight_slots ? "iefw18" : "iefw15", clock);
     std::vector<std::string> warnings;
     {
         alpacacore::test::CaseLogSink sink(
@@ -1062,7 +1065,24 @@ TEST_CASE("iOptron iEFW - an unknown model code connects with the configured slo
         warnings.end());
     CHECK(driver->get_connected());
     CHECK(driver->get_name() == "iOptron Filter Wheel");
-    CHECK(driver->get_names().size() == 8);
+    CHECK(driver->get_names().size() == (configure_eight_slots ? 8 : 5));
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron iEFW - a recognized hardware model supplies the slot count despite a different config",
+          "[ioptron][filterwheel][unit]") {
+    const bool reports_eight_slots = GENERATE(false, true);
+    CAPTURE(reports_eight_slots);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(reports_eight_slots ? 98 : 99);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(
+        0, fake.slave_path(), reports_eight_slots ? "iefw15" : "iefw18", clock);
+    driver->set_connected(true);
+
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_names().size() == (reports_eight_slots ? 8 : 5));
+    CHECK(driver->get_name() == (reports_eight_slots ? "iOptron iEFW-15" : "iOptron iEFW-18"));
     driver->set_connected(false);
 }
 
@@ -1098,6 +1118,7 @@ TEST_CASE("iOptron iEFW - an empty firmware reply falls back only to a positive 
     }
     CHECK(fake.count(":FW1#") == 1);
     driver->set_connected(false);
+    CHECK_FALSE(driver->get_device_firmware().has_value());
 }
 
 // #1991: the slot count is known from a connect until the next Disconnect; while it is unknown names and offsets
