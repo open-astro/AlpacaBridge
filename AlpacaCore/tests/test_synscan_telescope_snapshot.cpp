@@ -865,6 +865,65 @@ bool site_served(const alpacacore::TelescopeDriver& driver) {
     }
 }
 
+// SetPark on an equatorial mount saves an hour angle, so it tries an unread site again, no more than once per retry
+// delay and never while a slew body owns the wire.
+TEST_CASE("SynScan snapshot - SetPark reads an unread site once the retry delay has passed",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    const auto& st = rig.fake().st;
+    auto* const driver = &rig.driver();
+    st->w_silent = true;
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    REQUIRE_FALSE(site_served(*driver));
+    st->w_silent = false;
+    st->w_site = true;
+    rig.clock().advance(seconds(3));  // past the site retry delay
+    const int w_before = st->w_count.load();
+    driver->set_park();
+    CHECK(st->w_count.load() == w_before + 1);
+    CHECK(site_served(*driver));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan snapshot - two SetParks within the retry delay send one site read",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    const auto& st = rig.fake().st;
+    auto* const driver = &rig.driver();
+    st->w_silent = true;
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    rig.clock().advance(seconds(3));  // past the site retry delay
+    const int w_before = st->w_count.load();
+    driver->set_park();
+    driver->set_park();
+    CHECK(st->w_count.load() == w_before + 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan snapshot - SetPark during a slew sends no site read behind the slew",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    const auto& st = rig.fake().st;
+    auto* const driver = &rig.driver();
+    st->w_silent = true;
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    rig.clock().advance(seconds(3));  // past the site retry delay, so only the running slew keeps the read away
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));  // the body waits out the start hold
+    const int w_before = st->w_count.load();
+    driver->set_park();
+    CHECK(st->w_count.load() == w_before);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan snapshot - a configured, handset-read or set site is served", "[synscan][telescope][snapshot]") {
     {
         TcpRig rig;  // configured site
