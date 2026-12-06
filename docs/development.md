@@ -255,6 +255,8 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   timeout also bounds the warm-up run, which the first run overran), and the 175-minute estimate above, which
   assumed a binary of about a minute, is not a measured figure for them. The ZWO rows build libgpiod 2 from
   the vendored tarball first (the runner's apt has 1.6), as `nightly-build.yml` does.
+- Gemini's power hub protocol wrapper has separate probe, connection, and reader ranges (issue #3147).
+  Those rows enable libstdc++ assertions to detect invalid array indices and reads of missing replies.
 - Bisque has four rows and RemoteAlpaca five: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
   on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
 

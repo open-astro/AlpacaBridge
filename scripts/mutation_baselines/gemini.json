@@ -2398,5 +2398,275 @@
     ],
     "classification": "equivalent",
     "reason": "get_switch_value repeats the link-fault check before reading commanded or live state. The first ensure_connected is still present, so loss still reports NotConnected."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "carry.clear();",
+    "identity": [
+      1,
+      5,
+      0,
+      18,
+      "(void)(carry)"
+    ],
+    "at": 147,
+    "classification": "equivalent",
+    "reason": "Moving the standard-allocator string into frame empties carry with the supported libstdc++ implementation. Every exit returning no frame also moves its partial frame back into carry."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "tcflush(fd, TCIOFLUSH);",
+    "identity": [
+      1,
+      5,
+      0,
+      27,
+      "((void)(fd), (void)(TCIOFLUSH), 42)"
+    ],
+    "at": 208,
+    "classification": "equivalent",
+    "reason": "The probe reads and writes nothing after opening the port until the first retry iteration flushes both queues again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tcflush(fd, TCIOFLUSH);",
+    "identity": [
+      1,
+      5,
+      0,
+      27,
+      "((void)(fd), (void)(TCIOFLUSH), 0)"
+    ],
+    "at": 208,
+    "classification": "equivalent",
+    "reason": "The probe reads and writes nothing after opening the port until the first retry iteration flushes both queues again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (frame.size() < 2 || frame[0] != '*' || frame[1] != 'G') {",
+    "identity": [
+      1,
+      9,
+      0,
+      21,
+      "((void)(frame), 42)"
+    ],
+    "at": 275,
+    "classification": "equivalent",
+    "reason": "The remaining start and command marker checks already reject empty and short frames. Reading a const string at its size returns the terminating zero."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_assign_const",
+    "line": "s.dew6.enabled = (parse_int_or(f[4], 0) != 0);",
+    "identity": [
+      1,
+      20,
+      0,
+      21,
+      "= true;"
+    ],
+    "at": 310,
+    "classification": "misreport",
+    "reason": "The exact source mutation fails the existing status frame parsing test's disabled DEW6 assertion on native arm64."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (ec) continue;",
+    "identity": [
+      1,
+      13,
+      0,
+      15,
+      "((void)(ec), false)"
+    ],
+    "at": 407,
+    "classification": "equivalent",
+    "reason": "Canonicalization failure returns an empty path. It has no USB descriptor in the Linux tty class tree, so the remaining raw-device filter still skips it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "workers.reserve(candidates.size());",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 42)"
+    ],
+    "at": 423,
+    "classification": "equivalent",
+    "reason": "Reserving 42 thread entries changes vector capacity only. The loop starts and joins a worker for each free candidate regardless of the reserved count."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "workers.reserve(candidates.size());",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 0)"
+    ],
+    "at": 423,
+    "classification": "equivalent",
+    "reason": "Omitting thread capacity preallocation changes vector growth only. The loop starts and joins a worker for each free candidate."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "lost_reason_.clear();",
+    "identity": [
+      1,
+      13,
+      0,
+      33,
+      "(void)(lost_reason_)"
+    ],
+    "at": 489,
+    "classification": "equivalent",
+    "reason": "The same transition already ran teardown_locked_free, which clears the stored reason under the state mutex before opening the new port. Its new reader has not started yet."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "connect_hangup_errno_.store(0);",
+    "identity": [
+      1,
+      9,
+      0,
+      39,
+      "((void)(connect_hangup_errno_), (void)(0))"
+    ],
+    "at": 491,
+    "classification": "equivalent",
+    "reason": "The current transition already cleared the handshake errno during teardown and the new reader does not start until after this second clear."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "reader_running_.store(false);",
+    "identity": [
+      1,
+      9,
+      0,
+      37,
+      "((void)(reader_running_), (void)(false))"
+    ],
+    "at": 742,
+    "classification": "equivalent",
+    "reason": "All calls that release the lost link immediately return from the reader loop. No caller reads this flag outside that loop, and teardown clears it again before joining."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_reply_.reset();",
+    "identity": [
+      2,
+      9,
+      0,
+      31,
+      "(void)(pending_reply_)"
+    ],
+    "at": 779,
+    "classification": "equivalent",
+    "reason": "The moved-from optional remains inaccessible while pending_active is false. Every later request resets it before publishing its pending flag."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!got || !reply.has_value()) {",
+    "identity": [
+      1,
+      22,
+      0,
+      39,
+      "((void)(reply), true)"
+    ],
+    "at": 784,
+    "classification": "equivalent",
+    "reason": "The wait can succeed without a reply only when a connect hangup errno is set. The existing earlier throw handles that case. A normal timeout still reaches the same exception."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_ && link_.is_open()) {",
+    "identity": [
+      1,
+      39,
+      0,
+      54,
+      "((void)(link_), true)"
+    ],
+    "at": 876,
+    "classification": "equivalent",
+    "reason": "Under the IO lock a live connected flag implies the owned fd is open. Loss and normal teardown both clear the connected flag before releasing that fd."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_reply_.reset();",
+    "identity": [
+      3,
+      13,
+      0,
+      35,
+      "(void)(pending_reply_)"
+    ],
+    "at": 1004,
+    "classification": "equivalent",
+    "reason": "Teardown joins the reader and disables pending requests before this reset. A future request resets the optional before permitting a response."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_cv_.notify_all();",
+    "identity": [
+      3,
+      13,
+      0,
+      37,
+      "(void)(pending_cv_)"
+    ],
+    "at": 1005,
+    "classification": "equivalent",
+    "reason": "Only synchronous connect waits on this condition variable and it holds the transition mutex through every request. Teardown running under that same mutex cannot find a waiter."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "connect_hangup_errno_.store(0);",
+    "identity": [
+      2,
+      9,
+      0,
+      39,
+      "((void)(connect_hangup_errno_), (void)(0))"
+    ],
+    "at": 1017,
+    "classification": "equivalent",
+    "reason": "The reader has already joined and the only consumer of the errno is a Connect request. A new Connect clears it again before starting the new reader."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "link_.clear_loss();  // the link's own verdict too (#2262)",
+    "identity": [
+      1,
+      9,
+      0,
+      27,
+      "(void)(link_)"
+    ],
+    "at": 1019,
+    "classification": "equivalent",
+    "reason": "Teardown closes the fd and the published link status is cleared separately. A new open moves in a fresh SerialLink before any code can consult its local loss flag."
   }
 ]
