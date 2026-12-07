@@ -22,9 +22,12 @@
 #include <alpacacore/vendor/qhy/qhy_focuser_driver.h>
 #include <alpacacore/vendor/qhy/qhy_qfocuser_protocol_wrapper.h>
 
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "../src/catalog/builtin_descriptors.h"
 #include "catch2_compat.h"
@@ -32,6 +35,7 @@
 #include "driver_rig.h"
 #include "fake_qhy_qfocuser.h"
 #include "fake_usb_serial_tree.h"
+#include "qhy_mutex_watch.h"
 
 namespace {
 
@@ -97,6 +101,27 @@ TEST_CASE("QHY Q-Focuser auto-detect - a failed scan refuses the connect, not co
     alpacacore::test::check_deferred_connect_refused<Info>(make_driver(), "nothing answered the auto-detect probe");
 }
 
+TEST_CASE("QHY Q-Focuser auto-detect - a first scan failure does not tear down an unopened connection",
+          "[qhy][focuser][unit]") {
+    auto driver = make_driver()([]() -> Info {
+        throw alpacacore::AlpacaException("nothing answered the auto-detect probe",
+                                          alpacacore::AlpacaError::NotConnected);
+    });
+    pthread_mutex_t* firmware_lock = nullptr;
+    {
+        alpacacore::test::QhyMutexWatch capture;
+        (void)driver->get_device_firmware();
+        firmware_lock = capture.state_lock;
+    }
+    REQUIRE(firmware_lock != nullptr);
+
+    alpacacore::test::QhyMutexWatch watch(firmware_lock);
+    alpacacore::test::require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    // Teardown would take this lock to discard firmware from a previous connection.
+    CHECK(watch.state_lock_entries == 0);
+    CHECK_FALSE(driver->get_connected());
+}
+
 TEST_CASE("QHY Q-Focuser auto-detect - resolves at connect and reuses the endpoint", "[qhy][focuser][unit]") {
     std::unique_ptr<Fake> fake;
     alpacacore::test::check_deferred_connect_reuses_endpoint<Info>(make_driver(), [&fake] { return spawn(fake); });
@@ -122,14 +147,25 @@ TEST_CASE("QHY Q-Focuser auto-detect scan - probes GD32 ports by by-id name and 
           "[qhy][focuser][unit]") {
     alpacacore::test::FakeUsbSerialTree tree;
     Fake by_id_focuser;
+    Fake bad_reply_focuser;
     Fake raw_focuser;
+    Fake beyond_raw_scan;
     Fake other;                                                    // another vendor's ACM device: never opened
+    Fake without_descriptor;
     add_qfocuser_port(tree, "ttyACM3", by_id_focuser, kGd32ById);  // also a raw node: probed once
-    add_qfocuser_port(tree, "ttyACM1", raw_focuser);               // no by-id name (a colliding second unit)
+    bad_reply_focuser.set_reply(1, R"({"idx":1,"version":20231207})");  // no device ID
+    add_qfocuser_port(tree, "ttyACM5", bad_reply_focuser);
+    add_qfocuser_port(tree, "ttyACM9", raw_focuser);  // the last raw node, without a by-id name
+    add_qfocuser_port(tree, "ttyACM10", beyond_raw_scan);
     tree.add_linked_port("ttyACM0", other.slave_path(), "2341", "Arduino", "Mega 2560",
                          "usb-Arduino_Mega_2560_7563-if00");
-    std::filesystem::create_symlink(tree.dev() / "ttyACM9", tree.by_id() / "usb-GigaDevice_GD32-CDC_ACM_gone-if00");
+    std::filesystem::create_symlink(without_descriptor.slave_path(), tree.dev() / "ttyACM2");
+    std::filesystem::create_symlink(tree.dev() / "ttyACM11", tree.by_id() / "usb-GigaDevice_GD32-CDC_ACM_gone-if00");
 
+    std::atomic<int> probed_ports{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.starts_with("Probing ") && message.ends_with(" for Q-Focuser...")) ++probed_ports;
+    });
     const auto ports = alpacacore::vendor::qhy::enumerate_qfocuser_ports(tree.roots());
 
     REQUIRE(ports.size() == 2);
@@ -139,8 +175,12 @@ TEST_CASE("QHY Q-Focuser auto-detect scan - probes GD32 ports by by-id name and 
     CHECK(ports[0].info.board_version == 208);
     CHECK(ports[1].port_path == canonical(raw_focuser.slave_path()));
     CHECK(ports[1].device_id.empty());
+    CHECK(probed_ports.load() == 3);
     CHECK(by_id_focuser.connects() == 1);
+    CHECK(bad_reply_focuser.connects() == 2);
     CHECK(other.commands().empty());
+    CHECK(without_descriptor.commands().empty());
+    CHECK(beyond_raw_scan.commands().empty());
 }
 
 TEST_CASE(
@@ -167,6 +207,32 @@ TEST_CASE(
     CHECK(ports[0].info.firmware == 0);  // listed with no I/O
     CHECK(connected_focuser.connects() == 1);
     CHECK(other_device.commands().empty());
+}
+
+TEST_CASE("QHY Q-Focuser auto-detect scan - probes the available port after 42 held siblings", "[qhy][focuser][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    constexpr std::size_t held_count = 42;
+    std::vector<alpacacore::util::SerialPortClaim> claims;
+    for (std::size_t index = 0; index < held_count; ++index) {
+        const auto suffix = std::to_string(100 + index);
+        const auto port = tree.add_port("held-" + suffix, "28e9", "GigaDevice", "GD32 USB CDC ACM",
+                                        "usb-GigaDevice_GD32-CDC_ACM_" + suffix);
+        claims.push_back(
+            alpacacore::util::SerialPortClaim::acquire(port, alpacacore::util::SerialClaimKind::Link, "QHY Q-Focuser"));
+        REQUIRE(claims.back());
+    }
+    Fake focuser;
+    add_qfocuser_port(tree, "ttyACM0", focuser, "usb-GigaDevice_GD32-CDC_ACM_200");
+
+    const auto ports = alpacacore::vendor::qhy::enumerate_qfocuser_ports(tree.roots());
+    REQUIRE(ports.size() == held_count + 1);
+    for (std::size_t index = 0; index < held_count; ++index) {
+        CHECK(ports[index].device_id == "usb-GigaDevice_GD32-CDC_ACM_" + std::to_string(100 + index));
+        CHECK(ports[index].info.firmware == 0);
+    }
+    CHECK(ports.back().port_path == canonical(focuser.slave_path()));
+    CHECK(ports.back().info.firmware == 20231207);
+    CHECK(focuser.connects() == 1);
 }
 
 TEST_CASE("QHY Q-Focuser auto-detect - an empty scan refuses with the auto-detect message", "[qhy][focuser][unit]") {
