@@ -27,7 +27,6 @@
 #include <ctime>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -181,34 +180,34 @@ TEST_CASE("WeeWX observing conditions - racing disconnect is never dropped", "[w
 
 TEST_CASE("WeeWX observing conditions - poll survives scripted fetch failures",
           "[weewx][observingconditions][stress]") {
+    constexpr auto kWaitBound = std::chrono::seconds(5);
+    const auto config = fake_config();
+    alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeHttpClient fake{canned_feed};
-    auto driver = alpacacore::vendor::weewx::create_weewx_observingconditions(0, fake_config(), locked(fake));
-    driver->set_connected(true);
-    REQUIRE(driver->get_connected() == true);
-
-    // The poll thread's immediate first fetch is the second call; wait for it
-    // so the next poll fetch is about 1 s away and cannot take the scripted
-    // failure meant for refresh().
-    for (int i = 0; i < 200 && fake.calls() < 2; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    REQUIRE(fake.calls() >= 2);
-
-    // refresh() fetches inline, so the scripted failure reaches the caller.
-    fake.fail_next(1);
-    CHECK_THROWS_AS(static_cast<alpacacore::ObservingConditionsDriver&>(*driver).refresh(), std::runtime_error);
-
-    // The next poll tick (1 s) fails and is caught; the tick after answers
-    // again. The thread must still be alive to make that last call.
-    const int before = fake.calls();
-    fake.fail_next(1);
-    for (int i = 0; i < 400 && fake.calls() < before + 2; ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    CHECK(fake.calls() >= before + 2);
-    CHECK(driver->get_connected() == true);
+    auto driver = alpacacore::vendor::weewx::create_weewx_observingconditions(0, config, locked(fake), clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kWaitBound));
+    REQUIRE(driver->get_connected());
+    REQUIRE(fake.calls() == 2);
     auto& oc = static_cast<alpacacore::ObservingConditionsDriver&>(*driver);
     CHECK(std::abs(oc.get_temperature() - 10.0) < 1e-6);
+
+    // The poll waits on the clock while refresh fetches on this thread.
+    fake.fail_next(1);
+    alpacacore::test::require_alpaca_error([&] { oc.refresh(); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(fake.calls() == 3);
+
+    // Advance one tick for the failed poll and one for the new reading.
+    fake.fail_next(1);
+    alpacacore::test::tick(clock, config.poll_interval, kWaitBound);
+    REQUIRE(fake.calls() == 4);
+    CHECK(driver->get_connected());
+    CHECK(std::abs(oc.get_temperature() - 10.0) < 1e-6);
+
+    fake.set_body_source([] { return R"({"lcd_datasheet":{"current":{"outTemp":{"value":68.0}}}})"; });
+    alpacacore::test::tick(clock, config.poll_interval, kWaitBound);
+    CHECK(fake.calls() == 5);
+    CHECK(driver->get_connected());
+    CHECK(std::abs(oc.get_temperature() - 20.0) < 1e-6);
     driver->set_connected(false);
     CHECK(fake.in_flight() == 0);
 }
