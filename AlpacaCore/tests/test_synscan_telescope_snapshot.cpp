@@ -53,6 +53,7 @@
 #include "concurrency_stress.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
 #include "pty_responder.h"
 
@@ -100,6 +101,8 @@ struct Handset {
     std::atomic<uint32_t> ra_drift{0};
     std::atomic<int> m_count{0};  // cancels ('M') received
     std::atomic<int> l_count{0};  // GOTO status reads ('L') received
+    std::mutex site_mutex;
+    std::string written_site;  // the eight site bytes of the last `W`, which a plain `w` answers
 };
 
 std::string position_reply(const Handset& st) {
@@ -139,6 +142,8 @@ std::string reply(Handset& st, const std::string& chunk) {
             return "#";
         case 'm':  // mount model: an EQ mount
             return std::string(1, '\x32') + "#";
+        case 'h':
+            return alpacacore::test::synscan_time_reply();
         case 'p':
             return st.pier.load() == 0 ? std::string("#") : std::string(1, st.pier.load()) + "#";
         case 't':
@@ -157,6 +162,18 @@ std::string reply(Handset& st, const std::string& chunk) {
             if (st.w_latency_ms.load() > 0) {
                 st.w_entered.store(true);
                 std::this_thread::sleep_for(milliseconds(st.w_latency_ms.load()));
+                return "#";
+            }
+            {
+                // A handset reads back the site it was given; with none written, `w` is unparseable.
+                const std::lock_guard<std::mutex> lock(st.site_mutex);
+                if (!st.written_site.empty()) return st.written_site + "#";
+            }
+            return "#";
+        case 'W':
+            if (chunk.size() == 9) {
+                const std::lock_guard<std::mutex> lock(st.site_mutex);
+                st.written_site = chunk.substr(1);
             }
             return "#";
         default:

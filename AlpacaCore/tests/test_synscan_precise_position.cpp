@@ -24,6 +24,7 @@
 
 #include "catch2_compat.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 
 namespace {
 
@@ -45,6 +46,10 @@ std::string handset(const std::string& chunk) {
             return "8A4FDA00,0D527400#";
         case 'L':
             return "0#";
+        case 'h':
+            return alpacacore::test::synscan_time_reply();
+        case 'w':
+            return alpacacore::test::synscan_site_reply();
         default:
             return "#";
     }

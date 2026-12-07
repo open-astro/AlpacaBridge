@@ -56,6 +56,7 @@
 #include "concurrency_stress.h"  // settle_connected
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
 #include "send_fault_guard.h"
 
@@ -392,6 +393,8 @@ alpacacore::test::FakeMountServer::Responder responder(const std::shared_ptr<Lan
             }
             case 'W':
                 return "#";
+            case 'h':
+                return alpacacore::test::synscan_time_reply();
             default:
                 return "0#";
         }
