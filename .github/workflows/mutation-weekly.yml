@@ -250,12 +250,23 @@ jobs:
             ranges: "bisque_telescope_driver.cpp:2001-999999"
             mutant_timeout_ms: 475000
             minutes: 360
+          # Run 47803174192: 254 of 270 mutants in 347 minutes, 0.73 per minute, cancelled at the 360-minute limit after #3307 added never-quiet-stream tests; two shards of about 135, estimated at 3 hours.
           - vendor: wandererastro
-            shard: box-wire
+            shard: box-wire-1
             scope: 'vendors/wandererastro/wandererastro_box_protocol_wrapper[.]cpp$'
             option: WANDERERASTRO
             libstdcxx_assertions: true
             packages: ""
+            ranges: "wandererastro_box_protocol_wrapper.cpp:1-391"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: box-wire-2
+            scope: 'vendors/wandererastro/wandererastro_box_protocol_wrapper[.]cpp$'
+            option: WANDERERASTRO
+            libstdcxx_assertions: true
+            packages: ""
+            ranges: "wandererastro_box_protocol_wrapper.cpp:392-999999"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: wandererastro
@@ -304,12 +315,23 @@ jobs:
             ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:555-999999 wandererastro_filterwheel_driver.cpp"
             mutant_timeout_ms: 480000
             minutes: 360
+          # Run 47803174192: 262 of 273 mutants in 345 minutes, 0.76 per minute, cancelled at the 360-minute limit after #3307 added never-quiet-stream tests; two shards of about 136, estimated at 3 hours.
           - vendor: wandererastro
-            shard: rotator-wire
+            shard: rotator-wire-1
             scope: 'vendors/wandererastro/wandererastro_rotator_protocol_wrapper[.]cpp$'
             option: WANDERERASTRO
             libstdcxx_assertions: true
             packages: ""
+            ranges: "wandererastro_rotator_protocol_wrapper.cpp:1-504"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: rotator-wire-2
+            scope: 'vendors/wandererastro/wandererastro_rotator_protocol_wrapper[.]cpp$'
+            option: WANDERERASTRO
+            libstdcxx_assertions: true
+            packages: ""
+            ranges: "wandererastro_rotator_protocol_wrapper.cpp:505-999999"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: wandererastro
