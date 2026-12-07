@@ -83,7 +83,8 @@ the key, then removes the key from it and trims). The **rig** reply, serial numb
   sent is **unconfirmed**: the vendor code assumes at least two digits.
 - The firmware `2.0` unit sends `T1`..`T3`, as the vendor code expects (**rig**).
 - **No reading**: the vendor code treats `N.A.`, `--` or `---` as none, but a probe unplugged from its port still
-  sends a number (**rig**: port 7 unplugged, `T3 2233`). Whether a probe reading is real is decided by `St` alone.
+  sends a number (**rig**: with port 7 unplugged every `T` key still had a value). Whether a probe reading is real
+  is decided by `St` alone.
 - On the serial path every temperature is degC. The vendor's degF conversion applies only to EagleManager's data.
 - **Dew point is not sent**: the vendor driver computes it on the PC from `Ta` and `Ha`. AlpacaBridge computes its
   own (Magnus formula), it does not copy the vendor's.
@@ -106,13 +107,18 @@ bits are unused by the vendor driver.
 On the **rig**:
 
 - All three probes plugged in: `St 0`, every probe OK.
-- The port 7 (`T3`) probe unplugged: `St 72` (`0x048`), both of port 7's bits, "missing" `0x008` and "uncalibrated"
-  `0x040`. "Missing" wins, so port 7 reads state 0, and the mapping of port 7's bits is confirmed. Ports 5 and 6
-  follow the same pattern in the vendor code; they were not unplugged.
-- `T3` still carried a temperature (22.33 degC) while unplugged: a driver must hide a probe reading unless its state
-  is OK, as the vendor UI does.
-- Whether the "uncalibrated" bit clears when the probe is plugged back in, or the port then needs `#CA!`, is
-  **unconfirmed**.
+- The probe on the port labelled 7 unplugged: `St 72` (`0x048`), the two bits the vendor code gives port 7,
+  "missing" `0x008` and "uncalibrated" `0x040`. "Missing" wins, so that port reads state 0. Seen twice, before and
+  after a reboot of the PC.
+- Plugged back in: `St 0` again at the next `#GW!`, with no `#CA!` sent. Unplugging a probe does not cost its
+  calibration.
+- The unplugged probe still had a temperature: a driver must hide a probe reading unless its state is OK, as the
+  vendor UI does.
+- **Which key moved does not match the vendor code.** Both times it was `T1` that jumped while the probe was out
+  (21.15 to 23.45 degC, then 22.79 to 25.05 degC, back to 22.76 on replug); `T3` barely changed. The vendor code
+  reads `T1` as port 5 and `T3` as port 7. So either `T1` is port 7 on firmware `2.0` (and the vendor UI shows the
+  probes swapped), or bits `0x008`/`0x040` belong to the port `T1` reports. Which is **unconfirmed**; unplugging
+  the port 5 probe would settle it. Ports 5 and 6 were not unplugged.
 
 ## What the vendor's ASCOM driver exposes
 
