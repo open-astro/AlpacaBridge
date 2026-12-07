@@ -7364,6 +7364,27 @@ std::unique_ptr<SnapshotRig> snapshot_rig_deepskydad_covercalibrator() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+// Recipe of test_primalucelab_alto.cpp: a silent ALTO holds the frame (each poll waits out its reply timeout; one
+// failed poll stays under the driver's three-poll fault threshold).
+std::unique_ptr<SnapshotRig> snapshot_rig_primalucelab_covercalibrator() {
+    auto rig_owner = std::make_unique<SnapshotRig>();
+    SnapshotRig& rig = *rig_owner;
+    auto fake = std::make_shared<alpacacore::test::FakePrimaLuceAlto>();
+    rig.fake = fake;
+    rig.driver = alpacacore::vendor::primalucelab::create_primalucelab_alto(0, fake->slave_path(), *rig.clock);
+    rig.driver->set_connected(true);
+    // The ALTO's MODNAME/SN/SWVERS handshake runs before the poll parks: the same 5 s bound as its own test rig.
+    (void)rig.clock->wait_for_waiters(1, snap_chrono::milliseconds(5000));
+    rig.hold_frame = [fake] { fake->set_silent(true); };
+    // The ALTO has no calibrator: Brightness is PropertyNotImplemented on a live link, so it has no frame to serve.
+    // CalibratorState (NotPresent) and CalibratorChanging (false) are static but still sit behind the connection
+    // check, so they stay in the sweep and must refuse once the link is lost.
+    rig.left_out = {"Brightness"};
+    return rig_owner;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 // Recipe of test_astroasis_focuser.cpp: the HID fake with its reads timing out ("dead") holds the frame.
 std::unique_ptr<SnapshotRig> snapshot_rig_astroasis_focuser() {
@@ -7756,9 +7777,14 @@ std::unique_ptr<SnapshotRig> snapshot_rig_zwo_telescope() {
 #else
 #define CS3_DEEPSKYDAD(X)
 #endif
+#ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+#define CS3_PRIMALUCELAB(X) X(primalucelab_covercalibrator, snapshot_covercalibrator_getters())
+#else
+#define CS3_PRIMALUCELAB(X)
+#endif
 #define CONTRACT_SWEEP_SNAPSHOT_ADOPTERS(X) \
     CS3_ZWO(X) CS3_SKYWATCHER(X) CS3_CELESTRON(X) CS3_BISQUE(X) CS3_SYNSCAN(X) CS3_IOPTRON(X) CS3_ONSTEP(X) CS3_GEMINI(X) CS3_QHY(X) \
-        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X)
+        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X) CS3_PRIMALUCELAB(X)
 // clang-format on
 
 // Every getter must answer on the live link first: a getter that throws here is a setup defect of the hook,

@@ -1448,6 +1448,8 @@ inline constexpr SnapshotAdopterRow kSnapshotAdopterRoster[] = {
      "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp"},
     {"deepskydad_covercalibrator", "deepskydad",
      "AlpacaCore/src/vendors/deepskydad/deepskydad_covercalibrator_driver.cpp"},
+    {"primalucelab_covercalibrator", "primalucelab",
+     "AlpacaCore/src/vendors/primalucelab/primalucelab_alto_driver.cpp"},
 };
 
 }  // namespace alpacacore::test::contract
