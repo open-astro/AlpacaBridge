@@ -171,7 +171,8 @@ with the `#GW!` exchange in `primalucelab_ecco_protocol_wrapper.cpp`:
 - **Sensors**: `Temperature` (`Ta`), `Humidity` (`Ha`), `Pressure` (`Pa`, station pressure as sent, not reduced to
   sea level) and `DewPoint`, computed from `Ta` and `Ha` with the Magnus formula (a = 17.62, b = 243.12), as the
   vendor driver computes one. The rest answer `PropertyNotImplemented`. `AveragePeriod` is 0 only. A value sent as
-  `N.A.`, `--` or `---` reads `DriverException`.
+  `N.A.`, `--` or `---`, or longer than six digits (line noise; the widest real field, `Pa`, has five), reads
+  `DriverException`; an `St` that long trusts no probe.
 - **Probes**: the Action `eccoprobes` returns the three probe ports from the last packet as
   `{"probes":[{"port":5,"state":"ok","temperature":22.03},...]}`, `state` one of `ok`, `missing`, `uncalibrated`
   from `St` (missing wins). The temperature is `null` unless the probe is `ok`, because an unplugged probe still sends
