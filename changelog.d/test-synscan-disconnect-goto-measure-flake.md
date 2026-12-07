@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **SynScan "the end of GOTO measurement of a closing Disconnect sends no exchange" no longer depends on real-time timing** (AlpacaCore tests, merge-queue run 47898162257): the case read what the slew body sent after a fixed 500 ms real-time window, and its closing hook raised `closing` before it flipped the handset, so a loaded runner saw `""` (an `L` already in flight answered "over") or `"LL"` (an `L` answered "slewing" after `closing`). The hook now flips the handset first, the case steps the body until it has ended, and it accepts no `L` or one `L` after `closing` (a sample would add more letters). It failed 1 in about 240 runs under `stress-ng --cpu 12`; 300 runs under the same load pass.

@@ -5788,7 +5788,9 @@ TEST_CASE("SynScan disconnect - a status sample abandoned by a closing Disconnec
 }
 
 // The same check before a measurement's first exchange: a slew body that reads the end of its GOTO after the Disconnect
-// raised closing_ (and before the teardown cancels the body) takes no sample, whose first exchange is a second `L`.
+// raised closing_ (and before the teardown cancels the body) takes no sample, whose first exchange is a second `L`. An
+// `L` the body sent just before closing_ rose may be answered "over" too, so the body then ends with no `L` counted
+// after it: either way a sample would add letters beyond one `L`.
 TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconnect sends no exchange",
           "[synscan][telescope][goto-safety][send-fault]") {
     alpacacore::test::FakeTaskClock clock;
@@ -5801,6 +5803,7 @@ TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconn
     alpacacore::test::Latch teardown_held;
     std::atomic<std::thread::id> body{};
     std::atomic<bool> closing{false};
+    std::atomic<bool> body_done{false};
     std::mutex sent_mutex;
     std::string sent_after_closing;  // the first letters of what the body sends once closing_ is raised
     SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& cmd) {
@@ -5815,6 +5818,7 @@ TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconn
         return std::thread([&, fn = std::move(fn)] {
             body = std::this_thread::get_id();
             fn();
+            body_done = true;
         });
     });
     handset->report_slewing = true;  // the body keeps polling for the end of the GOTO
@@ -5829,31 +5833,35 @@ TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconn
         },
         30s));
     alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] {
-        closing = true;
+        // The handset first, then `closing`: an `L` counted after `closing` is always answered "over", never "slewing".
         alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_interrupt(false);  // the reads answer
         handset->report_slewing = false;
         handset->no_motion = true;  // the next status read says the GOTO is over
+        closing = true;
         teardown_held.block();
     });
     std::thread closer([&] { driver->set_connected(false); });
     const bool closing_raised = wait_until([&] { return closing.load(); }, 5s);
-    wait_until(
+    // Step the body until it has ended, so what it sent is complete however slowly it runs.
+    const bool body_ended = wait_until(
         [&] {
+            if (body_done.load()) return true;
             if (clock.wait_for_waiter_thread(body.load(), 10ms)) clock.advance(250ms);
-            return false;
+            return body_done.load();
         },
-        500ms);
+        20s);
     std::string sent;
     {
         std::lock_guard<std::mutex> guard(sent_mutex);
         sent = sent_after_closing;
     }
-    CHECK(sent == "L");  // the read that finds the GOTO over, and no sample after it
+    CHECK((sent.empty() || sent == "L"));  // the read that finds the GOTO over, and no sample after it
     teardown_held.release();
     clock.drain_until([&] { return !driver->get_connected(); }, 50ms, 10s);
     closer.join();
     alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
     CHECK(closing_raised);
+    CHECK(body_ended);
 }
 
 // A Disconnect that meets a connect task in flight records itself against the task, and still tears a connected
