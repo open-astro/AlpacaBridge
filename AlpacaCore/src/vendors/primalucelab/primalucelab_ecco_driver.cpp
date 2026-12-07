@@ -22,6 +22,7 @@
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_ecco_protocol_wrapper.h>
 #include <alpacacore/version.h>
 
 #include <algorithm>
@@ -29,9 +30,11 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -45,9 +48,6 @@
 #ifndef _WIN32
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
-#include <alpacacore/util/serial_read.h>
-#include <errno.h>
-#include <termios.h>
 #endif
 
 namespace alpacacore::vendor::primalucelab {
@@ -55,17 +55,10 @@ namespace alpacacore::vendor::primalucelab {
 namespace {
 
 constexpr const char* kLog = "PrimaLuceLab ECCO";
-// One owner name for the probe and the link (decision 0017 rule 4). Not the focuser's "PrimaLuceLab": the ECCO is
-// its own USB device, so a scan for one skips a port the other holds.
-constexpr const char* kSerialOwner = "PrimaLuceLab ECCO";
 constexpr const char* kBrand = "PrimaLuceLab";
 constexpr const char* kFamily = "ECCO";
 
-constexpr const char* kReadAll = "#GW!\r";
-// The vendor driver's read timeout is 1000 ms.
-constexpr int kReplyTimeoutMs = 1000;
 constexpr int kHandshakeAttempts = 3;
-constexpr std::size_t kMaxReplyLen = 512;
 
 // The vendor driver caches a reading for 500 ms; a poll every 2 s keeps the readings fresh without crowding the
 // module, the cadence of the other polled serial drivers (the Celestron dew heater).
@@ -74,44 +67,6 @@ constexpr std::chrono::seconds kPollInterval{2};
 constexpr int kFailuresToLatch = 3;
 
 constexpr const char* kProbesAction = "eccoprobes";
-
-// The module answers a #GW! sent within about 1 s of the previous one with Ta 1.23 degC low, a step that adds up over
-// back-to-back reads (rig, 2026-12-07: 23.68, then 22.45 at 0.1-0.5 s, 21.22 at a second 0.1 s; correct again at 1 s
-// and longer; Ha unaffected). No read is sent closer than this to the last one on the port.
-constexpr std::chrono::milliseconds kMinReadSpacing{1500};
-
-// The last #GW! sent on each port, by any ECCO in the process (the scan's probe included), on the steady clock: the
-// connect's first read waits out the spacing after an auto-detect probe of the same port.
-std::mutex g_last_read_mutex;
-std::map<std::string, std::chrono::steady_clock::time_point> g_last_read;
-
-std::string port_key(const std::string& port_path) {
-    std::error_code ec;
-    const auto resolved = std::filesystem::canonical(port_path, ec);
-    return ec ? port_path : resolved.string();
-}
-
-void note_wire_read(const std::string& port_path) {
-    std::lock_guard<std::mutex> lock(g_last_read_mutex);
-    g_last_read[port_key(port_path)] = std::chrono::steady_clock::now();
-}
-
-// Sleeps until kMinReadSpacing has passed since the last #GW! on the port (at most kMinReadSpacing).
-void wait_read_spacing(const std::string& port_path) {
-    std::chrono::steady_clock::time_point ready;
-    {
-        std::lock_guard<std::mutex> lock(g_last_read_mutex);
-        const auto it = g_last_read.find(port_key(port_path));
-        if (it == g_last_read.end()) return;
-        ready = it->second + kMinReadSpacing;
-    }
-    const auto now = std::chrono::steady_clock::now();
-    if (ready > now) std::this_thread::sleep_for(ready - now);
-}
-
-#ifndef _WIN32
-void configure_line(struct termios& tty) { util::make_raw_8n1(tty, B9600); }
-#endif
 
 std::string trim(std::string_view s) {
     std::size_t a = 0;
@@ -195,40 +150,6 @@ const char* sensor_description(const std::string& normalized) {
     return nullptr;
 }
 
-#ifndef _WIN32
-// Send #GW! on an open link and read the reply line; the send is noted for the read spacing. nullopt on silence or a
-// line that is not an ECCO packet; @p dead is set when the link reported a hangup.
-std::optional<std::string> read_all_on(util::SerialLink& link, const std::string& port_path, bool& dead, int& err) {
-    dead = false;
-    err = 0;
-    tcflush(link.fd(), TCIFLUSH);
-    note_wire_read(port_path);
-    if (!link.write_all(std::string(kReadAll))) {
-        err = errno;
-        dead = link.lost();
-        return std::nullopt;
-    }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kReplyTimeoutMs);
-    for (;;) {  // read_until() ends at the deadline with Timeout
-        util::ReadSpec spec;
-        spec.stop = util::ReadSpec::Stop::Terminator;
-        spec.terminators = "\r\n";
-        spec.skip.clear();
-        spec.max_len = kMaxReplyLen;
-        const auto r = util::read_until(link, spec, deadline);
-        if (r.outcome == util::ReadOutcome::LinkDead) {
-            dead = true;
-            err = r.err;
-            return std::nullopt;
-        }
-        if (r.outcome != util::ReadOutcome::Terminator) return std::nullopt;
-        std::string text = trim(r.bytes);
-        if (text.empty()) continue;  // the LF of a CRLF
-        return text;
-    }
-}
-#endif
-
 bool raw_port_looks_like_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
     auto descriptor = util::read_raw_tty_usb_descriptor(port_path, tty_class);
     return descriptor && util::usb_tty_descriptor_matches(*descriptor, ecco_usb_tokens());
@@ -307,19 +228,16 @@ const std::vector<std::string>& ecco_usb_tokens() {
 bool probe_ecco_port(const std::string& port_path, std::string& model) {
 #ifndef _WIN32
     std::string error;
-    util::SerialLink link =
-        util::SerialLink::open(port_path, util::SerialClaimKind::Probe, kSerialOwner, configure_line, &error);
+    util::SerialLink link = open_ecco_link(port_path, util::SerialClaimKind::Probe, &error);
     if (!link) {
         ALPACA_LOG_DEBUG(kLog, "Probe skipped " + port_path + ": " + error);
         return false;
     }
     for (int attempt = 0; attempt < 2; ++attempt) {
-        bool dead = false;
-        int err = 0;
-        const auto reply = read_all_on(link, port_path, dead, err);
-        if (dead) return false;
-        if (!reply) continue;
-        const auto reading = parse_ecco_reply(*reply);
+        const auto exchange = ecco_read_all(link, port_path);
+        if (exchange.dead) return false;
+        if (!exchange.reply) continue;
+        const auto reading = parse_ecco_reply(*exchange.reply);
         if (!reading) return false;  // something answered, and it is not an ECCO
         model = reading->model;
         return true;
@@ -342,7 +260,7 @@ std::vector<EccoPortInfo> enumerate_ecco_ports(const catalog::AttachedDeviceRoot
     };
     std::vector<Candidate> candidates;
     auto add_candidate = [&candidates](const std::string& path, const std::string& name) {
-        switch (util::serial_candidate_use(path, kSerialOwner)) {
+        switch (util::serial_candidate_use(path, kEccoSerialOwner)) {
             case util::SerialCandidateUse::HeldByOther:
                 ALPACA_LOG_DEBUG(kLog, "Scan skipped " + path + ": another connected device holds it");
                 return;
@@ -423,6 +341,12 @@ EccoConnectionConfig resolve_ecco_by_index(int index, const catalog::AttachedDev
 }
 
 namespace {
+
+// One reading and the Connect it was read under (link_generation_).
+struct LinkRead {
+    EccoReading reading;
+    std::uint64_t link_generation = 0;
+};
 
 /**
  * The ECCO2 ObservingConditions driver. Locks, in order: transition_mutex_ (whole Connect/Disconnect) -> io_mutex_
@@ -564,17 +488,20 @@ public:
     }
 
     // A reading now, on the caller's thread. A failed Refresh reaches the caller and does not count towards the
-    // latch (only the poll's reads do); a good one clears a standing fault, as a good poll does. A reading younger
-    // than kMinReadSpacing is kept and nothing is sent: the module would answer Ta low. read_now() refuses a driver
-    // that is not connected, under the I/O lock.
+    // latch (only the poll's reads do); a good one clears a standing fault, as a good poll does. Within
+    // kEccoMinReadSpacing of the last #GW! the last reading is kept and nothing is sent: the module would answer Ta
+    // low. read_now() refuses a driver that is not connected, under the I/O lock. A reading taken before a reconnect
+    // is dropped: the Connect's own reading is newer.
     void refresh() override {
-        const auto reading = read_now();
-        if (!reading) return;
+        const auto read = read_now();
+        if (!read) return;
+        if (after_refresh_read_for_testing_) after_refresh_read_for_testing_();
         bool restored = false;
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
             require_connected_locked();  // lost or disconnected during the read: serve nothing
-            commit_locked(*reading);
+            if (read->link_generation != link_generation_) return;  // a reconnect read newer values meanwhile
+            commit_locked(read->reading);
             restored = link_health_.on_reply();
         }
         if (restored) ALPACA_LOG_INFO(kLog, "ECCO restored: Refresh answered");
@@ -616,6 +543,10 @@ public:
         poll_op_.set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_after_refresh_read_for_testing(std::function<void()> hook) {
+        after_refresh_read_for_testing_ = std::move(hook);
+    }
+
 private:
     // --- Connect and Disconnect, under transition_mutex_ ---
 
@@ -654,7 +585,9 @@ private:
             model_ = first.model;
             firmware_ = first.firmware;
             serial_ = first.serial;
+            ++link_generation_;
             commit_locked(first);
+            last_send_ = last_update_;  // the handshake's #GW!
         }
         connected_.store(true);
         try {
@@ -682,6 +615,7 @@ private:
         std::lock_guard<std::mutex> lock(data_mutex_);
         reading_ = EccoReading{};
         last_update_.reset();
+        last_send_.reset();
         link_health_.reset();  // rule 5: the kept fault text ends at the Disconnect
         lost_reason_.clear();
         port_.clear();
@@ -695,33 +629,32 @@ private:
         std::lock_guard<std::mutex> io(io_mutex_);
 #ifndef _WIN32
         std::string error;
-        link_ = util::SerialLink::open(port, util::SerialClaimKind::Link, kSerialOwner, configure_line, &error);
+        link_ = open_ecco_link(port, util::SerialClaimKind::Link, &error);
         if (!link_) throw AlpacaException(error, AlpacaError::NotConnected);
         link_port_ = port;
-        tcflush(link_.fd(), TCIOFLUSH);
-        // An auto-detect probe read this port moments ago: a read now would answer Ta low (kMinReadSpacing).
-        wait_read_spacing(port);
+        // An auto-detect probe, or the link a Disconnect closed, may have read this port moments ago: a read now
+        // would answer Ta low (kEccoMinReadSpacing). Wire time, in the wrapper (decision 0005 rule 6).
+        ecco_wait_read_spacing(port);
         std::string last_reply;
         for (int attempt = 0; attempt < kHandshakeAttempts; ++attempt) {
-            bool dead = false;
-            int err = 0;
-            const auto reply = read_all_on(link_, port, dead, err);
-            if (dead) {
+            const auto exchange = ecco_read_all(link_, port);
+            if (exchange.dead) {
                 close_link_locked();
-                throw AlpacaException(
-                    "The ECCO's port " + port + " went away during the connect (errno " + std::to_string(err) + ")",
-                    AlpacaError::NotConnected);
+                throw AlpacaException("The ECCO's port " + port + " went away during the connect (errno " +
+                                          std::to_string(exchange.err) + ")",
+                                      AlpacaError::NotConnected);
             }
-            if (!reply) {
-                ALPACA_LOG_WARN(kLog, "No reply to #GW! on " + port + " (attempt " + std::to_string(attempt + 1) +
+            if (!exchange.reply) {
+                // INFO, not WARN: a Connect that fails is logged once, at ERROR, by AsyncConnectable.
+                ALPACA_LOG_INFO(kLog, "No reply to #GW! on " + port + " (attempt " + std::to_string(attempt + 1) +
                                           " of " + std::to_string(kHandshakeAttempts) + ")");
                 continue;
             }
-            if (auto reading = parse_ecco_reply(*reply)) {
+            if (auto reading = parse_ecco_reply(*exchange.reply)) {
                 link_.clear_loss();  // a hangup the retries absorbed is not a loss
                 return std::move(*reading);
             }
-            last_reply = *reply;
+            last_reply = *exchange.reply;
         }
         close_link_locked();
         if (!last_reply.empty()) {
@@ -749,31 +682,35 @@ private:
 
     // One #GW! under the I/O lock. A hangup or a loss errno is a lost link at once (decision 0009 rule 2): the port
     // is released, Connected turns false, and NotConnected is thrown. Silence or a bad packet is DriverException.
-    // nullopt, with nothing sent, while the last reading is younger than kMinReadSpacing: checked under the I/O lock,
-    // so a Refresh and a poll that race each other send one #GW!, not two back to back.
-    std::optional<EccoReading> read_now() {
+    // nullopt, with nothing sent, while the last #GW! on this link, answered or not, is younger than
+    // kEccoMinReadSpacing on the task clock: checked under the I/O lock, so a Refresh and a poll that race each other
+    // send one #GW!, not two back to back, and a Refresh right after a failed poll sends nothing either.
+    std::optional<LinkRead> read_now() {
         std::lock_guard<std::mutex> io(io_mutex_);
 #ifndef _WIN32
+        std::uint64_t generation = 0;
         {
             // Under io_mutex_ Connected implies an open link: a loss closes it and clears Connected under this lock,
             // and a Disconnect clears Connected before it closes.
             std::lock_guard<std::mutex> lock(data_mutex_);
             require_connected_locked();
-            if (reading_fresh_locked()) return std::nullopt;
+            if (read_spaced_locked()) return std::nullopt;
+            last_send_ = clock_.now();
+            generation = link_generation_;
         }
-        bool dead = false;
-        int err = 0;
-        const auto reply = read_all_on(link_, link_port_, dead, err);
-        if (dead) lose_link_locked("PrimaLuceLab ECCO serial link lost (errno " + std::to_string(err) + ")");
-        if (!reply) {
+        const auto exchange = ecco_read_all(link_, link_port_);
+        if (exchange.dead) {
+            lose_link_locked("PrimaLuceLab ECCO serial link lost (errno " + std::to_string(exchange.err) + ")");
+        }
+        if (!exchange.reply) {
             throw AlpacaException("The PrimaLuceLab ECCO did not answer #GW!", AlpacaError::DriverException);
         }
-        auto reading = parse_ecco_reply(*reply);
+        auto reading = parse_ecco_reply(*exchange.reply);
         if (!reading) {
-            throw AlpacaException("Unexpected reply from the PrimaLuceLab ECCO: " + reply->substr(0, 60),
+            throw AlpacaException("Unexpected reply from the PrimaLuceLab ECCO: " + exchange.reply->substr(0, 60),
                                   AlpacaError::DriverException);
         }
-        return reading;
+        return LinkRead{std::move(*reading), generation};
 #else
         throw AlpacaException("PrimaLuceLab ECCO not connected", AlpacaError::NotConnected);
 #endif
@@ -786,7 +723,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
             connected_.store(false);
-            lost_reason_ = reason;
+            if (lost_reason_.empty()) lost_reason_ = reason;  // a second loss before the next Connect keeps the first
             reading_ = EccoReading{};
             last_update_.reset();
         }
@@ -805,19 +742,19 @@ private:
 
     void poll_loop(util::OperationContext& ctx) {
         while (ctx.wait_for(kPollInterval)) {
-            std::optional<EccoReading> reading;
+            std::optional<LinkRead> read;
             std::string failure;
             try {
-                reading = read_now();
+                read = read_now();
             } catch (const AlpacaException& e) {
                 if (e.error_code() == AlpacaError::NotConnected) return;  // lost: only a Connect starts another poll
                 failure = e.what();
             }
             if (ctx.stop_reason() != util::StopReason::None) return;  // a Disconnect stopped this poll mid-read
-            if (reading) {
-                note_poll_reply(*reading);
+            if (read) {
+                note_poll_reply(read->reading);
             } else if (failure.empty()) {
-                continue;  // a Refresh read moments ago (kMinReadSpacing): nothing sent
+                continue;  // a Refresh read moments ago (kEccoMinReadSpacing): nothing sent
             } else if (note_poll_failure(failure)) {
                 return;
             }
@@ -871,8 +808,8 @@ private:
 
     // --- Served state, under data_mutex_ ---
 
-    // The last reading is younger than kMinReadSpacing on the task clock.
-    bool reading_fresh_locked() const { return last_update_ && clock_.now() - *last_update_ < kMinReadSpacing; }
+    // The last #GW! on this link, answered or not, is younger than kEccoMinReadSpacing on the task clock.
+    bool read_spaced_locked() const { return last_send_ && clock_.now() - *last_send_ < kEccoMinReadSpacing; }
 
     void commit_locked(const EccoReading& reading) {
         reading_ = reading;
@@ -937,11 +874,14 @@ private:
     util::SerialLink link_;
 #endif
     std::string link_port_;  // the port link_ was opened on, for the read spacing; under io_mutex_
+    std::function<void()> after_refresh_read_for_testing_;  // set only while no Refresh is in flight
 
     // A leaf: the reading, its time, the fault latch and the identity; never held across an exchange.
     mutable std::mutex data_mutex_;
     EccoReading reading_;
     std::optional<util::TaskClock::clock::time_point> last_update_;
+    std::optional<util::TaskClock::clock::time_point> last_send_;  // the last #GW! on this link (the read spacing)
+    std::uint64_t link_generation_ = 0;                            // one more at each Connect's reading
     util::PolledLinkHealth link_health_;
     std::string lost_reason_;
     std::string port_;
@@ -988,6 +928,10 @@ std::optional<util::TaskClock::clock::time_point> consume_ecco_link_lost_at_for_
 void set_ecco_poll_spawn_for_testing(ObservingConditionsDriver& driver,
                                      std::function<std::thread(std::function<void()>)> spawn) {
     dynamic_cast<EccoDriver&>(driver).set_poll_spawn_for_testing(std::move(spawn));
+}
+
+void set_ecco_after_refresh_read_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook) {
+    dynamic_cast<EccoDriver&>(driver).set_after_refresh_read_for_testing(std::move(hook));
 }
 
 }  // namespace alpacacore::vendor::primalucelab

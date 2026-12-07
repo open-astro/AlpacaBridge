@@ -9,6 +9,7 @@ set(PRIMALUCELAB_SOURCES
     primalucelab_protocol_wrapper.cpp
     primalucelab_focuser_driver.cpp
     primalucelab_rotator_driver.cpp
+    primalucelab_ecco_protocol_wrapper.cpp
     primalucelab_ecco_driver.cpp
     primalucelab_catalog.cpp
 )

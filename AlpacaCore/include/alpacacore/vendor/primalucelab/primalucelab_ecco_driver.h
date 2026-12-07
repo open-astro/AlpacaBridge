@@ -119,4 +119,8 @@ std::optional<util::TaskClock::clock::time_point> consume_ecco_link_lost_at_for_
 void set_ecco_poll_spawn_for_testing(ObservingConditionsDriver& driver,
                                      std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test seam: @p hook runs in Refresh between the read and its commit, so a case can reconnect there. Call only while
+/// no Refresh is in flight. `driver` must come from the factories above (anything else throws std::bad_cast).
+void set_ecco_after_refresh_read_for_testing(ObservingConditionsDriver& driver, std::function<void()> hook);
+
 }  // namespace alpacacore::vendor::primalucelab

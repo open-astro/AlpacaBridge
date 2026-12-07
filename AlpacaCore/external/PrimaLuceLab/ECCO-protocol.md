@@ -159,12 +159,13 @@ their states appear only in the vendor's own window, not over ASCOM.
 
 ## What the driver does
 
-`primalucelab_ecco_driver.cpp`, an ObservingConditions device (interface 2) under the catalog vendor `primalucelab`:
+`primalucelab_ecco_driver.cpp`, an ObservingConditions device (interface 2) under the catalog vendor `primalucelab`,
+with the `#GW!` exchange in `primalucelab_ecco_protocol_wrapper.cpp`:
 
 - **Reads only.** `#GW!` is the one command it sends: at connect (three attempts, 1 s each), every 2 s from the
   poll, and on `Refresh`.
-- **Read spacing**: no `#GW!` within 1.5 s of the last reading. A `Refresh` or a poll that comes sooner keeps the
-  last reading and sends nothing; the connect's first read waits out 1.5 s after any `#GW!` on the same port (an
+- **Read spacing**: no `#GW!` within 1.5 s of the last one, answered or not. A `Refresh` or a poll that comes sooner
+  keeps the last reading and sends nothing; the connect's first read waits out 1.5 s after any `#GW!` on the same port (an
   auto-detect probe, or the previous connection's last poll). `#CA!` and `#SL` are never sent; calibration and the LED stay in PrimaLuceLab's software.
 - **Sensors**: `Temperature` (`Ta`), `Humidity` (`Ha`), `Pressure` (`Pa`, station pressure as sent, not reduced to
   sea level) and `DewPoint`, computed from `Ta` and `Ha` with the Magnus formula (a = 17.62, b = 243.12), as the

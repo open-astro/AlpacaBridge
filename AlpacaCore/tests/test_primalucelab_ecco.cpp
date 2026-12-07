@@ -359,8 +359,11 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - only #GW! goes on the 
 
 // --- The read spacing: a #GW! within about 1 s of the last one reads Ta low (rig, 2026-12-07) ---
 
-// Falsified by: primalucelab_ecco_driver.cpp open_and_identify() without wait_read_spacing() (the handshake's #GW!
-// follows the last poll's, or an auto-detect probe's, at once).
+// The wait is wire time in primalucelab_ecco_protocol_wrapper.cpp (decision 0005 rule 6): it spaces reads across links
+// (an auto-detect probe, the link a Disconnect closed), which no driver's task clock sees, so the case measures it on
+// the steady clock.
+// Falsified by: primalucelab_ecco_driver.cpp open_and_identify() without ecco_wait_read_spacing() (the handshake's
+// #GW! follows the last poll's, or an auto-detect probe's, at once).
 TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a reconnect waits out the read spacing",
           "[primalucelab][ecco][observingconditions][fake]") {
     EccoRig rig;
@@ -376,7 +379,7 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a reconnect waits out 
     CHECK(d.get_temperature() == Catch::Approx(22.12));  // 20.89 had the handshake gone out at once
 }
 
-// Falsified by: primalucelab_ecco_driver.cpp read_now() without the reading_fresh_locked() check.
+// Falsified by: primalucelab_ecco_driver.cpp read_now() without the read_spaced_locked() check.
 TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a Refresh right after a reading sends nothing",
           "[primalucelab][ecco][observingconditions][fake]") {
     EccoRig rig;
@@ -396,6 +399,57 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a Refresh right after 
     d.refresh();
     CHECK(rig.fake().count("#GW") == reads + 1);
     CHECK(d.get_temperature() == Catch::Approx(17.0));
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp read_now() stamping last_send_ only for a good reading (a Refresh right
+// after a poll that got no answer sends #GW! at once).
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a Refresh right after an unanswered poll sends nothing",
+          "[primalucelab][ecco][observingconditions][fake]") {
+    EccoRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    rig.fake().set_muted(true);
+    rig.tick();  // the poll sends #GW! and gets no answer
+    const int reads = rig.fake().count("#GW");
+    rig.fake().set_muted(false);
+    rig.fake().set_ambient("1700", "6000", "96000");
+
+    rig.clock().advance(1400ms);
+    d.refresh();
+    CHECK(rig.fake().count("#GW") == reads);
+    CHECK(d.get_temperature() == Catch::Approx(22.12));  // the connect's reading, kept
+
+    rig.clock().advance(100ms);  // 1.5 s after the unanswered #GW!: Refresh reads
+    d.refresh();
+    CHECK(rig.fake().count("#GW") == reads + 1);
+    CHECK(d.get_temperature() == Catch::Approx(17.0));
+    CHECK(d.get_link_fault().empty());
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp refresh() committing without its link_generation check (the reading the
+// Refresh took before the reconnect replaces the reconnect's newer one).
+TEST_CASE(
+    "PrimaLuceLab ECCO ObservingConditions Driver - a Refresh read before a reconnect keeps the Connect's reading",
+    "[primalucelab][ecco][observingconditions][fake]") {
+    EccoRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    rig.fake().set_ambient("1700", "6000", "96000");
+    rig.clock().advance(1500ms);
+    bool reconnected = false;
+    pll::set_ecco_after_refresh_read_for_testing(d, [&] {
+        if (reconnected) return;
+        d.set_connected(false);
+        rig.fake().set_ambient("1850", "6000", "96000");
+        reconnected = rig.connect();
+    });
+    d.refresh();  // read 17.00, then the hook reconnects, which reads 18.50
+    pll::set_ecco_after_refresh_read_for_testing(d, nullptr);
+    REQUIRE(reconnected);
+    CHECK(d.get_connected());
+    CHECK(d.get_temperature() == Catch::Approx(18.5));
 }
 
 // Falsified by: primalucelab_ecco_driver.cpp poll_loop() treating the skipped read as a failed poll, or reading anyway.
@@ -577,8 +631,8 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a cable pulled during 
     CHECK(driver->get_link_fault().empty());
 }
 
-// Falsified by: primalucelab_ecco_driver.cpp read_all_on() not reporting the link dead when the #GW! write fails
-// (the Refresh fails DriverException and Connected stays true on an unplugged module).
+// Falsified by: primalucelab_ecco_protocol_wrapper.cpp ecco_read_all() not reporting the link dead when the #GW!
+// write fails (the Refresh fails DriverException and Connected stays true on an unplugged module).
 TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a Refresh on an unplugged module loses the link",
           "[primalucelab][ecco][observingconditions][fake][link-lost]") {
     EccoRig rig;

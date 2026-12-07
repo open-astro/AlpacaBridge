@@ -70,14 +70,16 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   builtin-catalog case (`test_primalucelab_catalog.cpp`) stay in `alpacacore_tests`: the TSan job runs
   `alpacacore_tests "[stress]"`, and the catalog case needs `alpacacore_builtins`. Run the moved cases with
   `AlpacaHTTP/build/AlpacaCore/tests/alpacacore_primalucelab_tests`; ctest runs both.
-- **ECCO2** (`primalucelab_ecco_driver.cpp`): an ObservingConditions device on the module's own USB port (FTDI FT-X,
+- **ECCO2** (`primalucelab_ecco_driver.cpp`, its wire in `primalucelab_ecco_protocol_wrapper.cpp`): an ObservingConditions device on the module's own USB port (FTDI FT-X,
   9600 8N1), not part of the focuser's session: its own `SerialLink` under the owner name `PrimaLuceLab ECCO`, so a
   focuser scan and an ECCO scan skip each other's ports. Same three catalog fields; `primaluceIndex` counts ECCO
   modules. Protocol and rig evidence: `AlpacaCore/external/PrimaLuceLab/ECCO-protocol.md`. The driver sends `#GW!`
   only: **never `#CA!` (calibrate) or `#SL` (LED) without asking Robert first**, and the fake records any other
-  request so a test can assert none went out. Keep reads 1.5 s apart (`kMinReadSpacing`): a `#GW!` within about
+  request so a test can assert none went out. Keep reads 1.5 s apart (`kEccoMinReadSpacing`): a `#GW!` within about
   1 s of the last one reads `Ta` 1.23 degC low per quick read (rig); `set_quick_read_error()` makes the fake do the
-  same. On firmware 2.0 port 5 is `T3` and port 7 is `T1` (rig; the vendor
+  same. On one link the driver spaces reads on the task clock from its last `#GW!`, answered or not; the wait
+  before a new link's first read (after a probe or a Disconnect) and the reply deadline are wire time, on the steady
+  clock in the wrapper (decision 0005 rule 6). On firmware 2.0 port 5 is `T3` and port 7 is `T1` (rig; the vendor
   driver's code reads them the other way round), port 6 `T2` by elimination; other firmware reads `T5`..`T7`
   (unconfirmed). An unplugged probe still sends a temperature, so the `eccoprobes` action serves `null` for any
   probe whose `St` bits are not clear. Fake: `tests/fake_primalucelab_ecco.h`; cases: `test_primalucelab_ecco.cpp`
