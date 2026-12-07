@@ -1,0 +1,3 @@
+### Changed (tooling)
+
+- **The WandererAstro `rotator-wire` and `box-wire` Mull rows are two shards each** (weekly mutation workflow, `.github/workflows/mutation-weekly.yml`), issue #3259: run 47803174192 cancelled both at the 360-minute job limit, at 262 of 273 and 254 of 270 mutants (0.76 and 0.73 per minute), after the never-quiet-stream tests of #3307 made every mutant's run of the binary slower. Each row is now `-1` and `-2`, cut by `mutationRanges` line at the median mutant (about 136 and 135 per shard, estimated at 3 hours), so the next full run can go green. The shards keep the driver's source lines covered once.
