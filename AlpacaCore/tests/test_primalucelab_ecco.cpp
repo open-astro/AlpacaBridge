@@ -133,9 +133,9 @@ TEST_CASE("PrimaLuceLab ECCO packet - an over-long St trusts no probe", "[primal
 
 // Falsified by: primalucelab_ecco_driver.cpp hundredths() without the kMaxFieldDigits bound.
 TEST_CASE("PrimaLuceLab ECCO packet - an over-long reading is no reading", "[primalucelab][ecco][unit]") {
-    // Line noise in a field: without a bound, Ta would serve 1234567.89 degC.
+    // Line noise in a field. Zero-padded past six digits, each value is in range, so only the length bound drops it.
     auto noise = pll::parse_ecco_reply(
-        "#ECCO2;FW 2.0;St 0;Ta 123456789;Ha -1234567;Pa +1234567;T1 2115;T2 99999999999999999999;T3 2203!");
+        "#ECCO2;FW 2.0;St 0;Ta 000002212;Ha +0003951;Pa +0097226;T1 2115;T2 00000000000000002236;T3 2203!");
     REQUIRE(noise.has_value());
     CHECK_FALSE(noise->temperature_c.has_value());
     CHECK_FALSE(noise->humidity.has_value());
@@ -144,11 +144,40 @@ TEST_CASE("PrimaLuceLab ECCO packet - an over-long reading is no reading", "[pri
     // The other fields still parse.
     CHECK(*noise->probes[0].temperature_c == Catch::Approx(22.03));
     // Six digits, signed or not, are still a reading: the widest real field is Pa.
-    auto wide = pll::parse_ecco_reply("#ECCO2;FW 2.0;St 0;Ta -999999;Pa 103500;T1 2115;T2 2236;T3 +2203!");
+    auto wide = pll::parse_ecco_reply("#ECCO2;FW 2.0;St 0;Ta -002212;Pa 103500;T1 2115;T2 2236;T3 +2203!");
     REQUIRE(wide.has_value());
-    CHECK(*wide->temperature_c == Catch::Approx(-9999.99));
+    CHECK(*wide->temperature_c == Catch::Approx(-22.12));
     CHECK(*wide->pressure_hpa == Catch::Approx(1035.0));
     CHECK(*wide->probes[0].temperature_c == Catch::Approx(22.03));
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp parse_ecco_reply() reading Ta, Ha, Pa and the probes without in_range().
+TEST_CASE("PrimaLuceLab ECCO packet - a reading out of its range is no reading", "[primalucelab][ecco][unit]") {
+    auto parse = [](const std::string& ta, const std::string& ha, const std::string& pa, const std::string& t3) {
+        auto reading = pll::parse_ecco_reply("#ECCO2;FW 2.0;St 0;Ta " + ta + ";Ha " + ha + ";Pa " + pa +
+                                             ";T1 2115;T3 " + t3 + "!");
+        REQUIRE(reading.has_value());
+        return *reading;
+    };
+    // At each limit: still a reading.
+    auto low = parse("-5000", "0", "30000", "-5000");
+    CHECK(*low.temperature_c == Catch::Approx(-50.0));
+    CHECK(*low.humidity == Catch::Approx(0.0));
+    CHECK(*low.pressure_hpa == Catch::Approx(300.0));
+    CHECK(*low.probes[0].temperature_c == Catch::Approx(-50.0));
+    auto high = parse("8500", "10000", "110000", "8500");
+    CHECK(*high.temperature_c == Catch::Approx(85.0));
+    CHECK(*high.humidity == Catch::Approx(100.0));
+    CHECK(*high.pressure_hpa == Catch::Approx(1100.0));
+    CHECK(*high.probes[0].temperature_c == Catch::Approx(85.0));
+    // One hundredth past each limit: no reading. The other fields of the packet still read.
+    for (const auto& out : {parse("-5001", "-1", "29999", "-5001"), parse("8501", "10001", "110001", "8501")}) {
+        CHECK_FALSE(out.temperature_c.has_value());
+        CHECK_FALSE(out.humidity.has_value());
+        CHECK_FALSE(out.pressure_hpa.has_value());
+        CHECK_FALSE(out.probes[0].temperature_c.has_value());
+        CHECK(*out.probes[2].temperature_c == Catch::Approx(21.15));
+    }
 }
 
 TEST_CASE("PrimaLuceLab ECCO packet - firmware 1.0 probe keys, missing values and other lines",
@@ -372,6 +401,22 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a value the module doe
     CHECK(d.get_temperature() == Catch::Approx(22.12));
     require_alpaca_error([&] { (void)d.get_humidity(); }, AlpacaError::DriverException);
     require_alpaca_error([&] { (void)d.get_dew_point(); }, AlpacaError::DriverException);
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp parse_ecco_reply() reading Ha without in_range() (100.50 % is served).
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a value out of its range is not served",
+          "[primalucelab][ecco][observingconditions][fake]") {
+    EccoRig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_ambient("2212", "10050", "97226");
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK(d.get_temperature() == Catch::Approx(22.12));
+    CHECK(d.get_pressure() == Catch::Approx(972.26));
+    require_alpaca_error([&] { (void)d.get_humidity(); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { (void)d.get_dew_point(); }, AlpacaError::DriverException);
+    CHECK(d.get_connected());
+    CHECK(d.get_link_fault().empty());  // one bad field is not a link fault
 }
 
 TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - firmware 1.0 probe keys",
