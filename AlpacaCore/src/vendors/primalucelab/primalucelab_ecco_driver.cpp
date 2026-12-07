@@ -759,7 +759,7 @@ private:
             }
             if (ctx.stop_reason() != util::StopReason::None) return;  // a Disconnect stopped this poll mid-read
             if (read) {
-                note_poll_reply(read->reading);
+                note_poll_reply(*read);
             } else if (failure.empty()) {
                 continue;  // a Refresh read moments ago (kEccoMinReadSpacing): nothing sent
             } else if (note_poll_failure(failure)) {
@@ -768,12 +768,15 @@ private:
         }
     }
 
-    void note_poll_reply(const EccoReading& reading) {
+    void note_poll_reply(const LinkRead& read) {
         bool restored = false;
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
             if (!connected_.load()) return;
-            commit_locked(reading);
+            // As refresh() does: a reading from an earlier Connect is never served. Connect and Disconnect join the
+            // poll today, so this holds only if a later change lets a poll outlive a reconnect.
+            if (read.link_generation != link_generation_) return;
+            commit_locked(read.reading);
             restored = link_health_.on_reply();
         }
         if (restored) ALPACA_LOG_INFO(kLog, "ECCO restored: the poll answered again");
