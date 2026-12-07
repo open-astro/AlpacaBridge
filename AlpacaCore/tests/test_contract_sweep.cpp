@@ -145,10 +145,12 @@
 #include "fake_deepskydad_flatpanel.h"
 #endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+#include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 
 #include "fake_primalucelab.h"
+#include "fake_primalucelab_ecco.h"
 #endif
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 #include <alpacacore/vendor/astroasis/astroasis_focuser_driver.h>
@@ -3180,6 +3182,32 @@ Tier2Host tier2_host_primalucelab_rotator() {
     };
     return h;
 }
+// The ECCO2 over FakePrimaLuceLabEcco: the hold delays the handshake's first #GW! reply (under its 1 s timeout).
+Tier2Host tier2_host_primalucelab_observingconditions() {
+    Tier2Host h{"primalucelab_observingconditions",
+                "primalucelab",
+                "observingconditions",
+                "fake_primalucelab_ecco.h",
+                DeviceType::ObservingConditions,
+                "primalucelab_observingconditions",
+                {},
+                true,
+                {},
+                ""};
+    h.connectable = [](bool hold) {
+        auto fake = std::make_shared<alpacacore::test::FakePrimaLuceLabEcco>();
+        if (hold) fake->hold_next_reply(kHold);
+        return host_over(fake, [](const alpacacore::test::FakePrimaLuceLabEcco& f) -> std::unique_ptr<AlpacaDriver> {
+            return alpacacore::vendor::primalucelab::create_primalucelab_ecco(0, f.slave_path());
+        });
+    };
+    h.failing = []() {
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::primalucelab::create_primalucelab_ecco(0, kAbsentPort);
+        return hosted;
+    };
+    return h;
+}
 #endif
 
 #ifdef ALPACACORE_ENABLE_ASTROASIS
@@ -4432,7 +4460,7 @@ Tier2Host tier2_host_wandererastro_rotator() {
 #define CS2_GEMINI(X)
 #endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
-#define CS2_PRIMALUCELAB(X) X(primalucelab_focuser, NPR) X(primalucelab_rotator, PRB)
+#define CS2_PRIMALUCELAB(X) X(primalucelab_focuser, NPR) X(primalucelab_rotator, PRB) X(primalucelab_observingconditions, PRB)
 #else
 #define CS2_PRIMALUCELAB(X)
 #endif

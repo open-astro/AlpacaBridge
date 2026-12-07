@@ -13,6 +13,7 @@
 // The PrimaLuceLab factories, compiled only under ALPACACORE_ENABLE_PRIMALUCELAB. The auto-detect path scans at
 // connect (create_*_by_index), never here (#659).
 
+#include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
@@ -62,10 +63,22 @@ void register_primalucelab_factory(DeviceCatalog& catalog) {
     };
     catalog.add(std::move(rotator));
 
+    Factory ecco;
+    ecco.key = DeviceKey{"primalucelab", DeviceType::ObservingConditions};
+    ecco.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
+        if (explicit_port(config)) {
+            return vendor::primalucelab::create_primalucelab_ecco(device_number, config.get(kPrimaLucePortPath));
+        }
+        return vendor::primalucelab::create_primalucelab_ecco_by_index(device_number, unit_index(config));
+    };
+    catalog.add(std::move(ecco));
+
     catalog.add_usb_serial_identity(
         {DeviceKey{"primalucelab", DeviceType::Focuser}, vendor::primalucelab::primalucelab_usb_tokens(), {}});
     catalog.add_usb_serial_identity(
         {DeviceKey{"primalucelab", DeviceType::Rotator}, vendor::primalucelab::primalucelab_usb_tokens(), {}});
+    catalog.add_usb_serial_identity(
+        {DeviceKey{"primalucelab", DeviceType::ObservingConditions}, vendor::primalucelab::ecco_usb_tokens(), {}});
 }
 
 }  // namespace alpacacore::catalog

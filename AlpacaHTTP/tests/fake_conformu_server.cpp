@@ -472,6 +472,13 @@ const std::vector<ConformuHost> kHosts = {
      "FakeHttpClient (a scripted OpenWeather Current Weather reply with nine sensors, in process)", [] { return true; },
      driver_of(cu::make_openweather_observingconditions)},
 #endif
+#ifdef FAKE_CONFORMU_PRIMALUCELAB
+    {"primalucelab", "observingconditions", "fake_primalucelab_ecco.h", alpacacore::DeviceType::ObservingConditions,
+     "primalucelab-ecco-fake", "PrimaLuceLab ECCO2 Observing Conditions (fake, test only)",
+     "ALPACACORE_ENABLE_PRIMALUCELAB", "FakePrimaLuceLabEcco (simulated ECCO2 over a pseudo-terminal)",
+     [] { return !cu::primalucelab_ecco().slave_path().empty(); },
+     driver_of(cu::make_primalucelab_ecco_observingconditions)},
+#endif
 #ifdef FAKE_CONFORMU_GPHOTO
     {"gphoto", "camera", "fake_gphoto_sdk.h", alpacacore::DeviceType::Camera, "gphoto-fake",
      "GPhoto camera (fake libgphoto2, test only)", "ALPACACORE_ENABLE_GPHOTO",

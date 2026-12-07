@@ -652,6 +652,21 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingCondi
 
 </details>
 
+### PrimaLuceLab
+
+The ECCO2 environmental module has a driver and fake tests but no hardware ConformU report yet, so it has no table
+row. It was read on the rig (firmware 2.0, Windows, 2026-12-07) but the driver has not run against it.
+
+<details>
+<summary><strong>PrimaLuceLab ECCO2 ObservingConditions Driver Notes</strong></summary>
+
+- **Connection**: the ECCO2's own USB port (FTDI FT-X, 9600 8N1), not the focuser's. Auto-detect probes FTDI and PrimaLuceLab-named ports with the module's read command; `primaluceIndex` counts ECCO modules only.
+- **Sensors**: Temperature, Humidity, Pressure (station pressure, not reduced to sea level) and DewPoint (computed from the first two). The rest answer `PropertyNotImplemented`. `AveragePeriod` is 0 only.
+- **Probes**: the Action `eccoprobes` returns the temperatures and states (ok, missing, uncalibrated) of the three probe ports, 5 to 7. AlpacaBridge only reads the module: calibrate the probes and set the LED in PrimaLuceLab's software.
+- **Protocol**: `AlpacaCore/external/PrimaLuceLab/ECCO-protocol.md`.
+
+</details>
+
 ### WeeWX
 
 | Source | Connection | Linux<br>(arm64) | Status |

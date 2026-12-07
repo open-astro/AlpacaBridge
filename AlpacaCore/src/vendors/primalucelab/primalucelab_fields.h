@@ -14,7 +14,8 @@
 
 // PrimaLuceLab catalog field declarations, shared by primalucelab_schema.cpp (no vendor header, compiled in
 // every build) and primalucelab_catalog.cpp (the factory). The focuser and the ARCO of one unit share the port,
-// so both descriptors carry the same fields and both take index 0 on a box with one PrimaLuceLab focuser.
+// so both descriptors carry the same fields and both take index 0 on a box with one PrimaLuceLab focuser. The ECCO
+// carries the same fields too; its index counts ECCO modules only, as its scan probes for #GW! alone.
 
 #include <alpacacore/catalog/device_catalog.h>
 

@@ -133,6 +133,28 @@ ObservingConditions: `Temperature` (`Ta`), `Humidity` (`Ha`), `Pressure` (`Pa`) 
 are not implemented. `SkyQuality` comes from an EAGLE's EYE sensor, never from the ECCO2. The probe temperatures and
 their states appear only in the vendor's own window, not over ASCOM.
 
+## What the driver does
+
+`primalucelab_ecco_driver.cpp`, an ObservingConditions device (interface 2) under the catalog vendor `primalucelab`:
+
+- **Reads only.** `#GW!` is the one command it sends: at connect (three attempts, 1 s each), every 2 s from the
+  poll, and on `Refresh`. `#CA!` and `#SL` are never sent; calibration and the LED stay in PrimaLuceLab's software.
+- **Sensors**: `Temperature` (`Ta`), `Humidity` (`Ha`), `Pressure` (`Pa`, station pressure as sent, not reduced to
+  sea level) and `DewPoint`, computed from `Ta` and `Ha` with the Magnus formula (a = 17.62, b = 243.12), as the
+  vendor driver computes one. The rest answer `PropertyNotImplemented`. `AveragePeriod` is 0 only. A value sent as
+  `N.A.`, `--` or `---` reads `DriverException`.
+- **Probes**: the Action `eccoprobes` returns the three probe ports from the last packet as
+  `{"probes":[{"port":5,"state":"ok","temperature":22.03},...]}`, `state` one of `ok`, `missing`, `uncalibrated`
+  from `St` (missing wins). The temperature is `null` unless the probe is `ok`, because an unplugged probe still sends
+  a number. Firmware 2.0 reads port 5 from `T3` and port 7 from `T1` (rig), port 6 from `T2` (by elimination); any
+  other firmware reads `T5`..`T7` as ports 5..7 (the vendor driver; **unconfirmed** on a unit).
+- **Link loss** (decision 0009): three failed polls latch a fault (`Connected` true, readings `DriverException`), a
+  fault standing past 30 s or a hangup is a lost link (`Connected` false, port released) until the client connects
+  again.
+- **Auto-detect**: FTDI and PrimaLuceLab-named by-id links and raw `ttyUSB*`/`ttyACM*` nodes with an FTDI or
+  PrimaLuceLab descriptor, each probed with `#GW!` under the owner name `PrimaLuceLab ECCO`. `primaluceIndex` counts
+  ECCO modules only. The module's Linux descriptor strings are **unconfirmed** (the rig is a Windows PC).
+
 ## Not used
 
 - The EAGLE / EagleManager path (web service on port 1380, `getecco`, `getall`, `getdarkmode`, `geteye`).
