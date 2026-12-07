@@ -97,6 +97,7 @@ jobs:
             option: GEMINI
             packages: ""
             ranges: "gemini_pdh_protocol_wrapper.cpp:1-316"
+            libstdcxx_assertions: true
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
@@ -105,6 +106,7 @@ jobs:
             option: GEMINI
             packages: ""
             ranges: "gemini_pdh_protocol_wrapper.cpp:317-665"
+            libstdcxx_assertions: true
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
@@ -113,6 +115,7 @@ jobs:
             option: GEMINI
             packages: ""
             ranges: "gemini_pdh_protocol_wrapper.cpp:666-999999"
+            libstdcxx_assertions: true
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
@@ -146,6 +149,7 @@ jobs:
             option: GEMINI
             packages: ""
             ranges: "gemini_flatpanel_driver.cpp:1-693"
+            libstdcxx_assertions: true
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
@@ -154,6 +158,7 @@ jobs:
             option: GEMINI
             packages: ""
             ranges: "gemini_flatpanel_driver.cpp:694-999999"
+            libstdcxx_assertions: true
             mutant_timeout_ms: 480000
             minutes: 360
           # Run 47633472569: 204 of 279 mutants in 342 minutes, 0.60 per minute; two shards of about 140, estimated at 3.9 hours.
@@ -249,6 +254,7 @@ jobs:
             shard: box-wire
             scope: 'vendors/wandererastro/wandererastro_box_protocol_wrapper[.]cpp$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
@@ -256,6 +262,7 @@ jobs:
             shard: box-driver
             scope: 'vendors/wandererastro/wandererastro_box_switch_driver[.]cpp$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
@@ -264,6 +271,7 @@ jobs:
             shard: cover-1
             scope: 'vendors/wandererastro/wandererastro_(protocol_wrapper|covercalibrator_driver)[.]cpp$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             ranges: "wandererastro_protocol_wrapper.cpp:1-553"
             mutant_timeout_ms: 480000
@@ -272,6 +280,7 @@ jobs:
             shard: cover-2
             scope: 'vendors/wandererastro/wandererastro_(protocol_wrapper|covercalibrator_driver)[.]cpp$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             ranges: "wandererastro_protocol_wrapper.cpp:554-999999 wandererastro_covercalibrator_driver.cpp"
             mutant_timeout_ms: 480000
@@ -281,6 +290,7 @@ jobs:
             shard: wheel-1
             scope: 'vendors/wandererastro/wandererastro_filterwheel_(protocol_wrapper|driver)[.]cpp$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:1-554"
             mutant_timeout_ms: 480000
@@ -289,6 +299,7 @@ jobs:
             shard: wheel-2
             scope: 'vendors/wandererastro/wandererastro_filterwheel_(protocol_wrapper|driver)[.]cpp$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:555-999999 wandererastro_filterwheel_driver.cpp"
             mutant_timeout_ms: 480000
@@ -297,6 +308,7 @@ jobs:
             shard: rotator-wire
             scope: 'vendors/wandererastro/wandererastro_rotator_protocol_wrapper[.]cpp$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
@@ -304,6 +316,7 @@ jobs:
             shard: rotator-driver
             scope: 'vendors/wandererastro/wandererastro_rotator_driver[.]cpp$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360
@@ -311,6 +324,7 @@ jobs:
             shard: catalog
             scope: 'vendors/wandererastro/wandererastro_(catalog[.]cpp|fields[.]h|schema[.]cpp|serial_scan[.]h)$'
             option: WANDERERASTRO
+            libstdcxx_assertions: true
             packages: ""
             mutant_timeout_ms: 480000
             minutes: 360

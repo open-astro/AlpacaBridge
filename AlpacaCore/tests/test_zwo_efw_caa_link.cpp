@@ -486,6 +486,24 @@ TEST_CASE("ZWO EFW Filter Wheel Driver - a wheel that reports no slots refuses a
     CHECK(sdk.set_position_calls == 0);
 }
 
+// Falsified by: zwo_filterwheel_driver.cpp set_position() without the `if (!link_.is_open())` NotConnected branch (the
+// Disconnect that cleared the slot info then reads as a DriverException).
+TEST_CASE(
+    "ZWO EFW Filter Wheel Driver - a Disconnect between the connection check and the slot check refuses "
+    "SetPosition as NotConnected",
+    "[zwo][filterwheel][unit][fake-sdk]") {
+    FakeTaskClock clock;
+    FakeZWOEFWSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel_by_index(0, 0, sdk, clock);
+    driver->set_connected(true);
+    alpacacore::vendor::zwo::set_after_connection_check_hook_for_testing(*driver,
+                                                                         [&] { driver->set_connected(false); });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_position(0); }, &message) == NotConnected);
+    CHECK(message == "Filter wheel not connected");
+    CHECK(sdk.set_position_calls == 0);
+}
+
 TEST_CASE("ZWO EFW Filter Wheel Driver - a wheel with no serial warns that a replug cannot be told apart",
           "[zwo][filterwheel][unit][fake-sdk]") {
     WarnCapture log;

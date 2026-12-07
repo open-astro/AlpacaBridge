@@ -796,14 +796,29 @@
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp",
-    "at": 470,
+    "at": 433,
+    "mutator": "cxx_assign_const",
+    "line": "silent_move_slot_ = 0;",
+    "identity": [
+      2,
+      31,
+      0,
+      32,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "Disconnect joins the only reader before resetting its move slot. A Connect overwrites the slot before starting a new reader, and no public getter reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp",
+    "at": 489,
     "mutator": "cxx_remove_void_call",
     "line": "send_command(std::to_string(2000 + slot));",
     "identity": [
       1,
-      9,
+      13,
       0,
-      50,
+      54,
       "(void)(std::to_string(2000 + slot))"
     ],
     "classification": "misreport",
@@ -1840,5 +1855,95 @@
     ],
     "classification": "equivalent",
     "reason": "The transition mutex keeps the raw flag stable through both checks. If it is true the helper receives its original argument. If it is false and a Connect is in flight, both calls record and cancel the pending Connect; the forced true merely falls through to the raw-disconnected return. With no Connect in flight both return through the same path. Only the internal trace text can differ."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp",
+    "at": 180,
+    "mutator": "cxx_gt_to_ge",
+    "line": "s.dew_point = (s.humidity > 0.0 && s.ambient_temp > -100.0)",
+    "identity": [
+      1,
+      31,
+      0,
+      32,
+      ">="
+    ],
+    "classification": "equivalent",
+    "reason": "The only newly accepted humidity is zero. The Magnus formula then yields a non-finite result, replaced by the same -127.0 sentinel. The absent-sensor case passed the exact ARM64 replay."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp",
+    "at": 259,
+    "mutator": "cxx_remove_void_call",
+    "line": "probe.close();",
+    "identity": [
+      1,
+      5,
+      0,
+      18,
+      "(void)(probe)"
+    ],
+    "classification": "equivalent",
+    "reason": "The probe has finished all I/O and restored line settings. SerialLink's destructor closes the same port and releases the claim when the probe returns. The by-id and raw discovery case passed the exact ARM64 replay."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",
+    "at": 131,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      ""
+    ],
+    "classification": "misreport",
+    "reason": "Removing shutdown_connection aborts the existing ARM64 case 'WandererAstro Box Switch Driver - destruction joins a completed Connect and releases the port' on a joinable connection thread. The unmutated case passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp",
+    "at": 99,
+    "mutator": "cxx_remove_void_call",
+    "line": "carry.clear();",
+    "identity": [
+      1,
+      5,
+      0,
+      18,
+      "(void)(carry)"
+    ],
+    "classification": "equivalent",
+    "reason": "The supported libstdc++ string move already empties carry, including its short-string representation. The next incomplete read assigns its token back before returning. The connected frame parser passed the removal replay on ARM64."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_covercalibrator_driver.cpp",
+    "at": 130,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "identity": [
+      1,
+      66,
+      0,
+      83,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The transition lock keeps the raw flag stable. While an in-flight Connect is recorded in either case, passing true only falls through to the immediately following already-disconnected return when the raw flag is false. The disconnect-before-connect regression passed the exact ARM64 replay."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
+    "at": 66,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "bool is_hangup_errno(int err) { return util::is_serial_loss_errno(err); }",
+    "identity": [
+      1,
+      40,
+      0,
+      71,
+      "((void)(err), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The reader still calls SerialLink::note_error, which rejects non-loss errno unless the link was already lost. On the latter path the existing latch keeps the first loss reason and a stop is already requested. The non-loss EINVAL test passed the ARM64 replay."
   }
 ]

@@ -206,6 +206,7 @@ async function submitZwoCamera(pick, boxes) {
     const handler = app.slice(start + marker.length, app.indexOf('\n});\n', start) + 2);
     const helpers = ['normalizeDeviceType', 'readOptionalNumber', 'zwoCameraIdentityFields'].map(wholeFunction).join('');
     const scope = {
+        ...require('./catalog_form_fields.js').submitCatalogScope(),
         ...format, document: { getElementById: id => elements[id] ?? null }, FormData, fetch, API_BASE: '',
         showFieldError: (field, text) => fieldErrors.push(text), clearFieldErrors: () => {},
         resetDeviceForm: () => {}, setTimeout: () => {}, loadDevices: () => {},

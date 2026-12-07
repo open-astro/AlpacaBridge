@@ -4068,20 +4068,6 @@ function opticsMetersToMm(value) {
     return Number((meters * MM_PER_METER).toFixed(3));
 }
 
-// #2642: a mount's MoveAxis time limit and sync limit. An empty field saves nothing, so the server's default (60 s,
-// 5 degrees) applies; the server refuses a value outside 5-300 s or 1-30 degrees. withMoveAxis is false for a mount
-// with no MoveAxis cap to set (the Celestron CGX).
-function applyMotionLimits(formData, deviceData, prefix, withMoveAxis = true) {
-    const seconds = readOptionalNumber(formData, `${prefix}MoveAxisTimeLimitSeconds`);
-    if (withMoveAxis && seconds !== null) {
-        deviceData.moveAxisTimeLimitSeconds = seconds;
-    }
-    const degrees = readOptionalNumber(formData, `${prefix}MaxSyncOffsetDegrees`);
-    if (degrees !== null) {
-        deviceData.maxSyncOffsetDegrees = degrees;
-    }
-}
-
 // Reads the optional optics form fields (in mm) and stores them on deviceData
 // in metres. Returns false, after showing a field error, when a value is
 // negative or small enough that the user almost certainly typed metres into
@@ -4593,23 +4579,29 @@ document.getElementById('device-form').addEventListener('submit', async function
         connectionType: formData.get('connectionType'),
     };
 
-    if (deviceData.vendor === 'ioptron' && normalizeDeviceType(deviceData.deviceType) === 'switch') {
-        // iMate PowerBox: local GPIO, no mount connection fields. Optional GPIO
-        // chip override (defaults to /dev/gpiochip1 server-side) plus optional
-        // PWM dimming on DC1/DC2.
-        const gpioChip = (formData.get('ioptronPowerboxGpioChip') || '').trim();
-        if (gpioChip) {
-            deviceData.gpioChip = gpioChip;
+    const normalizedType = normalizeDeviceType(deviceData.deviceType);
+    const descriptor = catalogData?.find(entry =>
+        entry.vendor === deviceData.vendor && entry.deviceType === normalizedType);
+    if (!descriptor) {
+        showFieldError('vendor', 'The Device Catalog is unavailable for this device. Reload the form before saving.');
+        return;
+    }
+    const fields = readFormFields().filter(field =>
+        field.vendor === descriptor.vendor && field.deviceType === normalizedType);
+    const valuesById = {};
+    for (const field of fields) {
+        if (field.save === 'dom') {
+            const element = document.getElementById(field.id);
+            valuesById[field.id] = field.control === 'checkbox' ? element?.checked : element?.value;
+        } else {
+            valuesById[field.id] = field.control === 'checkbox' ? formData.has(field.name) : formData.get(field.name);
         }
+    }
+    Object.assign(deviceData, saveAssignments(descriptor, fields, valuesById));
+
+    if (deviceData.vendor === 'ioptron' && normalizedType === 'switch') {
         const dc1Pwm = formData.get('ioptronPortPwm1') === 'on';
         const dc2Pwm = formData.get('ioptronPortPwm2') === 'on';
-        // Always persist the PWM frequency so a custom value survives even if
-        // the user temporarily un-ticks both ports; it applies the next time a
-        // port is switched back to PWM.
-        const pwmFreq = Number.parseInt(formData.get('ioptronPowerboxPwmFrequency'), 10);
-        if (!Number.isNaN(pwmFreq)) {
-            deviceData.pwmFrequencyHz = pwmFreq;
-        }
         // Always emit the positional overlay on the fixed DC3/DC1/DC2 layout
         // (index 0 is the always-on DC3 pass-through, 1 = DC1, 2 = DC2) so any
         // per-port config is not dropped on a re-save with PWM un-ticked.
@@ -4618,88 +4610,28 @@ document.getElementById('device-form').addEventListener('submit', async function
             { pwm: dc1Pwm },
             { pwm: dc2Pwm },
         ];
-        deviceData.powerOnState = formData.get('ioptronPowerboxPowerOnState') || 'leave';
-    } else if (deviceData.vendor === 'ioptron' && normalizeDeviceType(deviceData.deviceType) === 'filterwheel') {
-        // iEFW: USB-serial only, fixed baud — no baudRate/network fields.
-        deviceData.connectionType = formData.get('ioptronFilterwheelConnectionType') || 'auto';
-        deviceData.model = formData.get('ioptronFilterwheelModel') || 'iefw15';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('ioptronFilterwheelPortPath') || '';
-        } else {
+    } else if (deviceData.vendor === 'ioptron' && normalizedType === 'filterwheel') {
+        if (deviceData.connectionType !== 'serial') {
             const wheelIndex = readOptionalNumber(formData, 'ioptronFilterwheelIndex');
             deviceData.filterwheelIndex = wheelIndex !== null ? wheelIndex : 0;
         }
-        // Raw token (expandShorthand=false): the server-side C++ expansion is
-        // slot-count-aware and handles "LRGBSHOC" itself.
-        const ioptronFilterNames = parseFilterNamesInput(formData.get('ioptronFilterNames'), false);
-        if (ioptronFilterNames.length > 0) {
-            deviceData.filterNames = ioptronFilterNames;
-        }
-    } else if (deviceData.vendor === 'ioptron' && normalizeDeviceType(deviceData.deviceType) === 'focuser') {
-        // iEAF: USB-serial only, fixed baud — no baudRate/network fields.
-        deviceData.connectionType = formData.get('ioptronIeafConnectionType') || 'auto';
-        deviceData.model = formData.get('ioptronIeafModel') || 'ieaf';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('ioptronIeafPortPath');
-        } else {
+    } else if (deviceData.vendor === 'ioptron' && normalizedType === 'focuser') {
+        if (deviceData.connectionType !== 'serial') {
             deviceData.focuserIndex = parseInt(formData.get('ioptronIeafFocuserIndex')) || 0;
         }
-    } else if (deviceData.vendor === 'ioptron' && normalizeDeviceType(deviceData.deviceType) === 'camera') {
-        // iCAM (Player One SDK): unique vendor-prefixed field name so the
-        // hidden ZWO cameraIndex block does not win the FormData collision.
-        deviceData.cameraIndex = parseInt(formData.get('ioptronCameraIndex')) || 0;
-    } else if (deviceData.vendor === 'ioptron') {
-        deviceData.connectionType = formData.get('ioptronConnectionType') || 'auto';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('ioptronPortPath');
-            deviceData.baudRate = parseInt(formData.get('ioptronBaudRate')) || 115200;
-        } else if (deviceData.connectionType === 'network') {
-            const ioptronHost = (formData.get('ioptronHost') || '').trim();
-            if (ioptronHost) {
-                deviceData.host = ioptronHost;
-                deviceData.tcpPort = parseInt(formData.get('ioptronTcpPort')) || 4030;
-            }
+    } else if (deviceData.vendor === 'ioptron' && normalizedType === 'telescope') {
+        if (deviceData.connectionType === 'network' && deviceData.host) {
+            deviceData.tcpPort = parseInt(formData.get('ioptronTcpPort')) || 4030;
         }
-        // "auto" needs no connection fields - port is discovered at startup
-
         if (!applyOpticsMm(formData, deviceData, 'apertureDiameter', 'focalLength')) {
             return;
         }
-        // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
-        deviceData.allowRawMotionCommands = formData.has('ioptronAllowRawMotionCommands');
-        applyMotionLimits(formData, deviceData, 'ioptron');
-        // #2766: unticked saves false, as above.
-        deviceData.acceptLowAltitudeLimit = formData.has('ioptronAcceptLowAltitudeLimit');
     } else if (deviceData.vendor === 'synscan') {
-        deviceData.connectionType = formData.get('synscanConnectionType') || 'auto';
-        deviceData.synscanVersion = formData.get('synscanVersion') || 'auto';
         deviceData.alignmentMode = normalizeAlignmentMode(formData.get('synscanAlignmentMode'));
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('synscanPortPath');
-            deviceData.baudRate = parseInt(formData.get('synscanBaudRate')) || 9600;
-        } else if (deviceData.connectionType === 'network') {
-            deviceData.host = formData.get('synscanHost');
-            deviceData.tcpPort = parseInt(formData.get('synscanTcpPort')) || 11880;
-        }
-        // "auto" needs no connection fields - port is discovered at startup
-
         if (!applyOpticsMm(formData, deviceData, 'synscanApertureDiameter', 'synscanFocalLength')) {
             return;
         }
-        // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
-        deviceData.allowRawMotionCommands = formData.has('synscanAllowRawMotionCommands');
-        applyMotionLimits(formData, deviceData, 'synscan');
     } else if (deviceData.vendor === 'skywatcher') {
-        deviceData.connectionType = formData.get('skywatcherConnectionType') || 'auto';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('skywatcherPortPath');
-            deviceData.baudRate = parseInt(formData.get('skywatcherBaudRate')) || 9600;
-        } else if (deviceData.connectionType === 'network') {
-            deviceData.host = formData.get('skywatcherHost');
-            deviceData.udpPort = parseInt(formData.get('skywatcherUdpPort')) || 11880;
-        }
-        // "auto" needs no connection fields - the mount is discovered at startup
-
         if (!applyOpticsMm(formData, deviceData, 'skywatcherApertureDiameter', 'skywatcherFocalLength')) {
             return;
         }
@@ -4715,105 +4647,36 @@ document.getElementById('device-form').addEventListener('submit', async function
         // field inside the hidden skywatcher section would block submitting
         // the form for EVERY other vendor, with the browser silently refusing
         // to submit because it cannot focus the offending control.
-        const skywatcherSiteLatitude = readOptionalNumber(formData, 'skywatcherSiteLatitude');
-        const skywatcherSiteLongitude = readOptionalNumber(formData, 'skywatcherSiteLongitude');
-        if (skywatcherSiteLatitude === null || skywatcherSiteLongitude === null) {
-            showFieldError(skywatcherSiteLatitude === null ? 'skywatcherSiteLatitude' : 'skywatcherSiteLongitude',
+        if (deviceData.siteLatitude == null || deviceData.siteLongitude == null) {
+            showFieldError(deviceData.siteLatitude == null ? 'skywatcherSiteLatitude' : 'skywatcherSiteLongitude',
                 'Site latitude and longitude are required for the Sky-Watcher direct driver. ' +
                 'The mount stores no site of its own, and tracking direction, guide sign and ' +
                 'pier side all depend on which hemisphere it is in.');
             return;
         }
-        deviceData.siteLatitude = skywatcherSiteLatitude;
-        deviceData.siteLongitude = skywatcherSiteLongitude;
-        const skywatcherSiteElevation = readOptionalNumber(formData, 'skywatcherSiteElevation');
-        if (skywatcherSiteElevation !== null) {
-            deviceData.siteElevation = skywatcherSiteElevation;
-        }
-        // open-astro#436: blank = off, sent as null so an edit can clear a limit.
-        deviceData.minAltitudeDeg = readOptionalNumber(formData, 'skywatcherMinAltitudeDeg');
-        deviceData.meridianLimitMinutes = readOptionalNumber(formData, 'skywatcherMeridianLimitMinutes');
-        deviceData.decAxisSense = formData.get('skywatcherDecAxisSense') || 'auto';  // open-astro#582
-        // open-astro#437: whole microsteps, 0 when blank; a checkbox is absent from FormData when unticked.
         deviceData.backlashStepsRA = Math.max(0, parseInt(formData.get('skywatcherBacklashStepsRA'), 10) || 0);
         deviceData.backlashStepsDec = Math.max(0, parseInt(formData.get('skywatcherBacklashStepsDec'), 10) || 0);
-        deviceData.backlashEnabledRA = formData.has('skywatcherBacklashEnabledRA');
-        deviceData.backlashEnabledDec = formData.has('skywatcherBacklashEnabledDec');
         const skywatcherLearnSite = document.getElementById('skywatcher-learn-site-from-client');
         if (skywatcherLearnSite) {
             deviceData.learnSiteFromClient = skywatcherLearnSite.checked;  // open-astro#444
         }
-        // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
-        deviceData.allowRawMotionCommands = formData.has('skywatcherAllowRawMotionCommands');
-        applyMotionLimits(formData, deviceData, 'skywatcher');
-    } else if (deviceData.vendor === 'onstep' && normalizeDeviceType(deviceData.deviceType) === 'switch') {
-        // The switch's own prefixed names (the FormData collision rule), the telescope's connection fields (#2222).
-        deviceData.connectionType = formData.get('onstepSwitchConnectionType') || 'auto';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = (formData.get('onstepSwitchPortPath') || '').trim();
-            deviceData.baudRate = parseInt(formData.get('onstepSwitchBaudRate')) || 9600;
-        } else if (deviceData.connectionType === 'network') {
-            deviceData.host = (formData.get('onstepSwitchHost') || '').trim();
-            deviceData.tcpPort = parseInt(formData.get('onstepSwitchTcpPort')) || 9998;
-        }
-    } else if (deviceData.vendor === 'onstep' && normalizeDeviceType(deviceData.deviceType) === 'rotator') {
-        // The rotator's own prefixed names (the FormData collision rule), the telescope's connection fields (#2221).
-        deviceData.connectionType = formData.get('onstepRotatorConnectionType') || 'auto';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = (formData.get('onstepRotatorPortPath') || '').trim();
-            deviceData.baudRate = parseInt(formData.get('onstepRotatorBaudRate')) || 9600;
-        } else if (deviceData.connectionType === 'network') {
-            deviceData.host = (formData.get('onstepRotatorHost') || '').trim();
-            deviceData.tcpPort = parseInt(formData.get('onstepRotatorTcpPort')) || 9998;
-        }
-    } else if (deviceData.vendor === 'onstep' && normalizeDeviceType(deviceData.deviceType) === 'focuser') {
-        // The focuser's own prefixed names (the FormData collision rule), the telescope's connection fields (#2223).
-        deviceData.connectionType = formData.get('onstepFocuserConnectionType') || 'auto';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = (formData.get('onstepFocuserPortPath') || '').trim();
-            deviceData.baudRate = parseInt(formData.get('onstepFocuserBaudRate')) || 9600;
-        } else if (deviceData.connectionType === 'network') {
-            deviceData.host = (formData.get('onstepFocuserHost') || '').trim();
-            deviceData.tcpPort = parseInt(formData.get('onstepFocuserTcpPort')) || 9998;
-        }
-        const focuserNumber = readOptionalNumber(formData, 'onstepFocuserNumber');
-        deviceData.focuserNumber = focuserNumber !== null ? focuserNumber : 1;
-    } else if (deviceData.vendor === 'onstep') {
-        deviceData.connectionType = formData.get('onstepConnectionType') || 'auto';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('onstepPortPath');
-            deviceData.baudRate = parseInt(formData.get('onstepBaudRate')) || 9600;
-        } else if (deviceData.connectionType === 'network') {
-            deviceData.host = (formData.get('onstepHost') || '').trim();
-            deviceData.tcpPort = parseInt(formData.get('onstepTcpPort')) || 9998;
-        }
-        // "auto" needs no connection fields - the serial port is discovered at connect; the network is never scanned
-
+    } else if (deviceData.vendor === 'onstep' && normalizedType === 'telescope') {
         if (!applyOpticsMm(formData, deviceData, 'onstepApertureDiameter', 'onstepFocalLength')) {
             return;
         }
-        // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
-        deviceData.allowRawMotionCommands = formData.has('onstepAllowRawMotionCommands');
-        applyMotionLimits(formData, deviceData, 'onstep');
-    } else if (deviceData.vendor === 'celestron' && normalizeDeviceType(deviceData.deviceType) === 'focuser') {
+    } else if (deviceData.vendor === 'celestron' && normalizedType === 'focuser') {
         // Focus motor's own USB port: fixed 9600 baud, explicit port only (issue #896).
-        deviceData.portPath = (formData.get('celestronFocuserPortPath') || '').trim();
         if (!deviceData.portPath) {
             showFieldError('celestronFocuserPortPath', 'A serial port is required for the Celestron focus motor.');
             return;
         }
-    } else if (deviceData.vendor === 'celestron' && normalizeDeviceType(deviceData.deviceType) === 'switch') {
+    } else if (deviceData.vendor === 'celestron' && normalizedType === 'switch') {
         // Smart DewHeater Controller: auto-detect, or an explicit USB port.
-        deviceData.connectionType = formData.get('celestronDewConnectionType') || 'auto';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = (formData.get('celestronDewPortPath') || '').trim();
-            if (!deviceData.portPath) {
-                showFieldError('celestronDewPortPath', 'A serial port is required for manual connection.');
-                return;
-            }
+        if (deviceData.connectionType === 'serial' && !deviceData.portPath) {
+            showFieldError('celestronDewPortPath', 'A serial port is required for manual connection.');
+            return;
         }
     } else if (deviceData.vendor === 'celestron') {
-        deviceData.protocol = formData.get('celestronProtocol') || 'nexstar';
         deviceData.connectionType = deviceData.protocol === 'cgx-aux'
             ? cgxConnectionType(formData.get('celestronConnectionType'))
             : (formData.get('celestronConnectionType') || 'auto');
@@ -4847,17 +4710,11 @@ document.getElementById('device-form').addEventListener('submit', async function
         }
         // #2818: NexStar only; the CGX backend refuses every Command* string.
         deviceData.allowRawMotionCommands = deviceData.protocol !== 'cgx-aux' && formData.has('celestronAllowRawMotionCommands');
-        applyMotionLimits(formData, deviceData, 'celestron', deviceData.protocol !== 'cgx-aux');
     } else if (deviceData.vendor === 'bisque') {
-        deviceData.host = formData.get('bisqueHost') || 'localhost';
-        deviceData.tcpPort = parseInt(formData.get('bisqueTcpPort')) || 3040;
-
         if (!applyOpticsMm(formData, deviceData, 'bisqueApertureDiameter', 'bisqueFocalLength')) {
             return;
         }
-        applyMotionLimits(formData, deviceData, 'bisque');
     } else if (deviceData.vendor === 'zwo') {
-        const normalizedType = normalizeDeviceType(deviceData.deviceType);
         if (normalizedType === 'telescope') {
             deviceData.connectionType = formData.get('zwoMountConnectionType') || 'serial';
             if (deviceData.connectionType === 'serial') {
@@ -4867,44 +4724,16 @@ document.getElementById('device-form').addEventListener('submit', async function
                 deviceData.host = formData.get('zwoMountHost');
                 deviceData.tcpPort = parseInt(formData.get('zwoMountTcpPort')) || 4030;
             }
-
             if (!applyOpticsMm(formData, deviceData, 'zwoMountApertureDiameter', 'zwoMountFocalLength')) {
                 return;
-            }
-
-            const siteLatitude = readOptionalNumber(formData, 'zwoMountSiteLatitude');
-            if (siteLatitude !== null) {
-                deviceData.siteLatitude = siteLatitude;
-            }
-
-            const siteLongitude = readOptionalNumber(formData, 'zwoMountSiteLongitude');
-            if (siteLongitude !== null) {
-                deviceData.siteLongitude = siteLongitude;
-            }
-
-            const siteElevation = readOptionalNumber(formData, 'zwoMountSiteElevation');
-            if (siteElevation !== null) {
-                deviceData.siteElevation = siteElevation;
-            }
-
-            // #2818: a checkbox is absent from FormData when unticked, so an unticked box saves false.
-            deviceData.allowRawMotionCommands = formData.has('zwoMountAllowRawMotionCommands');
-            applyMotionLimits(formData, deviceData, 'zwoMount');
-            const zwoMountSyncTimeCheckbox = document.getElementById('zwo-mount-sync-time-on-connect');
-            if (zwoMountSyncTimeCheckbox) {
-                deviceData.syncTimeOnConnect = zwoMountSyncTimeCheckbox.checked;
             }
             const zwoMountLearnSite = document.getElementById('zwo-mount-learn-site-from-client');
             if (zwoMountLearnSite) {
                 deviceData.learnSiteFromClient = zwoMountLearnSite.checked;  // open-astro#444
             }
-
         }
         if (normalizedType === 'switch') {
             const switchType = formData.get('switchType');
-            if (switchType) {
-                deviceData.switchType = switchType;
-            }
             if (deviceData.vendor === 'zwo' &&
                 (switchType === 'asiair' || switchType === 'asiair-plus-picm4')) {
                 const gpioChip = formData.get('asiairGpioChip');
@@ -5008,108 +4837,28 @@ document.getElementById('device-form').addEventListener('submit', async function
                 delete deviceData.cameraId;
             }
         }
-        if (normalizedType === 'filterwheel') {
-            const filterwheelIndex = Number.parseInt(formData.get('filterwheelIndex'), 10);
-            if (!Number.isNaN(filterwheelIndex)) {
-                deviceData.filterwheelIndex = filterwheelIndex;
-            }
-            const filterwheelIdValue = formData.get('filterwheelId');
-            if (filterwheelIdValue !== null && filterwheelIdValue !== undefined && filterwheelIdValue !== '') {
-                const filterwheelId = Number.parseInt(filterwheelIdValue, 10);
-                if (!Number.isNaN(filterwheelId)) {
-                    deviceData.filterwheelId = filterwheelId;
-                }
-            }
-            const filterNamesRaw = formData.get('filterNames');
-            // Submit: don't expand shorthand client-side - send the raw token and
-            // let the slot-count-aware C++ expansion handle it (see parseFilterNamesInput).
-            const names = parseFilterNamesInput(filterNamesRaw, false);
-            if (names.length > 0) {
-                deviceData.filterNames = names;
-            }
-        }
-        if (normalizedType === 'focuser') {
-            const focuserIndex = Number.parseInt(formData.get('focuserIndex'), 10);
-            if (!Number.isNaN(focuserIndex)) {
-                deviceData.focuserIndex = focuserIndex;
-            }
-            const focuserIdValue = formData.get('focuserId');
-            if (focuserIdValue !== null && focuserIdValue !== undefined && focuserIdValue !== '') {
-                const focuserId = Number.parseInt(focuserIdValue, 10);
-                if (!Number.isNaN(focuserId)) {
-                    deviceData.focuserId = focuserId;
-                }
-            }
-            // Blank means "not set": the key is left out, never sent as 0 or a default.
-            const zwoMaxStepValue = formData.get('zwoFocuserMaxStep');
-            if (zwoMaxStepValue !== null && zwoMaxStepValue !== undefined && zwoMaxStepValue !== '') {
-                const zwoMaxStep = Number.parseInt(zwoMaxStepValue, 10);
-                if (!Number.isNaN(zwoMaxStep)) {
-                    deviceData.maxStep = zwoMaxStep;
-                }
-            }
-        }
-        if (normalizedType === 'rotator') {
-            const rotatorIndex = Number.parseInt(formData.get('rotatorIndex'), 10);
-            if (!Number.isNaN(rotatorIndex)) {
-                deviceData.rotatorIndex = rotatorIndex;
-            }
-            const rotatorIdValue = formData.get('rotatorId');
-            if (rotatorIdValue !== null && rotatorIdValue !== undefined && rotatorIdValue !== '') {
-                const rotatorId = Number.parseInt(rotatorIdValue, 10);
-                if (!Number.isNaN(rotatorId)) {
-                    deviceData.rotatorId = rotatorId;
-                }
-            }
-        }
-    } else if (deviceData.vendor === 'qhy' && normalizeDeviceType(deviceData.deviceType) === 'focuser') {
-        // Q-Focuser: USB-serial only, fixed baud — no baudRate/network fields.
-        // Vendor-prefixed names so the hidden ZWO focuserIndex block does not
-        // win the FormData collision.
-        deviceData.connectionType = formData.get('qhyFocuserConnectionType') || 'auto';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('qhyFocuserPortPath');
-        } else {
+    } else if (deviceData.vendor === 'qhy' && normalizedType === 'focuser') {
+        if (deviceData.connectionType !== 'serial') {
             deviceData.focuserIndex = parseInt(formData.get('qhyFocuserIndex')) || 0;
         }
-        deviceData.maxStep = parseInt(formData.get('qhyFocuserMaxStep')) || 64000;
-        deviceData.speed = parseInt(formData.get('qhyFocuserSpeed')) || 1;
-        deviceData.reverse = formData.get('qhyFocuserReverse') === 'on';
-        deviceData.temperatureSource = formData.get('qhyFocuserTemperatureSource') || 'external';
-        deviceData.holdForce = formData.get('qhyFocuserHoldForce') === 'on';
-        const qfIhold = readOptionalNumber(formData, 'qhyFocuserHoldIhold');
-        const qfIrun = readOptionalNumber(formData, 'qhyFocuserHoldIrun');
-        deviceData.holdIhold = qfIhold !== null ? qfIhold : 4;
-        deviceData.holdIrun = qfIrun !== null ? qfIrun : 8;
-    } else if (deviceData.vendor === 'qhy' && normalizeDeviceType(deviceData.deviceType) === 'filterwheel') {
-        // Unique vendor-prefixed field names throughout: hidden sections
-        // still submit, so a bare cameraIndex/filterwheelIndex/portPath would
-        // lose the FormData collision to ZWO's same-named fields.
-        deviceData.wheelType = formData.get('qhyCfwWheelType') || 'integrated';
+    } else if (deviceData.vendor === 'qhy' && normalizedType === 'filterwheel') {
         if (deviceData.wheelType === 'cfw3-usb') {
             // Standalone CFW3 on its own CP2102 serial port, fixed 9600 baud.
-            deviceData.connectionType = formData.get('qhyCfw3ConnectionType') || 'auto';
-            if (deviceData.connectionType === 'serial') {
-                deviceData.portPath = formData.get('qhyCfw3PortPath');
-            } else {
+            if (deviceData.connectionType !== 'serial') {
                 const qhyCfw3Index = readOptionalNumber(formData, 'qhyCfw3FilterwheelIndex');
                 deviceData.filterwheelIndex = qhyCfw3Index !== null ? qhyCfw3Index : 0;
             }
         } else {
             // Integrated CFW (e.g. miniCam8M): bound to the paired camera's id/index.
-            const qhyCfwCameraId = formData.get('qhyCfwCameraId');
-            if (qhyCfwCameraId && qhyCfwCameraId.trim() !== '') {
-                deviceData.cameraId = qhyCfwCameraId.trim();
+            const cameraId = (formData.get('qhyCfwCameraId') || '').trim();
+            if (cameraId) {
+                deviceData.cameraId = cameraId;
             } else {
                 const qhyCfwCameraIndex = readOptionalNumber(formData, 'qhyCfwCameraIndex');
                 deviceData.cameraIndex = qhyCfwCameraIndex !== null ? qhyCfwCameraIndex : 0;
             }
         }
-        const qhyFilterNames = parseFilterNamesInput(formData.get('qhyFilterNames'), false);
-        if (qhyFilterNames.length > 0) {
-            deviceData.filterNames = qhyFilterNames;
-        }
-    } else if (deviceData.vendor === 'qhy') {
+    } else if (deviceData.vendor === 'qhy' && normalizedType === 'camera') {
         const qhyCameraId = formData.get('cameraId');
         if (qhyCameraId && qhyCameraId.trim() !== '') {
             deviceData.cameraId = qhyCameraId.trim();
@@ -5117,44 +4866,15 @@ document.getElementById('device-form').addEventListener('submit', async function
             const qhyCameraIndex = readOptionalNumber(formData, 'qhyCameraIndex');
             deviceData.cameraIndex = qhyCameraIndex !== null ? qhyCameraIndex : 0;
         }
-    } else if (deviceData.vendor === 'svbony') {
-        const svbonyCameraIndex = readOptionalNumber(formData, 'svbonyCameraIndex');
-        deviceData.cameraIndex = svbonyCameraIndex !== null ? svbonyCameraIndex : 0;
-    } else if (deviceData.vendor === 'altair') {
-        const altairCameraIndex = readOptionalNumber(formData, 'altairCameraIndex');
-        deviceData.cameraIndex = altairCameraIndex !== null ? altairCameraIndex : 0;
     } else if (deviceData.vendor === 'ifr') {
         // Both halves carry the same fields under their own prefixed names (the FormData collision rule).
-        const prefix = normalizeDeviceType(deviceData.deviceType) === 'rotator' ? 'ifrRotator' : 'ifrFocuser';
-        deviceData.connectionType = formData.get(`${prefix}ConnectionType`) || 'auto';
-        deviceData.model = formData.get(`${prefix}Model`) || 'ifr3';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = (formData.get(`${prefix}PortPath`) || '').trim();
-        } else {
+        const prefix = normalizedType === 'rotator' ? 'ifrRotator' : 'ifrFocuser';
+        if (deviceData.connectionType !== 'serial') {
             const ifrIndex = readOptionalNumber(formData, `${prefix}Index`);
             deviceData.ifrIndex = ifrIndex !== null ? ifrIndex : 0;
         }
-    } else if (deviceData.vendor === 'iguider') {
-        // Blank means auto-detect: omit the key so the saved config stays clean.
-        const iguiderDevicePath = (formData.get('iguiderDevicePath') || '').trim();
-        if (iguiderDevicePath !== '') {
-            deviceData.devicePath = iguiderDevicePath;
-        }
-    } else if (deviceData.vendor === 'gphoto') {
-        const gphotoCameraIndex = readOptionalNumber(formData, 'gphotoCameraIndex');
-        deviceData.cameraIndex = gphotoCameraIndex !== null ? gphotoCameraIndex : 0;
-        // Sent on every save, so a UI edit keeps both values.
-        const gphotoMirrorLockupSettleMs = readOptionalNumber(formData, 'gphotoMirrorLockupSettleMs');
-        if (gphotoMirrorLockupSettleMs !== null) {
-            deviceData.mirrorLockupSettleMs = gphotoMirrorLockupSettleMs;
-        }
-        deviceData.longExposureNR = formData.get('gphotoLongExposureNR') || 'camera';
-    } else if (deviceData.vendor === 'touptek' && normalizeDeviceType(deviceData.deviceType) === 'switch') {
-        // Unique field name (not "switchType") to avoid the FormData collision
-        // with ZWO's switch-type select, which also submits while hidden.
-        const touptekSwitchType = formData.get('touptekSwitchType') || 'stellavita';
-        deviceData.switchType = touptekSwitchType;
-        if (touptekSwitchType === 'thermal') {
+    } else if (deviceData.vendor === 'touptek' && normalizedType === 'switch') {
+        if (deviceData.switchType === 'thermal') {
             // Camera thermal switch: dew heater + fan, bound by camera index and
             // sharing the camera's SDK connection.
             // ToupTek lists no serial, so this is the index.
@@ -5165,145 +4885,45 @@ document.getElementById('device-form').addEventListener('submit', async function
             }
             deviceData.cameraIndex = thermalCamera.cameraIndex;
         } else {
-            // StellaVita PowerBox: local GPIO, no camera/focuser index. Optional
-            // GPIO chip override (defaults to /dev/gpiochip0 server-side) plus
-            // optional PWM dimming on any of the four ports.
-            const gpioChip = (formData.get('touptekPowerboxGpioChip') || '').trim();
-            if (gpioChip) {
-                deviceData.gpioChip = gpioChip;
-            }
             const portPwm = [0, 1, 2, 3].map(function(i) {
                 return formData.get('touptekPortPwm' + i) === 'on';
             });
-            // Always persist the PWM frequency so a custom value survives even if
-            // the user temporarily un-ticks every port; it applies the next time a
-            // port is switched back to PWM.
-            const pwmFreq = Number.parseInt(formData.get('touptekPowerboxPwmFrequency'), 10);
-            if (!Number.isNaN(pwmFreq)) {
-                deviceData.pwmFrequencyHz = pwmFreq;
-            }
             // Always emit the positional ports overlay (even all-false) so any
             // per-port config carried in the saved device (e.g. names) is not
             // dropped on a re-save with every PWM box un-ticked.
             deviceData.ports = portPwm.map(function(pwm) {
                 return { pwm: pwm };
             });
-            deviceData.powerOnState = formData.get('touptekPowerboxPowerOnState') || 'leave';
         }
     } else if (deviceData.vendor === 'touptek') {
-        if (normalizeDeviceType(deviceData.deviceType) === 'focuser') {
-            // Unique field name (not the bare 'focuserId') to avoid the
-            // FormData collision with ZWO's focuser-id input, which appears
-            // first in the DOM and would otherwise win formData.get().
-            const touptekFocuserId = formData.get('touptekFocuserId');
-            if (touptekFocuserId && touptekFocuserId.trim() !== '') {
-                deviceData.focuserId = touptekFocuserId.trim();
-            } else {
+        if (normalizedType === 'focuser') {
+            if (!deviceData.focuserId) {
                 const touptekFocuserIndex = readOptionalNumber(formData, 'touptekFocuserIndex');
                 deviceData.focuserIndex = touptekFocuserIndex !== null ? touptekFocuserIndex : 0;
             }
-        } else if (normalizeDeviceType(deviceData.deviceType) === 'filterwheel') {
-            // Bind by SDK id string when supplied (like focuserId), else by index.
-            const touptekWheelId = formData.get('touptekFilterwheelId');
-            if (touptekWheelId && touptekWheelId.trim() !== '') {
-                deviceData.filterwheelId = touptekWheelId.trim();
-            } else {
+        } else if (normalizedType === 'filterwheel') {
+            if (!deviceData.filterwheelId) {
                 const touptekWheelIndex = readOptionalNumber(formData, 'touptekFilterwheelIndex');
                 deviceData.filterwheelIndex = touptekWheelIndex !== null ? touptekWheelIndex : 0;
             }
-            const touptekFilterNames = parseFilterNamesInput(formData.get('touptekFilterNames'), false);
-            if (touptekFilterNames.length > 0) {
-                deviceData.filterNames = touptekFilterNames;
-            }
-        } else {
-            const touptekCameraIndex = readOptionalNumber(formData, 'touptekCameraIndex');
-            deviceData.cameraIndex = touptekCameraIndex !== null ? touptekCameraIndex : 0;
         }
-    } else if (deviceData.vendor === 'playerone') {
-        if (normalizeDeviceType(deviceData.deviceType) === 'filterwheel') {
-            const playerOneWheelIndex = readOptionalNumber(formData, 'playerOneFilterwheelIndex');
-            deviceData.filterwheelIndex = playerOneWheelIndex !== null ? playerOneWheelIndex : 0;
-            const playerOneFilterNames = parseFilterNamesInput(formData.get('playerOneFilterNames'), false);
-            if (playerOneFilterNames.length > 0) {
-                deviceData.filterNames = playerOneFilterNames;
-            }
-        } else if (normalizeDeviceType(deviceData.deviceType) === 'switch') {
-            const thermalCamera = playerOneThermalPicker.read();
-            if (!thermalCamera) {
-                showFieldError(playerOneThermalPicker.field, playerOneThermalPicker.missingMessage);
-                return;
-            }
-            Object.assign(deviceData, thermalCamera);
-        } else {
-            const playerOneCameraIndex = readOptionalNumber(formData, 'playerOneCameraIndex');
-            deviceData.cameraIndex = playerOneCameraIndex !== null ? playerOneCameraIndex : 0;
+    } else if (deviceData.vendor === 'playerone' && normalizedType === 'switch') {
+        const thermalCamera = playerOneThermalPicker.read();
+        if (!thermalCamera) {
+            showFieldError(playerOneThermalPicker.field, playerOneThermalPicker.missingMessage);
+            return;
         }
-    } else if (deviceData.vendor === 'weewx') {
-        deviceData.weewxUrl = formData.get('weewxUrl');
-        const pollInterval = readOptionalNumber(formData, 'pollIntervalSeconds');
-        if (pollInterval !== null) {
-            deviceData.pollIntervalSeconds = pollInterval;
-        }
-        const timeoutMs = readOptionalNumber(formData, 'timeoutMs');
-        if (timeoutMs !== null) {
-            deviceData.timeoutMs = timeoutMs;
-        }
+        Object.assign(deviceData, thermalCamera);
     } else if (deviceData.vendor === 'openweather') {
         // Issue #3195: an empty key keeps the one stored on the server.
         deviceData.apiKey = formData.get('openweatherApiKey') || '';
-        for (const [name, key] of [['openweatherLatitude', 'latitude'], ['openweatherLongitude', 'longitude'],
-            ['openweatherPollIntervalSeconds', 'pollIntervalSeconds'], ['openweatherTimeoutMs', 'timeoutMs']]) {
-            const value = readOptionalNumber(formData, name);
-            if (value !== null) {
-                deviceData[key] = value;
-            }
-        }
-    } else if (deviceData.vendor === 'remotealpaca') {
-        // The fields of the shown sub-section: remoteAlpaca* (ObservingConditions), remoteAlpacaSafety* (SafetyMonitor),
-        // remoteAlpacaRotator* (Rotator), remoteAlpacaFilterWheel* (FilterWheel), remoteAlpacaSwitch* (Switch),
-        // remoteAlpacaTelescope* (Telescope), remoteAlpacaFocuser* (Focuser),
-        // remoteAlpacaCover* (CoverCalibrator), remoteAlpacaDome* (Dome) or
-        // remoteAlpacaCamera* (Camera).
-        const remoteAlpacaPrefixes = {
-            safetymonitor: 'remoteAlpacaSafety',
-            rotator: 'remoteAlpacaRotator',
-            filterwheel: 'remoteAlpacaFilterWheel',
-            switch: 'remoteAlpacaSwitch',
-            telescope: 'remoteAlpacaTelescope',
-            focuser: 'remoteAlpacaFocuser',
-            covercalibrator: 'remoteAlpacaCover',
-            dome: 'remoteAlpacaDome',
-            camera: 'remoteAlpacaCamera'
-        };
-        const prefix = remoteAlpacaPrefixes[normalizeDeviceType(deviceData.deviceType)] || 'remoteAlpaca';
-        deviceData.upstreamHost = (formData.get(`${prefix}Host`) || '').trim();
-        const upstreamPort = readOptionalNumber(formData, `${prefix}Port`);
-        if (upstreamPort !== null) {
-            deviceData.upstreamPort = upstreamPort;
-        }
-        const upstreamDeviceNumber = readOptionalNumber(formData, `${prefix}DeviceNumber`);
-        if (upstreamDeviceNumber !== null) {
-            deviceData.upstreamDeviceNumber = upstreamDeviceNumber;
-        }
-        const pollPeriod = readOptionalNumber(formData, `${prefix}PollPeriod`);
-        if (pollPeriod !== null) {
-            deviceData.pollPeriodSeconds = pollPeriod;
-        }
-    } else if (deviceData.vendor === 'gemini' && normalizeDeviceType(deviceData.deviceType) === 'switch') {
+    } else if (deviceData.vendor === 'gemini' && normalizedType === 'switch') {
         deviceData.switchType = 'pdh-adv3';
-        const geminiPdhConnType = document.getElementById('gemini-pdh-connection-type');
-        deviceData.connectionType = geminiPdhConnType ? geminiPdhConnType.value : 'auto';
         if (deviceData.connectionType === 'auto') {
             const hubIndex = readOptionalNumber(formData, 'geminiPdhIndex');
             deviceData.hubIndex = hubIndex !== null ? hubIndex : 0;
-        } else if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('geminiPdhPortPath') || '';
-            const baudRate = readOptionalNumber(formData, 'geminiPdhBaudRate');
-            if (baudRate !== null) {
-                deviceData.baudRate = baudRate;
-            }
         }
-    } else if (deviceData.vendor === 'gemini' && normalizeDeviceType(deviceData.deviceType) === 'covercalibrator') {
+    } else if (deviceData.vendor === 'gemini' && normalizedType === 'covercalibrator') {
         const geminiFlatPanelModelEl = document.getElementById('gemini-flatpanel-model');
         const modelValue = geminiFlatPanelModelEl ? geminiFlatPanelModelEl.value : 'lite';
         const isV2 = modelValue === 'v2';
@@ -5350,91 +4970,38 @@ document.getElementById('device-form').addEventListener('submit', async function
             }
         }
     } else if (deviceData.vendor === 'gemini') {
-        const geminiConnType = document.getElementById('gemini-connection-type');
-        deviceData.connectionType = geminiConnType ? geminiConnType.value : 'auto';
         if (deviceData.connectionType === 'auto') {
             const focuserIndex = readOptionalNumber(formData, 'geminiFocuserIndex');
             deviceData.focuserIndex = focuserIndex !== null ? focuserIndex : 0;
-        } else if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('portPath') || '';
-            const baudRate = readOptionalNumber(formData, 'baudRate');
-            if (baudRate !== null) {
-                deviceData.baudRate = baudRate;
-            }
         }
-    } else if (deviceData.vendor === 'wandererastro' && normalizeDeviceType(deviceData.deviceType) === 'filterwheel') {
-        const wandererFwConnType = document.getElementById('wandererastro-filterwheel-connection-type');
-        deviceData.connectionType = wandererFwConnType ? wandererFwConnType.value : 'auto';
+    } else if (deviceData.vendor === 'wandererastro' && normalizedType === 'filterwheel') {
         if (deviceData.connectionType === 'auto') {
             const wheelIndex = readOptionalNumber(formData, 'wandererastroFilterwheelIndex');
             deviceData.wandererFilterwheelIndex = wheelIndex !== null ? wheelIndex : 0;
-        } else if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('wandererastroFilterwheelPortPath') || '';
-            const baudRate = readOptionalNumber(formData, 'wandererastroFilterwheelBaudRate');
-            if (baudRate !== null) {
-                deviceData.baudRate = baudRate;
-            }
         }
-        // Raw token (expandShorthand=false): the server-side C++ expansion is
-        // slot-count-aware and handles "LRGBSHOC" itself.
-        const wandererFilterNames = parseFilterNamesInput(formData.get('wandererastroFilterNames'), false);
-        if (wandererFilterNames.length > 0) {
-            deviceData.filterNames = wandererFilterNames;
-        }
-    } else if (deviceData.vendor === 'wandererastro' && normalizeDeviceType(deviceData.deviceType) === 'rotator') {
-        const wandererRotatorConnType = document.getElementById('wandererastro-rotator-connection-type');
-        deviceData.connectionType = wandererRotatorConnType ? wandererRotatorConnType.value : 'auto';
+    } else if (deviceData.vendor === 'wandererastro' && normalizedType === 'rotator') {
         if (deviceData.connectionType === 'auto') {
             const rotatorIndex = readOptionalNumber(formData, 'wandererastroRotatorIndex');
             deviceData.rotatorIndex = rotatorIndex !== null ? rotatorIndex : 0;
-        } else if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('wandererastroRotatorPortPath') || '';
-            const baudRate = readOptionalNumber(formData, 'wandererastroRotatorBaudRate');
-            if (baudRate !== null) {
-                deviceData.baudRate = baudRate;
-            }
         }
-    } else if (deviceData.vendor === 'wandererastro' && normalizeDeviceType(deviceData.deviceType) === 'switch') {
+    } else if (deviceData.vendor === 'wandererastro' && normalizedType === 'switch') {
         deviceData.switchType = 'wandererbox-pro-v3';
-        const wandererBoxConnType = document.getElementById('wandererastro-box-connection-type');
-        deviceData.connectionType = wandererBoxConnType ? wandererBoxConnType.value : 'auto';
         if (deviceData.connectionType === 'auto') {
             const boxIndex = readOptionalNumber(formData, 'wandererastroBoxIndex');
             deviceData.boxIndex = boxIndex !== null ? boxIndex : 0;
-        } else if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('wandererastroBoxPortPath') || '';
-            const baudRate = readOptionalNumber(formData, 'wandererastroBoxBaudRate');
-            if (baudRate !== null) {
-                deviceData.baudRate = baudRate;
-            }
         }
     } else if (deviceData.vendor === 'wandererastro') {
-        const wandererConnType = document.getElementById('wandererastro-connection-type');
-        deviceData.connectionType = wandererConnType ? wandererConnType.value : 'auto';
         if (deviceData.connectionType === 'auto') {
             const coverIndex = readOptionalNumber(formData, 'wandererastroCoverIndex');
             deviceData.coverIndex = coverIndex !== null ? coverIndex : 0;
-        } else if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = formData.get('wandererastroPortPath') || '';
-            const baudRate = readOptionalNumber(formData, 'wandererastroBaudRate');
-            if (baudRate !== null) {
-                deviceData.baudRate = baudRate;
-            }
         }
     } else if (deviceData.vendor === 'deepskydad') {
-        const deepskydadConnType = document.getElementById('deepskydad-connection-type');
-        deviceData.connectionType = deepskydadConnType ? deepskydadConnType.value : 'auto';
-        if (deviceData.connectionType === 'serial') {
-            deviceData.portPath = (formData.get('deepskydadPortPath') || '').trim();
-        } else {
+        if (deviceData.connectionType !== 'serial') {
             const panelIndex = readOptionalNumber(formData, 'deepskydadPanelIndex');
             deviceData.panelIndex = panelIndex !== null ? panelIndex : 0;
         }
     } else if (deviceData.vendor === 'astroasis') {
-        const astroasisHidPath = (formData.get('astroasisHidPath') || '').trim();
-        if (astroasisHidPath !== '') {
-            deviceData.hidPath = astroasisHidPath;
-        } else {
+        if (!deviceData.hidPath) {
             const astroasisFocuserIndex = readOptionalNumber(formData, 'astroasisFocuserIndex');
             deviceData.focuserIndex = astroasisFocuserIndex !== null ? astroasisFocuserIndex : 0;
         }

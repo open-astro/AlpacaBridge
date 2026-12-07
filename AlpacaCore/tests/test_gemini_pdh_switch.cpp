@@ -15,6 +15,10 @@
 #include <alpacacore/vendor/gemini/gemini_pdh_switch_driver.h>
 #include <alpacacore/version.h>
 
+#ifdef ALPACACORE_TEST_PDH_TIMED_WAIT
+#include <pthread.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -329,13 +333,17 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Status frame parsing", "[gemini][switch
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 #include <time.h>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <filesystem>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -343,6 +351,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Status frame parsing", "[gemini][switch
 
 #include "device_location_test_dir.h"
 #include "fake_gemini_pdh.h"
+#include "fake_pty_write.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
 
@@ -397,6 +406,10 @@ ssize_t pdh_invalid_read_once(int fd, void* buffer, std::size_t size) {
 // Restores the real scan when a case ends, however it ends.
 struct PdhScanReset {
     ~PdhScanReset() { gemini::set_gemini_pdh_scan_hooks_for_testing({}); }
+};
+
+struct PdhWrapperReset {
+    ~PdhWrapperReset() { gemini::set_gemini_pdh_wrapper_hooks_for_testing({}); }
 };
 
 }  // namespace
@@ -610,6 +623,10 @@ TEST_CASE("Gemini PDH Switch Driver - Streamed status frames are routed to the c
     const int polls_before = hub.count(">G#");
     hub.set_input_voltage(12.4);
     CHECK(wait_until([&] { return driver->get_switch_value(15) == 12.4; }, std::chrono::milliseconds(1000)));
+    // Keep receiving fresh frames through the next serial poll opportunity.
+    const auto next_poll = std::chrono::steady_clock::now() + std::chrono::milliseconds(2300);
+    (void)wait_until([&] { return hub.count(">G#") > polls_before || std::chrono::steady_clock::now() >= next_poll; },
+                     std::chrono::seconds(3));
     CHECK(hub.count(">G#") == polls_before);
 }
 
@@ -635,10 +652,14 @@ TEST_CASE("Gemini PDH Switch Driver - Silent hub faults the link, and frames res
     FakeGeminiPdh hub;
     std::mutex logs_mutex;
     std::vector<std::string> silent_warnings;
+    std::atomic<int> restored{0};
     std::atomic<int> silent_faults{0};
     std::atomic<bool> marker_seen{false};
     using alpacacore::logging::LogLevel;
     CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Info && message.starts_with("Power hub: serial link restored")) {
+            ++restored;
+        }
         if (level == LogLevel::Trace && message == "Power hub: unsolicited reply '*Zmarker'") {
             marker_seen.store(true);
         }
@@ -654,6 +675,7 @@ TEST_CASE("Gemini PDH Switch Driver - Silent hub faults the link, and frames res
     });
 
     auto driver = connect_fake_hub(hub);
+    CHECK(restored.load() == 0);
     CHECK(driver->get_switch_value(15) == 13.1);
     hub.set_muted(true);
     // Reads keep answering (from cache) until the fault latches, then throw.
@@ -701,6 +723,8 @@ TEST_CASE("Gemini PDH Switch Driver - Silent hub faults the link, and frames res
     CHECK(wait_until([&] { return !value_read_throws(); }, std::chrono::milliseconds(6000)));
     CHECK(driver->get_switch_value(15) == 12.4);
     CHECK(driver->get_connected());
+    CHECK(wait_until([&] { return restored.load() >= 1; }, std::chrono::milliseconds(500)));
+    CHECK(restored.load() == 1);
     CHECK(driver->get_link_fault().empty());
 }
 
@@ -1340,6 +1364,13 @@ TEST_CASE("Gemini PDH Protocol Wrapper - a connect write that fails without losi
 
 TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable status frame leave the cache alone",
           "[gemini][switch][unit][fake]") {
+    std::atomic<bool> rejected_short_frame{false};
+    using alpacacore::logging::LogLevel;
+    CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Trace && message == "Power hub: ignoring malformed frame '*'") {
+            rejected_short_frame.store(true);
+        }
+    });
     FakeGeminiPdh hub;
     gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
     REQUIRE(wrapper.connect(hub_config(hub)) == 308);
@@ -1348,6 +1379,8 @@ TEST_CASE("Gemini PDH Protocol Wrapper - CR/LF, a stray reply and an unparseable
     hub.push_unsolicited("*Zack#");   // not a status frame, no request pending
     hub.push_unsolicited("*Gjunk#");  // a status frame that does not parse
     hub.push_unsolicited("x#");       // not a frame at all
+    hub.push_unsolicited("*#");       // a start marker with no command letter
+    CHECK(wait_until([&] { return rejected_short_frame.load(); }, std::chrono::seconds(1)));
     wrapper.request_status();         // the next good frame
     CHECK(wait_until([&] { return wrapper.get_state().input_voltage == 12.4; }, std::chrono::seconds(5)));
     hub.set_muted(true);  // from here only the pushed frame can carry 12.0 V: the 2 s re-polls go unanswered
@@ -1509,6 +1542,367 @@ TEST_CASE("Gemini PDH Protocol Wrapper - status polls that fail without losing t
     wrapper.disconnect();
 }
 
+TEST_CASE("Gemini PDH wire - an idle read window ends without read-error backoff", "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    alpacacore::test::Latch before_version;
+    using Clock = std::chrono::steady_clock;
+    std::mutex samples_mutex;
+    std::vector<Clock::time_point> samples;
+    std::atomic<bool> recording{false};
+    gemini::GeminiPdhWrapperHooks hooks;
+    hooks.before_version_request = [&] {
+        recording.store(true);
+        before_version.block();
+    };
+    hooks.reader_pass = [&] {
+        if (recording.load()) {
+            std::lock_guard<std::mutex> lock(samples_mutex);
+            samples.push_back(Clock::now());
+        }
+    };
+    gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+    PdhWrapperReset reset_hooks;
+
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    std::atomic<int> connect_code{-1};
+    std::jthread connect(
+        [&] { connect_code.store(alpacacore::test::worker_code_of([&] { wrapper.connect(hub_config(hub)); })); });
+    const bool reached_idle_reader = before_version.wait_entered();
+    const bool captured = wait_until(
+        [&] {
+            std::lock_guard<std::mutex> lock(samples_mutex);
+            return samples.size() >= 3;
+        },
+        std::chrono::seconds(4));
+    recording.store(false);
+    before_version.release();
+    connect.join();
+    wrapper.disconnect();
+
+    REQUIRE(reached_idle_reader);
+    REQUIRE(captured);
+    REQUIRE(connect_code.load() == 0);
+    // Connect is waiting for permission to send >V#, so there is no serial traffic.
+    const auto average = (samples[2] - samples[0]) / 2;
+    CAPTURE(std::chrono::duration_cast<std::chrono::milliseconds>(average).count());
+    CHECK(average < std::chrono::milliseconds(535));
+}
+
+TEST_CASE("Gemini PDH wire - an identity after a failed query write is unsolicited", "[gemini][switch][unit][fake]") {
+    const bool stage_prior_reply = GENERATE(false, true);
+    FakeGeminiPdh hub;
+    static FakeGeminiPdh* fixture;
+    static bool failed_write;
+    fixture = stage_prior_reply ? &hub : nullptr;
+    failed_write = false;
+    struct ResetWrite {
+        alpacacore::util::TtyWriteFn previous;
+        ~ResetWrite() { alpacacore::util::tty_write_syscall_for_testing().store(previous); }
+    } reset_write{alpacacore::util::tty_write_syscall_for_testing().exchange(
+        [](int fd, const void* data, std::size_t size) -> ssize_t {
+            if (!failed_write && std::string_view(static_cast<const char*>(data), size) == ">H#\n") {
+                failed_write = true;
+                if (fixture) {
+                    fixture->push_unsolicited("*HGeminiPowerBoxPlusAdv4#");
+                    // The reader can consume the stale identity while the failing write still owns the I/O lock.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(75));
+                }
+                errno = EINVAL;
+                return -1;
+            }
+            return ::write(fd, data, size);
+        })};
+
+    std::atomic<bool> unsolicited{false};
+    std::atomic<bool> reached_marker{false};
+    bool drained_late_reply = false;
+    bool selected_unlisted = false;
+    using alpacacore::logging::LogLevel;
+    CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Warn && message.starts_with("Power hub handshake attempt 1 failed")) {
+            hub.push_unsolicited("*HGeminiFlatPanelLite#*Zmarker#");
+            drained_late_reply = wait_until([&] { return reached_marker.load(); }, std::chrono::seconds(2));
+        } else if (level == LogLevel::Trace && message == "Power hub: unsolicited reply '*HGeminiFlatPanelLite'") {
+            unsolicited.store(true);
+        } else if (level == LogLevel::Warn && message.starts_with("Power hub reports an unlisted model")) {
+            selected_unlisted = true;
+        } else if (level == LogLevel::Trace && message == "Power hub: unsolicited reply '*Zmarker'") {
+            reached_marker.store(true);
+        }
+    });
+
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    REQUIRE(failed_write);
+    REQUIRE(drained_late_reply);
+    CHECK(unsolicited.load());
+    CHECK_FALSE(selected_unlisted);
+    CHECK(hub.count(">H#") == 1);
+}
+
+TEST_CASE("Gemini PDH wire - a second identity after a completed request is unsolicited",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    std::atomic<bool> unsolicited{false};
+    std::atomic<bool> reached_marker{false};
+    bool drained_late_reply = false;
+    using alpacacore::logging::LogLevel;
+    CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Trace && message == "Power hub: unsolicited reply '*HGeminiFlatPanelLite'") {
+            unsolicited.store(true);
+        } else if (level == LogLevel::Trace && message == "Power hub: unsolicited reply '*Zmarker'") {
+            reached_marker.store(true);
+        }
+    });
+
+    gemini::GeminiPdhWrapperHooks hooks;
+    hooks.before_version_request = [&] {
+        hub.push_unsolicited("*HGeminiFlatPanelLite#*Zmarker#");
+        drained_late_reply = wait_until([&] { return reached_marker.load(); }, std::chrono::seconds(2));
+    };
+    gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+    PdhWrapperReset reset_hooks;
+
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    REQUIRE(drained_late_reply);
+    CHECK(unsolicited.load());
+}
+
+TEST_CASE("Gemini PDH wire - reconnect ignores a stale firmware reply before its first request",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    hub.set_firmware(305);
+    require_alpaca_error([&] { wrapper.connect(hub_config(hub)); }, alpacacore::AlpacaError::NotConnected);
+    hub.set_firmware(308);
+
+    std::atomic<bool> sent{false};
+    std::atomic<bool> unsolicited{false};
+    std::atomic<bool> reached_marker{false};
+    bool drained_late_reply = false;
+    using alpacacore::logging::LogLevel;
+    CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Trace && message == "Power hub: unsolicited reply '*V305'") {
+            unsolicited.store(true);
+        } else if (level == LogLevel::Trace && message == "Power hub: unsolicited reply '*Zmarker'") {
+            reached_marker.store(true);
+        }
+    });
+
+    gemini::GeminiPdhWrapperHooks hooks;
+    hooks.reader_pass = [&] {
+        if (!sent.exchange(true)) hub.push_unsolicited("*V305#*Zmarker#");
+    };
+    hooks.before_version_request = [&] {
+        drained_late_reply = wait_until([&] { return reached_marker.load(); }, std::chrono::seconds(2));
+    };
+    gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+    PdhWrapperReset reset_hooks;
+
+    const int firmware = wrapper.connect(hub_config(hub));
+    wrapper.disconnect();
+    REQUIRE(firmware == 308);
+    REQUIRE(drained_late_reply);
+    CHECK(unsolicited.load());
+}
+
+#ifdef ALPACACORE_TEST_PDH_TIMED_WAIT
+namespace {
+
+// Stop just one request's steady-clock condition wait while the fake hub's
+// reader processes its responses normally. No other thread registers a pause.
+// The connect thread's first timed condition wait must be in request().
+// Boot delays use sleep_for and do not consume this pause.
+struct PdhRequestWaitPause {
+    static inline thread_local PdhRequestWaitPause* next = nullptr;
+    alpacacore::test::Latch latch;
+};
+
+}  // namespace
+
+extern "C" int __real_pthread_cond_clockwait(pthread_cond_t*, pthread_mutex_t*, clockid_t, const timespec*);
+
+extern "C" int __wrap_pthread_cond_clockwait(pthread_cond_t* condition, pthread_mutex_t* mutex, clockid_t clock,
+                                             const timespec* deadline) {
+    if (auto* pause = PdhRequestWaitPause::next) {
+        PdhRequestWaitPause::next = nullptr;
+        // Follow the POSIX wait contract: release the lock while stopped, then
+        // return with it held so the C++ wait can recheck its predicate.
+        if (pthread_mutex_unlock(mutex) != 0) std::abort();
+        pause->latch.block();
+        if (pthread_mutex_lock(mutex) != 0) std::abort();
+        return 0;
+    }
+    return __real_pthread_cond_clockwait(condition, mutex, clock, deadline);
+}
+
+TEST_CASE("Gemini PDH wire - the first pending identity cannot be overwritten", "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    hub.set_muted(true);
+    PdhRequestWaitPause pause;
+    std::atomic<bool> reached_marker{false};
+    using alpacacore::logging::LogLevel;
+    CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Trace && message == "Power hub: unsolicited reply '*Zmarker'") {
+            reached_marker.store(true);
+        }
+    });
+
+    gemini::GeminiPdhWrapperHooks hooks;
+    hooks.before_version_request = [&] { hub.set_muted(false); };
+    gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+    PdhWrapperReset reset_hooks;
+
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    std::atomic<int> connect_code{-1};
+    std::jthread connect([&] {
+        PdhRequestWaitPause::next = &pause;
+        connect_code.store(alpacacore::test::worker_code_of([&] { wrapper.connect(hub_config(hub)); }));
+    });
+    const bool waiting = pause.latch.wait_entered();
+    bool both_read = false;
+    if (waiting) {
+        hub.push_unsolicited("*HGeminiPowerBoxPlusAdv3#*HGeminiFlatPanelLite#*Zmarker#");
+        both_read = wait_until([&] { return reached_marker.load(); }, std::chrono::milliseconds(1000));
+    }
+    pause.latch.release();
+    connect.join();
+
+    REQUIRE(waiting);
+    REQUIRE(both_read);
+    CHECK(connect_code.load() == 0);
+    CHECK(hub.count(">H#") == 1);
+}
+
+TEST_CASE("Gemini PDH wire - a complete firmware reply is evaluated even if the port then drops",
+          "[gemini][switch][unit][fake]") {
+    FakeGeminiPdh hub;
+    const auto port = hub.slave_path();
+    PdhRequestWaitPause pause;
+    std::atomic<bool> reached_marker{false};
+    using alpacacore::logging::LogLevel;
+    CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Trace && message == "Power hub: unsolicited reply '*Zmarker'") {
+            reached_marker.store(true);
+        }
+    });
+    gemini::GeminiPdhWrapperHooks hooks;
+    hooks.before_version_request = [&] {
+        hub.set_muted(true);
+        PdhRequestWaitPause::next = &pause;
+    };
+    gemini::set_gemini_pdh_wrapper_hooks_for_testing(std::move(hooks));
+    PdhWrapperReset reset_hooks;
+
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    std::pair<int, std::string> result;
+    std::jthread connect([&] { result = error_of([&] { wrapper.connect(hub_config(hub)); }); });
+    const bool waiting = pause.latch.wait_entered();
+    bool reply_read = false;
+    bool released_port = false;
+    if (waiting) {
+        hub.push_unsolicited("*V305#*Zmarker#");
+        reply_read = wait_until([&] { return reached_marker.load(); }, std::chrono::milliseconds(750));
+        hub.sever_link();
+        released_port =
+            wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::milliseconds(750));
+    }
+    pause.latch.release();
+    connect.join();
+
+    REQUIRE(waiting);
+    REQUIRE(reply_read);
+    REQUIRE(released_port);
+    CHECK(result.first == alpacacore::AlpacaError::NotConnected);
+    CHECK(result.second.starts_with("Gemini power hub firmware 3.0.5 is older than the minimum 3.0.8"));
+}
+#endif
+
+TEST_CASE("Gemini PDH wire - a named hub is tried promptly and given time to boot before retry",
+          "[gemini][switch][unit][fake]") {
+    const bool retry = GENERATE(false, true);
+    FakeGeminiPdh hub;
+    if (retry) hub.set_handshake("*HGeminiFlatPanelLite#");
+    using Clock = std::chrono::steady_clock;
+    using alpacacore::logging::LogLevel;
+    std::vector<Clock::time_point> queries;
+    bool warned_unlisted = false;
+    CaseLogSink sink(LogLevel::Trace, [&](LogLevel level, std::string_view message) {
+        if (level == LogLevel::Trace && message == "Power hub command: >H#") {
+            queries.push_back(Clock::now());
+        } else if (level == LogLevel::Warn && message.starts_with("Power hub handshake attempt 1 got")) {
+            hub.set_handshake("*HGeminiPowerBoxPlusAdv3#");
+        } else if (level == LogLevel::Warn && message.starts_with("Power hub reports an unlisted model")) {
+            warned_unlisted = true;
+        }
+    });
+
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    const auto started = Clock::now();
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    REQUIRE(queries.size() == (retry ? 2 : 1));
+    CHECK(queries.front() - started < std::chrono::milliseconds(750));
+    if (retry) CHECK(queries.back() - queries.front() >= std::chrono::milliseconds(1800));
+    CHECK_FALSE(warned_unlisted);
+}
+
+TEST_CASE("Gemini PDH wire - opening the hub flushes only its own tty input", "[gemini][switch][unit][fake]") {
+    const int fd = GENERATE(0, 42);
+    alpacacore::test::PtyPair unrelated("Gemini PDH unrelated tty");
+    struct termios mode {};
+    REQUIRE(tcgetattr(unrelated.keepalive_fd(), &mode) == 0);
+    cfmakeraw(&mode);
+    REQUIRE(tcsetattr(unrelated.keepalive_fd(), TCSANOW, &mode) == 0);
+    const alpacacore::test::ScopedTestFdAlias alias(fd, unrelated.keepalive_fd());
+
+    const std::string queued = "unrelated reply";
+    const std::atomic<bool> stop{false};
+    REQUIRE(alpacacore::test::pty_write_bounded(unrelated.master_fd(), queued, stop) == queued.size());
+    int ready = 0;
+    REQUIRE(wait_until([&] { return ioctl(fd, FIONREAD, &ready) == 0 && ready == static_cast<int>(queued.size()); },
+                       std::chrono::seconds(5)));
+
+    FakeGeminiPdh hub;
+    hub.push_unsolicited("partial boot chatter");
+    int hub_ready = 0;
+    REQUIRE(wait_until([&] { return ioctl(hub.keepalive_fd(), FIONREAD, &hub_ready) == 0 && hub_ready > 0; },
+                       std::chrono::seconds(5)));
+
+    gemini::GeminiPdhProtocolWrapper wrapper(alpacacore::util::default_task_clock());
+    REQUIRE(wrapper.connect(hub_config(hub)) == 308);
+    CHECK(hub.count(">H#") == 1);
+    REQUIRE(ioctl(fd, FIONREAD, &ready) == 0);
+    CHECK(ready == static_cast<int>(queued.size()));
+}
+
+TEST_CASE("Gemini PDH scan - counts every held hub in a large by-id list", "[gemini][switch][unit][fake][scan]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    gemini::GeminiPdhScanHooks hooks;
+    hooks.roots = tree.roots();
+    gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
+    PdhScanReset reset;
+
+    std::vector<alpacacore::util::SerialPortClaim> claims;
+    std::set<std::string> expected;
+    for (int i = 0; i < 64; ++i) {
+        const auto index = std::to_string(i);
+        const auto path = tree.add_port("hub" + index, "1a86", "", "USB Serial", "usb-CH340-hub-" + index);
+        auto claim = alpacacore::util::SerialPortClaim::acquire(path, alpacacore::util::SerialClaimKind::Link,
+                                                                "Gemini power hub");
+        REQUIRE(claim.held());
+        claims.push_back(std::move(claim));
+        expected.insert(path);
+    }
+
+    const auto ports = gemini::enumerate_gemini_pdh_ports();
+    REQUIRE(ports.size() == expected.size());
+    for (const auto& port : ports) {
+        CHECK(expected.erase(port.port_path) == 1);
+    }
+    CHECK(expected.empty());
+}
+
 TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused",
           "[gemini][switch][unit][fake][scan]") {
     alpacacore::test::FakeUsbSerialTree tree;
@@ -1521,10 +1915,15 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     FakeGeminiPdh not_candidate;  // a raw node with no USB descriptor
     FakeGeminiPdh out_of_range;
     std::atomic<int> rejected_box_warnings{0};
+    std::atomic<bool> probed_dangling_link{false};
     using alpacacore::logging::LogLevel;
-    CaseLogSink sink(LogLevel::Warn, [&](LogLevel level, std::string_view message) {
+    CaseLogSink sink(LogLevel::Info, [&](LogLevel level, std::string_view message) {
         if (level == LogLevel::Warn && message.find("not the Advanced 3") != std::string_view::npos) {
             ++rejected_box_warnings;
+        }
+        if (level == LogLevel::Info && message.starts_with("Probing ") &&
+            message.find("USB_Serial_B") != message.npos) {
+            probed_dangling_link.store(true);
         }
     });
     other_box.set_handshake("*HGeminiPowerBoxPlusV3#");
@@ -1560,6 +1959,7 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     const auto ports = gemini::enumerate_gemini_pdh_ports();
     pull.join();
 
+    CHECK_FALSE(probed_dangling_link.load());
     REQUIRE(ports.size() == 3);
     CHECK(ports[0].port_path == found_by_id.slave_path());
     CHECK(ports[0].device_id == "usb-1a86_USB_Serial_A-if00-port0");
@@ -1577,10 +1977,32 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     holder.disconnect();
 }
 
-TEST_CASE("Gemini PDH probe - A real handshake works without scan hooks", "[gemini][switch][unit][fake]") {
+TEST_CASE("Gemini PDH probe - allows the hub to boot and discards partial boot input", "[gemini][switch][unit][fake]") {
     FakeGeminiPdh hub;
+    PdhScanReset reset;
     gemini::set_gemini_pdh_scan_hooks_for_testing({});
-    CHECK(gemini::probe_gemini_pdh_port(hub.slave_path()));
+    const auto before = alpacacore::test::fds_open_on(hub.slave_path());
+    std::atomic<bool> queued_boot_input{false};
+    std::jthread inject([&] {
+        if (wait_until([&] { return alpacacore::test::fds_open_on(hub.slave_path()).size() > before.size(); })) {
+            // Wait until the initial flush has finished, then simulate an incomplete boot message.
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            hub.push_unsolicited("partial boot chatter");
+            queued_boot_input.store(wait_until([&] {
+                int waiting = 0;
+                return ioctl(hub.keepalive_fd(), FIONREAD, &waiting) == 0 && waiting > 0;
+            }));
+        }
+    });
+
+    const auto started = std::chrono::steady_clock::now();
+    const bool matched = gemini::probe_gemini_pdh_port(hub.slave_path());
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    inject.join();
+
+    REQUIRE(queued_boot_input.load());
+    CHECK(matched);
+    CHECK(elapsed >= std::chrono::milliseconds(1800));
     CHECK(hub.count(">H#") == 1);
 }
 
@@ -1808,21 +2230,30 @@ TEST_CASE("Gemini PDH Switch Driver - a link lost as the wrapper's connect retur
 
 TEST_CASE("Gemini PDH Switch Driver - a Disconnect recorded before the connect task runs keeps the hub down",
           "[gemini][switch][unit][fake]") {
+    const bool initially_connected = GENERATE(false, true);
     FakeGeminiPdh hub;
     auto driver = gemini::create_gemini_pdh_switch(0, hub.slave_path(), 19200);
-    // Hold the connect task at its entry log line, before it reaches set_connected(true), so the synchronous
-    // disconnect below runs while the task is in flight and finds the hub down (no thread-start race).
+    if (initially_connected) {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        REQUIRE(alpacacore::util::is_serial_port_in_use(hub.slave_path()));
+    }
+    const auto handshakes = hub.count(">H#");
+    // Hold the connect task before it takes the transition lock. The
+    // synchronous disconnect must close any live session before returning.
     alpacacore::test::Latch held;
     CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](alpacacore::logging::LogLevel, std::string_view m) {
         if (m == "run_connection_task: entry connect=true") held.block();
     });
     driver->connect();
     REQUIRE(held.wait_entered());
-    driver->set_connected(false);  // recorded for the task in flight, nothing to tear down
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(hub.slave_path()));
     held.release();
     CHECK(wait_until([&] { return !driver->get_connecting(); }));
     CHECK_FALSE(driver->get_connected());
-    CHECK(hub.commands().empty());  // the task consumed the disconnect and never opened the port
+    CHECK(hub.count(">H#") == handshakes);  // the pending Connect never reopens the port
 }
 
 // Falsified by: gemini_pdh_protocol_wrapper.cpp:736 delete the link_lost_at_.note(clock_.now()) call (no stamp at the

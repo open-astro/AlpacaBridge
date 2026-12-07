@@ -152,6 +152,10 @@ public:
         return link_lost_at_.consume();
     }
 
+    void set_after_connection_check_hook_for_testing(std::function<void()> hook) {
+        after_connection_check_hook_ = std::move(hook);
+    }
+
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
         // below runs under it and the I/O lock, never under mutex_ (decision 0016).
@@ -272,6 +276,7 @@ public:
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         ensure_connected();
+        if (after_connection_check_hook_) after_connection_check_hook_();  // test seam: a Disconnect lands here
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!wheel_info_valid_ || wheel_info_.slot_count <= 0) {
@@ -585,6 +590,7 @@ private:
     util::TaskClock& clock_;
     // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
     mutable util::LinkLostStamp link_lost_at_;
+    std::function<void()> after_connection_check_hook_;  // test seam: set_after_connection_check_hook_for_testing()
     // Under io_mutex_: the open this driver holds (open_link_ 0 = none), the serial every Connect binds once one is
     // known (kept across Disconnect, in memory only: decision 0018), and the last position read, for the loss log.
     // Mutable: a staleness loss found by the const Position getter closes the open.
@@ -625,6 +631,10 @@ std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel(int device_number,
 
 std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel_by_index(int device_number, int wheel_index) {
     return create_zwo_efw_filterwheel_by_index(device_number, wheel_index, ZWOEFWSDKWrapper::instance());
+}
+
+void set_after_connection_check_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
+    dynamic_cast<ZWOEFWFilterWheelDriver&>(driver).set_after_connection_check_hook_for_testing(std::move(hook));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {

@@ -68,6 +68,44 @@
 
 namespace alpacacore::test {
 
+// Temporarily point a process descriptor at a test tty, restoring its old
+// file and close-on-exec flag (or its closed state) when the case exits.
+class ScopedTestFdAlias {
+public:
+    ScopedTestFdAlias(int target, int source) : target_(target) {
+        flags_ = ::fcntl(target_, F_GETFD);
+        if (flags_ >= 0) {
+            backup_ = ::fcntl(target_, F_DUPFD_CLOEXEC, 3);
+            if (backup_ < 0) throw std::system_error(errno, std::generic_category(), "save test descriptor");
+        } else if (errno != EBADF) {
+            throw std::system_error(errno, std::generic_category(), "inspect test descriptor");
+        }
+        if (::dup2(source, target_) != target_) {
+            const int error = errno;
+            if (backup_ >= 0) ::close(backup_);
+            throw std::system_error(error, std::generic_category(), "alias test descriptor");
+        }
+    }
+
+    ~ScopedTestFdAlias() {
+        if (backup_ >= 0) {
+            (void)::dup2(backup_, target_);
+            (void)::fcntl(target_, F_SETFD, flags_);
+            ::close(backup_);
+        } else {
+            ::close(target_);
+        }
+    }
+
+    ScopedTestFdAlias(const ScopedTestFdAlias&) = delete;
+    ScopedTestFdAlias& operator=(const ScopedTestFdAlias&) = delete;
+
+private:
+    int target_;
+    int backup_ = -1;
+    int flags_ = -1;
+};
+
 /// Put a pty master into non-blocking mode. Call once, right after
 /// posix_openpt(), before any worker thread can write to it.
 inline bool make_pty_nonblocking(int fd) {

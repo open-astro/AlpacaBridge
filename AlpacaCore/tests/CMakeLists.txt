@@ -303,6 +303,17 @@ if(TARGET alpacacore_wandererastro)
          test_wandererastro_filterwheel.cpp test_wandererastro_box_switch.cpp)
     # cover/wheel/box over the pty streamer fake + fail-fast rotator [stress], #271
     list(APPEND TEST_SOURCES test_wandererastro_concurrency_stress.cpp)
+    include(CheckCXXSourceCompiles)
+    include(CheckLinkerFlag)
+    check_cxx_source_compiles([=[
+        #include <chrono>
+        std::chrono::steady_clock::time_point steady_now() noexcept asm("_ZNSt6chrono3_V212steady_clock3nowEv");
+        int main() { return steady_now().time_since_epoch().count() < 0; }
+    ]=] ALPACACORE_HAVE_LIBSTDCXX_STEADY_CLOCK)
+    check_linker_flag(CXX "LINKER:--wrap=pthread_mutex_unlock" ALPACACORE_HAVE_LINKER_WRAP)
+    if(ALPACACORE_HAVE_LIBSTDCXX_STEADY_CLOCK AND ALPACACORE_HAVE_LINKER_WRAP)
+        list(APPEND TEST_SOURCES test_wandererastro_boundaries.cpp)
+    endif()
 endif()
 if(TARGET alpacacore_gemini AND TARGET alpacacore_wandererastro)
     # Serial port retune across drivers, open-astro#1202.
@@ -466,10 +477,21 @@ endif()
 if(TARGET alpacacore_gemini)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_gemini)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_GEMINI)
+    include(CheckCXXSymbolExists)
+    check_cxx_symbol_exists(pthread_cond_clockwait "pthread.h" ALPACACORE_HAVE_PTHREAD_COND_CLOCKWAIT)
+    if(ALPACACORE_HAVE_PTHREAD_COND_CLOCKWAIT)
+        set_property(SOURCE test_gemini_pdh_switch.cpp APPEND PROPERTY COMPILE_DEFINITIONS ALPACACORE_TEST_PDH_TIMED_WAIT)
+        target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=pthread_cond_clockwait")
+    endif()
 endif()
 if(TARGET alpacacore_wandererastro)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_wandererastro)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_WANDERERASTRO)
+    if(ALPACACORE_HAVE_LIBSTDCXX_STEADY_CLOCK AND ALPACACORE_HAVE_LINKER_WRAP)
+        target_link_options(alpacacore_tests PRIVATE
+            "LINKER:--wrap=_ZNSt6chrono3_V212steady_clock3nowEv"
+            "LINKER:--wrap=pthread_mutex_unlock")
+    endif()
 endif()
 if(TARGET alpacacore_svbony)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_svbony)

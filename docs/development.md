@@ -231,7 +231,9 @@ several matrix rows with the same `vendor` and distinct `shard` values. A row ca
 select files or line spans (`<file>:<first>-<last>`) through Mull's `mutationRanges` file, `scope`
 to select source files with a compiler regex, or both: `scope` narrows the build to some files and
 `ranges` splits one of them across rows. Each row builds the whole driver and runs
-`alpacacore_tests` unless it specifies another `test_target`.
+`alpacacore_tests` unless it specifies another `test_target`. All WandererAstro shards set
+`libstdcxx_assertions: true` so the entire test build checks libstdc++ preconditions, including
+invalid optional access introduced by a mutant.
 
 The weekly comparison merges every shard and checks the combined report against the driver's baseline.
 When comparing a single shard locally, pass `--scope` to reject mutations outside the chosen regex and
@@ -254,6 +256,8 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   A manual run takes a `vendors` input (space-separated vendor names, empty for every row); a row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
+- The Gemini power hub protocol and flat panel driver shards enable libstdc++ assertions to detect
+  invalid array indices and reads of empty optionals.
 - Bisque has four rows and RemoteAlpaca six: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
   on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
   RemoteAlpaca's shard 3 was then split into 3a and 3b, and ten Gemini, QHY, WandererAstro, ToupTek and

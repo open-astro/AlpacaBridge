@@ -1105,6 +1105,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 310,
+    "mutator": "cxx_init_const",
+    "line": "int count = SVBGetNumOfConnectedCameras();",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand fails test_svbony_c_api_wrappers.cpp:232-234), a binary the job does not run; in alpacacore_tests the real arm64 SDK refuses every made-up index, so the 2026-12-01 x86 kill came from a stub SDK (#3259)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
     "at": 312,
     "mutator": "cxx_le_to_gt",
     "line": "if (count <= 0) {",
