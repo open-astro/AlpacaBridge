@@ -40,7 +40,8 @@ namespace alpacacore::test {
 // firmware "1.0" the probes are sent as T5..T7 instead. Every other request is recorded and gets no reply, so a
 // test sees a calibrate (#CA!) or LED (#SL...) command the driver must never send.
 // set_quick_read_error(true) models what the rig's module did (2026-12-07): a #GW! within 1 s (real time) of the
-// previous one is answered with Ta 1.23 degC low, one more step for each further quick read.
+// previous one is answered with Ta 1.23 degC low, one more step for each further quick read. lose_replies(n): the
+// module takes the next n #GW! (they count for the quick-read error) and their replies never reach the host.
 // KNOWN PARITY GAPS: the module's own answers to #CA! and #SL are not modelled (the driver never sends them); the
 // ER field is a constant; St holds whatever the test sets, it does not follow a plugged or unplugged probe.
 class FakePrimaLuceLabEcco {
@@ -98,11 +99,16 @@ public:
         probes_[2] = std::move(third);
     }
 
-    // Ta 123 hundredths low per #GW! sent within 1 s of the previous one (off by default).
-    void set_quick_read_error(bool on) {
+    // Ta 123 hundredths low per #GW! sent within @p window of the previous one (off by default). The rig's module
+    // showed it at 1 s; a wider window gives a test margin over the driver's 1 s reply timeout.
+    void set_quick_read_error(bool on, std::chrono::milliseconds window = std::chrono::seconds(1)) {
         std::lock_guard<std::mutex> lock(mutex_);
         quick_read_error_ = on;
+        quick_window_ = window;
     }
+
+    // The next @p count #GW! reach the module, and their replies are lost on the way back.
+    void lose_replies(int count) { lost_replies_.store(count); }
 
     // One-shot: the next #GW! is answered after @p delay (the contract sweep's connect hold; the reply timeout is
     // 1 s, so a hold under it delays the handshake without failing it).
@@ -210,10 +216,14 @@ private:
             requests_cv_.notify_all();
             if (request != "#GW" || muted_.load()) return;
             const auto now = std::chrono::steady_clock::now();
-            const bool quick = last_read_ && now - *last_read_ < std::chrono::seconds(1);
+            const bool quick = last_read_ && now - *last_read_ < quick_window_;
             last_read_ = now;
             quick_steps_ = quick_read_error_ && quick ? quick_steps_ + 1 : 0;
             reply = (foreign_ ? *foreign_ : packet_locked()) + "\r\n";
+            if (lost_replies_.load() > 0) {
+                lost_replies_.fetch_sub(1);
+                return;
+            }
         }
         static_cast<void>(pty_write_bounded(pty_.master_fd(), reply.data(), reply.size(), stop_));
     }
@@ -240,6 +250,8 @@ private:
     std::optional<std::string> foreign_;
     bool quick_read_error_ = false;
     int quick_steps_ = 0;
+    std::chrono::milliseconds quick_window_{std::chrono::seconds(1)};
+    std::atomic<int> lost_replies_{0};
     std::optional<std::chrono::steady_clock::time_point> last_read_;
     std::mutex gate_mutex_;
     std::condition_variable gate_cv_;
