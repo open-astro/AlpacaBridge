@@ -402,13 +402,23 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a poll right after a R
     d.refresh();
     const int reads = rig.fake().count("#GW");
 
-    alpacacore::test::tick(rig.clock(), 500ms, kBound);  // the poll wakes at 2.0 s, 0.4 s after the Refresh
+    alpacacore::test::tick(rig.clock(), 500ms, kBound);  // the poll wakes at 2.1 s, 0.5 s after the Refresh
     CHECK(rig.fake().count("#GW") == reads);
     CHECK(d.get_connected());
     CHECK(d.get_link_fault().empty());
 
-    rig.tick();  // 4.1 s: 2.5 s after the Refresh
+    rig.tick();  // 4.2 s: 2.6 s after the Refresh
     CHECK(rig.fake().count("#GW") == reads + 1);
+
+    // The skipped poll is not a failed one: a Refresh, a skipped poll, then two silent polls do not latch the fault
+    // (three would).
+    rig.clock().advance(1600ms);  // 5.8 s
+    d.refresh();
+    alpacacore::test::tick(rig.clock(), 500ms, kBound);  // 6.3 s: skipped
+    rig.fake().set_muted(true);
+    rig.tick(2);
+    CHECK(d.get_link_fault().empty());
+    rig.fake().set_muted(false);
 }
 
 // --- Identity ---
