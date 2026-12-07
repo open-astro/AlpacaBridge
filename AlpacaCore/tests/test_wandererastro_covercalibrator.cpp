@@ -707,6 +707,21 @@ bool make_eventfd_readable(int fd) {
 
 }  // namespace
 
+// Falsified by: treating an overlong line as the end of the Cover probe.
+TEST_CASE("WandererAstro Cover scan - discovery resumes after an overlong status line",
+          "[wandererastro][covercalibrator][autodetect]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
+    alpacacore::test::FakeSerialStreamer cover(std::string(257, 'x') + kCoverFrame, 20ms);
+    tree.add_linked_port("ttyUSB0", cover.slave_path(), "1a86", "", "USB Serial");
+
+    const auto found = wanderer::enumerate_wanderer_ports();
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].port_path == cover.slave_path());
+    CHECK(found[0].firmware_version == 20240301);
+}
+
 // Falsified by: wandererastro_protocol_wrapper.cpp enumerate_wanderer_ports() not adding a by-id port to `probed`,
 // so its raw node is probed again and the cover is listed twice.
 TEST_CASE("WandererAstro Cover scan - lists covers by-id and by raw node and skips what it must not open",
