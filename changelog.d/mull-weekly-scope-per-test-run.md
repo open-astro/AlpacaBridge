@@ -1,0 +1,3 @@
+### Changed (tooling)
+
+- **Weekly Mull run: each mutant's test run gets its own 3 GB memory scope, and two more QHY rows are split**, CI, refs #3259. Run 47706991484 lost gphoto's report at mutant 593 of 671 (exit 137) because the 12 GB scope around Mull and its test runs killed Mull with the runaway mutant on the runner's systemd 255. Mull now runs with no limit and starts the test binary through `.github/scripts/mull-test-scope.sh` (`--test-program`), so a runaway mutant dies alone and counts as killed. QHY camera-4 and focuser-wire-1, which hit the 360-minute limit at 120 of 130 and 127 of 144 mutants, are each split in two (camera-4a/4b, focuser-wire-1a/1b), estimated at 3.3 to 3.5 hours.
