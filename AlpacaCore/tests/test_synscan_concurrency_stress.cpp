@@ -229,6 +229,26 @@ TEST_CASE("SynScan telescope - destruction races an in-flight connect", "[synsca
         25);
 }
 
+// The destructor ends the connect task before it touches anything else: the closing hook, the first step after that,
+// finds no connect in flight. A slow handset keeps the connect running when the driver is destroyed.
+TEST_CASE("SynScan telescope - destruction ends an in-flight connect before the teardown starts",
+          "[synscan][telescope][unit]") {
+    auto base = tracking_on_responder();
+    alpacacore::test::FakeMountServer server([base](const std::string& chunk) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return base(chunk);
+    });
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, synscan_endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
+    const AlpacaDriver& observed = *driver;
+    alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver,
+                                                              [&observed] { CHECK_FALSE(observed.get_connecting()); });
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver.reset();
+}
+
 TEST_CASE("SynScan telescope - destruction mid-operation (slew/pulse threads live)", "[synscan][telescope][stress]") {
     alpacacore::test::FakeMountServer server(tracking_on_responder());
     REQUIRE(server.ok());

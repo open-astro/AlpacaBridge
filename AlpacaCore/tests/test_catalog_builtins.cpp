@@ -2830,6 +2830,18 @@ TEST_CASE("Builtin catalog - SynScan synscanVersion defaults to auto and the fac
 #endif
 }
 
+#ifdef ALPACACORE_ENABLE_SYNSCAN
+TEST_CASE("Builtin catalog - SynScan lists its USB serial identity", "[catalog][synscan][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto& identities = catalog.usb_serial_identities();
+    const auto identity = std::find_if(identities.begin(), identities.end(),
+                                       [](const UsbSerialIdentity& row) { return row.key == kSynScanKey; });
+    REQUIRE(identity != identities.end());
+    const auto& tokens = identity->tokens;
+    CHECK(std::find(tokens.begin(), tokens.end(), "Prolific") != tokens.end());
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // QHY camera, filter wheel (integrated and CFW3) and Q-Focuser. The CFW3 and
 // Q-Focuser auto-detect factories construct without a scan (#659), so no port

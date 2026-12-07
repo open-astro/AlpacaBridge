@@ -28,6 +28,8 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
+#include <ctime>
 #include <exception>
 #include <functional>
 #include <future>
@@ -302,6 +304,19 @@ TEST_CASE("SynScan host clock - an untrusted connect leaves the mount clock alon
                     "leaving the mount clock alone until the host clock is set or a client writes UTCDate") == 1);
 }
 
+TEST_CASE("SynScan host clock - every untrusted connect warns once that the mount clock is left alone",
+          "[synscan][clock]") {
+    TrustGuard trust(false);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    rig.driver->set_connected(false);
+    rig.connect();
+
+    CHECK(log.count(alpacacore::logging::LogLevel::Warn,
+                    "leaving the mount clock alone until the host clock is set or a client writes UTCDate") == 2);
+}
+
 TEST_CASE("SynScan host clock - a trusted connect writes the host clock into the mount", "[synscan][clock]") {
     TrustGuard trust(true);
     Rig rig(true);
@@ -311,6 +326,114 @@ TEST_CASE("SynScan host clock - a trusted connect writes the host clock into the
     CHECK(rig.handset.count('W') == 1);
     CHECK(rig.handset.count('h') == 0);  // the write established UTC; no sample
     CHECK(near_host_now(rig.driver->get_utc_date()));
+}
+
+// The zone byte and the DST flag of the `H` write come from the host zone at the written instant.
+TEST_CASE("SynScan host clock - a UTCDate write sends the host zone and DST flag", "[synscan][clock]") {
+    struct RestoreTimezone {
+        std::optional<std::string> previous;
+        RestoreTimezone() {
+            if (const auto* tz = std::getenv("TZ")) previous = tz;
+        }
+        ~RestoreTimezone() {
+            if (previous) {
+                ::setenv("TZ", previous->c_str(), 1);
+            } else {
+                ::unsetenv("TZ");
+            }
+            ::tzset();
+        }
+    } restore_timezone;
+    REQUIRE(::setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1) == 0);  // New York: UTC-5, UTC-4 in summer
+    ::tzset();
+    TrustGuard trust(false);
+    Rig rig(false);
+    rig.connect();
+
+    const auto h_command = [&] {
+        std::lock_guard<std::mutex> lock(rig.handset.mutex);
+        const auto it = std::find_if(rig.handset.commands.rbegin(), rig.handset.commands.rend(),
+                                     [](const std::string& c) { return !c.empty() && c[0] == 'H'; });
+        REQUIRE(it != rig.handset.commands.rend());
+        return *it;
+    };
+    rig.driver->set_utc_date(std::chrono::sys_days{std::chrono::year{2026} / 1 / 15} + std::chrono::hours(12));
+    auto winter = h_command();
+    REQUIRE(winter.size() == 9);
+    CHECK(static_cast<unsigned char>(winter[7]) == 251);  // -5 h
+    CHECK(winter[8] == 0);
+    rig.driver->set_utc_date(std::chrono::sys_days{std::chrono::year{2026} / 7 / 15} + std::chrono::hours(12));
+    auto summer = h_command();
+    REQUIRE(summer.size() == 9);
+    CHECK(static_cast<unsigned char>(summer[7]) == 251);  // the standard zone: DST is the flag
+    CHECK(summer[8] == 1);
+}
+
+TEST_CASE("SynScan host clock - a UTCDate write sends the client's date and time as local fields", "[synscan][clock]") {
+    struct RestoreTimezone {
+        std::optional<std::string> previous;
+        RestoreTimezone() {
+            if (const auto* tz = std::getenv("TZ")) previous = tz;
+        }
+        ~RestoreTimezone() {
+            if (previous) {
+                ::setenv("TZ", previous->c_str(), 1);
+            } else {
+                ::unsetenv("TZ");
+            }
+            ::tzset();
+        }
+    } restore_timezone;
+    REQUIRE(::setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1) == 0);  // New York: UTC-4 in July
+    ::tzset();
+    TrustGuard trust(false);
+    Rig rig(false);
+    rig.connect();
+    rig.driver->set_utc_date(std::chrono::sys_days{std::chrono::year{2026} / 7 / 15} + std::chrono::hours(12) +
+                             std::chrono::minutes(34) + std::chrono::seconds(56));
+    std::string h;
+    {
+        std::lock_guard<std::mutex> lock(rig.handset.mutex);
+        const auto it = std::find_if(rig.handset.commands.rbegin(), rig.handset.commands.rend(),
+                                     [](const std::string& c) { return !c.empty() && c[0] == 'H'; });
+        REQUIRE(it != rig.handset.commands.rend());
+        h = *it;
+    }
+    // hour, minute, second, month, day, year, zone, DST: 12:34:56 UTC is 08:34:56 local
+    CHECK(h == std::string{'H', 8, 34, 56, 7, 15, 26, static_cast<char>(251), 1});
+}
+
+TEST_CASE("SynScan host clock - a UTCDate write in winter sends the DST flag off", "[synscan][clock]") {
+    struct RestoreTimezone {
+        std::optional<std::string> previous;
+        RestoreTimezone() {
+            if (const auto* tz = std::getenv("TZ")) previous = tz;
+        }
+        ~RestoreTimezone() {
+            if (previous) {
+                ::setenv("TZ", previous->c_str(), 1);
+            } else {
+                ::unsetenv("TZ");
+            }
+            ::tzset();
+        }
+    } restore_timezone;
+    REQUIRE(::setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1) == 0);  // New York: UTC-5 in January
+    ::tzset();
+    TrustGuard trust(false);
+    Rig rig(false);
+    rig.connect();
+    rig.driver->set_utc_date(std::chrono::sys_days{std::chrono::year{2026} / 1 / 15} + std::chrono::hours(12) +
+                             std::chrono::minutes(34) + std::chrono::seconds(56));
+    std::string h;
+    {
+        std::lock_guard<std::mutex> lock(rig.handset.mutex);
+        const auto it = std::find_if(rig.handset.commands.rbegin(), rig.handset.commands.rend(),
+                                     [](const std::string& c) { return !c.empty() && c[0] == 'H'; });
+        REQUIRE(it != rig.handset.commands.rend());
+        h = *it;
+    }
+    CHECK(h == std::string{'H', 7, 34, 56, 1, 15, 26, static_cast<char>(251), 0});
 }
 
 TEST_CASE("SynScan host clock - a refused re-sync worker logs the failure and the next event retries",
@@ -670,6 +793,30 @@ TEST_CASE("SynScan host clock - a client UTCDate write after the host clock chan
     CHECK(rig.driver->get_utc_date() == client + std::chrono::seconds(1));
 }
 
+TEST_CASE("SynScan host clock - a re-sync waiting for motion writes nothing once the link is lost",
+          "[synscan][clock]") {
+    TrustGuard trust(true);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    rig.driver->move_axis(0, 0.5);
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::BecameTrusted, milliseconds(0)});
+    const auto body = log.wait_for_motion_waiter(kBound);
+    REQUIRE(body.has_value());
+    REQUIRE(rig.clock.wait_for_waiter_thread(*body, kBound));
+    rig.driver->move_axis(0, 0.0);  // the motion ends, so only the lost link can stop the write
+    const int writes = rig.handset.count('H');
+
+    REQUIRE(rig.server.drop_connections());
+    sc::poll_status_now_for_testing(*rig.driver);  // the read meets the closed socket
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK(rig.done.wait(1, kBound) == std::optional<bool>(false));
+    CHECK(log.count(alpacacore::logging::LogLevel::Warn, "re-sync") == 0);  // no read or write was tried
+    CHECK(rig.handset.count('H') == writes);
+}
+
 TEST_CASE("SynScan host clock - a disconnect ends a re-sync waiting for motion without a write", "[synscan][clock]") {
     TrustGuard trust(true);
     LogCapture log;
@@ -882,4 +1029,91 @@ TEST_CASE("SynScan host clock - a done hook that throws does not escape the re-s
     rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(5000)});
     REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
     CHECK(rig.handset.count('H') == 3);
+}
+
+TEST_CASE("SynScan host clock - a re-sync after a client UTCDate write still writes the host clock",
+          "[synscan][clock]") {
+    TrustGuard trust(true);
+    Rig rig(true);
+    rig.connect();
+    REQUIRE(rig.handset.count('H') == 1);
+    CHECK(sc::clock_resync_starts_for_testing(*rig.driver) == 0);
+
+    rig.driver->set_utc_date(std::chrono::sys_days{std::chrono::year{2001} / 1 / 2});  // before the change
+    REQUIRE(rig.handset.count('H') == 2);
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(2000)});
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 3);
+    CHECK(near_host_now(rig.driver->get_utc_date()));
+    CHECK(sc::clock_resync_starts_for_testing(*rig.driver) == 1);
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(2000)});
+    REQUIRE(rig.done.wait(2, kBound) == std::optional<bool>(true));
+    CHECK(sc::clock_resync_starts_for_testing(*rig.driver) == 2);
+}
+
+TEST_CASE("SynScan host clock - a re-sync waits for an RA PulseGuide to end", "[synscan][clock]") {
+    TrustGuard trust(true);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    REQUIRE(rig.handset.count('H') == 1);
+    rig.driver->pulse_guide(3, 30000);  // West: the RA axis
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(3000)});
+    const auto body = log.wait_for_motion_waiter(kBound);
+    REQUIRE(body.has_value());
+    REQUIRE(rig.clock.wait_for_waiter_thread(*body, kBound));
+    CHECK(rig.handset.count('H') == 1);
+    CHECK(rig.done.size() == 0);
+
+    rig.driver->abort_slew();  // ends the pulse
+    rig.clock.advance(std::chrono::seconds(1));
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 2);
+}
+
+// The pulse's stop body outlives the IsPulseGuiding window when its stop exchange is slow, and still owes the axis a
+// command: the re-sync waits for the body, not only for the window.
+TEST_CASE("SynScan host clock - a re-sync waits for a pulse stop body that outlives its window", "[synscan][clock]") {
+    TrustGuard trust(true);
+    LogCapture log;
+    Rig rig(true);
+    rig.connect();
+    REQUIRE(rig.handset.count('H') == 1);
+    auto gate = std::make_shared<std::promise<void>>();
+    struct OpenGate {  // before the rig is destroyed, so its teardown can join the held body
+        std::shared_ptr<std::promise<void>> gate;
+        bool opened = false;
+        void open() {
+            if (!std::exchange(opened, true)) gate->set_value();
+        }
+        ~OpenGate() { open(); }
+    } open_gate{gate};
+    sc::set_pulse_spawn_for_testing(*rig.driver, [future = gate->get_future().share()](std::function<void()> body) {
+        return std::thread([future, body = std::move(body)] {
+            future.wait();
+            body();
+        });
+    });
+    rig.driver->pulse_guide(0, 500);
+    rig.clock.advance(std::chrono::seconds(3));  // past the 500 ms pulse and its 1.5 s completion delay
+    REQUIRE_FALSE(rig.driver->get_is_pulse_guiding());
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(3000)});
+    const auto waiter = log.wait_for_motion_waiter(kBound);
+    REQUIRE(waiter.has_value());
+    REQUIRE(rig.clock.wait_for_waiter_thread(*waiter, kBound));
+    CHECK(rig.handset.count('H') == 1);
+    CHECK(rig.done.size() == 0);
+
+    open_gate.open();
+    const auto real_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (rig.done.size() == 0 && std::chrono::steady_clock::now() < real_deadline) {
+        rig.clock.advance(std::chrono::seconds(1));
+        (void)rig.clock.wait_for_woken_settled(milliseconds(200));
+    }
+    REQUIRE(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 2);
 }

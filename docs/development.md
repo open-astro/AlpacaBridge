@@ -398,6 +398,12 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   test binary. Mull's `cxx_remove_void_call` on a call that takes a by-value `std::function` or
   `std::string` drops that temporary's destructor, so those mutants survive in Mull while the same edit by
   hand fails a case; the baseline lists them as `misreport`.
+- SynScan has 2232 mutants and its `[synscan]` cases take over 10 minutes run serially. The triage run
+  (issue #3214) took 27 h 05 min on 20 shared x86_64 workers, the same size as the drivers above with no
+  weekly row, so SynScan has none either; check its baseline by hand. The tests from that triage were each
+  proved against their mutant applied by hand; the baseline was built from the triage, not from a second
+  Mull run. Its entries are classified `equivalent` (unreachable lines included, with an "Unreachable:"
+  reason), `misreport` or `skipped-gap`; count them in the JSON.
 - iOptron's iGuider V4L2 wrapper runs in `alpacacore_iguider_v4l2_tests`, which replaces Linux video
   syscalls with a fake that tracks descriptor, stream, and buffer ownership. Its weekly shard builds
   with `_GLIBCXX_ASSERTIONS` to detect out-of-bounds access when a frame's buffer index or length

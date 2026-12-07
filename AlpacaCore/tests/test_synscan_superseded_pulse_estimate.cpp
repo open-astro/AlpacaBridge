@@ -97,10 +97,10 @@ struct Rig {
     MovingHandset handset;
     alpacacore::test::FakeMountServer server{handset.responder()};
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
-    double start_ra_hours = 6.0;
+    double start_ra_hours;
     double start_dec_degrees = 30.0;
 
-    Rig() {
+    explicit Rig(double ra_hours = 6.0) : start_ra_hours(ra_hours) {
         REQUIRE(server.ok());
         handset.set(start_ra_hours, start_dec_degrees);
         sc::ConnectionInfo conn;
@@ -146,6 +146,14 @@ struct Rig {
         INFO("RA offset from start: observed " << arcsec_ra(observed - start_ra_hours) << " arcsec, mount drove "
                                                << arcsec_ra(driven_ra_hours - start_ra_hours) << " arcsec");
         CHECK(std::abs(arcsec_ra(observed - driven_ra_hours)) < kToleranceArcsec);
+    }
+
+    void check_dec(double driven_dec_degrees) {
+        mount_at(start_ra_hours, driven_dec_degrees);
+        const double observed = driver->get_declination();
+        INFO("Dec offset from start: observed " << (observed - start_dec_degrees) * 3600.0 << " arcsec, mount drove "
+                                                << (driven_dec_degrees - start_dec_degrees) * 3600.0 << " arcsec");
+        CHECK(std::abs((observed - driven_dec_degrees) * 3600.0) < kToleranceArcsec);
     }
 };
 
@@ -240,4 +248,84 @@ TEST_CASE("SynScan superseded pulse estimate - Tracking off over a pulse leaves 
     rig.advance(milliseconds(200));
     rig.driver->set_tracking(false);
     rig.check_ra(rig.start_ra_hours + rig.guide_ra_hours(200));
+}
+
+// The Dec estimate follows the pulse direction: South lowers it by the guide rate times the duration.
+TEST_CASE("SynScan superseded pulse estimate - a South pulse lowers the Declination estimate",
+          "[synscan][pulse-guide][superseded-estimate]") {
+    Rig rig;
+    rig.driver->pulse_guide(1, 1000);
+    rig.wait_waiters(2);
+    CHECK(std::abs((rig.driver->get_declination() - (rig.start_dec_degrees - rig.guide_dec_degrees(1000))) * 3600.0) <
+          kToleranceArcsec);
+}
+
+// Path 1 on the Dec axis: 200 ms of the 2000 ms North pulse ran, then 100 ms North: 300 ms driven.
+TEST_CASE("SynScan superseded pulse estimate - a newer Dec pulse leaves the driven displacement",
+          "[synscan][pulse-guide][superseded-estimate]") {
+    Rig rig;
+    rig.driver->pulse_guide(0, 2000);  // North: Dec rises
+    rig.wait_waiters(2);
+    rig.advance(milliseconds(200));
+    rig.driver->pulse_guide(0, 100);
+    rig.wait_waiters(2);
+    rig.advance(milliseconds(100));
+    rig.check_dec(rig.start_dec_degrees + rig.guide_dec_degrees(300));
+}
+
+// A pulse's unrun part is taken back once: a later pulse on the axis finds nothing left of the older one to trim.
+TEST_CASE("SynScan superseded pulse estimate - a pulse already trimmed is not trimmed again",
+          "[synscan][pulse-guide][superseded-estimate]") {
+    Rig rig;
+    rig.driver->pulse_guide(2, 2000);
+    rig.wait_waiters(2);
+    rig.advance(milliseconds(200));
+    rig.driver->set_tracking(false);  // trims the pulse
+    rig.driver->pulse_guide(2, 100);  // publishes its own 100 ms on top of the 200 ms driven
+    rig.check_ra(rig.start_ra_hours + rig.guide_ra_hours(300));
+}
+
+// A West pulse from RA 0 wraps the estimate below zero up to just under 24 h.
+TEST_CASE("SynScan superseded pulse estimate - a West pulse from RA 0 wraps to just under 24 h",
+          "[synscan][pulse-guide][superseded-estimate]") {
+    Rig rig(0.0);
+    rig.driver->pulse_guide(3, 2000);
+    rig.wait_waiters(2);
+    const double ra = rig.driver->get_right_ascension();
+    CHECK(ra >= 0.0);
+    CHECK(std::abs(arcsec_ra(ra - (24.0 - rig.guide_ra_hours(2000)))) < kToleranceArcsec);
+}
+
+// East then West for the same time returns the estimate to exactly 0 h, not 24 h.
+TEST_CASE("SynScan superseded pulse estimate - an East then West pulse back to RA 0 reads 0 h",
+          "[synscan][pulse-guide][superseded-estimate]") {
+    Rig rig(0.0);
+    rig.driver->pulse_guide(2, 1000);
+    rig.wait_waiters(2);
+    rig.advance(milliseconds(1000));  // the East pulse has run in full
+    rig.driver->pulse_guide(3, 1000);
+    rig.wait_waiters(2);
+    CHECK(std::abs(arcsec_ra(rig.driver->get_right_ascension())) < kToleranceArcsec);
+}
+
+// The trim of a pulse cancelled before the mount moved at all brings the estimate back to exactly 0 h, not 24 h.
+TEST_CASE("SynScan superseded pulse estimate - a pulse from RA 0 cancelled at once trims back to 0 h",
+          "[synscan][pulse-guide][superseded-estimate]") {
+    Rig rig(0.0);
+    rig.driver->pulse_guide(2, 2000);
+    rig.wait_waiters(2);
+    rig.driver->set_tracking(false);
+    rig.check_ra(0.0);
+}
+
+// East superseded at once by an equal West pulse: the East part is taken back, the West part stays, which wraps the
+// estimate below zero up to just under 24 h.
+TEST_CASE("SynScan superseded pulse estimate - a trim below RA 0 wraps to just under 24 h",
+          "[synscan][pulse-guide][superseded-estimate]") {
+    Rig rig(0.0);
+    rig.driver->pulse_guide(2, 2000);
+    rig.wait_waiters(2);
+    rig.driver->pulse_guide(3, 2000);
+    rig.wait_waiters(2);
+    rig.check_ra(24.0 - rig.guide_ra_hours(2000));
 }
