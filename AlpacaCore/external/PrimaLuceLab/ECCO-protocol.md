@@ -70,7 +70,7 @@ the key, then removes the key from it and trims). The **rig** reply, serial numb
 | `Ta` | ambient temperature, degC |
 | `Ha` | relative humidity, % |
 | `Pa` | pressure, hPa (the vendor UI's unit) |
-| `T1` `T2` `T3` | probes 5, 6 and 7 with firmware `2.0` |
+| `T1` `T2` `T3` | probes with firmware `2.0`: the vendor code reads them as ports 5, 6, 7, the **rig** shows `T1` is port 7 and `T3` port 5 (see Probe status) |
 | `T5` `T6` `T7` | probes 5, 6 and 7 with firmware `1.0` |
 | `Ls` | LED state, `1` on. The vendor reads it once, on the first packet, to set its dark-mode switch |
 | `St` | probe status, below |
@@ -81,7 +81,7 @@ the key, then removes the key from it and trims). The **rig** reply, serial numb
   station pressure (not reduced to sea level), which is what ASCOM's `Pressure` asks for. A driver should divide the
   integer by 100 rather than insert a point. How a value under 10 (fewer than three digits) or a negative one is
   sent is **unconfirmed**: the vendor code assumes at least two digits.
-- The firmware `2.0` unit sends `T1`..`T3`, as the vendor code expects (**rig**).
+- The firmware `2.0` unit sends `T1`..`T3`, the keys the vendor code expects (**rig**), but not in its port order.
 - **No reading**: the vendor code treats `N.A.`, `--` or `---` as none, but a probe unplugged from its port still
   sends a number (**rig**: with port 7 unplugged every `T` key still had a value). Whether a probe reading is real
   is decided by `St` alone.
@@ -94,11 +94,15 @@ the key, then removes the key from it and trims). The **rig** reply, serial numb
 `St` is a decimal integer holding a 12-bit field (the vendor formats it as three hex digits and reads their bits).
 Each probe gets one of three states:
 
-| Probe | 0 "missing" if | else 2 "uncalibrated" if | else |
-| --- | --- | --- | --- |
-| 5 (`T1`/`T5`) | bit `0x020` set | bit `0x100` set | 1, OK |
-| 6 (`T2`/`T6`) | bit `0x010` set | bit `0x080` set | 1, OK |
-| 7 (`T3`/`T7`) | bit `0x008` set | bit `0x040` set | 1, OK |
+| Port | Key, firmware `2.0` (**rig**) | 0 "missing" if | else 2 "uncalibrated" if | else |
+| --- | --- | --- | --- | --- |
+| 5 | `T3` | bit `0x020` set | bit `0x100` set | 1, OK |
+| 6 | `T2` (by elimination) | bit `0x010` set | bit `0x080` set | 1, OK |
+| 7 | `T1` | bit `0x008` set | bit `0x040` set | 1, OK |
+
+The bits follow the port labels as the vendor code has them. The keys do not: the vendor code reads `T1` as port 5
+and `T3` as port 7, so its UI shows the outer two probes swapped. AlpacaBridge maps by the rig. With firmware `1.0`
+the vendor code reads `T5`..`T7` as ports 5..7; that is **unconfirmed** (no such unit here).
 
 The vendor UI paints state 0 red, 1 green and 2 orange, and shows a probe's temperature only in state 1 ("--"
 otherwise). The manual says a probe with no data and an orange circle needs calibrating, hence the names. The other
@@ -114,11 +118,12 @@ On the **rig**:
   calibration.
 - The unplugged probe still had a temperature: a driver must hide a probe reading unless its state is OK, as the
   vendor UI does.
-- **Which key moved does not match the vendor code.** Both times it was `T1` that jumped while the probe was out
-  (21.15 to 23.45 degC, then 22.79 to 25.05 degC, back to 22.76 on replug); `T3` barely changed. The vendor code
-  reads `T1` as port 5 and `T3` as port 7. So either `T1` is port 7 on firmware `2.0` (and the vendor UI shows the
-  probes swapped), or bits `0x008`/`0x040` belong to the port `T1` reports. Which is **unconfirmed**; unplugging
-  the port 5 probe would settle it. Ports 5 and 6 were not unplugged.
+- With port 7 out, `T1` moved (21.15 to 23.45 degC, then 22.79 to 25.05 degC, back to 22.76 on replug) and `T3`
+  barely changed.
+- The probe on the port labelled 5 unplugged: `St 288` (`0x120`), port 5's "missing" `0x020` and "uncalibrated"
+  `0x100`. This time `T3` moved (25.49 to 25.81 degC, back to 25.53 on replug) and `T1` held at 22.77. Plugged back
+  in: `St 0`.
+- Port 6 was not unplugged: its bits follow the vendor code and `T2` is its key by elimination, both untested.
 
 ## What the vendor's ASCOM driver exposes
 
