@@ -343,6 +343,27 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A move started outside the
     CHECK(rig.alto.count("\"set\"") == 0);
 }
 
+// Falsified by: primalucelab_alto_driver.cpp note_settled() keeping the target once a poll finds the cover still at
+// its end, so a move outside the driver more than 120 s after the command reads Error instead of Moving.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A finished move does not claim a later outside move",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.driver->open_cover();
+    rig.tick();
+    rig.alto.finish_move();
+    rig.tick(242);  // past the 120 s limit, the cover open and still
+    CHECK(rig.driver->get_cover_state() == CoverState::Open);
+
+    rig.alto.start_external_move(0);
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+    rig.alto.finish_move();
+    rig.tick();
+    CHECK(rig.driver->get_cover_state() == CoverState::Closed);
+    CHECK(rig.alto.moves_to(0) == 0);  // the driver sent no close
+}
+
 // Falsified by: primalucelab_alto_driver.cpp probe() / PolledState config not faulting after three silent polls,
 // or not recovering once the unit answers again.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A silent ALTO faults, then recovers",
