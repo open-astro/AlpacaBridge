@@ -317,15 +317,19 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrato
 
 | Model Series | Connection | Linux<br>(arm64) | Status |
 |--------------|------------|------------------|--------|
-| ALTO | USB |  | not yet ConformU validated (rig run on an ALTO-1 and an ALTO-2 pending; ALTO-3 and ALTO-3L untested) |
+| ALTO-1 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ALTO-1/) |
+| ALTO-2 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ALTO-2/) |
+| ALTO-3, ALTO-3L | USB |  | untested (same driver) |
 
 <details>
 <summary><strong>PrimaLuceLab CoverCalibrator Driver Notes</strong></summary>
 
-- **Protocol**: PrimaLuceLab JSON serial protocol at 115200 8N1 over the ALTO's CP210x bridge (no SDK), the focuser's framing; commands from INDI's `alto.cpp`, summary in `AlpacaCore/external/PrimaLuceLab/ALTO-protocol.md`. One driver for ALTO-1, ALTO-2, ALTO-3 and ALTO-3L; the ALTO-3 and ALTO-3L are untested.
+- **Protocol**: PrimaLuceLab JSON serial protocol at 115200 8N1 over the ALTO's CP2102N bridge (no SDK), the focuser's framing; commands from INDI's `alto.cpp`, summary in `AlpacaCore/external/PrimaLuceLab/ALTO-protocol.md`. One driver for ALTO-1, ALTO-2, ALTO-3 and ALTO-3L; the ALTO-3 and ALTO-3L are untested.
 - **Connection**: the ALTO's own USB port, explicit or auto-detect by ALTO index. A GIOTTO flat panel plugged through the ALTO's USB and 12 V passthrough is a separate USB serial device on its own port; this driver never talks to it.
 - **Cover**: `OpenCover` moves to the calibrated open position (100), `CloseCover` to the closed one (0); both return at once and `CoverState` reads `Moving` until a poll shows the motor stopped at the wanted end. A cover that stops part-way, or is still moving after 120 s, reads `Error` until the next cover command. `HaltCover` sends the ALTO's stop. The ALTO is calibrated in PrimaLuceLab's software; this driver never sends calibration.
 - **Calibrator**: not present (`CalibratorState` `NotPresent`; the brightness members are not implemented). Add the GIOTTO as its own device.
+- **Tested models**: ALTO-1 (`MODNAME` `ALTO1`) and ALTO-2 (`ALTO2`), firmware 1.03.11, each with a GIOTTO behind its USB hub. A full travel takes about 35 s and 36 s.
+- **ConformU**: 4.6.0 (build 56430) on a Raspberry Pi (Debian 13, arm64) over localhost, 2026-12-07: 0 errors, 0 issues, 0 timing issues on both units (OpenCover 35.0 s and CloseCover 34.6 s on the ALTO-1; 36.5 s and 36.1 s on the ALTO-2).
 
 </details>
 

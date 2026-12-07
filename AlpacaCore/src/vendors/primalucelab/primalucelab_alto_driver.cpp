@@ -42,15 +42,15 @@ constexpr int kFaultThreshold = 3;
 // After the POSITION set the motor may take a moment to report running: until a poll measured this long after the
 // command says otherwise, an unfinished move reads Moving (the Deep Sky Dad driver's grace).
 constexpr auto kMoveStartGrace = std::chrono::seconds(3);
-// A move that has not reached its end by then is a failed move.
-// TODO(primalucelab): measure the ALTO's travel on the rig; INDI sets no bound.
+// A move that has not reached its end by then is a failed move. INDI sets no bound; a full travel took about 35 s on
+// the rig's ALTO-1 and 36 s on its ALTO-2, so this leaves room for the larger, untested ALTO-3 and ALTO-3L.
 constexpr auto kMoveTimeout = std::chrono::seconds(120);
 constexpr const char* kLog = "PrimaLuceLab";
 
 enum class AltoEnd : std::uint8_t { Closed, Open, Neither };
 
-// INDI alto.cpp ends a park or unpark when POSITION equals the target exactly.
-// TODO(primalucelab): confirm on the rig that a still ALTO reads exactly 0 closed and 100 open.
+// INDI alto.cpp ends a park or unpark when POSITION equals the target exactly; a still ALTO-1 and ALTO-2 read exactly
+// 0 closed and 100 open on the rig.
 AltoEnd end_of(int position) {
     if (position <= kAltoClosedPosition) return AltoEnd::Closed;
     if (position >= kAltoOpenPosition) return AltoEnd::Open;

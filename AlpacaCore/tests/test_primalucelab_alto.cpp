@@ -109,6 +109,8 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Device metadata", "[primal
 // Falsified by: primalucelab_alto_link.cpp primalucelab_is_alto() taking a GIOTTO or focuser MODNAME, or
 // refusing a spelling of ALTO.
 TEST_CASE("PrimaLuceLab ALTO - MODNAME names an ALTO in each spelling", "[primalucelab][covercalibrator][unit]") {
+    CHECK(pll::primalucelab_is_alto("ALTO1"));  // the rig's ALTO-1 and ALTO-2
+    CHECK(pll::primalucelab_is_alto("ALTO2"));
     CHECK(pll::primalucelab_is_alto("ALTO"));
     CHECK(pll::primalucelab_is_alto("ALTO-2"));
     CHECK(pll::primalucelab_is_alto("ALTO 3L"));
@@ -122,18 +124,18 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Device specifics once conn
           "[primalucelab][covercalibrator][unit]") {
     Rig rig;
     REQUIRE(rig.connect());
-    CHECK(rig.driver->get_name() == "PrimaLuceLab ALTO-2");  // the MODNAME reply named the model
+    CHECK(rig.driver->get_name() == "PrimaLuceLab ALTO2");  // the MODNAME reply named the model
     REQUIRE(rig.driver->get_device_firmware().has_value());
-    CHECK(*rig.driver->get_device_firmware() == "1.4");
+    CHECK(*rig.driver->get_device_firmware() == "1.03.11");
     const auto description = rig.driver->get_description();
     CHECK(contains(description, " on " + rig.alto.slave_path()));
-    CHECK(contains(description, ", SN ALT00042"));
+    CHECK(contains(description, ", SN ALTO200042"));
     CHECK(rig.alto.count("CAL_ALTO") == 0);  // calibration is never sent
     CHECK(rig.alto.count("\"set\"") == 0);   // nothing is written to the unit at connect
 
     rig.driver->set_connected(false);
     CHECK(rig.driver->get_device_firmware() == std::nullopt);
-    CHECK(rig.driver->get_name() == "PrimaLuceLab ALTO-2");  // the model stays known after a disconnect
+    CHECK(rig.driver->get_name() == "PrimaLuceLab ALTO2");  // the model stays known after a disconnect
 }
 
 // Falsified by: primalucelab_alto_link.cpp move_to() sending a position outside 0..100, or status() taking a

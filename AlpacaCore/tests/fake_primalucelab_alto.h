@@ -238,7 +238,7 @@ private:
             if (has(req, "\"MODNAME\"")) return value("MODNAME", quoted(modname_));
             if (has(req, "\"SWVERS\""))
                 return value("SWVERS", "{\"SWAPP\":" + quoted(firmware_) + ",\"SWWEB\":\"1.0\"}");
-            if (has(req, "\"SN\"")) return value("SN", "\"ALT00042\"");
+            if (has(req, "\"SN\"")) return value("SN", "\"ALTO200042\"");
             return error("unknown key");
         }
         if (verb == "get" && node == "MOT1") {
@@ -316,8 +316,8 @@ private:
     std::vector<std::string> requests_;
     std::vector<std::string> refused_;
     std::vector<std::pair<std::string, std::string>> overrides_;
-    std::string modname_ = "ALTO-2";
-    std::string firmware_ = "1.4";
+    std::string modname_ = "ALTO2";  // as the rig's ALTO-2 answers
+    std::string firmware_ = "1.03.11";
     int pos_ = 0;
     int start_ = 0;
     int target_ = 0;

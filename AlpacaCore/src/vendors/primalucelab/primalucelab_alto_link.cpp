@@ -57,14 +57,14 @@ std::shared_ptr<detail::Transport> require(const std::shared_ptr<detail::Transpo
 }  // namespace
 
 bool primalucelab_is_alto(std::string_view modname) {
-    // INDI's ALTO driver reads MODNAME only to log it; the models are ALTO-1, ALTO-2, ALTO-3 and ALTO-3L (manual).
-    // TODO(primalucelab): confirm the ALTO's exact MODNAME on the rig.
+    // INDI's ALTO driver reads MODNAME only to log it; the models are ALTO-1, ALTO-2, ALTO-3 and ALTO-3L (manual). The
+    // rig's units answer "ALTO1" and "ALTO2"; the GIOTTO behind an ALTO answers "GIOTTO" and is refused here.
     return compact_upper(std::string(modname)).find("ALTO") != std::string::npos;
 }
 
 const std::vector<std::string>& primalucelab_alto_usb_tokens() {
-    // TODO(primalucelab): confirm the ALTO's USB descriptor on the rig (the manual names a "Silicon Labs CP210x USB to
-    // UART Bridge", a CP2102N).
+    // The rig's ALTO-1 and ALTO-2 are Silicon Labs CP2102N bridges (10c4:ea60) whose descriptor names no PrimaLuceLab
+    // product, so the vendor tokens only widen the net; MODNAME decides.
     static const std::vector<std::string> tokens{"10c4",      "CP210",     "Silicon_Labs", "Silicon Labs",
                                                  "PrimaLuce", "Primaluca", "ALTO"};
     return tokens;
@@ -131,7 +131,7 @@ public:
                                   AlpacaError::NotConnected);
         }
         // Identity only: no firmware floor is known for the ALTO, so neither read refuses a unit.
-        // TODO(primalucelab): PrimaLuceLab's CoverCalibrator driver may hold an ALTO firmware floor; none is applied.
+        // Both rig units run firmware 1.03.11. PrimaLuceLab's own driver was not read, so a floor it may hold is unknown.
         info.firmware = optional_text(
             *t,
             [](const json::Value& v) {

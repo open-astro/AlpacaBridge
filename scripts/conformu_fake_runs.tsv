@@ -69,4 +69,4 @@ deepskydad	covercalibrator	fake_deepskydad_flatpanel.h	run	6	AlpacaCore/conformu
 primalucelab	focuser	fake_primalucelab.h	pending	6	-	not run yet: the fake rows are added with the driver, and the first arm64 ConformU run of FakePrimaLuceLab is recorded after the rig run on an ESATTO 2" LP with an ARCO 2"
 primalucelab	rotator	fake_primalucelab.h	pending	6	-	not run yet: the fake rows are added with the driver, and the first arm64 ConformU run of FakePrimaLuceLab is recorded after the rig run on an ESATTO 2" LP with an ARCO 2"
 primalucelab	observingconditions	fake_primalucelab_ecco.h	pending	6	-	not run yet: the first arm64 ConformU run of FakePrimaLuceLabEcco is recorded after the rig run on an ECCO2
-primalucelab	covercalibrator	fake_primalucelab_alto.h	pending	6	-	not run yet: the fake row is added with the driver, and the first arm64 ConformU run of FakePrimaLuceAlto is recorded after the rig run on an ALTO-1 and an ALTO-2
+primalucelab	covercalibrator	fake_primalucelab_alto.h	pending	6	-	not run yet: the first arm64 ConformU run of FakePrimaLuceAlto is still to be recorded; the ALTO-1 and ALTO-2 rig reports are in AlpacaCore/conformu/PrimaLuceLab
