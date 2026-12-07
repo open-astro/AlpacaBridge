@@ -157,9 +157,9 @@ bool probe_port(const std::string& port_path, WandererPortInfo& info) {
             // back off to avoid spinning a CPU core for the rest of the probe window.
             if (std::chrono::steady_clock::now() >= deadline) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        } else if (line.outcome == util::ReadOutcome::Timeout) {
-            break;  // silent until the deadline: not this device
         }
+        // A quiet line: read_until() reports Timeout (no error) only once the deadline has passed, so the loop
+        // condition ends the probe: not this device.
     }
 
     // Put back the HUPCL-clear settings if anything changed them, so DTR stays
