@@ -313,8 +313,8 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A refused move or stop thr
     Rig rig;
     REQUIRE(rig.connect());
     rig.alto.refuse("\"POSITION\":100");
-    const auto why = alpacacore::test::alpaca_error_message([&] { rig.driver->open_cover(); },
-                                                            AlpacaError::DriverException);
+    const auto why =
+        alpacacore::test::alpaca_error_message([&] { rig.driver->open_cover(); }, AlpacaError::DriverException);
     CHECK(contains(why, "calibrated"));
     CHECK(rig.driver->get_cover_state() == CoverState::Closed);
 
@@ -513,9 +513,10 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A connect after a lost lin
     CHECK(rig.driver->get_link_fault().empty());
 }
 
-TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A synchronous Disconnect before an in-flight Connect keeps it "
-          "down",
-          "[primalucelab][covercalibrator][fake]") {
+TEST_CASE(
+    "PrimaLuceLab ALTO CoverCalibrator Driver - A synchronous Disconnect before an in-flight Connect keeps it "
+    "down",
+    "[primalucelab][covercalibrator][fake]") {
     FakePrimaLuceAlto alto;
     auto held = std::make_shared<alpacacore::test::Latch>();
     auto driver = pll::create_primalucelab_alto(0, alto.slave_path());

@@ -136,15 +136,13 @@ bool probe_primalucelab_port(const std::string& port_path, std::string& modname)
 }
 
 std::vector<PrimaLucePortInfo> enumerate_primalucelab_ports(const catalog::AttachedDeviceRoots& roots) {
-    return detail::scan_ports(roots, {kSerialOwner, &primalucelab_usb_tokens(),
-                                      [](const util::UsbTtyDescriptor& descriptor) {
-                                          return util::usb_tty_descriptor_matches(descriptor,
-                                                                                  primalucelab_usb_tokens());
-                                      },
-                                      "a PrimaLuceLab focuser",
-                                      [](const std::string& port, std::string& modname) {
-                                          return probe_primalucelab_port(port, modname);
-                                      }});
+    return detail::scan_ports(
+        roots, {kSerialOwner, &primalucelab_usb_tokens(),
+                [](const util::UsbTtyDescriptor& descriptor) {
+                    return util::usb_tty_descriptor_matches(descriptor, primalucelab_usb_tokens());
+                },
+                "a PrimaLuceLab focuser",
+                [](const std::string& port, std::string& modname) { return probe_primalucelab_port(port, modname); }});
 }
 
 // The focuser's connect checks on top of the shared request handling (detail::Transport).

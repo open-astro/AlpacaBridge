@@ -245,8 +245,8 @@ private:
             if (has(req, "\"POSITION\"")) {
                 step_locked();  // the driver reads the position first: the frame then agrees with STATUS
                 if (two_key_gets_.load() && has(req, "\"STATUS\"")) {
-                    return res(verb, node, "{\"POSITION\":" + std::to_string(pos_) + ",\"STATUS\":" + status_locked() +
-                                               "}");
+                    return res(verb, node,
+                               "{\"POSITION\":" + std::to_string(pos_) + ",\"STATUS\":" + status_locked() + "}");
                 }
                 return value("POSITION", std::to_string(pos_));
             }

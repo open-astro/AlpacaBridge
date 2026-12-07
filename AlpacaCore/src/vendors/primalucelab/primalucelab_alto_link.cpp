@@ -77,15 +77,14 @@ bool probe_primalucelab_alto_port(const std::string& port_path, std::string& mod
 }
 
 std::vector<PrimaLucePortInfo> enumerate_primalucelab_alto_ports(const catalog::AttachedDeviceRoots& roots) {
-    return detail::scan_ports(roots, {kAltoOwner, &primalucelab_alto_usb_tokens(),
-                                      [](const util::UsbTtyDescriptor& descriptor) {
-                                          return util::usb_tty_descriptor_matches(descriptor,
-                                                                                  primalucelab_alto_usb_tokens());
-                                      },
-                                      "a PrimaLuceLab ALTO",
-                                      [](const std::string& port, std::string& modname) {
-                                          return probe_primalucelab_alto_port(port, modname);
-                                      }});
+    return detail::scan_ports(
+        roots,
+        {kAltoOwner, &primalucelab_alto_usb_tokens(),
+         [](const util::UsbTtyDescriptor& descriptor) {
+             return util::usb_tty_descriptor_matches(descriptor, primalucelab_alto_usb_tokens());
+         },
+         "a PrimaLuceLab ALTO",
+         [](const std::string& port, std::string& modname) { return probe_primalucelab_alto_port(port, modname); }});
 }
 
 class AltoLink::Impl {
@@ -93,9 +92,10 @@ public:
     AltoInfo connect(const PrimaLuceConnectionConfig& config) {
         disconnect();
         if (config.serial_port.empty()) {
-            throw AlpacaException("PrimaLuceLab ALTO: no serial port to open. Set portPath, or use connectionType "
-                                  "'auto'.",
-                                  AlpacaError::NotConnected);
+            throw AlpacaException(
+                "PrimaLuceLab ALTO: no serial port to open. Set portPath, or use connectionType "
+                "'auto'.",
+                AlpacaError::NotConnected);
         }
         auto t = std::make_shared<detail::Transport>(kAltoNames);
         const std::string& port = config.serial_port;
@@ -128,10 +128,13 @@ public:
         }
         // Identity only: no firmware floor is known for the ALTO, so neither read refuses a unit.
         // TODO(primalucelab): PrimaLuceLab's CoverCalibrator driver may hold an ALTO firmware floor; none is applied.
-        info.firmware = optional_text(*t, [](const json::Value& v) {
-            const json::Value* app = v.find("SWAPP");
-            return app ? app->as_text() : std::nullopt;
-        }, "SWVERS");
+        info.firmware = optional_text(
+            *t,
+            [](const json::Value& v) {
+                const json::Value* app = v.find("SWAPP");
+                return app ? app->as_text() : std::nullopt;
+            },
+            "SWVERS");
         info.serial = optional_text(*t, [](const json::Value& v) { return v.as_text(); }, "SN");
         t->mark_opened();
         transport_.store(t);

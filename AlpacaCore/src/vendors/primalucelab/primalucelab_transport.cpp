@@ -18,8 +18,8 @@
 #include <alpacacore/util/serial_io.h>
 
 #include <algorithm>
-#include <cctype>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <map>
@@ -248,8 +248,8 @@ std::vector<PrimaLucePortInfo> scan_ports(const catalog::AttachedDeviceRoots& ro
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const auto& c = candidates[i];
         if (c.sibling) {
-            ALPACA_LOG_INFO(kLog, "Counted " + c.path + " without probing: a connected " + spec.owner +
-                                      " link holds it");
+            ALPACA_LOG_INFO(kLog,
+                            "Counted " + c.path + " without probing: a connected " + spec.owner + " link holds it");
             results.push_back({c.path, c.name, ""});
             continue;
         }
@@ -348,8 +348,8 @@ public:
                     return {*va, *vb};
                 }
                 if (mode == 1) {
-                    throw AlpacaException(std::string(names_.device) + " did not report " + std::string(a) +
-                                              " and " + std::string(b) + ": unexpected reply " + *reply,
+                    throw AlpacaException(std::string(names_.device) + " did not report " + std::string(a) + " and " +
+                                              std::string(b) + ": unexpected reply " + *reply,
                                           AlpacaError::DriverException);
                 }
             }
@@ -411,9 +411,9 @@ private:
 
     void ensure_open_locked() const {
         if (lost_.load() || !link_open_locked()) {
-            throw AlpacaException(std::string("PrimaLuceLab link lost; Connect again once the ") + names_.noun +
-                                      " is back",
-                                  AlpacaError::NotConnected);
+            throw AlpacaException(
+                std::string("PrimaLuceLab link lost; Connect again once the ") + names_.noun + " is back",
+                AlpacaError::NotConnected);
         }
     }
 
@@ -579,8 +579,7 @@ json::Value Transport::get(std::string_view node, std::string_view key, int time
     return io_->get(node, key, timeout_ms);
 }
 
-std::pair<json::Value, json::Value> Transport::get_pair(std::string_view node, std::string_view a,
-                                                        std::string_view b) {
+std::pair<json::Value, json::Value> Transport::get_pair(std::string_view node, std::string_view a, std::string_view b) {
     return io_->get_pair(node, a, b);
 }
 

@@ -64,12 +64,12 @@ std::optional<std::string> probe_modname(const std::string& port_path, const cha
 
 /// What one product's auto-detect looks for.
 struct ScanSpec {
-    const char* owner;                        // the probe and sibling owner name
-    const std::vector<std::string>* tokens;   // by-id name tokens
+    const char* owner;                       // the probe and sibling owner name
+    const std::vector<std::string>* tokens;  // by-id name tokens
     // The raw-node filter: the caller's usb_tty_descriptor_matches() over its own <x>_usb_tokens(), so the catalog's
     // USB identity and the scan read one list (#2312, check_docs_drift.py check 29).
     std::function<bool(const util::UsbTtyDescriptor&)> raw_node_matches;
-    const char* what;                         // "a PrimaLuceLab focuser": the probe log line's object
+    const char* what;  // "a PrimaLuceLab focuser": the probe log line's object
     std::function<bool(const std::string& port_path, std::string& modname)> probe;  // true for this product
 };
 
