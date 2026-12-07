@@ -60,11 +60,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 
 namespace alpacacore::test {
 
@@ -142,10 +144,20 @@ public:
             throw std::runtime_error(std::string(who) + ": ptsname failed");
         }
         slave_path_ = name;
-        keepalive_fd_ = ::open(slave_path_.c_str(), O_RDWR | O_NOCTTY);
+        // A slave open that fails on a loaded runner (CI saw "cannot open the keep-alive slave", cause unknown, not
+        // reproduced) is retried a few times; the final error names errno.
+        int open_errno = 0;
+        for (int attempt = 0; attempt < 5 && keepalive_fd_ < 0; ++attempt) {
+            keepalive_fd_ = ::open(slave_path_.c_str(), O_RDWR | O_NOCTTY);
+            if (keepalive_fd_ < 0) {
+                open_errno = errno;
+                std::this_thread::yield();
+            }
+        }
         if (keepalive_fd_ < 0) {
             close_all();
-            throw std::runtime_error(std::string(who) + ": cannot open the keep-alive slave");
+            throw std::runtime_error(std::string(who) + ": cannot open the keep-alive slave " + slave_path_ + ": " +
+                                     std::strerror(open_errno));
         }
         struct termios tty {};
         if (tcgetattr(keepalive_fd_, &tty) == 0) {

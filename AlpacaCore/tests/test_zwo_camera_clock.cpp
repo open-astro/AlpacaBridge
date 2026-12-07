@@ -128,6 +128,29 @@ TEST_CASE("ZWO camera clock - IsPulseGuiding ends at the task clock deadline", "
     REQUIRE(clock.wait_for_woken_settled(kRendezvous));
 }
 
+// Falsified by: zwo_camera_driver.cpp get_is_pulse_guiding() dropping its own end-time check, so the flag stays true
+// until the timer thread clears it. The turn-off is held on the wire, so the getter, not the timer, ends the window.
+TEST_CASE("ZWO camera clock - IsPulseGuiding ends at the deadline while the turn-off is still being sent",
+          "[zwo][camera][unit][clock]") {
+    alpacacore::test::Latch turn_off;
+    FakeZWOSDK sdk;
+    sdk.before_call = [&](const std::string& call) {
+        if (call == "pulse_guide_off") turn_off.block();
+    };
+    FakeTaskClock clock;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    camera->pulse_guide(0, 300);
+    REQUIRE(clock.wait_for_waiters(1, kRendezvous));
+    CHECK(camera->get_is_pulse_guiding());
+    clock.advance(milliseconds(300));
+    REQUIRE(turn_off.wait_entered());  // the timer thread is inside the turn-off and has not cleared the flag
+    CHECK_FALSE(camera->get_is_pulse_guiding());
+    turn_off.release();
+    REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
+    camera->set_connected(false);
+}
+
 TEST_CASE("ZWO camera clock - pulse guide turns off after the duration on the task clock",
           "[zwo][camera][unit][clock]") {
     FakeZWOSDK sdk;

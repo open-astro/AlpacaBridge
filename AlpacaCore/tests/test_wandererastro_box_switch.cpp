@@ -15,7 +15,10 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_box_switch_driver.h>
 #include <alpacacore/version.h>
 
+#include <atomic>
+#include <condition_variable>
 #include <functional>
+#include <mutex>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -1743,4 +1746,51 @@ TEST_CASE(
     REQUIRE(driver->get_connected());
     CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
+}
+
+namespace {
+// A task clock that holds a now() call made once the driver reads as disconnected, so a case can move time between the
+// moment a loss shows and the moment the driver stamps it.
+class HoldNowWhenLostClock final : public alpacacore::util::TaskClock {
+public:
+    explicit HoldNowWhenLostClock(alpacacore::test::FakeTaskClock& inner) : inner_(inner) {}
+    clock::time_point now() const override {
+        auto* driver = driver_.load();
+        if (driver != nullptr && !driver->get_connected()) held.block();
+        return inner_.now();
+    }
+    bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds timeout,
+                  const std::function<bool()>& pred) override {
+        return inner_.wait_for(lock, cv, timeout, pred);
+    }
+    void sleep_for(std::chrono::nanoseconds duration) override { inner_.sleep_for(duration); }
+    void watch(alpacacore::AlpacaDriver* driver) { driver_.store(driver); }
+    mutable alpacacore::test::Latch held;
+
+private:
+    alpacacore::test::FakeTaskClock& inner_;
+    std::atomic<alpacacore::AlpacaDriver*> driver_{nullptr};
+};
+}  // namespace
+
+// Falsified by: wandererastro_box_protocol_wrapper.cpp lose_link_locked() storing link_lost_ before it reads the clock
+// for link_lost_at_, so a client that sees the loss and moves time stamps a later instant.
+TEST_CASE("WandererAstro Box Switch Driver - the loss stamp is taken before the loss shows",
+          "[wandererastro][switch][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock inner;
+    HoldNowWhenLostClock clock(inner);
+    alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300));
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    clock.watch(driver.get());
+
+    const auto lost_at = inner.now();
+    box.sever_link();
+    REQUIRE(wait_until_box([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    inner.advance(std::chrono::minutes(5));
+    clock.held.release();
+    clock.watch(nullptr);
+    driver->set_connected(false);  // joins the reader, which notes the stamp
+    CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
 }
