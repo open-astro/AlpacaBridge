@@ -372,7 +372,7 @@ jobs:
           github_token: ${{ github.token }}
           # The action also requires the TRIGGERING ACTOR to have write access,
           # so a fork contributor's own push needs their login here (never '*').
-          allowed_non_write_users: "htly9981,Knetus56,zeroastroboy,diegopereiran,kern2011,pauleyj"
+          allowed_non_write_users: "htly9981,Knetus56,zeroastroboy,diegopereiran,kern2011,pauleyj,df1nrr"
           # The action skips fork PRs unless this is "true" (default flipped in 4411a9e, #3108);
           # the trust job (author write access or the safe-to-review label) and allowed_non_write_users above stay the gates.
           allow_fork_prs: "true"
