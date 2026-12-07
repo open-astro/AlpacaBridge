@@ -147,6 +147,9 @@ Debian 13 arm64, with the ECCO2 moved from the Windows rig:
   up. Gaps of 0.3 s and 0.5 s alternated between low and correct readings; 1 s, 2 s and 5 s read 23.68 every time.
   `Ha`, `Pa` and the probes were unaffected. So the module wants about 1 s between reads; the vendor driver's 500 ms
   cache does not cover it.
+- **With the 1.5 s read spacing** (fc514a4f6, same day): the connect waited 1.5 s after the auto-detect probe
+  (connected in 1633 ms) and its first reading, `Ta` 23.39, matched every poll after it over 15 s; a `Refresh` 2.1 s
+  after the last poll read again and also gave 23.39.
 
 ## What the vendor's ASCOM driver exposes
 
