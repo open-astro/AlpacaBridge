@@ -1,0 +1,150 @@
+07:58:59.160 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42
+07:58:59.160
+07:58:59.161 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.
+07:58:59.161
+07:58:59.162 Alpaca device:  (localhost:6801 ObservingConditions/0)
+07:58:59.162
+07:58:59.163 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6801, Alpaca device number: 0
+07:58:59.285 CreateDevice                        INFO     Alpaca device created OK
+07:58:59.285 CreateDevice                        INFO     Successfully created driver
+07:59:00.721 CreateDevice                        OK       Found a valid interface version: 2
+07:59:00.722 CreateDevice                        OK       Driver instance created successfully
+07:59:00.722
+07:59:00.722 Connect to device
+07:59:01.222 Connected                           OK       Connected to device successfully using Connected = True
+07:59:01.784 Connected                           OK       Disconnected from device successfully using Connected = False
+07:59:02.803 Connect                             OK       Connected to device successfully using Connect()
+07:59:02.804
+07:59:02.807 Common Driver Methods
+07:59:02.807 InterfaceVersion                    OK       2
+07:59:02.810 Connected                           OK       True
+07:59:02.825 Description                         OK       PrimaLuceLab ECCO environmental sensor on /dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_DU0CQHQA-if00-port0, serial ECCO21196
+07:59:02.829 DriverInfo                          OK       AlpacaCore PrimaLuceLab ECCO ObservingConditions Driver
+07:59:02.832 DriverVersion                       OK       5.0.2
+07:59:02.835 Name                                OK       PrimaLuceLab ECCO2
+07:59:02.835
+07:59:02.851 SupportedActions                    OK       Found action: eccoprobes
+07:59:02.898
+07:59:02.898 Action                              INFO     Conform cannot test the Action method
+07:59:02.898
+07:59:02.919 DeviceState                         OK       Received 5 operational state properties.
+07:59:02.920 DeviceState                         OK         DewPoint = 5.379076639489162
+07:59:02.921 DeviceState                         OK         Humidity = 33.77
+07:59:02.921 DeviceState                         OK         Pressure = 972.92
+07:59:02.921 DeviceState                         OK         Temperature = 22.08
+07:59:02.921 DeviceState                         OK         TimeStamp = 12/07/2026 07:59:02
+07:59:02.962 DeviceState                         INFO     Operational property CloudCover was not included in the DeviceState response.
+07:59:02.962 DeviceState                         INFO     Operational property RainRate was not included in the DeviceState response.
+07:59:02.962 DeviceState                         INFO     Operational property SkyBrightness was not included in the DeviceState response.
+07:59:02.962 DeviceState                         INFO     Operational property SkyQuality was not included in the DeviceState response.
+07:59:02.962 DeviceState                         INFO     Operational property SkyTemperature was not included in the DeviceState response.
+07:59:02.963 DeviceState                         INFO     Operational property StarFWHM was not included in the DeviceState response.
+07:59:02.963 DeviceState                         INFO     Operational property WindDirection was not included in the DeviceState response.
+07:59:02.963 DeviceState                         INFO     Operational property WindGust was not included in the DeviceState response.
+07:59:02.963 DeviceState                         INFO     Operational property WindSpeed was not included in the DeviceState response.
+07:59:02.963
+07:59:02.963 Properties
+07:59:02.973 AveragePeriod                       OK       0
+07:59:03.064 AveragePeriod Write                 OK       Invalid Value exception generated as expected on set average period < -1.0
+07:59:03.068 AveragePeriod Write                 OK       Successfully set average period to 0.0
+07:59:03.072 AveragePeriod Write                 OK       Invalid value exception thrown when average period is set to 5.0, which is permitted by the specification
+07:59:03.075 AveragePeriod Write                 OK       Successfully restored original average period: 0
+07:59:03.081 CloudCover                          OK       Optional member returned a NotImplementedException error.
+07:59:03.095 DewPoint                            OK       5.379076639489162
+07:59:03.097 Humidity                            OK       33.77
+07:59:03.098 DewPoint & Humidity                 OK       Dew point and humidity are both implemented per the interface specification
+07:59:03.100 Pressure                            OK       972.92
+07:59:03.104 RainRate                            OK       Optional member returned a NotImplementedException error.
+07:59:03.108 SkyBrightness                       OK       Optional member returned a NotImplementedException error.
+07:59:03.112 SkyQuality                          OK       Optional member returned a NotImplementedException error.
+07:59:03.116 StarFWHM                            OK       Optional member returned a NotImplementedException error.
+07:59:03.120 SkyTemperature                      OK       Optional member returned a NotImplementedException error.
+07:59:03.123 Temperature                         OK       22.08
+07:59:03.126 WindDirection                       OK       Optional member returned a NotImplementedException error.
+07:59:03.130 WindGust                            OK       Optional member returned a NotImplementedException error.
+07:59:03.134 WindSpeed                           OK       Optional member returned a NotImplementedException error.
+07:59:03.135
+07:59:03.135 Methods
+07:59:03.138 TimeSinceLastUpdateLatest           OK       0.597285
+07:59:03.141 CloudCover                          OK       Optional member returned a NotImplementedException error.
+07:59:03.145 TimeSinceLastUpdateDewPoint         OK       0.603996595
+07:59:03.147 TimeSinceLastUpdateHumidity         OK       0.606702699
+07:59:03.148 DewPoint & Humidity                 OK       Dew point and humidity are both implemented per the interface specification
+07:59:03.150 TimeSinceLastUpdatePressure         OK       0.609517597
+07:59:03.153 RainRate                            OK       Optional member returned a NotImplementedException error.
+07:59:03.157 SkyBrightness                       OK       Optional member returned a NotImplementedException error.
+07:59:03.161 SkyQuality                          OK       Optional member returned a NotImplementedException error.
+07:59:03.165 StarFWHM                            OK       Optional member returned a NotImplementedException error.
+07:59:03.169 SkyTemperature                      OK       Optional member returned a NotImplementedException error.
+07:59:03.172 TimeSinceLastUpdateTemperature      OK       0.63105706
+07:59:03.175 WindDirection                       OK       Optional member returned a NotImplementedException error.
+07:59:03.178 WindGust                            OK       Optional member returned a NotImplementedException error.
+07:59:03.182 WindSpeed                           OK       Optional member returned a NotImplementedException error.
+07:59:03.185 Refresh                             OK       Refreshed OK
+07:59:03.189 SensorDescriptionCloudCover         OK       Optional member returned a NotImplementedException error.
+07:59:03.193 SensorDescriptionDewPoint           OK       Dew point computed from the ECCO's temperature and humidity (Magnus)
+07:59:03.195 SensorDescriptionHumidity           OK       Relative humidity from the ECCO's sensor (Ha)
+07:59:03.196 DewPoint & Humidity                 OK       Dew point and humidity are both implemented per the interface specification
+07:59:03.198 SensorDescriptionPressure           OK       Station pressure from the ECCO's sensor (Pa), not reduced to sea level
+07:59:03.201 SensorDescriptionRainRate           OK       Optional member returned a NotImplementedException error.
+07:59:03.205 SensorDescriptionSkyBrightness      OK       Optional member returned a NotImplementedException error.
+07:59:03.208 SensorDescriptionSkyQuality         OK       Optional member returned a NotImplementedException error.
+07:59:03.212 SensorDescriptionStarFwhm           OK       Optional member returned a NotImplementedException error.
+07:59:03.215 SensorDescriptionSkyTemperature     OK       Optional member returned a NotImplementedException error.
+07:59:03.218 SensorDescriptionTemperature        OK       Ambient temperature from the ECCO's sensor (Ta)
+07:59:03.222 SensorDescriptionWindDirection      OK       Optional member returned a NotImplementedException error.
+07:59:03.226 SensorDescriptionWindGust           OK       Optional member returned a NotImplementedException error.
+07:59:03.229 SensorDescriptionWindSpeed          OK       Optional member returned a NotImplementedException error.
+07:59:03.230 Consistency - CloudCover            OK       Sensor value, description and time since last update are all not implemented as required by the specification
+07:59:03.230 Consistency - DewPoint              OK       Sensor value, description and time since last update are all implemented as required by the specification
+07:59:03.230 Consistency - Humidity              OK       Sensor value, description and time since last update are all implemented as required by the specification
+07:59:03.231 Consistency - Pressure              OK       Sensor value, description and time since last update are all implemented as required by the specification
+07:59:03.231 Consistency - RainRate              OK       Sensor value, description and time since last update are all not implemented as required by the specification
+07:59:03.231 Consistency - SkyBrightness         OK       Sensor value, description and time since last update are all not implemented as required by the specification
+07:59:03.231 Consistency - SkyQuality            OK       Sensor value, description and time since last update are all not implemented as required by the specification
+07:59:03.231 Consistency - SkyTemperature        OK       Sensor value, description and time since last update are all not implemented as required by the specification
+07:59:03.231 Consistency - StarFWHM              OK       Sensor value, description and time since last update are all not implemented as required by the specification
+07:59:03.231 Consistency - Temperature           OK       Sensor value, description and time since last update are all implemented as required by the specification
+07:59:03.231 Consistency - WindDirection         OK       Sensor value, description and time since last update are all not implemented as required by the specification
+07:59:03.232 Consistency - WindGust              OK       Sensor value, description and time since last update are all not implemented as required by the specification
+07:59:03.232 Consistency - WindSpeed             OK       Sensor value, description and time since last update are all not implemented as required by the specification
+07:59:03.232
+07:59:03.232 Disconnect from device
+07:59:03.244 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+07:59:03.245
+07:59:03.245 Conformance test has finished
+07:59:03.245
+07:59:03.245 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!
+07:59:03.245
+07:59:03.245 Timing Summary                               See Help for further information.
+07:59:03.245 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+07:59:03.246 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+07:59:03.246 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+07:59:03.246 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+07:59:03.246
+07:59:03.246 Connect                                      At 07:59:01.794 Connect                           0.006 seconds. ✓ (STANDARD)
+07:59:03.246 InterfaceVersion                             At 07:59:02.807 InterfaceVersion                  0.000 seconds. ✓ (FAST)
+07:59:03.246 Connected                                    At 07:59:02.810 Connected                         0.002 seconds. ✓ (FAST)
+07:59:03.246 Description                                  At 07:59:02.825 Description                       0.013 seconds. ✓ (FAST)
+07:59:03.246 DriverInfo                                   At 07:59:02.828 DriverInfo                        0.003 seconds. ✓ (FAST)
+07:59:03.247 DriverVersion                                At 07:59:02.832 DriverVersion                     0.003 seconds. ✓ (FAST)
+07:59:03.247 Name                                         At 07:59:02.835 Name                              0.003 seconds. ✓ (FAST)
+07:59:03.247 SupportedActions                             At 07:59:02.850 SupportedActions                  0.015 seconds. ✓ (FAST)
+07:59:03.247 DeviceState                                  At 07:59:02.918 DeviceState                       0.020 seconds. ✓ (FAST)
+07:59:03.247 AveragePeriod                                At 07:59:02.972 AveragePeriod                     0.008 seconds. ✓ (FAST)
+07:59:03.247 DewPoint                                     At 07:59:03.094 DewPoint                          0.002 seconds. ✓ (FAST)
+07:59:03.247 Humidity                                     At 07:59:03.097 Humidity                          0.002 seconds. ✓ (FAST)
+07:59:03.247 Pressure                                     At 07:59:03.100 Pressure                          0.003 seconds. ✓ (FAST)
+07:59:03.247 Temperature                                  At 07:59:03.123 Temperature                       0.003 seconds. ✓ (FAST)
+07:59:03.248 TimeSinceLastUpdateLatest                    At 07:59:03.138 TimeSinceLastUpdateLatest         0.003 seconds. ✓ (FAST)
+07:59:03.248 TimeSinceLastUpdateDewPoint                  At 07:59:03.145 TimeSinceLastUpdateDewPoint       0.002 seconds. ✓ (FAST)
+07:59:03.248 TimeSinceLastUpdateHumidity                  At 07:59:03.147 TimeSinceLastUpdateHumidity       0.002 seconds. ✓ (FAST)
+07:59:03.248 TimeSinceLastUpdatePressure                  At 07:59:03.150 TimeSinceLastUpdatePressure       0.002 seconds. ✓ (FAST)
+07:59:03.248 TimeSinceLastUpdateTemperature               At 07:59:03.171 TimeSinceLastUpdateTemperature    0.002 seconds. ✓ (FAST)
+07:59:03.248 SensorDescriptionDewPoint                    At 07:59:03.193 SensorDescriptionDewPoint         0.002 seconds. ✓ (FAST)
+07:59:03.248 SensorDescriptionHumidity                    At 07:59:03.195 SensorDescriptionHumidity         0.002 seconds. ✓ (FAST)
+07:59:03.248 SensorDescriptionPressure                    At 07:59:03.198 SensorDescriptionPressure         0.002 seconds. ✓ (FAST)
+07:59:03.248 SensorDescriptionTemperature                 At 07:59:03.218 SensorDescriptionTemperature      0.002 seconds. ✓ (FAST)
+07:59:03.248 Disconnect                                   At 07:59:03.237 Disconnect                        0.003 seconds. ✓ (STANDARD)
+07:59:03.249
+07:59:03.249 Congratulations, all members returned within their target response times!!
