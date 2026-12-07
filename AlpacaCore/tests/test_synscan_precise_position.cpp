@@ -72,3 +72,21 @@ TEST_CASE("SynScan precise RA/Dec and Az/Alt decode the upper 24 bits of each fi
 
     driver->set_connected(false);
 }
+
+// A Dec field of 0x800000 of 2^24 is exactly 180 degrees, not -180: it folds over the pole to +90, not -90.
+TEST_CASE("SynScan precise Dec folds the half-turn raw value over the pole to plus 90", "[synscan][telescope][unit]") {
+    Fake fake(
+        [](const std::string& chunk) { return chunk[0] == 'e' ? std::string("00000000,80000000#") : handset(chunk); });
+    REQUIRE(fake.ok());
+    ConnectionInfo info;
+    info.type = ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = fake.port();
+    info.response_timeout_ms = 1000;
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(0, info, SynScanVersion::V4);
+    driver->set_connected(true);
+
+    CHECK(driver->get_declination() == 90.0);
+
+    driver->set_connected(false);
+}

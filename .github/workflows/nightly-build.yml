@@ -215,7 +215,9 @@ jobs:
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    # The 2026-12-06 run hit 90 minutes at test 8194 of 9042 (build 17 min, tests 70 min); the three before took
+    # 86 to 90. test_log_size_cap (836 s) and test_routing (704 s) set the tail under ASan.
+    timeout-minutes: 150
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4.x pinned (immutable ref)
