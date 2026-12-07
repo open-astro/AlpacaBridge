@@ -49,12 +49,17 @@ test('connectionType and portPath round-trip on edit', () => {
     assert.deepEqual(byId('celestron-dew-port-path') && [byId('celestron-dew-port-path').key, byId('celestron-dew-port-path').value], ['portPath', '/dev/ttyACM1']);
 });
 
-test('the switch submit arm comes before the telescope fallthrough', () => {
-    const sw = app.indexOf("deviceData.vendor === 'celestron' && normalizeDeviceType(deviceData.deviceType) === 'switch'");
-    const telescope = app.indexOf("} else if (deviceData.vendor === 'celestron') {");
-    assert.ok(sw > 0 && telescope > 0 && sw < telescope);
-    assert.ok(app.includes("formData.get('celestronDewConnectionType')"));
-    assert.ok(app.includes("formData.get('celestronDewPortPath')"));
+test('the dew heater saves its serial connection and port', () => {
+    const { readCatalogFixture, formFields } = require('./catalog_form_fields.js');
+    const { saveAssignments } = require(path.join(web, 'catalog_schema.js'));
+    const descriptor = readCatalogFixture().find(d => d.vendor === 'celestron' && d.deviceType === 'switch');
+    const saved = saveAssignments(descriptor, formFields(html), {
+        'celestron-dew-connection-type': 'serial',
+        'celestron-dew-port-path': '/dev/ttyACM1',
+    });
+    assert.equal(saved.connectionType, 'serial');
+    assert.equal(saved.portPath, '/dev/ttyACM1');
+    assert.equal(Object.hasOwn(saved, 'protocol'), false);
 });
 
 test('updateCelestronDeviceFields shows the switch section and disables the others', () => {

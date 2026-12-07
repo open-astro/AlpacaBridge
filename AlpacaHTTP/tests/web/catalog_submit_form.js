@@ -30,7 +30,7 @@ async function submit(fields, elements, extraScope = {}) {
     const start = app.indexOf(marker);
     assert.ok(start >= 0, 'app.js has no device-form submit handler');
     const handlerSource = app.slice(start + marker.length, app.indexOf('\n});\n', start) + 2);
-    const helpers = ['normalizeDeviceType', 'readOptionalNumber', 'applyOpticsMm', 'applyMotionLimits', 'parseFilterNamesInput']
+    const helpers = ['normalizeDeviceType', 'readOptionalNumber', 'applyOpticsMm', 'parseFilterNamesInput']
         .map(wholeFunction).join('');
     class FormData {
         get(name) { return fields[name] ?? null; }
@@ -48,6 +48,7 @@ async function submit(fields, elements, extraScope = {}) {
         zwoDewHeaterPicker: { read: () => ({ cameraIndex: 4 }) },
         playerOneThermalPicker: { read: () => ({ cameraIndex: 5 }) },
         touptekThermalPicker: { read: () => ({ cameraIndex: 6 }) },
+        ...require('./catalog_form_fields.js').submitCatalogScope(),
         ...extraScope,
         document: { getElementById: (id) => elements[id] ?? null }, FormData, fetch, API_BASE: '',
         MM_PER_METER: 1000, showFieldError: (field, text) => assert.fail(`field error on ${field}: ${text}`),
