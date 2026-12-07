@@ -136,7 +136,8 @@ std::optional<std::string> read_handshake_section(int fd, int timeout_ms) {
     spec.terminators = "A";
     spec.max_len = MAX_TOKEN_LEN + 1;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    for (;;) {
+    // Checked per read: endless overlong input would otherwise keep the loop going past the deadline.
+    while (std::chrono::steady_clock::now() < deadline) {
         util::ReadResult reply = util::read_until(fd, spec, deadline);
         if (reply.outcome == util::ReadOutcome::Terminator) {
             reply.bytes.pop_back();
@@ -146,6 +147,7 @@ std::optional<std::string> read_handshake_section(int fd, int timeout_ms) {
             return std::nullopt;
         }
     }
+    return std::nullopt;
 }
 
 struct HandshakeResult {

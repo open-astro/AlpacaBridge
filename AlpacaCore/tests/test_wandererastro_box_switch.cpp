@@ -189,6 +189,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Defaults and disconnected state"
 // ---------------------------------------------------------------------------
 
 #include <chrono>
+#include <future>
 #include <thread>
 
 #include "fake_serial_streamer.h"
@@ -1281,6 +1282,29 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - headerless status never establis
 }
 
 // Falsified by: ignoring terminated tokens while treating overlong input as a terminal read.
+// A stream that never goes quiet: each status token is terminated, none is an identity token, and the writer
+// keeps the line full, so the reader never finds it empty. Connect must still end at its own deadline.
+TEST_CASE("WandererAstro Box Protocol Wrapper - a headerless stream that never goes quiet ends Connect at its deadline",
+          "[wandererastro][switch][unit][fake]") {
+    using namespace std::chrono_literals;
+    const std::string frame = kBoxFrame;
+    const auto separator = frame.find('A');
+    REQUIRE(separator != std::string::npos);
+    std::string flood;
+    while (flood.size() < 256 * 1024) flood += frame.substr(separator + 1);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer box(flood, 0ms);
+    wanderer::WandererBoxProtocolWrapper wrapper(clock);
+    auto connect = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { wrapper.connect(box_config(box.slave_path(), 1)); });
+    });
+    const bool ended = connect.wait_for(20s) == std::future_status::ready;
+    if (!ended) box.sever_link();  // unblock the hung connect so the case can fail instead of hanging
+    CHECK(ended);
+    CHECK(connect.get() == static_cast<int>(alpacacore::AlpacaError::NotConnected));
+    CHECK_FALSE(wrapper.is_connected());
+}
+
 TEST_CASE("WandererAstro Box Protocol Wrapper - Connect skips an overlong token and reads the status frame",
           "[wandererastro][switch][unit][fake]") {
     using namespace std::chrono_literals;
