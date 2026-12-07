@@ -211,7 +211,8 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
     spec.skip.clear();
     spec.max_len = MAX_TOKEN_LEN + 1;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(3000);
-    for (; !found;) {
+    // Checked per token: read_until() only times out on a quiet line (see the Box probe).
+    while (!found && std::chrono::steady_clock::now() < deadline) {
         const util::ReadResult token = util::read_until(fd, spec, deadline);
         for (const char ch : token.bytes) {
             if (parser.feed(ch, status) && status.valid) {

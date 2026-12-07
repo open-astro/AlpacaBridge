@@ -143,7 +143,8 @@ bool probe_port(const std::string& port_path, WandererPortInfo& info) {
     spec.skip.clear();
     spec.max_len = MAX_LINE_LEN + 1;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2500);
-    for (;;) {
+    // Checked per line: read_until() only times out on a quiet line (see the Box probe).
+    while (std::chrono::steady_clock::now() < deadline) {
         const util::ReadResult line = util::read_until(fd, spec, deadline);
         if (line.outcome == util::ReadOutcome::Terminator) {
             if (parse_status_line(line.bytes.substr(0, line.bytes.size() - 1), status)) {
