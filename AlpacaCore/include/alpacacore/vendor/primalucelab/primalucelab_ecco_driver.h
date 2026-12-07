@@ -40,16 +40,16 @@ struct EccoConnectionConfig {
 enum class EccoProbeState : std::uint8_t { Missing, Ok, Uncalibrated };
 
 struct EccoProbe {
-    int port = 0;                        // 5, 6 or 7, as labelled on the module
+    int port = 0;  // 5, 6 or 7, as labelled on the module
     EccoProbeState state = EccoProbeState::Missing;
     std::optional<double> temperature_c;  // as sent; a probe that is not Ok still sends a number
 };
 
 /// One #GW! reply. Values the module sent as "N.A.", "--" or "---", or did not send, are nullopt.
 struct EccoReading {
-    std::string model;     // the first field without its '#': "ECCO2"
-    std::string firmware;  // FW: "2.0"
-    std::string serial;    // Sn
+    std::string model;                    // the first field without its '#': "ECCO2"
+    std::string firmware;                 // FW: "2.0"
+    std::string serial;                   // Sn
     std::optional<double> temperature_c;  // Ta
     std::optional<double> humidity;       // Ha, percent
     std::optional<double> pressure_hpa;   // Pa, station pressure

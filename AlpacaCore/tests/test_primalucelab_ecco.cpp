@@ -156,7 +156,8 @@ TEST_CASE("PrimaLuceLab ECCO dew point - Magnus formula", "[primalucelab][ecco][
 
 // --- Required cases ---
 
-TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - Defaults", "[primalucelab][ecco][observingconditions][unit]") {
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - Defaults",
+          "[primalucelab][ecco][observingconditions][unit]") {
     auto driver = pll::create_primalucelab_ecco(0, "/dev/ttyUSB0");
     REQUIRE(driver->get_device_type() == alpacacore::DeviceType::ObservingConditions);
     CHECK(driver->get_device_number() == 0);

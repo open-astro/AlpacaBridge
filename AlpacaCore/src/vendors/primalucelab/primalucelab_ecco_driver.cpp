@@ -600,8 +600,8 @@ public:
         for (std::size_t i = 0; i < reading_.probes.size(); ++i) {
             const EccoProbe& p = reading_.probes[i];
             if (i != 0) out += ",";
-            out += "{\"port\":" + std::to_string(p.port) + ",\"state\":\"" + state_word(p.state) +
-                   "\",\"temperature\":";
+            out +=
+                "{\"port\":" + std::to_string(p.port) + ",\"state\":\"" + state_word(p.state) + "\",\"temperature\":";
             out += (p.state == EccoProbeState::Ok && p.temperature_c) ? number_text(*p.temperature_c) : "null";
             out += "}";
         }
@@ -662,8 +662,8 @@ private:
             close_link_locked();
             throw;
         }
-        ALPACA_LOG_INFO(kLog, "Connected to " + first.model + " on " + config_.serial_port + " (firmware " +
-                                  first.firmware + ")");
+        ALPACA_LOG_INFO(
+            kLog, "Connected to " + first.model + " on " + config_.serial_port + " (firmware " + first.firmware + ")");
     }
 
     void disconnect_locked() {
@@ -704,9 +704,9 @@ private:
             const auto reply = read_all_on(link_, port, dead, err);
             if (dead) {
                 close_link_locked();
-                throw AlpacaException("The ECCO's port " + port + " went away during the connect (errno " +
-                                          std::to_string(err) + ")",
-                                      AlpacaError::NotConnected);
+                throw AlpacaException(
+                    "The ECCO's port " + port + " went away during the connect (errno " + std::to_string(err) + ")",
+                    AlpacaError::NotConnected);
             }
             if (!reply) {
                 ALPACA_LOG_WARN(kLog, "No reply to #GW! on " + port + " (attempt " + std::to_string(attempt + 1) +
@@ -973,8 +973,7 @@ std::unique_ptr<ObservingConditionsDriver> create_primalucelab_ecco_deferred(
 
 std::unique_ptr<ObservingConditionsDriver> create_primalucelab_ecco_by_index(int device_number, int index,
                                                                              util::TaskClock& clock) {
-    return create_primalucelab_ecco_deferred(
-        device_number, [index] { return resolve_ecco_by_index(index); }, clock);
+    return create_primalucelab_ecco_deferred(device_number, [index] { return resolve_ecco_by_index(index); }, clock);
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_ecco_link_lost_at_for_testing(

@@ -3996,14 +3996,15 @@ int main() {
     {
         // case: primalucelab ecco configs round-trip
         // The ECCO2 carries the same fields on its own port: both connection types survive the sanitizer.
-        const auto serial = roundtrip_config(router,
-                                             {{"vendor", "primalucelab"},
-                                              {"deviceType", "observingconditions"},
-                                              {"deviceNumber", 9873},
-                                              {"connectionType", "serial"},
-                                              {"portPath", "/dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_D30A-if00-port0"},
-                                              {"primaluceIndex", 1}},
-                                             "ObservingConditions", 9873);
+        const auto serial =
+            roundtrip_config(router,
+                             {{"vendor", "primalucelab"},
+                              {"deviceType", "observingconditions"},
+                              {"deviceNumber", 9873},
+                              {"connectionType", "serial"},
+                              {"portPath", "/dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_D30A-if00-port0"},
+                              {"primaluceIndex", 1}},
+                             "ObservingConditions", 9873);
         EXPECT(serial.is_object() && !serial.empty());
         EXPECT(serial.value("vendor", "") == "primalucelab");
         EXPECT(serial.value("connectionType", "") == "serial");
