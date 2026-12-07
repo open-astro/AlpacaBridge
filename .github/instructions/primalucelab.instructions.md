@@ -80,7 +80,7 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   same. On one link the driver spaces reads on the task clock from its last `#GW!`, answered or not; the wait
   before a new link's first read (after a probe or a Disconnect) and the reply deadline are wire time, on the steady
   clock in the wrapper (decision 0005 rule 6). On firmware 2.0 port 5 is `T3` and port 7 is `T1` (rig; the vendor
-  driver's code reads them the other way round), port 6 `T2` by elimination; other firmware reads `T5`..`T7`
-  (unconfirmed). An unplugged probe still sends a temperature, so the `eccoprobes` action serves `null` for any
+  driver's code reads them the other way round), port 6 `T2` by elimination; the keys the packet carries pick the mapping,
+  not the `FW` string, and a packet without `T1`..`T3` reads `T5`..`T7` (firmware 1.0, unconfirmed). An unplugged probe still sends a temperature, so the `eccoprobes` action serves `null` for any
   probe whose `St` bits are not clear. Fake: `tests/fake_primalucelab_ecco.h`; cases: `test_primalucelab_ecco.cpp`
   (in `alpacacore_primalucelab_tests`).

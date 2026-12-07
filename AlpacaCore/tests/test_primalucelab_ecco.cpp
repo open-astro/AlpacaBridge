@@ -151,6 +151,18 @@ TEST_CASE("PrimaLuceLab ECCO packet - firmware 1.0 probe keys, missing values an
     CHECK_FALSE(pll::parse_ecco_reply("ECCO2;FW 2.0").has_value());
 }
 
+// Falsified by: primalucelab_ecco_driver.cpp parse_ecco_reply() choosing the probe keys by `FW == "2.0"` (a 2.1
+// packet with T1..T3 reads no probe temperature).
+TEST_CASE("PrimaLuceLab ECCO packet - the probe keys the packet carries pick the mapping",
+          "[primalucelab][ecco][unit]") {
+    auto later = pll::parse_ecco_reply("#ECCO2;FW 2.1;St 0;Ta 2212;T1 1001;T2 1002;T3 1003!");
+    REQUIRE(later.has_value());
+    REQUIRE(later->probes[0].temperature_c.has_value());
+    CHECK(*later->probes[0].temperature_c == Catch::Approx(10.03));  // port 5 is T3, as on 2.0
+    CHECK(*later->probes[1].temperature_c == Catch::Approx(10.02));
+    CHECK(*later->probes[2].temperature_c == Catch::Approx(10.01));
+}
+
 // Falsified by: primalucelab_ecco_driver.cpp ecco_dew_point_c() using b = 234.12 instead of 243.12.
 TEST_CASE("PrimaLuceLab ECCO dew point - Magnus formula", "[primalucelab][ecco][unit]") {
     CHECK(*pll::ecco_dew_point_c(22.12, 39.51) == Catch::Approx(7.70).margin(0.01));
@@ -708,6 +720,27 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a module unplugged dur
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_last_connect_error().find("went away during the connect") != std::string::npos);
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp read_now() without its require_connected() before the I/O lock (the
+// Refresh waits for the Connect's handshake, then fails).
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a Refresh during a connect is refused at once",
+          "[primalucelab][ecco][observingconditions][fake]") {
+    FakeTaskClock clock;
+    FakePrimaLuceLabEcco fake;
+    REQUIRE(fake.ok());
+    auto driver = pll::create_primalucelab_ecco(0, fake.slave_path(), clock);
+    fake.gate_next();
+    driver->connect();
+    REQUIRE(fake.wait_gate_reached(kBound));  // the handshake holds the I/O lock, waiting for its reply
+
+    const auto t0 = std::chrono::steady_clock::now();
+    require_alpaca_error([&] { driver->refresh(); }, AlpacaError::NotConnected);
+    const auto call = std::chrono::steady_clock::now() - t0;
+    fake.release_gate();
+    CHECK(call < std::chrono::milliseconds(100));
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, kBound));
+    CHECK(driver->get_connected());
 }
 
 // Falsified by: primalucelab_ecco_driver.cpp set_connected() without its record_disconnect_if_connect_in_flight()

@@ -195,9 +195,13 @@ std::optional<EccoReading> parse_ecco_reply(std::string_view line) {
     reading.pressure_hpa = hundredths(value_of("Pa"));
     reading.status = integer(value_of("St"));
     // Firmware 2.0 sends T1..T3 with T1 on port 7 and T3 on port 5 (rig, 2026-12-07; the vendor driver reads them
-    // the other way round). Firmware 1.0 sends T5..T7, which the vendor driver reads as ports 5..7.
+    // the other way round). Firmware 1.0 sends T5..T7, which the vendor driver reads as ports 5..7. The keys the packet
+    // carries pick the mapping, not the FW string, so a later 2.x that still sends T1..T3 reads its probes.
     // TODO(primalucelab): confirm the firmware 1.0 mapping on a unit that runs it.
-    const bool v2 = reading.firmware == "2.0";
+    auto has_key = [&fields](std::string_view key) {
+        return std::any_of(fields.begin(), fields.end(), [key](const auto& field) { return field.first == key; });
+    };
+    const bool v2 = has_key("T1") || has_key("T2") || has_key("T3");
     const char* keys_v2[3] = {"T3", "T2", "T1"};
     const char* keys_v1[3] = {"T5", "T6", "T7"};
     for (int i = 0; i < 3; ++i) {
@@ -686,12 +690,13 @@ private:
     // kEccoMinReadSpacing on the task clock: checked under the I/O lock, so a Refresh and a poll that race each other
     // send one #GW!, not two back to back, and a Refresh right after a failed poll sends nothing either.
     std::optional<LinkRead> read_now() {
+        require_connected();  // at once, not after a Connect's handshake holding the I/O lock
         std::lock_guard<std::mutex> io(io_mutex_);
 #ifndef _WIN32
         std::uint64_t generation = 0;
         {
-            // Under io_mutex_ Connected implies an open link: a loss closes it and clears Connected under this lock,
-            // and a Disconnect clears Connected before it closes.
+            // Again under the I/O lock, where Connected implies an open link: a loss closes it and clears Connected
+            // under this lock, and a Disconnect clears Connected before it closes.
             std::lock_guard<std::mutex> lock(data_mutex_);
             require_connected_locked();
             if (read_spaced_locked()) return std::nullopt;
@@ -717,17 +722,19 @@ private:
     }
 
     // Caller holds io_mutex_. Decision 0009 rule 3: Connected false, the port released, the reason kept for
-    // get_link_fault() (rule 5) and the loss stamped once on the task clock.
+    // get_link_fault() (rule 5) and the loss stamped once on the task clock. Only a loss while connected is kept: a
+    // Disconnect that cleared the state first, or an earlier loss, already ended this connection (rule 5).
     [[noreturn]] void lose_link_locked(const std::string& reason) {
         close_link_locked();
+        bool was_connected = false;
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
-            connected_.store(false);
-            if (lost_reason_.empty()) lost_reason_ = reason;  // a second loss before the next Connect keeps the first
+            was_connected = connected_.exchange(false);
+            if (was_connected) lost_reason_ = reason;
             reading_ = EccoReading{};
             last_update_.reset();
         }
-        link_lost_at_.note(clock_.now());
+        if (was_connected) link_lost_at_.note(clock_.now());
         ALPACA_LOG_ERROR(kLog, reason + "; port released, Connected is false until the client connects again");
         throw AlpacaException(reason, AlpacaError::NotConnected);
     }
@@ -790,6 +797,7 @@ private:
             std::string fault;
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
+                if (!link_health_.fault_stale(now)) return false;  // a Refresh answered meanwhile and cleared it
                 fault = link_health_.fault();
             }
             try {

@@ -174,8 +174,9 @@ with the `#GW!` exchange in `primalucelab_ecco_protocol_wrapper.cpp`:
 - **Probes**: the Action `eccoprobes` returns the three probe ports from the last packet as
   `{"probes":[{"port":5,"state":"ok","temperature":22.03},...]}`, `state` one of `ok`, `missing`, `uncalibrated`
   from `St` (missing wins). The temperature is `null` unless the probe is `ok`, because an unplugged probe still sends
-  a number. Firmware 2.0 reads port 5 from `T3` and port 7 from `T1` (rig), port 6 from `T2` (by elimination); any
-  other firmware reads `T5`..`T7` as ports 5..7 (the vendor driver; **unconfirmed** on a unit).
+  a number. The keys the packet carries pick the mapping, not the `FW` string. A packet with `T1`..`T3` (firmware 2.0)
+  reads port 5 from `T3` and port 7 from `T1` (rig), and port 6 from `T2` (by elimination). A packet without them reads
+  `T5`..`T7` as ports 5..7 (firmware 1.0 per the vendor driver; **unconfirmed** on a unit).
 - **Link loss** (decision 0009): three failed polls latch a fault (`Connected` true, readings `DriverException`), a
   fault standing past 30 s or a hangup is a lost link (`Connected` false, port released) until the client connects
   again.
