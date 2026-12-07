@@ -131,7 +131,8 @@ public:
                                   AlpacaError::NotConnected);
         }
         // Identity only: no firmware floor is known for the ALTO, so neither read refuses a unit.
-        // Both rig units run firmware 1.03.11. PrimaLuceLab's own driver was not read, so a floor it may hold is unknown.
+        // Both rig units run firmware 1.03.11. PrimaLuceLab's own driver was not read, so any floor it holds is
+        // unknown.
         info.firmware = optional_text(
             *t,
             [](const json::Value& v) {
