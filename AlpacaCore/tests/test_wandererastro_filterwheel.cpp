@@ -1410,3 +1410,23 @@ TEST_CASE(
     CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
 }
+
+// A stream that never goes quiet: terminated tokens, none a valid status, and the writer keeps the line full, so the
+// reader never finds it empty. The probe must still end at its 3 s deadline.
+TEST_CASE("WandererAstro FilterWheel scan - a token stream that never goes quiet ends the probe at its deadline",
+          "[wandererastro][filterwheel][autodetect]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
+                                                            tree);
+    std::string flood;
+    while (flood.size() < 256 * 1024) flood += "xA";
+    alpacacore::test::FakeSerialStreamer wheel(flood, 0ms);
+    tree.add_linked_port("ttyUSB0", wheel.slave_path(), "1a86", "", "USB Serial");
+
+    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_filterwheel_ports(); });
+    const bool ended = scan.wait_for(20s) == std::future_status::ready;
+    if (!ended) wheel.sever_link();  // unblock the hung probe so the case can fail instead of hanging
+    CHECK(ended);
+    CHECK(scan.get().empty());
+}
