@@ -441,6 +441,8 @@ endif()
 if(TARGET alpacacore_qhy)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_qhy)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_QHY)
+    # test_qhy_camera.cpp wraps pthread_mutex_lock and test_qhy_focuser.cpp wraps poll.
+    # Both forward to the real call unless a thread-local watch is armed.
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=pthread_mutex_lock,--wrap=poll")
 endif()
 if(TARGET alpacacore_synscan)
