@@ -364,7 +364,17 @@ public:
             return;
         }
         try {
+            relink_stop_verify_ = false;
             connect_session(protocol);
+            // #3293: an acknowledged relink stop is verified as AbortSlew's is, on its own slot, so Connect does not
+            // wait; started before the poll so Slewing never reads false in between. A newer initiator or a
+            // Disconnect takes it over through claim_slew_slot_locked() / cancel_async_tasks().
+            if (std::exchange(relink_stop_verify_, false)) {
+                std::unique_lock<std::mutex> lock(mutex_);
+                start_stop_check(lock, motion_generation_, "Reconnect",
+                                 "Reconnect: the motion under way when the link was lost was stopped",
+                                 "Reconnect: the mount may still be moving after 3 stops");
+            }
             // After connected_ (the poll body ends at once on a disconnected driver). #2409: a refused start fails the
             // Connect, since with no poll nothing runs the MoveAxis cap or latches a lost link.
             status_poll_.start([this](util::OperationContext& ctx) { run_status_poller(ctx); });
@@ -375,6 +385,7 @@ public:
                 protocol.disconnect();
             } catch (...) {  // NOLINT(bugprone-empty-catch): the connect's own error is the one to report
             }
+            abort_verify_.cancel_all_and_join();
             clear_session_state();
             throw;
         }
@@ -2728,13 +2739,14 @@ public:
     // Park), sent by the owner of motion generation `mine`. Under mutex_, released around the start and held again
     // on return: publishes Slewing true and starts verify_abort_stop() on abort_verify_. A refused start (no thread)
     // reports the acknowledged stop as before rather than fail it.
-    void start_stop_check(std::unique_lock<std::mutex>& lock, std::uint64_t mine, const char* who) {
+    void start_stop_check(std::unique_lock<std::mutex>& lock, std::uint64_t mine, const char* who,
+                          const char* verified_log = nullptr, const char* failed_text = util::kStopNotVerifiedText) {
         set_slewing_locked(true);
         const auto first_stop_sent = clock_.now();
         lock.unlock();
         try {
-            abort_verify_.start([this, mine, first_stop_sent](util::OperationContext& ctx) {
-                verify_abort_stop(ctx, mine, first_stop_sent);
+            abort_verify_.start([this, mine, first_stop_sent, verified_log, failed_text](util::OperationContext& ctx) {
+                verify_abort_stop(ctx, mine, first_stop_sent, verified_log, failed_text);
             });
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("Celestron", std::string(who) + ": the stop check did not start: " + e.what());
@@ -2749,7 +2761,8 @@ public:
     // that fails proves nothing. Writes only while it still owns the mount: a newer initiator or a disconnect owns the
     // state otherwise (decision 0006 rule 6).
     void verify_abort_stop(util::OperationContext& ctx, std::uint64_t mine,
-                           util::TaskClock::clock::time_point first_stop_sent) {
+                           util::TaskClock::clock::time_point first_stop_sent, const char* verified_log,
+                           const char* failed_text) {
         util::StopVerifier verifier(first_stop_sent);
         const auto owns = [this, &ctx, mine] { return body_owns_locked(ctx) && motion_generation_ == mine; };
         while (ctx.wait_for(util::kStopVerifyPollInterval)) {
@@ -2783,16 +2796,17 @@ public:
             switch (verifier.feed(clock_.now(), status, position)) {
                 case util::StopStep::Verified:
                     set_slewing_locked(false);
+                    if (verified_log != nullptr) ALPACA_LOG_INFO("Celestron", verified_log);
                     return;
                 case util::StopStep::Failed:
                     last_home_error_.clear();
-                    last_slew_error_ = util::kStopNotVerifiedText;
+                    last_slew_error_ = failed_text;
                     ALPACA_LOG_ERROR("Celestron", last_slew_error_);
                     return;
                 case util::StopStep::Resend: {
                     const std::string stop_error = stop_park_slew(lock, owns);
                     if (!stop_error.empty()) {
-                        ALPACA_LOG_WARN("Celestron", "AbortSlew: the resent stop failed: " + stop_error);
+                        ALPACA_LOG_WARN("Celestron", "the resent stop failed: " + stop_error);
                     }
                     verifier.stop_resent(clock_.now());
                     break;
@@ -2905,7 +2919,8 @@ private:
             // stop kept across a failed open or a Disconnect, with every initiator refused by check_connected().
             const std::string stop_error = stop_park_slew_wire();
             if (stop_error.empty()) {
-                ALPACA_LOG_INFO("Celestron", "Reconnect: the motion under way when the link was lost was stopped");
+                // Acknowledged, not yet verified: set_connected() starts the AbortSlew stop check (#3293).
+                relink_stop_verify_ = true;
             } else {
                 relink_stop_failure =
                     "Reconnect: stopping the motion under way when the link was lost failed: " + stop_error +
@@ -2934,7 +2949,7 @@ private:
             pulse_guide_active_.fill(false);
             pulse_guide_end_time_.fill(util::TaskClock::clock::time_point::min());
             snapshot_.reset();
-            set_slewing_locked(false);
+            set_slewing_locked(relink_stop_verify_);  // true until the stop check passes (#3293)
             slew_force_until_ = util::TaskClock::clock::time_point::min();
             position_override_until_ = util::TaskClock::clock::time_point::min();
             utc_offset_.clear();
@@ -4644,6 +4659,8 @@ private:
     // be moving then too, and re-armed when the stop fails, so a handshake step that then fails keeps it for the
     // next Connect; only a Connect that completes clears it. Under transition_mutex_.
     bool relink_stop_due_ = false;
+    // #3293: this connect's relink stop was acknowledged and is still to be verified. Under transition_mutex_.
+    bool relink_stop_verify_ = false;
     std::string mount_firmware_version_;
     // Web-UI firmware copy, guarded by its own narrow mutex (not mutex_) so the
     // get_device_firmware() poll never blocks on the coarse connect lock.
