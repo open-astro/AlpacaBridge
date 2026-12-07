@@ -333,13 +333,10 @@ private:
             if (end == AltoEnd::Open) return CoverState::Open;
             return CoverState::Unknown;
         }
+        // A target still set means no poll since the command found the motor still at the wanted end: note_settled()
+        // drops it on the first one that does, before that frame is published.
         const auto now = clock_.now();
         const bool fresh = reading.measured_at > cover_command_at_;  // polled after the command
-        const bool wanted_end = (cover_target_ == CoverTarget::Open && end == AltoEnd::Open) ||
-                                (cover_target_ == CoverTarget::Closed && end == AltoEnd::Closed);
-        if (fresh && !s.moving && wanted_end) {
-            return cover_target_ == CoverTarget::Open ? CoverState::Open : CoverState::Closed;
-        }
         if (now - cover_command_at_ > kMoveTimeout) {
             cover_failure_ = "the ALTO did not reach its end within " +
                              std::to_string(std::chrono::duration_cast<std::chrono::seconds>(kMoveTimeout).count()) +
@@ -357,10 +354,12 @@ private:
 
     // A move is over once a poll asked after the command finds the motor still at the wanted end. The poll drops the
     // target then, whether or not a client read the state in between: a target kept past the move would take a later
-    // move outside the driver for this one and, 120 s after the command, report it as an Error.
+    // move outside the driver for this one and, 120 s after the command, report it as an Error. A poll asked at the
+    // command's own instant counts (a frozen task clock): one that began before the command never publishes, because
+    // the command's state_.write() drops it (decision 0010 point 4), so every published frame passes through here.
     void note_settled(const AltoStatus& s, util::TaskClock::clock::time_point asked_at) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (cover_target_ == CoverTarget::None || s.moving || asked_at <= cover_command_at_) return;
+        if (cover_target_ == CoverTarget::None || s.moving || asked_at < cover_command_at_) return;
         const AltoEnd end = end_of(s.position);
         if ((cover_target_ == CoverTarget::Open && end == AltoEnd::Open) ||
             (cover_target_ == CoverTarget::Closed && end == AltoEnd::Closed)) {
