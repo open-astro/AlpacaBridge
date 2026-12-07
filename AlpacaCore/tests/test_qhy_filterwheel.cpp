@@ -35,6 +35,7 @@
 #include "fake_qhy_sdk.h"
 #include "fake_task_clock.h"
 #include "locked_qhy_sdk.h"
+#include "qhy_mutex_watch.h"
 
 namespace {
 
@@ -79,6 +80,7 @@ TEST_CASE("QHY Filter Wheel Driver - Not connected throws", "[qhy][filterwheel][
     auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel_by_index(0, 0);
 
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_THROWS_WITH(driver->set_position(0), "Filter wheel not connected");
     require_alpaca_error([&]() { driver->set_position(0); }, alpacacore::AlpacaError::NotConnected);
 }
 
@@ -294,7 +296,16 @@ TEST_CASE("QHY Filter Wheel Driver - Connect seeds the position cache", "[qhy][f
     driver->set_connected(true);
     const int reads_after_connect = fake.call_count("get_cfw_position");
     CHECK(reads_after_connect == 1);
-    CHECK(driver->get_position() == 2);
+    int position;
+    int state_lock_entries;
+    {
+        alpacacore::test::QhyMutexWatch watch;
+        position = driver->get_position();
+        state_lock_entries = watch.state_lock_entries;
+    }
+    CHECK(position == 2);
+    // The cached read takes only the first state lock and skips the I/O path.
+    CHECK(state_lock_entries == 1);
     // Served from cache -- no second SDK round trip.
     CHECK(fake.call_count("get_cfw_position") == reads_after_connect);
 }
@@ -411,6 +422,28 @@ TEST_CASE("QHY Filter Wheel Driver - Connecting by index resolves the id and con
 
     driver->set_connected(false);
     CHECK(fake.physical_closes == 1);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - An empty model reply preserves the camera description",
+          "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "get_camera_model") {
+            fake.cameras.front().model.clear();
+        }
+    };
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel_by_index(0, 0, sdk);
+
+    // Enumeration still had the model when the SDK's separate reply came back empty.
+    driver->set_connected(true);
+    CHECK(driver->get_description() == "QHY color filter wheel on FakeQHY600");
+    driver->set_connected(false);
+
+    // The next enumeration also has an empty model. Keep the last name reported.
+    driver->set_connected(true);
+    CHECK(driver->get_description() == "QHY color filter wheel on FakeQHY600");
+    driver->set_connected(false);
 }
 
 // Falsified by: qhy_filterwheel_driver.cpp set_position() not resetting
@@ -658,6 +691,65 @@ TEST_CASE("QHY Filter Wheel Driver - Getters do not wait behind a Position read"
     reader.join();
     CHECK(worst <= kGetterBudget.count());
     driver->set_connected(false);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - An invalid slot is refused while the SDK is busy", "[qhy][filterwheel][unit]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::Latch status_read;
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->set_position(3);  // make the next Position getter read through the SDK
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "get_cfw_position") {
+            status_read.block();
+        }
+    };
+
+    auto reader = std::async(std::launch::async, [&] { return driver->get_position(); });
+    REQUIRE(status_read.wait_entered());
+    auto rejected_move = std::async(std::launch::async,
+                                    [&] { return alpacacore::test::worker_code_of([&] { driver->set_position(5); }); });
+    const auto returned = rejected_move.wait_for(1s);
+    status_read.release();
+    (void)reader.get();
+
+    CHECK(returned == std::future_status::ready);
+    CHECK(rejected_move.get() == alpacacore::AlpacaError::InvalidValue);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - A waiting Position getter uses the slot settled by another reader",
+          "[qhy][filterwheel][unit]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::Latch status_read;
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->set_position(3);
+    fake.cfw_position_script = {3, 4};
+    const int reads_before = fake.call_count("get_cfw_position");
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "get_cfw_position") status_read.block();
+    };
+
+    auto first = std::async(std::launch::async, [&] { return driver->get_position(); });
+    REQUIRE(status_read.wait_entered());
+    std::promise<void> second_started;
+    auto start = second_started.get_future();
+    auto second = std::async(std::launch::async, [&] {
+        second_started.set_value();
+        return driver->get_position();
+    });
+    start.wait();
+    const auto second_while_reading = second.wait_for(100ms);
+    status_read.release();
+
+    CHECK(second_while_reading == std::future_status::timeout);
+    CHECK(first.get() == 3);
+    CHECK(second.get() == 3);
+    CHECK(fake.call_count("get_cfw_position") == reads_before + 1);
 }
 
 // Falsified by: set_position() holding mutex_ across move_cfw().
@@ -950,7 +1042,91 @@ TEST_CASE("QHY Filter Wheel Driver - While lost, members refuse and the move sta
     CHECK(driver->get_names().size() == 5);
 }
 
+TEST_CASE("QHY Filter Wheel Driver - A removal reply from before Disconnect cannot republish a fault",
+          "[qhy][filterwheel][unit]") {
+    alpacacore::test::Latch status_read;
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->set_position(3);
+    fake.remove_from.insert("get_cfw_position");
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "get_cfw_position") {
+            status_read.block();
+        }
+    };
+
+    auto reader = std::async(std::launch::async,
+                             [&] { return alpacacore::test::worker_code_of([&] { (void)driver->get_position(); }); });
+    REQUIRE(status_read.wait_entered());
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    const bool state_cleared =
+        alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(1));
+    status_read.release();
+
+    CHECK(state_cleared);
+    CHECK(reader.get() == alpacacore::AlpacaError::NotConnected);
+    disconnect.get();
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.physical_closes == 1);
+}
+
 // Falsified by: qhy_filterwheel_driver.cpp teardown() not clearing link_fault_, so the reason outlives a Disconnect.
+TEST_CASE("QHY Filter Wheel Driver - Disconnect owns the close after a position read claims the loss",
+          "[qhy][filterwheel][unit]") {
+    alpacacore::test::Latch before_loss_state;
+    alpacacore::test::Latch before_disconnect_close;
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+
+    pthread_mutex_t* state_lock;
+    {
+        alpacacore::test::QhyMutexWatch capture;
+        static_cast<void>(driver->get_description());
+        state_lock = capture.state_lock;
+    }
+    REQUIRE(state_lock != nullptr);
+    pthread_mutex_t* io_lock;
+    {
+        alpacacore::test::QhyMutexWatch capture(state_lock);
+        driver->set_position(3);
+        io_lock = capture.before_second_state_lock;
+    }
+    REQUIRE(io_lock != nullptr);
+    REQUIRE(io_lock != state_lock);
+
+    fake.remove_from.insert("get_cfw_position");
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "get_cfw_position") {
+            if (auto* watch = alpacacore::test::qhy_mutex_watch) watch->pause = &before_loss_state;
+        }
+    };
+    auto reader = std::async(std::launch::async, [&] {
+        alpacacore::test::QhyMutexWatch watch(state_lock);
+        return alpacacore::test::worker_code_of([&] { static_cast<void>(driver->get_position()); });
+    });
+    REQUIRE(before_loss_state.wait_entered());  // mark_lost succeeded, reference still owned by the driver
+    auto disconnect = std::async(std::launch::async, [&] {
+        alpacacore::test::QhyMutexWatch watch(io_lock, &before_disconnect_close);
+        driver->set_connected(false);
+    });
+    const bool owns_reference = before_disconnect_close.wait_entered();
+    before_loss_state.release();
+    const auto error = reader.get();
+    before_disconnect_close.release();
+    disconnect.get();
+
+    CHECK(owns_reference);
+    CHECK(error == alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("close_camera") == 1);
+    CHECK(fake.physical_closes == 1);
+    CHECK(fake.underflow_closes == 0);
+}
+
 TEST_CASE("QHY Filter Wheel Driver - The loss reason stays until Connect or Disconnect", "[qhy][filterwheel][unit]") {
     auto fake = make_fake();
     LockedQHYSDK sdk(fake);
@@ -1122,6 +1298,93 @@ TEST_CASE("QHY Filter Wheel Driver - destruction joins a completed Connect and r
         REQUIRE(fake.ref_count("fake-qhy-0") == 1);
     }
     CHECK(fake.ref_count("fake-qhy-0") == 0);
+    CHECK(fake.physical_closes == 1);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - Disconnect releases the camera before a queued Connect runs",
+          "[qhy][filterwheel][unit]") {
+    enum class StartingState { NeverConnected, Connected, Disconnected };
+    const auto starting_state =
+        GENERATE(StartingState::NeverConnected, StartingState::Connected, StartingState::Disconnected);
+    const bool initially_connected = starting_state == StartingState::Connected;
+    CAPTURE(starting_state);
+    alpacacore::test::Latch connect_entry;
+    std::atomic<bool> recorded_disconnect{false};
+    alpacacore::test::CaseLogSink hold_connect(
+        alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
+            if (message == "run_connection_task: entry connect=true") connect_entry.block();
+            const auto expected = initially_connected
+                                      ? "record_disconnect_if_connect_in_flight: recording, connected_now=true"
+                                      : "record_disconnect_if_connect_in_flight: recording, connected_now=false";
+            if (message == expected) recorded_disconnect.store(true);
+        });
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    if (starting_state != StartingState::NeverConnected) driver->set_connected(true);
+    if (starting_state == StartingState::Disconnected) driver->set_connected(false);
+    driver->connect();
+    REQUIRE(connect_entry.wait_entered());
+
+    driver->set_connected(false);
+    const bool released_before_connect = fake.ref_count("fake-qhy-0") == 0;
+    connect_entry.release();
+
+    CHECK(released_before_connect);
+    CHECK(recorded_disconnect.load());
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+    CHECK_FALSE(driver->get_connected());
+    const int expected_opens = starting_state == StartingState::NeverConnected ? 0 : 1;
+    CHECK(fake.physical_opens == expected_opens);
+    CHECK(fake.physical_closes == expected_opens);
+}
+
+TEST_CASE("QHY Filter Wheel Driver - a closed session skips redundant teardown", "[qhy][filterwheel][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+
+    pthread_mutex_t* state_lock;
+    {
+        alpacacore::test::QhyMutexWatch capture;
+        static_cast<void>(driver->get_description());
+        state_lock = capture.state_lock;
+    }
+    REQUIRE(state_lock != nullptr);
+    int connect_state_entries;
+    {
+        alpacacore::test::QhyMutexWatch watch(state_lock);
+        driver->set_connected(true);
+        connect_state_entries = watch.state_lock_entries;
+    }
+    REQUIRE(driver->get_connected());
+    CHECK(connect_state_entries == 2);
+    driver->set_connected(false);
+    REQUIRE_FALSE(driver->get_connected());
+
+    int repeated_disconnect_state_entries;
+    pthread_mutex_t* transition_lock;
+    {
+        alpacacore::test::QhyMutexWatch watch;
+        driver->set_connected(false);
+        transition_lock = watch.state_lock;
+    }
+    REQUIRE(transition_lock != nullptr);
+    REQUIRE(transition_lock != state_lock);
+    {
+        alpacacore::test::QhyMutexWatch watch(state_lock);
+        driver->set_connected(false);
+        repeated_disconnect_state_entries = watch.state_lock_entries;
+    }
+    CHECK(repeated_disconnect_state_entries == 0);
+
+    int destruction_transition_entries;
+    {
+        alpacacore::test::QhyMutexWatch watch(transition_lock);
+        driver.reset();
+        destruction_transition_entries = watch.state_lock_entries;
+    }
+    CHECK(destruction_transition_entries == 0);
     CHECK(fake.physical_closes == 1);
 }
 

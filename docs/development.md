@@ -412,6 +412,11 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   `LD_LIBRARY_PATH` (the weekly job installs it into the real prefix instead). Its SDK wrapper's own cases are
   in a second binary, `alpacacore_gphoto_c_api_tests`, which the Mull run of `alpacacore_tests` does not
   run: the wrapper mutants those cases kill survive in that run, and the baseline lists them as `misreport`.
+- QHY's SDK shard runs `alpacacore_qhy_c_api_tests`. The camera and serial driver shards run
+  `alpacacore_tests`. Enable `_GLIBCXX_ASSERTIONS` when reproducing the `camera-4`, `cfw3-wire`,
+  `filterwheel`, `focuser-driver`, or `focuser-wire-*` shards locally so the runner catches invalid container and optional
+  accesses in the mutated code.
+  Compare their reports with the other QHY shards against `scripts/mutation_baselines/qhy.json`.
 
 ## Writing tests
 

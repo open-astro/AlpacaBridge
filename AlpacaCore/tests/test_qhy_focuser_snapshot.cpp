@@ -17,13 +17,18 @@
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/qhy/qhy_focuser_driver.h>
+#include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "catch2_compat.h"
@@ -54,6 +59,38 @@ struct QhyRig : alpacacore::test::PolledRig<FakeQhyQFocuser, alpacacore::Focuser
         : PolledRig({kTick, kBound}, [](FakeQhyQFocuser& fake, FakeTaskClock& clock) {
               return alpacacore::vendor::qhy::create_qhy_focuser(0, fake.slave_path(), {}, clock);
           }) {}
+};
+
+class QhyWriteLoss {
+public:
+    explicit QhyWriteLoss(alpacacore::util::TtyWriteFn write)
+        : previous_(alpacacore::util::tty_write_syscall_for_testing().exchange(write)) {}
+    QhyWriteLoss(const QhyWriteLoss&) = delete;
+    QhyWriteLoss& operator=(const QhyWriteLoss&) = delete;
+    ~QhyWriteLoss() { alpacacore::util::tty_write_syscall_for_testing().store(previous_); }
+
+    static ssize_t fail_hold_current(int fd, const void* data, std::size_t size) {
+        return write_except(fd, data, size, R"({"cmd_id":16,)");
+    }
+
+    static ssize_t fail_telemetry(int fd, const void* data, std::size_t size) {
+        return write_except(fd, data, size, R"({"cmd_id":4})");
+    }
+
+    static ssize_t fail_position(int fd, const void* data, std::size_t size) {
+        return write_except(fd, data, size, R"({"cmd_id":5})");
+    }
+
+private:
+    static ssize_t write_except(int fd, const void* data, std::size_t size, std::string_view request) {
+        if (std::string_view(static_cast<const char*>(data), size).starts_with(request)) {
+            errno = EBADF;
+            return -1;
+        }
+        return ::write(fd, data, size);
+    }
+
+    alpacacore::util::TtyWriteFn previous_;
 };
 
 }  // namespace
@@ -94,6 +131,9 @@ TEST_CASE("QHY Q-Focuser Snapshot - IsMoving is true right after a Move and fals
     (void)rig.connect();
     REQUIRE(rig.driver().get_is_moving() == false);
 
+    rig.driver().move(1000);  // already at the requested position
+    CHECK_FALSE(rig.driver().get_is_moving());
+
     const int reads_before = wire_reads(rig.fake());
     rig.driver().move(4000);
     CHECK(rig.fake().count("\"cmd_id\":6,\"tar\":4000}") == 1);
@@ -108,6 +148,12 @@ TEST_CASE("QHY Q-Focuser Snapshot - IsMoving is true right after a Move and fals
     rig.driver().halt();
     CHECK(rig.fake().count("\"cmd_id\":3}") == 1);
     CHECK(rig.driver().get_is_moving() == false);  // before the next poll
+
+    // The motor advanced one more step between the last reading and Halt.
+    rig.fake().set_position(1002);
+    rig.tick();
+    CHECK(rig.driver().get_position() == 1002);
+    CHECK_FALSE(rig.driver().get_is_moving());
 }
 
 TEST_CASE("QHY Q-Focuser Snapshot - a stale frame is served until the link-loss bound, then Connected drops",
@@ -115,6 +161,7 @@ TEST_CASE("QHY Q-Focuser Snapshot - a stale frame is served until the link-loss 
     QhyRig rig;
     (void)rig.connect();
     REQUIRE(rig.driver().get_position() == 1000);
+    REQUIRE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
 
     // The device goes quiet behind a healthy port. One poll fails (3 s on the
     // wire) and the frame is now older than the 500 ms freshness bound: it is
@@ -142,6 +189,8 @@ TEST_CASE("QHY Q-Focuser Snapshot - a stale frame is served until the link-loss 
     }
     CHECK(rig.clock().waiter_count() == 0);
     CHECK(rig.driver().get_link_fault() == "no answer to the state poll");
+    CHECK(alpacacore::test::wait_until(
+        [&] { return !alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()); }, 2s));
 
     // No autonomous reconnect, but Connected=true relinks and serves a fresh frame.
     rig.fake().set_muted(false);
@@ -182,6 +231,24 @@ TEST_CASE("QHY Q-Focuser Snapshot - three failed polls latch a fault that the ne
     rig.fake().set_position(1800);
     rig.tick();
     CHECK(rig.driver().get_position() == 1800);
+}
+
+TEST_CASE("QHY Q-Focuser Snapshot - Disconnect stops polling and clears the link fault",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    REQUIRE(rig.connect());
+    rig.fake().set_muted(true);
+    for (int i = 0; i < 3; ++i) {
+        rig.tick();
+    }
+    REQUIRE(rig.driver().get_connected());
+    REQUIRE_FALSE(rig.driver().get_link_fault().empty());
+    REQUIRE(rig.clock().wait_for_waiters(1, kBound));
+
+    rig.driver().set_connected(false);
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK(rig.clock().waiter_count() == 0);
+    CHECK(rig.driver().get_link_fault().empty());
 }
 
 TEST_CASE("QHY Q-Focuser Snapshot - DeviceState TimeStamp is when the frame was measured",
@@ -337,8 +404,10 @@ TEST_CASE(
     CHECK(rig.driver().get_connected() == true);
     CHECK(rig.driver().get_link_fault().empty());
     CHECK(rig.driver().get_position() == 1000);
-    require_alpaca_error([&] { (void)rig.driver().get_temperature(); },
-                         static_cast<int>(alpacacore::AlpacaError::DriverException));
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver().get_temperature(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message == "The Q-Focuser has not answered a telemetry request for 30 s");
     // Asked again after each hold-off (about six times in 33 s), not on every tick.
     CHECK(rig.fake().count("\"cmd_id\":4}") >= 4);
     CHECK(rig.fake().count("\"cmd_id\":4}") <= 10);
@@ -378,6 +447,24 @@ TEST_CASE("QHY Q-Focuser Snapshot - a Halt after a long move restarts the teleme
     rig.tick(2);
     CHECK_NOTHROW(rig.driver().get_temperature());
     CHECK(rig.driver().get_link_fault().empty());
+}
+
+TEST_CASE("QHY Q-Focuser Snapshot - arrival after a long move restarts the telemetry bound",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    REQUIRE(rig.connect());
+    const double before = rig.driver().get_temperature();
+    rig.fake().set_telemetry_muted(true);
+    rig.fake().set_steps_per_poll(1);
+    rig.driver().move(4000);
+    rig.tick(110);  // The last telemetry is now older than 30 seconds.
+    REQUIRE(rig.driver().get_is_moving());
+
+    rig.fake().set_steps_per_poll(4000);
+    rig.tick();
+    CHECK(rig.driver().get_position() == 4000);
+    CHECK_FALSE(rig.driver().get_is_moving());
+    CHECK(rig.driver().get_temperature() == Catch::Approx(before));
 }
 
 // #2041: the firmware answers no telemetry for about 10 s after a move, so a reconnect inside that window used
@@ -439,6 +526,31 @@ TEST_CASE("QHY Q-Focuser Snapshot - hold settings deferred at connect are skippe
     CHECK(rig.fake().count("\"cmd_id\":12") == 0);
 }
 
+TEST_CASE("QHY Q-Focuser Snapshot - a lost link while applying connect settings reports NotConnected",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    const bool lose_during_hold_write = GENERATE(false, true);
+    CAPTURE(lose_during_hold_write);
+    QhyRig rig;
+    const QhyWriteLoss loss(lose_during_hold_write ? QhyWriteLoss::fail_hold_current : QhyWriteLoss::fail_telemetry);
+
+    require_alpaca_error([&] { rig.driver().set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
+}
+
+TEST_CASE("QHY Q-Focuser Snapshot - telemetry link loss counts as a failed state poll",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    REQUIRE(rig.connect());
+    const QhyWriteLoss loss(QhyWriteLoss::fail_telemetry);
+
+    tick(rig.clock(), 1s, kBound);  // Position answers, but the telemetry write loses the link.
+    CHECK_FALSE(rig.driver().get_connected());
+    REQUIRE(rig.driver().get_link_fault().empty());
+    rig.tick(2);
+    CHECK(rig.driver().get_link_fault().find("no valid reply to the state poll") == 0);
+}
+
 // #2042: on the one-behind firmware a command whose idx repeats the last reply's gets that stale reply first,
 // then the kicked fresh one. Back-to-back position polls (every tick without telemetry since #2031) used to
 // return the stale reply, so Position lagged one tick; the wrapper now reads on for the fresh one.
@@ -475,6 +587,10 @@ TEST_CASE("QHY Q-Focuser Snapshot - an arrival on one-behind firmware shows on i
     rig.tick();
     CHECK(rig.driver().get_position() == 1500);
     CHECK(rig.driver().get_is_moving() == false);
+    rig.fake().set_position(1499);
+    rig.tick();
+    CHECK(rig.driver().get_position() == 1499);
+    CHECK_FALSE(rig.driver().get_is_moving());  // a changed reading does not revive the completed Move
 }
 
 // #2041, the write that fails: a hold write the firmware does not answer (the wrapper's 3 s timeout) no longer
@@ -550,6 +666,11 @@ TEST_CASE("QHY Q-Focuser Snapshot - Temperature before the first telemetry readi
     CHECK(alpacacore::test::error_code_of([&]() { (void)rig.driver().get_temperature(); }, &message) ==
           alpacacore::AlpacaError::DriverException);
     CHECK(message.find("has not answered a telemetry request since the connect") != std::string::npos);
+
+    rig.fake().set_position(1001);
+    rig.tick();
+    CHECK(rig.driver().get_position() == 1001);
+    require_alpaca_error([&] { (void)rig.driver().get_temperature(); }, alpacacore::AlpacaError::DriverException);
 }
 
 // Falsified by: qhy_focuser_driver.cpp:83 delete the link_lost_at_.note(clock_.now()) call (no stamp at the loss);
@@ -565,6 +686,8 @@ TEST_CASE("QHY Q-Focuser Driver - a lost link is stamped once on the task clock 
     // The device goes quiet behind a healthy port; the silence standing past the bound is the loss.
     rig.fake().set_muted(true);
     tick(rig.clock(), 1s, kBound);
+    CHECK(rig.driver().get_connected());
+    CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
     rig.clock().advance(31s);
     REQUIRE(rig.clock().wait_for_woken_settled(kBound));
     REQUIRE_FALSE(rig.driver().get_connected());
@@ -587,4 +710,32 @@ TEST_CASE("QHY Q-Focuser Driver - a lost link is stamped once on the task clock 
     REQUIRE(rig.connect());
     REQUIRE(rig.driver().get_connected());
     CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
+}
+
+TEST_CASE("QHY Q-Focuser Snapshot - Halt refuses before the first position poll publishes Connected",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    // The serial wrapper has connected, but the driver still needs its first frame.
+    rig.fake().hold_next_reply_to(5, 900ms);
+    rig.driver().connect();
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.fake().count("\"cmd_id\":5}") == 1; }, 2s));
+    REQUIRE_FALSE(rig.driver().get_connected());
+
+    require_alpaca_error([&] { rig.driver().halt(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver().get_connecting(); }, 3s));
+    CHECK(rig.driver().get_connected());
+    CHECK(rig.fake().count("\"cmd_id\":3}") == 0);
+}
+
+TEST_CASE("QHY Q-Focuser Snapshot - the first failed position poll stamps a lost link",
+          "[qhy][focuser][snapshot][unit][fake][link-lost]") {
+    QhyRig rig;
+    REQUIRE(rig.connect());
+    REQUIRE(rig.driver().get_connected());
+    const QhyWriteLoss loss(QhyWriteLoss::fail_position);
+
+    rig.tick();
+
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK(alpacacore::vendor::qhy::consume_link_lost_at_for_testing(rig.driver()) == rig.clock().now());
 }

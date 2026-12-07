@@ -397,6 +397,7 @@ jobs:
             shard: camera-4
             scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
             option: QHY
+            libstdcxx_assertions: true
             packages: ""
             ranges: "qhy_camera_driver.cpp:1985-999999"
             mutant_timeout_ms: 600000
@@ -412,6 +413,7 @@ jobs:
             shard: cfw3-wire
             scope: 'vendors/qhy/qhy_cfw3_protocol_wrapper[.]cpp$'
             option: QHY
+            libstdcxx_assertions: true
             packages: ""
             mutant_timeout_ms: 600000
             minutes: 360
@@ -419,6 +421,7 @@ jobs:
             shard: filterwheel
             scope: 'vendors/qhy/qhy_filterwheel_driver[.]cpp$'
             option: QHY
+            libstdcxx_assertions: true
             packages: ""
             mutant_timeout_ms: 600000
             minutes: 360
@@ -426,6 +429,7 @@ jobs:
             shard: focuser-driver
             scope: 'vendors/qhy/qhy_focuser_driver[.]cpp$'
             option: QHY
+            libstdcxx_assertions: true
             packages: ""
             mutant_timeout_ms: 600000
             minutes: 360
@@ -434,6 +438,7 @@ jobs:
             shard: focuser-wire-1
             scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
             option: QHY
+            libstdcxx_assertions: true
             packages: ""
             ranges: "qhy_qfocuser_protocol_wrapper.cpp:1-306"
             mutant_timeout_ms: 600000
@@ -442,6 +447,7 @@ jobs:
             shard: focuser-wire-2
             scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
             option: QHY
+            libstdcxx_assertions: true
             packages: ""
             ranges: "qhy_qfocuser_protocol_wrapper.cpp:307-999999"
             mutant_timeout_ms: 600000
@@ -513,6 +519,7 @@ jobs:
           RANGES: ${{ matrix.ranges }}
           SCOPE: ${{ matrix.scope }}
           TEST_TARGET: ${{ matrix.test_target }}
+          LIBSTDCXX_ASSERTIONS: ${{ matrix.libstdcxx_assertions }}
         # MULL_CONFIG is read at build time: the plugin mutates only the
         # driver's sources, and only the shard's ranges when it has some.
         # The -Wno-error flags: clang 18 with the other vendors off flags unused constants under -Werror.
@@ -534,10 +541,14 @@ jobs:
           if [ "$OPTION" = ALTAIR ]; then
             vendor_options+=("-DALPACACORE_ENABLE_TOUPTEK=ON")
           fi
+          stdlib_test_flags=""
+          if [ "$LIBSTDCXX_ASSERTIONS" = true ]; then
+            stdlib_test_flags=" -D_GLIBCXX_ASSERTIONS"
+          fi
           CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "${vendor_options[@]}" \
             -DALPACACORE_BUILD_TESTS=ON \
-            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
+            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field${stdlib_test_flags}"
           ninja -C AlpacaCore/build-mull "${TEST_TARGET:-alpacacore_tests}"
 
       - name: Run Mull

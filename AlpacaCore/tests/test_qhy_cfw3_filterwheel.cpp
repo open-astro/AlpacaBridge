@@ -12,23 +12,30 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_filterwheel_driver.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_protocol_wrapper.h>
 #include <alpacacore/vendor/qhy/qhy_filterwheel_driver.h>
 #include <alpacacore/version.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -82,6 +89,13 @@ std::string read_for(int fd, int ms) {
         if (n > 0) out.append(buf, static_cast<std::size_t>(n));
     }
     return out;
+}
+
+bool wait_for_buffered_byte(int fd) {
+    return alpacacore::test::wait_until([&] {
+        int pending = 0;
+        return ::ioctl(fd, FIONREAD, &pending) == 0 && pending == 1;
+    });
 }
 
 // Poll Position until it stops reading -1 (the move worker has published).
@@ -282,6 +296,31 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - The boot byte ends the boot wait early
     CHECK(driver->get_position() == 4);
 }
 
+TEST_CASE("QHY CFW3 Filter Wheel Driver - Boot noise is skipped and the last valid slot is logged",
+          "[qhy][filterwheel][cfw3][unit]") {
+    std::atomic<bool> saw_boot_slot{false};
+    alpacacore::test::CaseLogSink boot_log(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message == "QHYCFW3 finished its post-reset homing at slot 5") saw_boot_slot = true;
+    });
+    FakeQhyCfw3 fake(7);
+    fake.set_position(6);
+    auto settings = fast_settings();
+    settings.boot_timeout_ms = 3000;
+    auto driver = alpacacore::vendor::qhy::create_qhy_cfw3_filterwheel(0, fake.slave_path(), settings);
+
+    driver->connect();
+    // Send after the initial port flush, as in the normal boot-byte test.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    // The first eight-byte read is entirely noise. The second has two valid slots
+    // separated by a noise byte. The boot report describes slot 4, and NOW returns 6.
+    fake.send_raw("!@$%^&*+?2#4?");
+
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+    REQUIRE(driver->get_connected());
+    CHECK(saw_boot_slot.load());
+    CHECK(driver->get_position() == 6);
+}
+
 TEST_CASE("QHY CFW3 Filter Wheel Driver - A wheel that answers nothing is refused", "[qhy][filterwheel][cfw3][unit]") {
     // Pre-201409 firmware, or a wheel left in 4-pin mode: MXP/NOW go
     // unanswered and the connect must fail with NotConnected, port released.
@@ -370,17 +409,23 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - Disconnect during a move cancels the w
     // Slot 0 -> 3 is three slots by shortest path: 2400 ms of travel, so an
     // uncancelled wait outlasts the 1000 ms bound below (a one-slot move
     // finished inside the old bound and passed with the cancel deleted).
+    std::atomic<int> move_errors{0};
+    alpacacore::test::CaseLogSink error_log(alpacacore::logging::LogLevel::Error, [&](auto, std::string_view message) {
+        if (message.find("move to slot 4 failed") != std::string_view::npos) ++move_errors;
+    });
     FakeQhyCfw3 fake(7);
     fake.set_travel_ms(800);
     auto driver = make_driver(fake);
     driver->set_connected(true);
 
     driver->set_position(3);
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.count("3") == 1; }, std::chrono::seconds(2)));
     CHECK(driver->get_position() == -1);
     const auto start = std::chrono::steady_clock::now();
     driver->set_connected(false);  // must not wait the full travel, and must not leave the move body running
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1000));
     CHECK_FALSE(driver->get_connected());
+    CHECK(move_errors.load() == 0);
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     // The pty carries the arrival reply later; a reconnect handshake must
     // still succeed with that stale byte in the buffer. Wait out the travel
@@ -396,12 +441,51 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - Disconnect during a move cancels the w
     CHECK(driver->get_position() == 3);
 }
 
+TEST_CASE("QHY CFW3 Filter Wheel Driver - a cancelled move stays cleared after an interrupted Disconnect",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    fake.set_travel_ms(500);
+    auto driver = make_driver(fake);
+    driver->set_connected(true);
+    driver->set_position(3);
+    using namespace std::chrono_literals;
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.count("3") == 1; }, 2s));
+    REQUIRE(driver->get_position() == -1);
+
+    {
+        // The protocol has closed the logical connection, but the diagnostic
+        // sink interrupts teardown before its final cache clear.
+        alpacacore::test::CaseLogSink interrupt(alpacacore::logging::LogLevel::Info,
+                                                [](auto, std::string_view message) {
+                                                    if (message.starts_with("QHYCFW3 disconnected; "))
+                                                        throw std::runtime_error("test disconnect interruption");
+                                                });
+        REQUIRE_THROWS_WITH(driver->set_connected(false), "test disconnect interruption");
+    }
+    CHECK_FALSE(driver->get_connected());
+
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.quiescent() && fake.position() == 3; }, 4s));
+    driver->set_connected(true);
+    CHECK(driver->get_position() == 3);
+}
+
 TEST_CASE("QHY CFW3 Filter Wheel Driver - A failed move makes Position raise until the next Position PUT",
           "[qhy][filterwheel][cfw3][unit]") {
     // The wheel goes silent mid-move (hung MCU): the worker times out. The
     // ASCOM async FAQ makes a failed Position PUT a failed async operation, so
     // Position raises the kept failure (no -1, no live read that invents a
     // slot) until the next Position PUT or a reconnect clears it.
+    std::atomic<int> move_errors{0};
+    std::atomic<int> move_noise{0};
+    alpacacore::test::CaseLogSink error_log(alpacacore::logging::LogLevel::Debug,
+                                            [&](auto level, std::string_view message) {
+                                                if (level == alpacacore::logging::LogLevel::Error &&
+                                                    message.find("move to slot 4 failed") != std::string_view::npos) {
+                                                    ++move_errors;
+                                                }
+                                                if (message.starts_with("QHYCFW3 ignoring non-slot byte during move"))
+                                                    ++move_noise;
+                                            });
     FakeQhyCfw3 fake(7);
     alpacacore::vendor::qhy::Cfw3Settings settings = fast_settings();
     settings.move_timeout_ms = 300;
@@ -430,6 +514,9 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - A failed move makes Position raise unt
     REQUIRE(failed);
     CHECK(code == alpacacore::AlpacaError::DriverException);
     CHECK(message.find("move to slot 4 failed") != std::string::npos);
+    CHECK(message.find("did not report arrival at slot 4 within 300 ms") != std::string::npos);
+    CHECK(move_errors.load() == 1);
+    CHECK(move_noise.load() == 0);
     // Kept: a second read raises the same failure and puts nothing on the wire.
     const int now_before = fake.count("NOW");
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::DriverException);
@@ -488,6 +575,32 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - A disconnect between Position's check 
     });
     require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
+
+    bool entered_read_path = false;
+    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*driver, [&] { entered_read_path = true; });
+    require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(entered_read_path);
+    alpacacore::vendor::qhy::set_position_read_gap_hook_for_testing(*driver, {});
+}
+
+TEST_CASE("QHY CFW3 Filter Wheel Driver - reconnecting a held port logs only real disconnects",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    const auto expected_message = "QHYCFW3 disconnected; " + fake.slave_path();
+    std::atomic<int> disconnects{0};
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.find(expected_message) != std::string_view::npos) ++disconnects;
+    });
+    auto driver = make_driver(fake);
+    driver->set_connected(true);
+
+    driver->set_connected(false);
+    CHECK(disconnects.load() == 1);
+    driver->set_connected(false);
+    CHECK(disconnects.load() == 1);
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(disconnects.load() == 1);
 }
 
 TEST_CASE("QHY CFW3 Filter Wheel Driver - A severed link reads disconnected and reconnects",
@@ -527,6 +640,10 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - A reconnect on the same port skips the
     alpacacore::vendor::qhy::Cfw3Settings settings;
     settings.boot_timeout_ms = 1500;
     settings.reply_timeout_ms = 300;
+    std::atomic<bool> drained_old_data{false};
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message.find("; drained stale") != std::string_view::npos) drained_old_data = true;
+    });
     auto driver = alpacacore::vendor::qhy::create_qhy_cfw3_filterwheel(0, fake.slave_path(), settings);
 
     auto first = std::chrono::steady_clock::now();
@@ -534,12 +651,18 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - A reconnect on the same port skips the
     CHECK(std::chrono::steady_clock::now() - first >= std::chrono::milliseconds(1400));
     driver->set_connected(false);
     CHECK_FALSE(driver->get_connected());
+    fake.send_raw("stale");
+    REQUIRE(alpacacore::test::wait_until([&] {
+        int pending = 0;
+        return ::ioctl(fake.keepalive_fd(), FIONREAD, &pending) == 0 && pending == 5;
+    }));
 
     const auto again = std::chrono::steady_clock::now();
     driver->set_connected(true);
     CHECK(std::chrono::steady_clock::now() - again < std::chrono::milliseconds(700));
     REQUIRE(driver->get_connected());
     CHECK(fake.count("MXP") == 2);  // the handshake still runs on every connect
+    CHECK_FALSE(drained_old_data.load());
 }
 
 TEST_CASE("QHY CFW3 Filter Wheel Driver - A goto racing a disconnect never outlives the cancel",
@@ -796,13 +919,15 @@ TEST_CASE("QHY CFW3 protocol - EBADF on a command write is a lost link (#2262)",
     const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
     REQUIRE(fd >= 0);
     REQUIRE(wrapper.link_alive());
+    REQUIRE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
     REQUIRE(alpacacore::test::make_fd_unwritable(fd));  // the NOW write meets EBADF
 
     require_alpaca_error([&]() { (void)wrapper.get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(wrapper.link_alive());
     CHECK_FALSE(wrapper.is_connected());
     CHECK(wrapper.link_fault() == "QHYCFW3 link lost on " + fake.slave_path());
-    CHECK(alpacacore::test::fds_open_on(fake.slave_path()) == before);  // the port was released at the loss
+    CHECK(alpacacore::test::fds_open_on(fake.slave_path()) == before);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
     const auto lost = wrapper.consume_link_lost_at();
     REQUIRE(lost.has_value());
     CHECK(*lost == clock.now());
@@ -848,31 +973,237 @@ TEST_CASE("QHY CFW3 protocol - a second connect while connected is InvalidOperat
     CHECK(fake.connects() == handshakes);  // refused before the wire
 }
 
+TEST_CASE("QHY CFW3 protocol - reconnecting to a different port releases the previous wheel",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 first(7);
+    FakeQhyCfw3 second(5);
+    first.set_position(2);
+    second.set_position(4);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    const auto initial = wrapper.connect(wrapper_config(first));
+    REQUIRE(initial.position == 2);
+    wrapper.disconnect();
+    REQUIRE(alpacacore::util::is_serial_port_in_use(first.slave_path()));
+
+    const auto replacement = wrapper.connect(wrapper_config(second));
+    CHECK(replacement.slot_count == 5);
+    CHECK(replacement.position == 4);
+    CHECK(first.connects() == 1);
+    CHECK(second.connects() == 1);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(first.slave_path()));
+    CHECK(alpacacore::util::is_serial_port_in_use(second.slave_path()));
+}
+
+TEST_CASE("QHY CFW3 protocol - an empty port never enters the held-port reconnect path",
+          "[qhy][filterwheel][cfw3][unit]") {
+    bool reported_held_port = false;
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message.find("held open since the last session") != std::string_view::npos) reported_held_port = true;
+    });
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    alpacacore::vendor::qhy::Cfw3ConnectionConfig config;
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)wrapper.connect(config); }, &message) ==
+          alpacacore::AlpacaError::NotConnected);
+    CHECK(message.starts_with("Serial port "));
+    CHECK_FALSE(reported_held_port);
+    CHECK_FALSE(wrapper.is_connected());
+}
+
+TEST_CASE("QHY CFW3 protocol - an interrupted boot read does not consume the queued slot",
+          "[qhy][filterwheel][cfw3][unit]") {
+    struct FailBootRead {
+        alpacacore::util::TtyReadFn previous;
+
+        FailBootRead() : previous(alpacacore::util::tty_read_syscall_for_testing().exchange(read)) { pending() = true; }
+        ~FailBootRead() { alpacacore::util::tty_read_syscall_for_testing().store(previous); }
+        static bool& pending() {
+            static thread_local bool fail = false;
+            return fail;
+        }
+        static ssize_t read(int fd, void* data, std::size_t len) {
+            if (std::exchange(pending(), false)) {
+                errno = EINVAL;
+                return -1;
+            }
+            return ::read(fd, data, len);
+        }
+    };
+    FakeQhyCfw3 fake(7);
+    std::atomic<bool> reported_boot{false};
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.starts_with("QHYCFW3 finished its post-reset homing")) reported_boot = true;
+    });
+    auto config = wrapper_config(fake);
+    config.boot_timeout_ms = 3000;
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    auto connection = std::async(std::launch::async, [&] {
+        FailBootRead read_error;
+        auto info = wrapper.connect(config);
+        return std::pair{std::move(info), !FailBootRead::pending()};
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    REQUIRE(fake.count("VRS") == 0);
+    fake.send_raw("4");
+
+    const auto [info, read_failed] = connection.get();
+    CHECK(read_failed);
+    CHECK(info.position == 0);
+    CHECK_FALSE(reported_boot.load());
+}
+
 TEST_CASE("QHY CFW3 protocol - a VRS reply of the wrong shape leaves the firmware unknown and connects",
           "[qhy][filterwheel][cfw3][unit]") {
+    const std::string reply = GENERATE("2018", "");
+    CAPTURE(reply);
+    std::atomic<bool> warned{false};
+    std::atomic<bool> reported_no_boot_byte{false};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Debug, [&](auto level, std::string_view message) {
+        if (level == alpacacore::logging::LogLevel::Warn &&
+            message.starts_with("QHYCFW3 VRS reply has an unexpected shape")) {
+            warned = true;
+        }
+        if (message == "QHYCFW3 sent no boot byte within 0 ms; assuming the port did not reset it") {
+            reported_no_boot_byte = true;
+        }
+    });
     FakeQhyCfw3 fake(7);
-    fake.set_reply("VRS", "2018");  // four bytes, not yyyymmdd
+    fake.set_reply("VRS", reply);
     alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
-    const auto info = wrapper.connect(wrapper_config(fake));
+    auto config = wrapper_config(fake);
+    config.boot_timeout_ms = 0;  // This link is configured to skip the boot-byte wait.
+    const auto info = wrapper.connect(config);
 
     CHECK(info.firmware.empty());
     CHECK(info.slot_count == 7);
     CHECK(wrapper.is_connected());
+    CHECK(warned.load() == !reply.empty());
+    CHECK(reported_no_boot_byte.load());
+}
+
+TEST_CASE("QHY CFW3 protocol - opening the port discards a buffered slot before waiting for boot",
+          "[qhy][filterwheel][cfw3][unit]") {
+    std::atomic<bool> reported_boot_slot{false};
+    alpacacore::test::CaseLogSink boot_log(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.starts_with("QHYCFW3 finished its post-reset homing at slot ")) reported_boot_slot = true;
+    });
+    FakeQhyCfw3 fake(7);
+    fake.set_position(4);
+    fake.send_raw("2");
+    REQUIRE(wait_for_buffered_byte(fake.keepalive_fd()));
+
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    const auto info = wrapper.connect(wrapper_config(fake));
+    CHECK(info.position == 4);
+    CHECK_FALSE(reported_boot_slot.load());
+}
+
+TEST_CASE("QHY CFW3 protocol - a valid serial descriptor numbered zero supports queries and moves",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    const int stdin_flags = ::fcntl(STDIN_FILENO, F_GETFD);
+    const int saved_stdin = stdin_flags >= 0 ? ::fcntl(STDIN_FILENO, F_DUPFD_CLOEXEC, 1) : -1;
+    REQUIRE((stdin_flags >= 0 ? saved_stdin >= 0 : errno == EBADF));
+    struct RestoreStdin {
+        int saved;
+        int flags;
+        ~RestoreStdin() {
+            if (saved < 0) return;
+            (void)::dup2(saved, STDIN_FILENO);
+            (void)::fcntl(STDIN_FILENO, F_SETFD, flags);
+            (void)::close(saved);
+        }
+    } restore{saved_stdin, stdin_flags};
+    if (saved_stdin >= 0) {
+        REQUIRE(::close(STDIN_FILENO) == 0);
+    }
+
+    int disconnect_messages = 0;
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.starts_with("QHYCFW3 disconnected;")) ++disconnect_messages;
+    });
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    wrapper.disconnect();
+    CHECK(disconnect_messages == 0);  // no descriptor was ever opened
+    const auto info = wrapper.connect(wrapper_config(fake));
+    CHECK(alpacacore::test::fds_open_on(fake.slave_path()).contains(STDIN_FILENO));
+    CHECK(info.position == 0);
+    const std::atomic<bool> cancel{false};
+    CHECK(wrapper.goto_slot(2, cancel) == 2);
+    CHECK(wrapper.get_position() == 2);
+    wrapper.disconnect();
+    CHECK(disconnect_messages == 1);  // descriptor zero stays held for reconnect
+}
+
+TEST_CASE("QHY CFW3 protocol - malformed MXP or NOW refuses the handshake and releases the port",
+          "[qhy][filterwheel][cfw3][unit]") {
+    const std::string command = GENERATE("MXP", "NOW");
+    CAPTURE(command);
+    FakeQhyCfw3 fake(7);
+    fake.set_reply(command, "?");
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    const auto config = wrapper_config(fake);
+
+    require_alpaca_error([&] { (void)wrapper.connect(config); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wrapper.is_connected());
+
+    fake.set_reply(command, command == "MXP" ? "7" : "0");
+    const auto info = wrapper.connect(config);
+    CHECK(info.slot_count == 7);
+    CHECK(info.position == 0);
+}
+
+TEST_CASE("QHY CFW3 protocol - a failed handshake does not publish loss of a connected wheel",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    fake.set_muted(true);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    auto config = wrapper_config(fake);
+    config.boot_timeout_ms = 0;
+    config.reply_timeout_ms = 1000;
+    auto result = std::async(std::launch::async,
+                             [&] { return alpacacore::test::error_code_of([&] { (void)wrapper.connect(config); }); });
+
+    const bool requested_firmware = alpacacore::test::wait_until([&] { return fake.count("VRS") == 1; });
+    fake.sever();
+    REQUIRE(requested_firmware);
+    CHECK(result.get() == alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(wrapper.link_fault().empty());
+    CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
 }
 
 TEST_CASE("QHY CFW3 protocol - a position the slot count does not hold refuses the handshake as out of step",
           "[qhy][filterwheel][cfw3][unit]") {
     // An arrival byte read as the MXP answer looks like this: a count at or below the position.
+    const int reported_count = GENERATE(3, 5);
+    CAPTURE(reported_count);
     FakeQhyCfw3 fake(7);
-    fake.set_reply("MXP", "3");
+    fake.set_reply("MXP", std::to_string(reported_count));
     fake.set_position(5);
     alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
 
     std::string message;
     CHECK(alpacacore::test::error_code_of([&]() { (void)wrapper.connect(wrapper_config(fake)); }, &message) ==
           alpacacore::AlpacaError::DriverException);
-    CHECK(message.find("out of step (slot count 3, position 6)") != std::string::npos);
+    CHECK(message.find("out of step (slot count " + std::to_string(reported_count) + ", position 6)") !=
+          std::string::npos);
     CHECK_FALSE(wrapper.is_connected());
+}
+
+TEST_CASE("QHY CFW3 protocol - Position discards a stale arrival byte before sending NOW",
+          "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    (void)wrapper.connect(wrapper_config(fake));
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+
+    fake.set_position(4);
+    fake.send_raw("2");
+    REQUIRE(wait_for_buffered_byte(fd));
+    CHECK(wrapper.get_position() == 4);
 }
 
 TEST_CASE("QHY CFW3 protocol - Position reads NOW from the wire; a reply that is no slot is a DriverException",
@@ -884,11 +1215,19 @@ TEST_CASE("QHY CFW3 protocol - Position reads NOW from the wire; a reply that is
     fake.set_position(4);
     CHECK(wrapper.get_position() == 4);
 
-    fake.set_reply("NOW", "x");
+    struct NowReply {
+        const char* bytes;
+        const char* detail;
+    };
+    // A CFW3 reply has no terminator. A leading carriage return is the
+    // invalid first byte, even when a valid slot follows it.
+    const auto reply = GENERATE(NowReply{"x", " (x)"}, NowReply{"\r4", " (.)"}, NowReply{"", ""});
+    CAPTURE(reply.bytes);
+    fake.set_reply("NOW", reply.bytes);
     std::string message;
     CHECK(alpacacore::test::error_code_of([&]() { (void)wrapper.get_position(); }, &message) ==
           alpacacore::AlpacaError::DriverException);
-    CHECK(message == "QHYCFW3 did not answer NOW (x)");
+    CHECK(message == std::string("QHYCFW3 did not answer NOW") + reply.detail);
     CHECK(wrapper.link_alive());
 }
 
@@ -910,6 +1249,10 @@ TEST_CASE("QHY CFW3 protocol - a goto skips line noise and another slot's arriva
     // The wheel only ever reports the slot it was sent to; a late arrival byte from a move a previous session
     // cancelled its wait on, or a noise byte, must not end this goto (PR #536 review).
     FakeQhyCfw3 fake(7);
+    std::atomic<bool> logged_noise{false};
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message == "QHYCFW3 ignoring non-slot byte during move: x") logged_noise = true;
+    });
     fake.set_travel_ms(200);  // slot 1 -> 3 travels two slots: 400 ms with nothing on the line
     alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
     (void)wrapper.connect(wrapper_config(fake));
@@ -931,6 +1274,26 @@ TEST_CASE("QHY CFW3 protocol - a goto skips line noise and another slot's arriva
     REQUIRE(sent);
     CHECK(code == 0);
     CHECK(arrived == 2);
+    CHECK(logged_noise.load());
+}
+
+TEST_CASE("QHY CFW3 protocol - a buffered matching slot cannot confirm a new goto", "[qhy][filterwheel][cfw3][unit]") {
+    FakeQhyCfw3 fake(7);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    auto config = wrapper_config(fake);
+    config.move_timeout_ms = 300;
+    (void)wrapper.connect(config);
+    fake.set_muted(true);
+    fake.send_raw("3");
+    REQUIRE(wait_for_buffered_byte(fake.keepalive_fd()));
+
+    const std::atomic<bool> cancel{false};
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)wrapper.goto_slot(3, cancel); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("did not report arrival at slot 4") != std::string::npos);
+    CHECK(fake.count("3") == 1);
+    CHECK(wrapper.link_alive());
 }
 
 TEST_CASE("QHY CFW3 protocol - a write that fails without a loss is a DriverException and keeps the link",
@@ -967,6 +1330,35 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - a refused move thread keeps Position a
     CHECK(message.find("could not start a background thread") != std::string::npos);
     CHECK(driver->get_position() == 0);  // not -1: no body runs
     CHECK(fake.count("3") == 0);
+}
+
+TEST_CASE("QHY CFW3 Filter Wheel Driver - a disconnected move refuses before waiting for an older move",
+          "[qhy][filterwheel][cfw3][unit]") {
+    alpacacore::test::Latch starting_move;
+    FakeQhyCfw3 fake(7);
+    auto driver = make_driver(fake);
+    alpacacore::vendor::qhy::set_move_spawn_for_testing(*driver, [&](std::function<void()>) -> std::thread {
+        starting_move.block();
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    driver->set_connected(true);
+    auto first_move = std::async(std::launch::async,
+                                 [&] { return alpacacore::test::worker_code_of([&] { driver->set_position(3); }); });
+    REQUIRE(starting_move.wait_entered());
+
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    const bool disconnected =
+        alpacacore::test::wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(1));
+    auto next_move = std::async(std::launch::async,
+                                [&] { return alpacacore::test::worker_code_of([&] { driver->set_position(4); }); });
+    const bool refused_while_held = next_move.wait_for(std::chrono::milliseconds(500)) == std::future_status::ready;
+    starting_move.release();
+
+    CHECK(disconnected);
+    CHECK(refused_while_held);
+    CHECK(next_move.get() == alpacacore::AlpacaError::NotConnected);
+    CHECK(first_move.get() == alpacacore::AlpacaError::DriverException);
+    disconnect.get();
 }
 
 TEST_CASE("QHY CFW3 Filter Wheel Driver - destruction joins a completed Connect and releases the serial port",

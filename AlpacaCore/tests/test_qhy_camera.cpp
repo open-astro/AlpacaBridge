@@ -16,13 +16,16 @@
 #include <alpacacore/version.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <functional>
+#include <future>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -38,6 +41,34 @@
 #include "fake_qhy_sdk.h"
 #include "fake_task_clock.h"
 #include "locked_qhy_sdk.h"
+#include "qhy_mutex_watch.h"
+
+namespace {
+using alpacacore::test::qhy_mutex_watch;
+using alpacacore::test::QhyMutexWatch;
+
+pthread_mutex_t* camera_state_lock(alpacacore::CameraDriver& camera) {
+    // BinX takes the camera state lock without calling the SDK.
+    QhyMutexWatch watch;
+    (void)camera.get_bin_x();
+    return watch.state_lock;
+}
+}  // namespace
+
+extern "C" int __real_pthread_mutex_lock(pthread_mutex_t*);
+extern "C" int __wrap_pthread_mutex_lock(pthread_mutex_t* mutex) {
+    if (auto* watch = qhy_mutex_watch) {
+        if (watch->state_lock == nullptr) watch->state_lock = mutex;
+        if (watch->counted_lock == mutex) ++watch->counted_lock_entries;
+        if (watch->state_lock == mutex) {
+            watch->before_last_state_lock = watch->last_lock;
+            if (++watch->state_lock_entries == 2) watch->before_second_state_lock = watch->last_lock;
+            if (watch->pause) std::exchange(watch->pause, nullptr)->block();
+        }
+        watch->last_lock = mutex;
+    }
+    return __real_pthread_mutex_lock(mutex);
+}
 
 namespace {
 
@@ -123,7 +154,7 @@ struct JoinOnExit {
 
 using alpacacore::test::wait_until;
 
-} // namespace
+}  // namespace
 
 TEST_CASE("QHY Camera Driver - Defaults", "[qhy][camera][unit]") {
     auto driver = alpacacore::vendor::qhy::create_qhy_camera_by_index(0, 0);
@@ -153,7 +184,19 @@ TEST_CASE("QHY Camera Driver - Not connected throws", "[qhy][camera][unit]") {
     require_alpaca_error([&] { driver->get_cooler_on(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { driver->get_set_ccd_temperature(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { driver->get_cooler_power(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->get_electrons_per_adu(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->get_fast_readout(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_fast_readout(false); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->get_full_well_capacity(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->get_gains(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->get_offsets(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->get_percent_completed(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { driver->set_set_ccd_temperature(0.0); }, alpacacore::AlpacaError::NotConnected);
+    for (const double setpoint :
+         {-273.15, 60.01, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        CAPTURE(setpoint);
+        require_alpaca_error([&] { driver->set_set_ccd_temperature(setpoint); }, alpacacore::AlpacaError::InvalidValue);
+    }
     require_alpaca_error([&] { driver->set_cooler_on(true); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { driver->set_cooler_on(false); }, alpacacore::AlpacaError::NotConnected);
 }
@@ -350,6 +393,24 @@ TEST_CASE("QHY Camera Driver - Reconnect reuses the driver cleanly", "[qhy][came
     CHECK(fake.underflow_closes == 0);
 }
 
+TEST_CASE("QHY Camera Driver - aborting and destroying an idle camera never cancels an SDK exposure",
+          "[qhy][camera][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    {
+        auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+        driver->set_connected(true);
+        REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Idle);
+
+        driver->abort_exposure();
+        CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+        CHECK(fake.call_count("cancel_exposure") == 0);
+    }
+    CHECK(fake.call_count("cancel_exposure") == 0);
+    CHECK(fake.physical_closes == 1);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+}
+
 TEST_CASE("QHY Camera Driver - Connecting an unknown camera id fails and leaks nothing", "[qhy][camera][unit]") {
     auto fake = make_fake();
     LockedQHYSDK sdk(fake);
@@ -389,6 +450,16 @@ TEST_CASE("QHY Camera Driver - Gain and offset round-trip while connected", "[qh
     CHECK(driver->get_offset() == 17);
     CHECK(driver->get_gain_min() == 0);
     CHECK(driver->get_gain_max() == 100);
+    for (const int endpoint : {0, 100}) {
+        CAPTURE(endpoint);
+        REQUIRE_NOTHROW(driver->set_gain(endpoint));
+        CHECK(driver->get_gain() == endpoint);
+    }
+    for (const int endpoint : {0, 255}) {
+        CAPTURE(endpoint);
+        REQUIRE_NOTHROW(driver->set_offset(endpoint));
+        CHECK(driver->get_offset() == endpoint);
+    }
 
     require_alpaca_error([&]() { driver->set_gain(1000); }, alpacacore::AlpacaError::InvalidValue);
 
@@ -474,9 +545,11 @@ TEST_CASE("QHY Camera Driver - Connecting by index with no cameras detected fail
 }
 
 TEST_CASE("QHY Camera Driver - Connecting by an out-of-range index fails and leaks nothing", "[qhy][camera][unit]") {
+    const int index = GENERATE(-1, 1, 5);
+    CAPTURE(index);
     auto fake = make_fake();  // exactly one camera, index 0
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_camera_by_index(0, 5, sdk);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera_by_index(0, index, sdk);
 
     require_alpaca_error([&]() { driver->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
     CHECK_FALSE(driver->get_connected());
@@ -498,6 +571,26 @@ TEST_CASE("QHY Camera Driver - Connecting by index resolves the id and connects"
 
     driver->set_connected(false);
     CHECK(fake.physical_closes == 1);
+}
+
+TEST_CASE("QHY Camera Driver - reconnect by index keeps the camera ID when enumeration order changes",
+          "[qhy][camera][unit]") {
+    auto fake = make_fake();
+    fake.cameras.push_back(FakeQHYSDK::default_camera("fake-qhy-1", "FakeQHY268"));
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera_by_index(0, 0, sdk);
+
+    driver->set_connected(true);
+    REQUIRE(fake.last_opened_id == "fake-qhy-0");
+    driver->set_connected(false);
+    std::swap(fake.cameras[0], fake.cameras[1]);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(fake.last_opened_id == "fake-qhy-0");
+    CHECK(fake.call_count("enumerate_cameras") == 1);
+    CHECK(fake.ref_count("fake-qhy-0") == 1);
+    CHECK(fake.ref_count("fake-qhy-1") == 0);
 }
 
 TEST_CASE("QHY Camera Driver - an empty SDK version omits the DriverInfo suffix", "[qhy][camera][unit]") {
@@ -525,23 +618,20 @@ TEST_CASE("QHY Camera Driver - a populated SDK version is surfaced in both place
 }
 
 TEST_CASE("QHY Camera Driver - CCDTemperature is readable right after connect", "[qhy][camera][unit]") {
-    // open-astro#941. The telemetry worker's first CURTEMP poll lands after
-    // Connected=true returns, so a read in that window failed with
-    // InvalidOperation. Connect now seeds the cache with one CURTEMP read.
-    // open-astro#1307: connect also starts the temperature-control worker
-    // (cooler on, target 0 C), which steps CURTEMP toward 0 and the telemetry
-    // worker then overwrites the seed, so a slow build read -4.5 for -5.0.
-    // A negligible step (0.0 would settle at once) keeps CURTEMP at the seeded
-    // value, as the neighbouring case at the telemetry restart does.
+    // Observe the seed before the first telemetry poll can overwrite it (#941).
     auto fake = FakeQHYSDK::with_one_cooled_camera();
-    fake.temp_settle_step_c = 1e-9;
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    WorkerStartGate gate(QHYWorker::Telemetry);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, gate.hook());
 
-    driver->set_connected(true);
+    std::thread connector([&] { driver->set_connected(true); });
+    JoinOnExit join_connector{gate, connector};
+    REQUIRE(gate.wait_until_held());
     REQUIRE(driver->get_connected());
 
     CHECK(driver->get_ccd_temperature() == Catch::Approx(-5.0));
+    gate.release();
+    connector.join();
     driver->set_connected(false);
 }
 
@@ -552,12 +642,18 @@ TEST_CASE("QHY Camera Driver - a failed connect-time CURTEMP read keeps CCDTempe
     auto fake = FakeQHYSDK::with_one_cooled_camera();
     fake.throw_from.insert("get_param");
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    WorkerStartGate gate(QHYWorker::Telemetry);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, gate.hook());
 
-    driver->set_connected(true);
+    std::thread connector([&] { driver->set_connected(true); });
+    JoinOnExit join_connector{gate, connector};
+    // Observe the connect-time result before the polling worker can replace it.
+    REQUIRE(gate.wait_until_held());
     REQUIRE(driver->get_connected());
 
     require_alpaca_error([&] { (void)driver->get_ccd_temperature(); }, alpacacore::AlpacaError::InvalidOperation);
+    gate.release();
+    connector.join();
     driver->set_connected(false);
 }
 
@@ -643,25 +739,44 @@ TEST_CASE("QHY Camera Driver - a disconnect inside a temperature-worker start do
 TEST_CASE("QHY Camera Driver - a stale telemetry start released after a reconnect leaves the new poll running",
           "[qhy][camera][unit]") {
     // Issue #1736 review: a starter that passed its generation check and then
-    // stalled must not replace the body a newer connection started.
+    // stalled must exit even if the replacement has not started polling yet.
     using alpacacore::vendor::qhy::control::CURTEMP;
     auto fake = FakeQHYSDK::with_one_cooled_camera();
     fake.temp_settle_step_c = 1e-9;
     LockedQHYSDK sdk(fake);
-    WorkerStartGate gate(QHYWorker::Telemetry);
-    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, gate.hook());
+    WorkerStartGate old_start(QHYWorker::Telemetry);
+    WorkerStartGate new_start(QHYWorker::Telemetry);
+    std::atomic<int> starts{0};
+    std::atomic<int> launches{0};
+    std::atomic<bool> stale_worker_finished{false};
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, [&](QHYWorker worker) {
+        if (worker == QHYWorker::Telemetry) {
+            auto& gate = ++starts == 1 ? old_start : new_start;
+            gate.hook()(worker);
+        }
+    });
+    alpacacore::vendor::qhy::set_telemetry_spawn_for_testing(*driver, [&](std::function<void()> run) {
+        const bool stale = ++launches == 1;
+        return std::thread([&, run = std::move(run), stale] {
+            run();
+            if (stale) stale_worker_finished = true;
+        });
+    });
 
     std::thread connector([&]() { driver->set_connected(true); });
-    JoinOnExit join_connector{gate, connector};
-    REQUIRE(gate.wait_until_held());
+    JoinOnExit join_connector{old_start, connector};
+    REQUIRE(old_start.wait_until_held());
     driver->set_connected(false);
     std::thread reconnector([&]() { driver->set_connected(true); });
-    JoinOnExit join_reconnector{gate, reconnector};
-    // Let the reconnect run as far as it can while the stale start is held.
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    gate.release();
+    JoinOnExit join_reconnector{new_start, reconnector};
+    const bool reconnected = wait_until([&] { return driver->get_connected(); }, std::chrono::seconds(2));
+    old_start.release();
+    const bool stale_exited = wait_until([&] { return stale_worker_finished.load(); }, std::chrono::seconds(2));
+    new_start.release();
     connector.join();
     reconnector.join();
+    REQUIRE(reconnected);
+    CHECK(stale_exited);
     REQUIRE(driver->get_connected());
     sdk.set_param("fake-qhy-0", CURTEMP, 12.5);
     CHECK(wait_until([&]() {
@@ -808,7 +923,10 @@ TEST_CASE("QHY Camera Driver - AbortExposure keeps a failure from a completed ex
     REQUIRE(wait_until([&] { return error_code_of([&] { (void)driver->get_image_ready(); }) != 0; }));
 
     driver->abort_exposure();
-    CHECK(error_code_of([&] { (void)driver->get_image_ready(); }) == alpacacore::AlpacaError::DriverException);
+    std::string message;
+    CHECK(error_code_of([&] { (void)driver->get_image_ready(); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message == "The camera failed to deliver the frame");
     CHECK(error_code_of([&] { (void)driver->get_image_array(); }) == alpacacore::AlpacaError::DriverException);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
     fake.frame_ok = true;
@@ -862,6 +980,97 @@ TEST_CASE("QHY Camera Driver - malformed SDK frame never publishes ImageReady an
     CHECK(image.height > 0);
     CHECK(image.data.size() == static_cast<std::size_t>(image.width) * image.height);
     driver->set_connected(false);
+}
+
+TEST_CASE("QHY Camera Driver - frame capacity accounts for every row, channel and sample byte", "[qhy][camera][unit]") {
+    const bool rgb = GENERATE(false, true);
+    CAPTURE(rgb);
+    auto fake = make_fake();
+    fake.read_directly = true;
+    fake.frame_width = 2;
+    fake.frame_height = 3;
+    fake.frame_channels = rgb ? 3 : 1;
+    fake.frame_bpp = rgb ? 8 : 16;
+    fake.mem_length_override = 6;  // Six pixels require 18 bytes for RGB or 12 bytes for 16-bit mono.
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->set_num_x(2);
+    driver->set_num_y(3);
+
+    driver->start_exposure(0.05, true);
+    std::string message;
+    REQUIRE(wait_until([&] { return error_code_of([&] { (void)driver->get_image_ready(); }, &message) != 0; }));
+    CHECK(message == "Camera returned invalid image data: frame exceeds reported buffer capacity");
+}
+
+TEST_CASE("QHY Camera Driver - StartExposure passes the requested ROI and binning to the SDK", "[qhy][camera][unit]") {
+    struct ObservedSDK : LockedQHYSDK {
+        using LockedQHYSDK::LockedQHYSDK;
+
+        std::array<uint32_t, 2> binning{};
+        std::array<uint32_t, 4> region{};
+
+        void set_bin_mode(const std::string& id, uint32_t x, uint32_t y) override {
+            binning = {x, y};
+            LockedQHYSDK::set_bin_mode(id, x, y);
+        }
+        void set_resolution(const std::string& id, uint32_t x, uint32_t y, uint32_t width, uint32_t height) override {
+            region = {x, y, width, height};
+            LockedQHYSDK::set_resolution(id, x, y, width, height);
+        }
+    };
+    auto fake = make_fake();
+    fake.read_directly = true;
+    ObservedSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    driver->set_num_x(8);
+    driver->set_num_y(6);
+    driver->set_start_x(3);
+    driver->set_start_y(4);
+    CHECK(driver->get_start_x() == 3);
+    CHECK(driver->get_start_y() == 4);
+
+    sdk.binning = {};
+    sdk.region = {};
+    driver->start_exposure(0.05, true);
+    CHECK(sdk.binning == std::array<uint32_t, 2>{2, 2});
+    CHECK(sdk.region == std::array<uint32_t, 4>{3, 4, 8, 6});
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
+}
+
+TEST_CASE("QHY Camera Driver - StartExposure validates the ROI against the binned sensor edges",
+          "[qhy][camera][unit]") {
+    auto fake = make_fake();
+    fake.read_directly = true;
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->set_bin_x(2);
+    driver->set_num_x(8);
+    driver->set_num_y(6);
+    const int right_edge_start = driver->get_camera_x_size() / 2 - driver->get_num_x();
+    const int bottom_edge_start = driver->get_camera_y_size() / 2 - driver->get_num_y();
+    driver->set_start_x(right_edge_start);
+    driver->set_start_y(bottom_edge_start);
+
+    const int resolution_calls = fake.call_count("set_resolution");
+    SECTION("One column past the right edge") {
+        driver->set_start_x(right_edge_start + 1);
+        require_alpaca_error([&] { driver->start_exposure(0.05, true); }, AlpacaError::InvalidValue);
+        driver->set_start_x(right_edge_start);
+    }
+    SECTION("One row past the bottom edge") {
+        driver->set_start_y(bottom_edge_start + 1);
+        require_alpaca_error([&] { driver->start_exposure(0.05, true); }, AlpacaError::InvalidValue);
+        driver->set_start_y(bottom_edge_start);
+    }
+    CHECK(fake.call_count("set_resolution") == resolution_calls);
+
+    driver->start_exposure(0.05, true);
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
 }
 
 TEST_CASE("QHY Camera Driver - malformed exposure failure clears on reconnect", "[qhy][camera][unit]") {
@@ -2090,6 +2299,63 @@ TEST_CASE("QHY Camera Driver - redundant connect does not wait behind configurat
     CHECK(write_error == 0);
 }
 
+TEST_CASE("QHY Camera Driver - Disconnect records that a queued Connect has not opened the camera",
+          "[qhy][camera][unit]") {
+    alpacacore::test::Latch connect_entry;
+    std::atomic<bool> recorded_disconnected{false};
+    alpacacore::test::CaseLogSink hold_connect(
+        alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
+            if (message == "run_connection_task: entry connect=true") {
+                connect_entry.block();
+            }
+            if (message == "record_disconnect_if_connect_in_flight: recording, connected_now=false") {
+                recorded_disconnected.store(true);
+            }
+        });
+    auto fake = make_fake();
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", fake);
+    driver->connect();
+    REQUIRE(connect_entry.wait_entered());
+    driver->set_connected(false);
+    connect_entry.release();
+
+    CHECK(recorded_disconnected.load());
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("open_camera") == 0);
+}
+
+TEST_CASE("QHY Camera Driver - a disconnected exposure does not validate against the old duration range",
+          "[qhy][camera][unit]") {
+    const bool failed_reconnect = GENERATE(false, true);
+    CAPTURE(failed_reconnect);
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    const double too_long = driver->get_exposure_max() + 1.0;
+
+    auto* state_lock = camera_state_lock(*driver);
+    REQUIRE(state_lock != nullptr);
+    alpacacore::test::Latch before_validation;
+    auto exposure = std::async(std::launch::async, [&] {
+        QhyMutexWatch watch(state_lock, &before_validation);
+        return worker_code_of([&] { driver->start_exposure(too_long, true); });
+    });
+    REQUIRE(before_validation.wait_entered());
+
+    driver->set_connected(false);
+    if (failed_reconnect) {
+        fake.throw_from.insert("open_camera");
+        CHECK_THROWS(driver->set_connected(true));
+    }
+    before_validation.release();
+
+    CHECK(exposure.get() == AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("start_single_frame") == 0);
+}
+
 TEST_CASE("QHY Camera Driver - cached control reads do not extend disconnect past a stuck temperature worker",
           "[qhy][camera][unit][getter-stall]") {
     const std::string property =
@@ -2229,17 +2495,25 @@ TEST_CASE("QHY Camera Driver - disconnect clears state before waiting for config
         done = true;
     });
     JoinPumped disconnect_joiner{clock, disconnector, &gate};
-    const bool disconnected_while_blocked = wait_until([&] { return !driver->get_connected(); }, milliseconds(500));
-    if (disconnected_while_blocked) {
-        CHECK(error_code_of([&] { driver->set_readout_mode(0); }) == AlpacaError::NotConnected);
-        CHECK(error_code_of([&] { (void)driver->get_camera_x_size(); }) == AlpacaError::NotConnected);
-    }
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, milliseconds(500)));
+    CHECK(error_code_of([&] { driver->set_readout_mode(0); }) == AlpacaError::NotConnected);
+    CHECK(error_code_of([&] { (void)driver->get_camera_x_size(); }) == AlpacaError::NotConnected);
+    // StartExposure must refuse before queuing behind the writer's I/O lock.
+    int start_error = -1;
+    std::atomic<bool> start_done{false};
+    std::thread starter([&] {
+        start_error = worker_code_of([&] { driver->start_exposure(0.1, true); });
+        start_done = true;
+    });
+    JoinPumped start_joiner{clock, starter, &gate};
+    CHECK(wait_until([&] { return start_done.load(); }, milliseconds(500)));
     CHECK_FALSE(done.load());
     CHECK_FALSE(gate.release.load());
     gate.release = true;
+    starter.join();
     writer.join();
     disconnector.join();
-    CHECK(disconnected_while_blocked);
+    CHECK(start_error == AlpacaError::NotConnected);
     CHECK(write_error == AlpacaError::NotConnected);
     CHECK(disconnect_error == 0);
 }
@@ -2625,6 +2899,33 @@ TEST_CASE("QHY Camera Driver - failed mode range refresh does not stop cooling o
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
 
+TEST_CASE("QHY Camera Driver - cooling and telemetry stay off the SDK during a mode change",
+          "[qhy][camera][unit][taskclock][mode-review]") {
+    FakeTaskClock clock;
+    SdkGate mode_gate;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    mode_gate.arm(fake, "set_readout_mode");
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &mode_gate};
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+
+    int mode_error = -1;
+    std::thread changer([&] { mode_error = worker_code_of([&] { driver->set_readout_mode(1); }); });
+    JoinPumped mode_joiner{clock, changer, &mode_gate};
+    REQUIRE(wait_until([&] { return mode_gate.entered.load(); }));
+    const auto waits = clock.wait_count();
+    clock.advance(seconds(1));
+    const bool both_skipped_sdk = clock.wait_for_wait_count(waits + 2, seconds(1));
+    mode_gate.release = true;
+    changer.join();
+
+    CHECK(both_skipped_sdk);
+    CHECK(mode_error == 0);
+    CHECK(driver->get_readout_mode() == 1);
+}
+
 TEST_CASE("QHY Camera Driver - disconnect does not wait out the telemetry sleep", "[qhy][camera][unit][taskclock]") {
     // open-astro#323. The telemetry worker polls CURTEMP once a second and
     // used a bare sleep_for, which is not interruptible, so setting the stop
@@ -2697,6 +2998,50 @@ TEST_CASE("QHY Camera Driver - a failing CURTEMP poll keeps CCDTemperature Inval
     REQUIRE(clock.wait_for_waiters(2, seconds(2)));
     CHECK(error_code_of([&] { (void)driver->get_ccd_temperature(); }) == AlpacaError::InvalidOperation);
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+}
+
+TEST_CASE("QHY Camera Driver - CCDTemperature distinguishes a missing sensor from a failed poll",
+          "[qhy][camera][unit][taskclock]") {
+    enum class Sensor { Present, Missing, ProbeFailed };
+    struct TemperatureSDK : LockedQHYSDK {
+        using LockedQHYSDK::LockedQHYSDK;
+        std::atomic<Sensor> sensor{Sensor::Present};
+
+        bool is_control_available(const std::string& id, int control) override {
+            if (control == alpacacore::vendor::qhy::control::CURTEMP) {
+                const Sensor state = sensor.load();
+                if (state == Sensor::Missing) return false;
+                if (state == Sensor::ProbeFailed) {
+                    throw alpacacore::AlpacaException("CCD temperature probe failed", AlpacaError::DriverException);
+                }
+            }
+            return LockedQHYSDK::is_control_available(id, control);
+        }
+    };
+    FakeTaskClock clock;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    fake.temp_settle_step_c = 1e-9;
+    TemperatureSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver};
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+
+    const auto poll = [&](Sensor state) {
+        sdk.sensor = state;
+        const auto waits = clock.wait_count();
+        clock.advance(seconds(1));
+        REQUIRE(clock.wait_for_wait_count(waits + 2, seconds(2)));
+    };
+    const auto temperature = [&] { (void)driver->get_ccd_temperature(); };
+    poll(Sensor::Missing);
+    require_alpaca_error(temperature, AlpacaError::PropertyNotImplemented);
+    poll(Sensor::ProbeFailed);
+    require_alpaca_error(temperature, AlpacaError::PropertyNotImplemented);
+    poll(Sensor::Present);
+    CHECK(driver->get_ccd_temperature() == Catch::Approx(-5.0));
+    poll(Sensor::ProbeFailed);
+    require_alpaca_error(temperature, AlpacaError::InvalidOperation);
 }
 
 TEST_CASE("QHY Camera Driver - above maximum exposure preserves the acquisition in flight",
@@ -3043,6 +3388,50 @@ TEST_CASE("QHY Camera Driver - a pulse guide ends on the injected clock", "[qhy]
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
 
+TEST_CASE("QHY Camera Driver - disconnect clears an active guide pulse before the clock epoch",
+          "[qhy][camera][unit][taskclock]") {
+    // A monotonic clock need not start at the epoch. Resetting the deadline to the epoch is
+    // insufficient on its own because that deadline can still be in the future.
+    class ClockBeforeEpoch final : public alpacacore::util::TaskClock {
+    public:
+        clock::time_point now() const override { return inner.now() - seconds(60); }
+
+        bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds timeout,
+                      const std::function<bool()>& predicate) override {
+            return inner.wait_for(lock, cv, timeout, predicate);
+        }
+
+        void sleep_for(std::chrono::nanoseconds duration) override { inner.sleep_for(duration); }
+
+        FakeTaskClock inner;
+    } clock;
+    SdkGate gate;
+    auto fake = make_fake();
+    gate.arm(fake, "guide");
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock.inner, driver, &gate};
+    driver->set_connected(true);
+    driver->pulse_guide(0, 500);
+    REQUIRE(wait_until([&] { return gate.entered.load(); }));
+    REQUIRE(driver->get_is_pulse_guiding());
+
+    int disconnect_error = -1;
+    std::thread disconnector([&] { disconnect_error = worker_code_of([&] { driver->set_connected(false); }); });
+    JoinPumped joiner{clock.inner, disconnector, &gate};
+    REQUIRE(wait_until([&] {
+        clock.inner.advance(milliseconds(20));
+        return !driver->get_connected();
+    }));
+    REQUIRE(clock.now() < std::chrono::steady_clock::time_point{});
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+
+    gate.release = true;
+    ClockPump pump(clock.inner);
+    disconnector.join();
+    CHECK(disconnect_error == 0);
+}
+
 // #1736: the exposure body is never detached. A disconnect stops the SDK exposure, then waits for the body; when
 // cancel_exposure() does not release the frame call, it waits for that one call (decision 0020, the QHY row, as on
 // ZWO). The old driver gave up after 2 s of task-clock time and detached a body that still used the driver.
@@ -3076,6 +3465,24 @@ TEST_CASE("QHY Camera Driver - a disconnect joins an exposure body that cancel_e
     CHECK_FALSE(sdk.running->load());  // the body returned before the disconnect did
     CHECK(sdk.close_observed.load());
     sdk.LockedQHYSDK::close_camera("fake-qhy-0");
+}
+
+TEST_CASE("QHY Camera Driver - AbortExposure does not call SDK cancellation with an empty camera ID",
+          "[qhy][camera][unit]") {
+    // The fake deliberately accepts an empty ID reported by enumeration.
+    auto fake = make_fake("");
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera_by_index(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(3.0, true);
+    REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Exposing);
+
+    driver->abort_exposure();
+
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK(fake.call_count("cancel_exposure") == 0);
+    driver->set_connected(false);
+    sdk.close_camera("");
 }
 
 // Decision 0020 rule 5 (#1736): AbortExposure stops the SDK exposure first, then ends the exposure and joins its body,
@@ -3160,8 +3567,14 @@ TEST_CASE("QHY Camera Driver - a Disconnect during a reserved StartExposure ends
         disconnected = true;
     });
     JoinPumped disconnect_joiner{clock, disconnector};
-    REQUIRE(disconnect_parked.wait_entered());
-    REQUIRE(driver->get_connected());  // the disconnect has not cleared Connected yet
+    const bool reached_stop_hook = disconnect_parked.wait_entered();
+    if (!reached_stop_hook) {
+        // Release both rendezvous before unwinding so the disconnector can finish.
+        gate.release = true;
+        disconnect_parked.release();
+    }
+    REQUIRE(reached_stop_hook);
+    CHECK(driver->get_connected());  // the disconnect has not cleared Connected yet
 
     gate.release = true;
     starter.join();
@@ -3180,6 +3593,86 @@ TEST_CASE("QHY Camera Driver - a Disconnect during a reserved StartExposure ends
     CHECK(error_code_of([&] { (void)driver->get_image_ready(); }) == 0);
     CHECK_FALSE(driver->get_image_ready());
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+}
+
+TEST_CASE("QHY Camera Driver - an aborted exposure start reports NotConnected after disconnect clears state",
+          "[qhy][camera][unit]") {
+    alpacacore::test::Latch register_exposure;
+    alpacacore::test::Latch before_result;
+    auto fake = make_fake();
+    fake.before_call = [&](const std::string& call) {
+        if (call != "register_exposure_worker") return;
+        if (auto* watch = qhy_mutex_watch) {
+            register_exposure.block();
+            watch->pause = &before_result;
+        }
+    };
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    auto* state_lock = camera_state_lock(*driver);
+    REQUIRE(state_lock != nullptr);
+
+    auto exposure = std::async(std::launch::async, [&] {
+        QhyMutexWatch watch(state_lock);
+        return worker_code_of([&] { driver->start_exposure(0.05, true); });
+    });
+    REQUIRE(register_exposure.wait_entered());
+    driver->abort_exposure();  // Records the abort before the session publishes a body.
+    register_exposure.release();
+    REQUIRE(before_result.wait_entered());
+
+    // The exposure still owns the I/O lock. Disconnect publishes its cleared
+    // state and then waits for that lock before closing the SDK handle.
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    const bool cleared = wait_until([&] { return !driver->get_connected(); });
+    before_result.release();
+
+    CHECK(cleared);
+    CHECK(exposure.get() == AlpacaError::NotConnected);
+    disconnect.get();
+    CHECK(fake.call_count("start_single_frame") == 0);
+}
+
+TEST_CASE("QHY Camera Driver - configuration validation finishes while exposure setup holds the SDK",
+          "[qhy][camera][unit][taskclock]") {
+    using Camera = alpacacore::CameraDriver;
+    struct Write {
+        const char* property;
+        void (*apply)(Camera&);
+        int expected;
+    };
+    const auto write = GENERATE(
+        Write{"Gain", [](Camera& c) { c.set_gain(42); }, AlpacaError::InvalidOperation},
+        Write{"Offset", [](Camera& c) { c.set_offset(17); }, AlpacaError::InvalidOperation},
+        Write{"BinX", [](Camera& c) { c.set_bin_x(2); }, AlpacaError::InvalidOperation},
+        Write{"NumX", [](Camera& c) { c.set_num_x(32); }, AlpacaError::InvalidOperation},
+        Write{"StartX", [](Camera& c) { c.set_start_x(0); }, AlpacaError::InvalidOperation},
+        Write{"SetCCDTemperature", [](Camera& c) { c.set_set_ccd_temperature(-10.0); }, AlpacaError::InvalidOperation},
+        Write{"ReadoutMode", [](Camera& c) { c.set_readout_mode(2); }, AlpacaError::InvalidValue});
+    CAPTURE(write.property);
+    FakeTaskClock clock;
+    SdkGate setup;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    setup.arm(fake, "register_exposure_worker");
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &setup};
+    driver->set_connected(true);
+
+    int exposure_error = -1;
+    std::thread starter([&] { exposure_error = worker_code_of([&] { driver->start_exposure(0.05, true); }); });
+    JoinPumped start_joiner{clock, starter, &setup};
+    REQUIRE(wait_until([&] { return setup.entered.load(); }));
+    auto writer = std::async(std::launch::async, [&] { return worker_code_of([&] { write.apply(*driver); }); });
+    const bool completed_during_setup = writer.wait_for(milliseconds(500)) == std::future_status::ready;
+    setup.release = true;
+    starter.join();
+
+    CHECK(completed_during_setup);
+    CHECK(writer.get() == write.expected);
+    CHECK(exposure_error == 0);
 }
 
 // Decision 0020 rule 9, the AbortExposure sibling of the #2431 case above: an AbortExposure that finds only a
@@ -3223,51 +3716,82 @@ TEST_CASE("QHY Camera Driver - an AbortExposure during a reserved StartExposure 
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
 
-// Decision 0020 rule 5: an AbortExposure that lands while the body is inside ExpQHYCCDSingleFrame finds nothing armed
-// yet to cancel. The body checks for the stop right after the arm, cancels what it started and returns before any
-// exposure poll or frame read (#2942).
-TEST_CASE("QHY Camera Driver - an AbortExposure during the arm call stops the body before its first poll (#2942)",
+// Decision 0020 rule 5: a stop during ExpQHYCCDSingleFrame may find nothing armed to cancel. The body must cancel
+// what it started when the arm returns, even while the stopping thread is still in its SDK cancel call (#2942).
+TEST_CASE("QHY Camera Driver - stopping during the arm call cancels before the first exposure poll (#2942)",
           "[qhy][camera][unit][taskclock]") {
+    struct HoldFirstCancel : LockedQHYSDK {
+        HoldFirstCancel(FakeQHYSDK& fake, SdkGate& gate) : LockedQHYSDK(fake), gate(gate) {}
+
+        void cancel_exposure(const std::string& id) override {
+            // Hold before the SDK's cancel lock so the exposure body can make its own cancel call.
+            if (gate.armed.exchange(false)) gate.hold();
+            LockedQHYSDK::cancel_exposure(id);
+        }
+
+        SdkGate& gate;
+    };
+
+    const bool destroying = GENERATE(false, true);
+    CAPTURE(destroying);
     FakeTaskClock clock;
-    SdkGate gate;
+    SdkGate arm_gate;
+    SdkGate cancel_gate;
     auto fake = make_fake();
     fake.read_directly = true;  // a body that missed the stop would go straight to get_exposure_remaining
-    gate.arm(fake, "start_single_frame");
-    LockedQHYSDK sdk(fake);
+    arm_gate.arm(fake, "start_single_frame");
+    HoldFirstCancel sdk(fake, cancel_gate);
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
-    TeardownGuard guard{clock, driver, &gate};
+    TeardownGuard guard{clock, driver, &arm_gate, nullptr, &cancel_gate};
     driver->set_connected(true);
     driver->start_exposure(0.05, true);
-    REQUIRE(wait_until([&] { return gate.entered.load(); }));  // the body is inside the arm call
+    REQUIRE(wait_until([&] { return arm_gate.entered.load(); }));
 
-    std::atomic<bool> aborted{false};
-    std::thread aborter([&] {
-        driver->abort_exposure();
-        aborted = true;
+    std::atomic<bool> stopped{false};
+    std::thread stopper([&] {
+        if (destroying) {
+            driver.reset();
+        } else {
+            driver->abort_exposure();
+        }
+        stopped = true;
     });
-    JoinPumped joiner{clock, aborter, &gate};
-    REQUIRE(wait_until([&] { return fake.call_count("cancel_exposure") == 1; }));  // the stop is marked first
-    CHECK_FALSE(aborted.load());  // AbortExposure joins the body, which is still in the arm call
-    gate.release = true;
-    REQUIRE(wait_until([&] { return aborted.load(); }));
-    aborter.join();
-    CHECK(fake.call_count("cancel_exposure") == 2);  // the abort's, then the body's own after the arm
+    JoinPumped joiner{clock, stopper, &arm_gate};
+    const bool stop_marked = wait_until([&] { return cancel_gate.entered.load(); }, seconds(2));
+    arm_gate.release = true;
+    const bool body_cancelled = wait_until([&] { return fake.call_count("cancel_exposure") == 1; }, seconds(2));
+    cancel_gate.release = true;
+    CHECK(stop_marked);
+    CHECK(body_cancelled);
+    REQUIRE(wait_until([&] { return stopped.load(); }));
+    stopper.join();
+    CHECK(fake.call_count("cancel_exposure") == 2);
     CHECK(fake.call_count("get_exposure_remaining") == 0);
     CHECK(fake.call_count("get_single_frame") == 0);
-    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
-    CHECK_FALSE(driver->get_image_ready());
-    CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+    if (!destroying) {
+        CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+        CHECK_FALSE(driver->get_image_ready());
+        CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+    }
 }
 
 TEST_CASE("QHY Camera Driver - destruction stops the SDK exposure and joins a body inside its frame call",
           "[qhy][camera][unit][taskclock]") {
+    const bool frame_ok = GENERATE(true, false);
+    CAPTURE(frame_ok);
     FakeTaskClock clock;
     SdkGate gate;
     std::atomic<int> cancels_while_held{0};
     auto fake = make_fake();
     fake.read_directly = true;
+    fake.frame_ok = frame_ok;
     hold_frame_until_cancel(fake, gate, cancels_while_held);
     ExposureObservedSDK sdk(fake);
+    std::optional<bool> sdk_busy_at_stale_failure;
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        // CaptureSession reports the stale failure after the exposure body has unwound but still owns its callable.
+        if (message.starts_with("stale exposure failed: ")) sdk_busy_at_stale_failure = sdk.running->load();
+    });
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
     TeardownGuard guard{clock, driver, &gate};
     driver->set_connected(true);
@@ -3283,6 +3807,10 @@ TEST_CASE("QHY Camera Driver - destruction stops the SDK exposure and joins a bo
     REQUIRE(destroyed.load());
     CHECK(cancels_while_held.load() == 1);
     CHECK_FALSE(sdk.running->load());
+    if (!frame_ok) {
+        REQUIRE(sdk_busy_at_stale_failure.has_value());
+        CHECK_FALSE(*sdk_busy_at_stale_failure);
+    }
 }
 
 // #1736: a body the watchdog failed can still be inside GetQHYCCDSingleFrame, holding the SDK call mutex every setup
@@ -3443,6 +3971,13 @@ TEST_CASE("QHY Camera Driver - Disconnect during a long exposure does not wait f
 
 TEST_CASE("QHY Camera Driver - an exposure the SDK still reports running is read once its time has passed (#2721)",
           "[qhy][camera][unit][taskclock]") {
+    std::atomic<int> first_remaining_logs{0};
+    const alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Debug, [&](auto level, auto message) {
+        if (level == alpacacore::logging::LogLevel::Debug &&
+            message == "exposure body: first get_exposure_remaining = 3600000") {
+            ++first_remaining_logs;
+        }
+    });
     FakeTaskClock clock;
     auto fake = make_fake();
     fake.read_directly = true;
@@ -3455,11 +3990,30 @@ TEST_CASE("QHY Camera Driver - an exposure the SDK still reports running is read
     driver->start_exposure(2.0, true);
     // The body has armed and waits in its poll: the exposure end is fixed on the task clock, so the advance wakes it.
     REQUIRE(clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));
-    CHECK(fake.call_count("get_exposure_remaining") > 0);
+    clock.advance(milliseconds(100));
+    REQUIRE(wait_until([&] { return fake.call_count("get_exposure_remaining") >= 2; }));
     CHECK(fake.call_count("get_single_frame") == 0);
     clock.advance(seconds(3));  // past the requested exposure, short of the watchdog
 
     CHECK(wait_until([&] { return driver->get_image_ready(); }, seconds(2)));
+    CHECK(fake.call_count("get_single_frame") == 1);
+    CHECK(first_remaining_logs.load() == 1);
+}
+
+TEST_CASE("QHY Camera Driver - the SDK completion boundary allows immediate readout",
+          "[qhy][camera][unit][taskclock]") {
+    FakeTaskClock clock;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    fake.exposure_remaining = 100;  // The QHY SDK defines 100 or less as exposure complete.
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver};
+    driver->set_connected(true);
+
+    driver->start_exposure(2.0, true);
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }, seconds(2)));
+    CHECK(fake.call_count("get_exposure_remaining") == 1);
     CHECK(fake.call_count("get_single_frame") == 1);
 }
 
@@ -3629,24 +4183,39 @@ TEST_CASE("QHY Camera Driver - newer cooler on supersedes an off worker before i
 
 TEST_CASE("QHY Camera Driver - repeated cooler off still writes physical PWM zero once",
           "[qhy][camera][unit][cooler-review]") {
+    const bool issued = GENERATE(false, true);
+    CAPTURE(issued);
     FakeTaskClock clock;
     SdkGate gate;
     auto fake = FakeQHYSDK::with_one_cooled_camera();
     CoolerReviewSDK sdk(fake);
-    sdk.temperature_gate = &gate;
+    if (issued)
+        sdk.pwm_gate = &gate;
+    else
+        sdk.temperature_gate = &gate;
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
     TeardownGuard guard{clock, driver, &gate};
     driver->set_connected(true);
-    REQUIRE(wait_until([&] { return gate.entered.load(); }));
-    REQUIRE(clock.wait_for_waiters(1, seconds(2)));
+    if (issued) {
+        REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    } else {
+        REQUIRE(wait_until([&] { return gate.entered.load(); }));
+        REQUIRE(clock.wait_for_waiters(1, seconds(2)));
+    }
     const int pwm_before_off = sdk.pwm_off_writes.load();
+    const auto preparations_before_off = fake.call_count("prepare_cooler_off");
 
     driver->set_cooler_on(false);
-    // The off worker waits for PID to exit, so a repeated request must neither
-    // wait for PID nor lose the hardware write that follows it.
-    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    // Repeat while OFF either waits for PID or already owns the write in the SDK.
+    if (issued) {
+        step_until(clock, [&] { return gate.entered.load(); });
+        REQUIRE(gate.entered.load());
+    } else {
+        REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    }
     CHECK_FALSE(driver->get_cooler_on());
     CHECK_NOTHROW(driver->set_cooler_on(false));
+    CHECK(fake.call_count("prepare_cooler_off") == preparations_before_off + 1);
     CHECK(sdk.pwm_off_writes.load() == pwm_before_off);
     gate.release = true;
     step_until(clock, [&] { return sdk.pwm_off_writes.load() > pwm_before_off; });
@@ -3654,6 +4223,33 @@ TEST_CASE("QHY Camera Driver - repeated cooler off still writes physical PWM zer
     CHECK_FALSE(driver->get_cooler_on());
     disconnect_stepping(clock, *driver);
     CHECK(sdk.pwm_off_writes.load() == pwm_before_off + 1);
+}
+
+TEST_CASE("QHY Camera Driver - an idle temperature worker does not delay PWM zero",
+          "[qhy][camera][unit][cooler-review]") {
+    static thread_local bool on_cooler_off_worker = false;
+    FakeTaskClock clock;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    CoolerReviewSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(
+        0, "fake-qhy-0", sdk, [](QHYWorker worker) { on_cooler_off_worker = worker == QHYWorker::CoolerOff; },
+        seconds(60), clock);
+    TeardownGuard guard{clock, driver};
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    REQUIRE(sdk.regulation_calls.load() == 1);
+
+    // An unnecessary wait has no virtual-clock advance. Turn it into a completed test failure
+    // instead of leaving the non-cancellable cleanup worker blocked during fixture teardown.
+    clock.set_before_sleep([] {
+        if (on_cooler_off_worker) throw std::runtime_error("cooler OFF waited after regulation was idle");
+    });
+    driver->set_cooler_on(false);
+    const bool finished = wait_until([&] { return !sdk.off_running->load(); }, seconds(2));
+
+    REQUIRE(finished);
+    CHECK(sdk.pwm_off_writes.load() == 1);
+    disconnect_stepping(clock, *driver);
 }
 
 TEST_CASE("QHY Camera Driver - off on off stops replacement regulation while PWM zero is in flight",
@@ -3761,6 +4357,74 @@ TEST_CASE("QHY Camera Driver - plain disconnect never requests physical cooler o
     CHECK(driver->get_cooler_on());
 }
 
+TEST_CASE("QHY Camera Driver - a queued cooler off does not retry preparation after disconnect",
+          "[qhy][camera][unit][cooler-review]") {
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    CoolerReviewSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+
+    pthread_mutex_t* cooler_lock = nullptr;
+    {
+        // The OFF path takes the lifecycle lock immediately before its second state check.
+        QhyMutexWatch watch(camera_state_lock(*driver));
+        driver->set_cooler_on(false);
+        cooler_lock = watch.before_second_state_lock;
+    }
+    REQUIRE(cooler_lock != nullptr);
+    REQUIRE(wait_until([&] { return sdk.off_running && !sdk.off_running->load(); }));
+    fake.fail_from("prepare_cooler_off");
+
+    alpacacore::test::Latch before_cooler_lock;
+    auto off = std::async(std::launch::async, [&] {
+        QhyMutexWatch watch(cooler_lock, &before_cooler_lock);
+        return worker_code_of([&] { driver->set_cooler_on(false); });
+    });
+    REQUIRE(before_cooler_lock.wait_entered());
+    driver->set_connected(false);
+    const int preparations = fake.call_count("prepare_cooler_off");
+    before_cooler_lock.release();
+
+    CHECK(preparations == 2);  // The initial OFF and disconnect's failed attempt.
+    CHECK(off.get() == 0);
+    CHECK(fake.call_count("prepare_cooler_off") == preparations);
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("QHY Camera Driver - reconnect with cooler off does not enter the regulation start gate",
+          "[qhy][camera][unit][cooler-review]") {
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    CoolerReviewSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, [](QHYWorker worker) {
+        auto* watch = qhy_mutex_watch;
+        if (worker == QHYWorker::Telemetry && watch) {
+            // Telemetry takes the shared worker-start gate before taking the state lock.
+            // Count any later entry into that gate on the connecting thread.
+            watch->counted_lock = watch->before_last_state_lock;
+        }
+    });
+    driver->set_connected(true);
+    driver->set_cooler_on(false);
+    REQUIRE(wait_until([&] { return sdk.off_running && !sdk.off_running->load(); }));
+    driver->set_connected(false);
+    auto* state_lock = camera_state_lock(*driver);
+    REQUIRE(state_lock != nullptr);
+
+    int regulation_start_entries = -1;
+    pthread_mutex_t* start_gate = nullptr;
+    {
+        QhyMutexWatch watch(state_lock);
+        driver->set_connected(true);
+        start_gate = watch.counted_lock;
+        regulation_start_entries = watch.counted_lock_entries;
+    }
+    REQUIRE(start_gate != nullptr);
+    REQUIRE(start_gate != state_lock);
+    CHECK_FALSE(driver->get_cooler_on());
+    CHECK(regulation_start_entries == 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("QHY Camera Driver - reconnect clears an unprepared cooler off before plain disconnect",
           "[qhy][camera][unit][cooler-review][cooler-reconnect]") {
     const bool asynchronous = GENERATE(false, true);
@@ -3849,11 +4513,11 @@ TEST_CASE("QHY Camera Driver - cooler handoffs respect existing reap bounds",
 
 TEST_CASE("QHY Camera Driver - PWM zero failures warn once per connection", "[qhy][camera][unit][cooler-logging]") {
     using alpacacore::logging::LogLevel;
-    const bool fails = GENERATE(false, true);
-    CAPTURE(fails);
+    const std::string_view result = GENERATE("success", "standard exception", "nonstandard exception");
+    CAPTURE(result);
     FakeTaskClock clock;
     auto fake = FakeQHYSDK::with_one_cooled_camera();
-    if (fails) fake.throw_from.insert("set_param");
+    if (result == "standard exception") fake.throw_from.insert("set_param");
     CoolerReviewSDK sdk(fake);
     QhyLogCapture logs;
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
@@ -3861,6 +4525,7 @@ TEST_CASE("QHY Camera Driver - PWM zero failures warn once per connection", "[qh
     for (int connection = 0; connection < 2; ++connection) {
         driver->set_connected(true);
         for (int attempt = 0; attempt < 2; ++attempt) {
+            sdk.throw_pwm_once = result == "nonstandard exception";
             driver->set_cooler_on(false);
             step_until(clock, [&] { return !sdk.off_running->load(); });
             REQUIRE_FALSE(sdk.off_running->load());
@@ -3869,7 +4534,8 @@ TEST_CASE("QHY Camera Driver - PWM zero failures warn once per connection", "[qh
         REQUIRE_FALSE(driver->get_connected());
     }
     const auto levels = logs.levels("MANULPWM,0) failed");
-    if (fails) {
+    CHECK(logs.find("still running at reap deadline").empty());
+    if (result != "success") {
         CHECK(levels == std::vector<LogLevel>{LogLevel::Warn, LogLevel::Info, LogLevel::Warn, LogLevel::Info});
     } else {
         CHECK(levels.empty());
@@ -3957,7 +4623,9 @@ TEST_CASE("QHY Camera Driver - cooler off retains its handle and the destructor 
     CHECK_FALSE(driver->get_connected());
     CHECK(sdk.pwm_off_writes.load() == 0);
     CHECK(fake.physical_closes == 0);
+    const int open_attempts = fake.call_count("open_camera");
     CHECK(error_code_of([&] { driver->set_connected(true); }) == AlpacaError::InvalidOperation);
+    CHECK(fake.call_count("open_camera") == open_attempts);
     CHECK(error_code_of([&] { driver->set_cooler_on(false); }) == AlpacaError::NotConnected);
     // Issue #1736: the OFF body and the stuck PID body are joined, never
     // detached, so destruction waits for the late PID and the PWM zero.
@@ -4363,6 +5031,24 @@ TEST_CASE("QHY Camera Driver - CoolerOn works with the cooler capability", "[qhy
     driver->set_connected(false);
 }
 
+TEST_CASE("QHY Camera Driver - repeated CoolerOn keeps one temperature regulation worker", "[qhy][camera][unit]") {
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    LockedQHYSDK sdk(fake);
+    int regulation_starts = 0;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, [&](QHYWorker worker) {
+        if (worker == QHYWorker::TempControl) ++regulation_starts;
+    });
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_cooler_on());
+    REQUIRE(regulation_starts == 1);
+
+    driver->set_cooler_on(true);
+    driver->set_cooler_on(true);
+    CHECK(driver->get_cooler_on());
+    CHECK(regulation_starts == 1);
+}
+
 TEST_CASE("FakeQHYSDK via LockedQHYSDK - SDK version hook does not wait on an in-flight open", "[qhy][camera][unit]") {
     // open-astro#1646: QHYSDKWrapper::get_sdk_version() took the same mutex
     // open_camera() holds for the whole USB open, so configureddevices and
@@ -4467,6 +5153,81 @@ TEST_CASE("QHY Camera Driver - Capability members throw NotConnected while disco
     require_alpaca_error([&] { (void)driver->get_sensor_type(); }, not_connected);
     require_alpaca_error([&] { (void)driver->get_bayer_offset_x(); }, not_connected);
     require_alpaca_error([&] { (void)driver->get_bayer_offset_y(); }, not_connected);
+}
+
+TEST_CASE("QHY Camera Driver - disconnected requests refuse without waiting for the state lock",
+          "[qhy][camera][unit]") {
+    using Camera = alpacacore::CameraDriver;
+    using namespace std::chrono_literals;
+    struct Request {
+        const char* name;
+        void (*call)(Camera&);
+    };
+    const Request requests[] = {
+        {"BayerOffsetX", [](Camera& c) { (void)c.get_bayer_offset_x(); }},
+        {"BayerOffsetY", [](Camera& c) { (void)c.get_bayer_offset_y(); }},
+        {"CameraXSize", [](Camera& c) { (void)c.get_camera_x_size(); }},
+        {"CameraYSize", [](Camera& c) { (void)c.get_camera_y_size(); }},
+        {"CCDTemperature", [](Camera& c) { (void)c.get_ccd_temperature(); }},
+        {"CoolerOn read", [](Camera& c) { (void)c.get_cooler_on(); }},
+        {"CoolerOn write", [](Camera& c) { c.set_cooler_on(true); }},
+        {"ExposureMax", [](Camera& c) { (void)c.get_exposure_max(); }},
+        {"ExposureMin", [](Camera& c) { (void)c.get_exposure_min(); }},
+        {"Gain", [](Camera& c) { c.set_gain(10); }},
+        {"MaxADU", [](Camera& c) { (void)c.get_max_adu(); }},
+        {"Offset", [](Camera& c) { c.set_offset(10); }},
+        {"PixelSizeX", [](Camera& c) { (void)c.get_pixel_size_x(); }},
+        {"PixelSizeY", [](Camera& c) { (void)c.get_pixel_size_y(); }},
+        {"ReadoutMode", [](Camera& c) { (void)c.get_readout_mode(); }},
+        {"ReadoutModes", [](Camera& c) { (void)c.get_readout_modes(); }},
+        {"SensorName", [](Camera& c) { (void)c.get_sensor_name(); }},
+        {"SensorType", [](Camera& c) { (void)c.get_sensor_type(); }},
+        {"SetCCDTemperature read", [](Camera& c) { (void)c.get_set_ccd_temperature(); }},
+        {"SetCCDTemperature write", [](Camera& c) { c.set_set_ccd_temperature(0.0); }},
+        {"AbortExposure", [](Camera& c) { c.abort_exposure(); }},
+        {"BinX", [](Camera& c) { c.set_bin_x(1); }},
+        {"NumX", [](Camera& c) { c.set_num_x(32); }},
+        {"StartX", [](Camera& c) { c.set_start_x(0); }},
+    };
+
+    alpacacore::test::Latch connect_entry;
+    alpacacore::test::Latch disconnect_gate;
+    alpacacore::test::CaseLogSink hold_transition(
+        alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
+            if (message == "run_connection_task: entry connect=true") {
+                connect_entry.block();
+            } else if (message == "record_disconnect_if_connect_in_flight: recording, connected_now=false") {
+                // The camera holds its state lock while processing this event.
+                disconnect_gate.block();
+            }
+        });
+    auto fake = make_fake();
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", fake);
+    driver->connect();
+    REQUIRE(connect_entry.wait_entered());
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    REQUIRE(disconnect_gate.wait_entered());
+
+    auto reader = std::async(std::launch::async, [&] {
+        std::vector<int> errors;
+        for (const auto& request : requests) {
+            errors.push_back(worker_code_of([&] { request.call(*driver); }));
+        }
+        return errors;
+    });
+    const bool refused_before_unlock = reader.wait_for(150ms) == std::future_status::ready;
+    disconnect_gate.release();
+    connect_entry.release();
+    disconnect.get();
+    const auto errors = reader.get();
+
+    CHECK(refused_before_unlock);
+    for (std::size_t i = 0; i < errors.size(); ++i) {
+        CAPTURE(requests[i].name);
+        CHECK(errors[i] == AlpacaError::NotConnected);
+    }
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }));
+    CHECK(fake.call_count("open_camera") == 0);
 }
 
 // Issue #2259: a StartExposure of 0 s (a bias frame) runs at ExposureMin, as on every other camera. QHY wrote 0 us
@@ -4686,6 +5447,27 @@ TEST_CASE("QHY Camera Driver - a camera with no binning control reports MaxBin 1
     driver->set_connected(false);
 }
 
+TEST_CASE("QHY Camera Driver - a failed 1x1 capability query keeps MaxBin unavailable", "[qhy][camera][unit]") {
+    struct UnreadableBin1SDK : LockedQHYSDK {
+        using LockedQHYSDK::LockedQHYSDK;
+        bool is_control_available(const std::string& id, int control) override {
+            if (control == alpacacore::vendor::qhy::control::BIN1X1) {
+                throw alpacacore::AlpacaException("1x1 capability read failed", AlpacaError::DriverException);
+            }
+            return LockedQHYSDK::is_control_available(id, control);
+        }
+    };
+    auto fake = make_fake();
+    fake.controls_available.erase(alpacacore::vendor::qhy::control::BIN2X2);
+    UnreadableBin1SDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_max_bin_x(); }, AlpacaError::DriverException);
+    require_alpaca_error([&] { (void)driver->get_max_bin_y(); }, AlpacaError::DriverException);
+}
+
 TEST_CASE("QHY Camera Driver - a bin under MaxBin that the SDK lacks is InvalidValue", "[qhy][camera][unit]") {
     auto fake = make_fake();
     fake.controls_available.insert(alpacacore::vendor::qhy::control::BIN4X4);  // 1, 2 and 4: no 3x3
@@ -4767,16 +5549,17 @@ TEST_CASE("QHY Camera Driver - readout modes the SDK cannot list read as Normal"
 
 TEST_CASE("QHY Camera Driver - a camera whose SDK id is empty starts no worker and refuses a mode change",
           "[qhy][camera][unit]") {
-    FakeTaskClock clock;
     auto fake = FakeQHYSDK::with_one_cooled_camera("");
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "", sdk, clock);
-    TeardownGuard teardown{clock, driver};
+    int worker_starts = 0;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "", sdk, [&](QHYWorker worker) {
+        if (worker == QHYWorker::Telemetry || worker == QHYWorker::TempControl) ++worker_starts;
+    });
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    CHECK(worker_starts == 0);
 
     require_alpaca_error([&] { driver->set_readout_mode(1); }, AlpacaError::NotConnected);
-    clock.advance(seconds(3));
     CHECK(fake.call_count("control_temp") == 0);
     CHECK(fake.call_count("set_readout_mode") == 0);
 
@@ -4885,6 +5668,27 @@ TEST_CASE("QHY Camera Driver - a start_single_frame that throws fails the exposu
     driver->set_connected(false);
 }
 
+TEST_CASE("QHY Camera Driver - a failed buffer-size query cancels the armed exposure before readout",
+          "[qhy][camera][unit]") {
+    auto fake = make_fake();
+    fake.read_directly = true;
+    fake.frame_ok = false;
+    fake.fail_from("get_mem_length");
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+
+    driver->start_exposure(0.05, true);
+    std::string message;
+    REQUIRE(wait_until([&] {
+        return error_code_of([&] { (void)driver->get_image_ready(); }, &message) == AlpacaError::DriverException;
+    }));
+    CHECK(message == "The camera reported no frame buffer for the exposure");
+    CHECK(fake.call_count("start_single_frame") == 1);
+    CHECK(fake.call_count("cancel_exposure") == 1);
+    CHECK(fake.call_count("get_single_frame") == 0);
+}
+
 TEST_CASE("QHY Camera Driver - AbortExposure in the pre-download settle cancels the SDK exposure and downloads nothing",
           "[qhy][camera][unit][taskclock]") {
     FakeTaskClock clock;
@@ -4942,10 +5746,15 @@ TEST_CASE("QHY Camera Driver - an exposure the watchdog took before its slow-mod
 }
 
 TEST_CASE("QHY Camera Driver - a frame wider or taller than an int is refused", "[qhy][camera][unit]") {
+    const auto int_limit = static_cast<uint32_t>(std::numeric_limits<int>::max());
+    const bool exceeds_int = GENERATE(false, true);
+    const bool wide_frame = GENERATE(false, true);
+    const uint32_t dimension = int_limit + (exceeds_int ? 1U : 0U);
+    CAPTURE(dimension, wide_frame);
     auto fake = make_fake();
     fake.read_directly = true;
-    fake.frame_width = 0x80000000U;
-    fake.frame_height = 1;
+    fake.frame_width = wide_frame ? dimension : 1U;
+    fake.frame_height = wide_frame ? 1U : dimension;
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
@@ -4953,7 +5762,8 @@ TEST_CASE("QHY Camera Driver - a frame wider or taller than an int is refused", 
     driver->start_exposure(0.001, true);
     std::string message;
     REQUIRE(wait_until([&] { return error_code_of([&] { (void)driver->get_image_ready(); }, &message) != 0; }));
-    CHECK(message == "Camera returned invalid image data: frame dimensions overflow the buffer size");
+    CHECK(message == (exceeds_int ? "Camera returned invalid image data: frame dimensions overflow the buffer size"
+                                  : "Camera returned invalid image data: frame exceeds reported buffer capacity"));
     driver->set_connected(false);
 }
 
@@ -4961,6 +5771,7 @@ TEST_CASE("QHY Camera Driver - with no chip info and no frame size StartExposure
           "[qhy][camera][unit]") {
     auto fake = make_fake();
     fake.chip_info_available = false;
+    fake.read_directly = true;
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
@@ -4968,7 +5779,39 @@ TEST_CASE("QHY Camera Driver - with no chip info and no frame size StartExposure
 
     require_alpaca_error([&] { driver->start_exposure(0.001, true); }, AlpacaError::InvalidValue);
     CHECK(fake.call_count("start_single_frame") == 0);
+
+    fake.chip_info_available = true;
+    driver->set_readout_mode(1);
+    REQUIRE(driver->get_num_x() > 0);
+    REQUIRE(driver->get_num_y() > 0);
+    driver->start_exposure(0.001, true);
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
     driver->set_connected(false);
+}
+
+TEST_CASE("QHY Camera Driver - readout mode reporting one zero frame axis cannot start exposure",
+          "[qhy][camera][unit]") {
+    const bool zero_width = GENERATE(false, true);
+    CAPTURE(zero_width);
+    auto fake = make_fake();
+    fake.chip_info_available = false;
+    fake.read_directly = true;
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+
+    fake.chip_info_available = true;
+    auto& camera = fake.cameras.front();
+    camera.max_width = zero_width ? 0 : 64;
+    camera.max_height = zero_width ? 48 : 0;
+    driver->set_readout_mode(1);
+    REQUIRE(driver->get_num_x() == (zero_width ? 0 : 64));
+    REQUIRE(driver->get_num_y() == (zero_width ? 48 : 0));
+    const int resolutions = fake.call_count("set_resolution");
+
+    require_alpaca_error([&] { driver->start_exposure(0.001, true); }, AlpacaError::InvalidValue);
+    CHECK(fake.call_count("set_resolution") == resolutions);
+    CHECK(fake.call_count("start_single_frame") == 0);
 }
 
 TEST_CASE("QHY Camera Driver - a regulation call that throws is retried on the next cycle",

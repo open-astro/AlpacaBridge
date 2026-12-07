@@ -164,6 +164,8 @@ public:
         replies_[cmd_id] = text;
     }
 
+    void send_raw(const std::string& bytes) { pty_write_bounded(pty_.master_fd(), bytes, stop_); }
+
 private:
     void run() {
         std::string pending;

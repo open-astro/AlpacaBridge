@@ -25,19 +25,26 @@
 #include <alpacacore/vendor/qhy/qhy_cfw3_filterwheel_driver.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_protocol_wrapper.h>
 #include <alpacacore/vendor/qhy/qhy_focuser_driver.h>
+#include <alpacacore/vendor/qhy/qhy_qfocuser_protocol_wrapper.h>
 #include <termios.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_qhy_cfw3.h"
 #include "fake_qhy_qfocuser.h"
+#include "fake_usb_serial_tree.h"
 
 namespace {
 
@@ -178,10 +185,12 @@ TEST_CASE("QHY Q-Focuser serial - a port another device holds is refused untouch
 TEST_CASE("QHY Q-Focuser serial - the connected port is claimed, released on disconnect, and reconnects",
           "[qhy][serial][issue1202]") {
     FakeQhyQFocuser fake;
+    set_line_speed(fake.keepalive_fd(), B19200);
     auto driver = qhy::create_qhy_focuser(0, fake.slave_path());
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     CHECK(is_serial_port_in_use(fake.slave_path()));
+    CHECK(line_speed(fake.keepalive_fd()) == B9600);
 
     driver->set_connected(false);
     CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
@@ -193,6 +202,90 @@ TEST_CASE("QHY Q-Focuser serial - the connected port is claimed, released on dis
     CHECK(fake.connects() == 2);
     driver->set_connected(false);
     CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("QHY serial drivers - synchronous Disconnect completes before a queued Connect runs", "[qhy][serial]") {
+    const bool wheel = GENERATE(false, true);
+    const bool initially_connected = GENERATE(false, true);
+    CAPTURE(wheel, initially_connected);
+    alpacacore::test::Latch connect_entry;
+    std::atomic<bool> recorded_disconnect{false};
+    alpacacore::test::CaseLogSink hold_connect(
+        alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view message) {
+            if (message == "run_connection_task: entry connect=true") {
+                connect_entry.block();
+            }
+            const auto expected = initially_connected
+                                      ? "record_disconnect_if_connect_in_flight: recording, connected_now=true"
+                                      : "record_disconnect_if_connect_in_flight: recording, connected_now=false";
+            if (message == expected) recorded_disconnect.store(true);
+        });
+    std::unique_ptr<FakeQhyCfw3> wheel_fake;
+    std::unique_ptr<FakeQhyQFocuser> focuser_fake;
+    std::unique_ptr<alpacacore::AlpacaDriver> driver;
+    if (wheel) {
+        wheel_fake = std::make_unique<FakeQhyCfw3>(7);
+        driver = qhy::create_qhy_cfw3_filterwheel(0, wheel_fake->slave_path(), fast_settings());
+    } else {
+        focuser_fake = std::make_unique<FakeQhyQFocuser>();
+        driver = qhy::create_qhy_focuser(0, focuser_fake->slave_path());
+    }
+    if (initially_connected) driver->set_connected(true);
+    driver->connect();
+    REQUIRE(connect_entry.wait_entered());
+
+    driver->set_connected(false);
+    const bool disconnected_before_connect = !driver->get_connected();
+    connect_entry.release();
+
+    CHECK(disconnected_before_connect);
+    CHECK(recorded_disconnect.load());
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK((wheel ? wheel_fake->connects() : focuser_fake->connects()) == (initially_connected ? 1 : 0));
+}
+
+TEST_CASE("QHY serial discovery - a raw node that cannot be resolved is never probed", "[qhy][serial]") {
+    const bool wheel = GENERATE(false, true);
+    CAPTURE(wheel);
+    alpacacore::test::FakeUsbSerialTree tree;
+    const auto roots = tree.roots();
+    const auto port = tree.dev() / (wheel ? "ttyUSB0" : "ttyACM0");
+    const auto close_file = [](std::FILE* file) { std::fclose(file); };
+    const std::unique_ptr<std::FILE, decltype(close_file)> unlinked_file(std::tmpfile(), close_file);
+    REQUIRE(unlinked_file);
+    // An open unlinked file models a device that was present at the existence check
+    // but whose name cannot be resolved. All paths stay inside the test roots.
+    std::filesystem::create_symlink("/proc/self/fd/" + std::to_string(::fileno(unlinked_file.get())), port);
+    REQUIRE(std::filesystem::exists(port));
+    std::error_code canonical_error;
+    CHECK(std::filesystem::canonical(port, canonical_error).empty());
+    REQUIRE(canonical_error);
+
+    // A malformed descriptor tree must not turn an empty canonical path into
+    // a candidate, even if the root happens to contain a matching descriptor.
+    const auto orphan_descriptor = roots.tty_class / "device";
+    std::filesystem::create_directory(orphan_descriptor);
+    std::ofstream(orphan_descriptor / "idVendor") << (wheel ? "10c4" : "28e9") << '\n';
+    const auto sibling = wheel ? tree.add_port("ttyUSB1", "10c4", "Silicon Labs", "CP2102")
+                               : tree.add_port("ttyACM1", "28e9", "GigaDevice", "GD32 USB CDC ACM");
+    auto claim = alpacacore::util::SerialPortClaim::acquire(sibling, alpacacore::util::SerialClaimKind::Link,
+                                                            wheel ? "QHY CFW3 filter wheel" : "QHY Q-Focuser");
+    REQUIRE(claim);
+    std::atomic<int> probe_events{0};
+    alpacacore::test::CaseLogSink observe(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.starts_with("Probing ")) ++probe_events;
+    });
+    if (wheel) {
+        const auto ports = qhy::enumerate_cfw3_ports(150, roots);
+        REQUIRE(ports.size() == 1);
+        CHECK(ports.front().port_path == sibling);
+    } else {
+        const auto ports = qhy::enumerate_qfocuser_ports(roots);
+        REQUIRE(ports.size() == 1);
+        CHECK(ports.front().port_path == sibling);
+    }
+    CHECK(probe_events.load() == 0);
 }
 
 TEST_CASE("QHY Q-Focuser catalog - the configured maxStep reaches the connected driver and bounds Move",

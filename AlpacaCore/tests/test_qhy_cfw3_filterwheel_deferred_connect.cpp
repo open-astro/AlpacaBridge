@@ -22,16 +22,24 @@
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_filterwheel_driver.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_protocol_wrapper.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 
+#include <cerrno>
+#include <chrono>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "deferred_connect_cases.h"
 #include "driver_rig.h"
 #include "fake_qhy_cfw3.h"
 #include "fake_usb_serial_tree.h"
+#include "stalled_outq_probe.h"
 
 namespace {
 
@@ -101,6 +109,21 @@ TEST_CASE("QHYCFW3 filter wheel auto-detect - re-scans when the resolved endpoin
     alpacacore::test::check_deferred_connect_re_resolves<Info>(make_driver(), [&fake] { return spawn(fake); });
 }
 
+TEST_CASE("QHYCFW3 filter wheel auto-detect - a missing first endpoint preserves NotConnected",
+          "[qhy][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const auto missing_port = (tree.dev() / "ttyUSB0").string();
+    int scans = 0;
+    auto driver = make_driver()([&] {
+        ++scans;
+        return endpoint(missing_port);
+    });
+
+    alpacacore::test::require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(scans == 1);
+}
+
 TEST_CASE("QHYCFW3 filter wheel auto-detect - the production factory constructs with no hardware",
           "[qhy][filterwheel][unit]") {
     {
@@ -128,18 +151,58 @@ TEST_CASE("FakeUsbSerialTree - a linked port resolves to its target, whose descr
     CHECK(descriptor->product == "CP2102 USB to UART Bridge Controller");
 }
 
+TEST_CASE("QHY CFW3 protocol - discovery and Connect send three-byte queries", "[qhy][filterwheel][cfw3][unit]") {
+    struct CheckQueryLength {
+        CheckQueryLength() : previous(alpacacore::util::tty_write_syscall_for_testing().exchange(write)) {}
+        ~CheckQueryLength() { alpacacore::util::tty_write_syscall_for_testing().store(previous); }
+
+        static ssize_t write(int fd, const void* bytes, std::size_t size) {
+            if (size != 3) {
+                errno = EINVAL;
+                return -1;
+            }
+            return ::write(fd, bytes, size);
+        }
+
+        alpacacore::util::TtyWriteFn previous;
+    } check_query_length;
+    Fake wheel(7);
+
+    SECTION("discovery probes") {
+        alpacacore::test::FakeUsbSerialTree tree;
+        add_cfw3_port(tree, "ttyUSB0", wheel);
+        const auto found = alpacacore::vendor::qhy::enumerate_cfw3_ports(150, tree.roots());
+        REQUIRE(found.size() == 1);
+        CHECK(found.front().info.slot_count == 7);
+    }
+    SECTION("the configured connection") {
+        alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+        const auto info = wrapper.connect(endpoint(wheel.slave_path()));
+        CHECK(info.slot_count == 7);
+        CHECK(wrapper.get_position() == 0);
+    }
+}
+
 TEST_CASE("QHYCFW3 auto-detect scan - probes CP210x ports by by-id name and by raw node, in scan order",
           "[qhy][filterwheel][unit]") {
     alpacacore::test::FakeUsbSerialTree tree;
     Fake by_id_wheel(7);
     Fake raw_wheel(5);
+    Fake beyond_raw_scan;
+    Fake unknown_descriptor;
     Fake ftdi;                                                 // another vendor's adapter: never opened
     add_cfw3_port(tree, "ttyUSB3", by_id_wheel, kCp2102ById);  // also a raw node: probed once
-    add_cfw3_port(tree, "ttyUSB1", raw_wheel);                 // no by-id name (a colliding second CP2102)
+    add_cfw3_port(tree, "ttyUSB9", raw_wheel);                 // the last raw node, without a by-id name
+    add_cfw3_port(tree, "ttyUSB10", beyond_raw_scan);
+    std::filesystem::create_symlink(unknown_descriptor.slave_path(), tree.dev() / "ttyUSB2");
     tree.add_linked_port("ttyUSB0", ftdi.slave_path(), "0403", "FTDI", "FT232R USB UART",
                          "usb-FTDI_FT232R_USB_UART_A10K-if00-port0");
-    std::filesystem::create_symlink(tree.dev() / "ttyUSB9", tree.by_id() / "usb-Silicon_Labs_CP2102_gone-if00-port0");
+    std::filesystem::create_symlink(tree.dev() / "ttyUSB11", tree.by_id() / "usb-Silicon_Labs_CP2102_gone-if00-port0");
 
+    std::string probe_warning;
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.find("CP210x port(s) for a QHYCFW3") != std::string_view::npos) probe_warning = message;
+    });
     const auto ports = alpacacore::vendor::qhy::enumerate_cfw3_ports(150, tree.roots());
 
     REQUIRE(ports.size() == 2);
@@ -152,6 +215,125 @@ TEST_CASE("QHYCFW3 auto-detect scan - probes CP210x ports by by-id name and by r
     CHECK(ports[1].info.slot_count == 5);
     CHECK(by_id_wheel.connects() == 1);
     CHECK(ftdi.commands().empty());
+    CHECK(beyond_raw_scan.commands().empty());
+    CHECK(unknown_descriptor.commands().empty());
+    CHECK(probe_warning.starts_with("Probing 2 CP210x port(s)"));
+}
+
+TEST_CASE("QHYCFW3 auto-detect scan - keeps scan order beyond 42 ports", "[qhy][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    constexpr std::size_t held_count = 42;
+    std::vector<alpacacore::util::SerialPortClaim> claims;
+    for (std::size_t index = 0; index < held_count; ++index) {
+        const auto suffix = std::to_string(100 + index);
+        const auto port = tree.add_port("held-" + suffix, "10c4", "Silicon Labs", "CP2102", "usb-CP210-" + suffix);
+        claims.push_back(alpacacore::util::SerialPortClaim::acquire(port, alpacacore::util::SerialClaimKind::Link,
+                                                                    "QHY CFW3 filter wheel"));
+        REQUIRE(claims.back());
+    }
+    Fake wheel(5);
+    add_cfw3_port(tree, "ttyUSB0", wheel, "usb-CP210-200");
+
+    const auto ports = alpacacore::vendor::qhy::enumerate_cfw3_ports(150, tree.roots());
+    REQUIRE(ports.size() == held_count + 1);
+    for (std::size_t index = 0; index < held_count; ++index) {
+        CHECK(ports[index].device_id == "usb-CP210-" + std::to_string(100 + index));
+        CHECK(ports[index].info.slot_count == 0);
+    }
+    CHECK(ports.back().port_path == canonical(wheel.slave_path()));
+    CHECK(ports.back().info.slot_count == 5);
+    CHECK(wheel.connects() == 1);
+}
+
+TEST_CASE("QHYCFW3 auto-detect scan - reports the queried slot even when firmware is unavailable",
+          "[qhy][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake wheel(7);
+    wheel.set_reply("VRS", "2018");  // too short to identify the firmware
+    wheel.set_position(4);
+    add_cfw3_port(tree, "ttyUSB0", wheel, kCp2102ById);
+
+    const auto ports = alpacacore::vendor::qhy::enumerate_cfw3_ports(150, tree.roots());
+
+    REQUIRE(ports.size() == 1);
+    CHECK(ports.front().info.firmware.empty());
+    CHECK(ports.front().info.slot_count == 7);
+    CHECK(ports.front().info.position == 4);
+}
+
+TEST_CASE("QHYCFW3 auto-detect scan - excludes wheels that answer MXP or NOW with a non-slot byte",
+          "[qhy][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake invalid_slot_count(7);
+    invalid_slot_count.set_reply("MXP", "?");
+    add_cfw3_port(tree, "ttyUSB0", invalid_slot_count, kCp2102ById);
+    Fake invalid_position(7);
+    invalid_position.set_reply("NOW", "?");
+    add_cfw3_port(tree, "ttyUSB1", invalid_position);
+    Fake valid_wheel(7);
+    add_cfw3_port(tree, "ttyUSB2", valid_wheel);
+
+    const auto ports = alpacacore::vendor::qhy::enumerate_cfw3_ports(150, tree.roots());
+
+    CHECK(invalid_slot_count.count("NOW") == 1);
+    CHECK(invalid_position.count("NOW") == 1);
+    REQUIRE(ports.size() == 1);
+    CHECK(ports.front().port_path == canonical(valid_wheel.slave_path()));
+}
+
+TEST_CASE("QHYCFW3 auto-detect scan - skips a port whose transmit queue never drains", "[qhy][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake wheel(7);
+    add_cfw3_port(tree, "ttyUSB0", wheel, kCp2102ById);
+    REQUIRE(alpacacore::vendor::qhy::enumerate_cfw3_ports(0, tree.roots()).size() == 1);
+
+    alpacacore::test::StalledOutqGuard stalled;
+    CHECK(alpacacore::vendor::qhy::enumerate_cfw3_ports(0, tree.roots()).empty());
+    CHECK(alpacacore::test::stalled_outq_probe_calls().load() > 0);
+}
+
+TEST_CASE("QHYCFW3 auto-detect scan - discards excess firmware reply bytes before reading the slot count",
+          "[qhy][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake wheel(7);
+    wheel.set_reply("VRS", "20181114X");
+    wheel.set_position(4);
+    add_cfw3_port(tree, "ttyUSB0", wheel, kCp2102ById);
+
+    const auto ports = alpacacore::vendor::qhy::enumerate_cfw3_ports(0, tree.roots());
+
+    REQUIRE(ports.size() == 1);
+    CHECK(ports.front().info.firmware == "20181114");
+    CHECK(ports.front().info.slot_count == 7);
+    CHECK(ports.front().info.position == 4);
+}
+
+TEST_CASE("QHYCFW3 auto-detect scan - ignores a buffered slot and waits for the new boot report",
+          "[qhy][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    Fake wheel(7);
+    wheel.set_position(4);
+    add_cfw3_port(tree, "ttyUSB0", wheel, kCp2102ById);
+
+    const auto has_pending_bytes = [&](int expected) {
+        int pending = 0;
+        return ::ioctl(wheel.keepalive_fd(), FIONREAD, &pending) == 0 && pending == expected;
+    };
+    wheel.send_raw("2");
+    REQUIRE(alpacacore::test::wait_until([&] { return has_pending_bytes(1); }));
+
+    auto scan = std::async(std::launch::async,
+                           [&] { return alpacacore::vendor::qhy::enumerate_cfw3_ports(3000, tree.roots()); });
+    const bool consumed_old_slot = alpacacore::test::wait_until([&] { return has_pending_bytes(0); });
+    const bool queried_before_boot =
+        alpacacore::test::wait_until([&] { return wheel.count("VRS") != 0; }, std::chrono::milliseconds(300));
+    wheel.emit_boot_byte();
+    const auto ports = scan.get();
+
+    CHECK(consumed_old_slot);
+    CHECK_FALSE(queried_before_boot);
+    REQUIRE(ports.size() == 1);
+    CHECK(ports.front().info.position == 4);
 }
 
 TEST_CASE("QHYCFW3 auto-detect scan - lists a port another QHYCFW3 holds unprobed, skips one another device holds",
