@@ -70,7 +70,7 @@ the key, then removes the key from it and trims). The **rig** reply, serial numb
 | `Ta` | ambient temperature, degC |
 | `Ha` | relative humidity, % |
 | `Pa` | pressure, hPa (the vendor UI's unit) |
-| `T1` `T2` `T3` | probes with firmware `2.0`: the vendor code reads them as ports 5, 6, 7, the **rig** shows `T1` is port 7 and `T3` port 5 (see Probe status) |
+| `T1` `T2` `T3` | probes with firmware `2.0`: `T1` is port 7, `T3` port 5 (**rig** and EagleManager; the vendor ASCOM driver's code reads them the other way round, see Probe status) |
 | `T5` `T6` `T7` | probes 5, 6 and 7 with firmware `1.0` |
 | `Ls` | LED state, `1` on. The vendor reads it once, on the first packet, to set its dark-mode switch |
 | `St` | probe status, below |
@@ -100,8 +100,10 @@ Each probe gets one of three states:
 | 6 | `T2` (by elimination) | bit `0x010` set | bit `0x080` set | 1, OK |
 | 7 | `T1` | bit `0x008` set | bit `0x040` set | 1, OK |
 
-The bits follow the port labels as the vendor code has them. The keys do not: the vendor code reads `T1` as port 5
-and `T3` as port 7, so its UI shows the outer two probes swapped. AlpacaBridge maps by the rig. With firmware `1.0`
+Bits and keys both follow the port labels on the box, and PrimaLuceLab's EagleManager shows them the same way
+(**rig** screenshot with the port 5 probe unplugged: 5 red with no value, 6 at 23.4 degC = `T2`, 7 at 22.8 degC =
+`T1`). Only the vendor ASCOM driver's code differs: it stores `T1` as its port 5 temperature and `T3` as port 7.
+Whether that driver's own window then shows the two swapped was not tried. AlpacaBridge maps by the rig. With firmware `1.0`
 the vendor code reads `T5`..`T7` as ports 5..7; that is **unconfirmed** (no such unit here).
 
 The vendor UI paints state 0 red, 1 green and 2 orange, and shows a probe's temperature only in state 1 ("--"
