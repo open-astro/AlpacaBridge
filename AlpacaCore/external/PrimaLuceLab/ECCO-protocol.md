@@ -125,7 +125,28 @@ On the **rig**:
 - The probe on the port labelled 5 unplugged: `St 288` (`0x120`), port 5's "missing" `0x020` and "uncalibrated"
   `0x100`. This time `T3` moved (25.49 to 25.81 degC, back to 25.53 on replug) and `T1` held at 22.77. Plugged back
   in: `St 0`.
-- Port 6 was not unplugged: its bits follow the vendor code and `T2` is its key by elimination, both untested.
+- Port 6 unplugged (driver run on Linux, 2026-12-07): the driver's `eccoprobes` showed port 6 `missing` from the next
+  poll and `ok` (22.87 degC) again after the replug, ports 5 and 7 `ok` throughout, so port 6's missing bit `0x010` is
+  confirmed. `T2` is its key by elimination (the action hides a missing probe's number).
+
+### Driver run on Linux (rig, 2026-12-07)
+
+The driver (`ecco_rig_check`, a read-only harness over `create_primalucelab_ecco_by_index`) on a Raspberry Pi,
+Debian 13 arm64, with the ECCO2 moved from the Windows rig:
+
+- **USB on Linux**: `0403:6015`, by-id `usb-FTDI_FT230X_Basic_UART_<serial>-if00-port0`, node `/dev/ttyUSB0`. The
+  scan's `FTDI` and `FT230X` tokens match the by-id name; auto-detect found the module and connected in 256-464 ms.
+- **Identity**: model `ECCO2`, firmware `2.0`, serial `ECCO21196`.
+- **Cable pulled**: the next poll's read failed with `EIO` (errno 5) and the driver lost the link at once: `Connected`
+  false, every member `NotConnected` with the reason, port released.
+- **Ta after quick reads**: the first packet of a connect read `Ta` 20.88 and 20.89 in two runs against a steady
+  23.34-23.35 on the polls before and after, with `Ha` unchanged, and one `Refresh` sent shortly after a poll read
+  22.12. Each followed another `#GW!` within a few hundred milliseconds (the scan's probe, then the handshake).
+- **Spacing measured** (a script sending `#GW!` at set gaps, same day): after a 5 s pause `Ta` read 23.68; a `#GW!`
+  0.1 s later read 22.45, a second one 0.1 s after that 21.22. Each quick read takes 1.23 degC off, and the steps add
+  up. Gaps of 0.3 s and 0.5 s alternated between low and correct readings; 1 s, 2 s and 5 s read 23.68 every time.
+  `Ha`, `Pa` and the probes were unaffected. So the module wants about 1 s between reads; the vendor driver's 500 ms
+  cache does not cover it.
 
 ## What the vendor's ASCOM driver exposes
 
@@ -138,7 +159,10 @@ their states appear only in the vendor's own window, not over ASCOM.
 `primalucelab_ecco_driver.cpp`, an ObservingConditions device (interface 2) under the catalog vendor `primalucelab`:
 
 - **Reads only.** `#GW!` is the one command it sends: at connect (three attempts, 1 s each), every 2 s from the
-  poll, and on `Refresh`. `#CA!` and `#SL` are never sent; calibration and the LED stay in PrimaLuceLab's software.
+  poll, and on `Refresh`.
+- **Read spacing**: no `#GW!` within 1.5 s of the last reading. A `Refresh` or a poll that comes sooner keeps the
+  last reading and sends nothing; the connect's first read waits out 1.5 s after any `#GW!` on the same port (an
+  auto-detect probe, or the previous connection's last poll). `#CA!` and `#SL` are never sent; calibration and the LED stay in PrimaLuceLab's software.
 - **Sensors**: `Temperature` (`Ta`), `Humidity` (`Ha`), `Pressure` (`Pa`, station pressure as sent, not reduced to
   sea level) and `DewPoint`, computed from `Ta` and `Ha` with the Magnus formula (a = 17.62, b = 243.12), as the
   vendor driver computes one. The rest answer `PropertyNotImplemented`. `AveragePeriod` is 0 only. A value sent as
@@ -153,7 +177,8 @@ their states appear only in the vendor's own window, not over ASCOM.
   again.
 - **Auto-detect**: FTDI and PrimaLuceLab-named by-id links and raw `ttyUSB*`/`ttyACM*` nodes with an FTDI or
   PrimaLuceLab descriptor, each probed with `#GW!` under the owner name `PrimaLuceLab ECCO`. `primaluceIndex` counts
-  ECCO modules only. The module's Linux descriptor strings are **unconfirmed** (the rig is a Windows PC).
+  ECCO modules only. On Linux the module's by-id name carries `FTDI` and `FT230X` (rig Pi, 2026-12-07); a module whose
+FTDI chip has been renamed by PrimaLuceLab is **unconfirmed**.
 
 ## Not used
 

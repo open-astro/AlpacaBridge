@@ -75,7 +75,9 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   focuser scan and an ECCO scan skip each other's ports. Same three catalog fields; `primaluceIndex` counts ECCO
   modules. Protocol and rig evidence: `AlpacaCore/external/PrimaLuceLab/ECCO-protocol.md`. The driver sends `#GW!`
   only: **never `#CA!` (calibrate) or `#SL` (LED) without asking Robert first**, and the fake records any other
-  request so a test can assert none went out. On firmware 2.0 port 5 is `T3` and port 7 is `T1` (rig; the vendor
+  request so a test can assert none went out. Keep reads 1.5 s apart (`kMinReadSpacing`): a `#GW!` within about
+  1 s of the last one reads `Ta` 1.23 degC low per quick read (rig); `set_quick_read_error()` makes the fake do the
+  same. On firmware 2.0 port 5 is `T3` and port 7 is `T1` (rig; the vendor
   driver's code reads them the other way round), port 6 `T2` by elimination; other firmware reads `T5`..`T7`
   (unconfirmed). An unplugged probe still sends a temperature, so the `eccoprobes` action serves `null` for any
   probe whose `St` bits are not clear. Fake: `tests/fake_primalucelab_ecco.h`; cases: `test_primalucelab_ecco.cpp`
