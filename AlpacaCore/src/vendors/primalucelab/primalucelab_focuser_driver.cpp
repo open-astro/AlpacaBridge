@@ -1,0 +1,457 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+#include <alpacacore/async_connectable.h>
+#include <alpacacore/util/auto_detect.h>
+#include <alpacacore/util/device_name.h>
+#include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/hold_window.h>
+#include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
+#include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/ttl_status_cache.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
+#include <alpacacore/version.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <optional>
+#include <string>
+
+#include "primalucelab_session.h"
+
+namespace alpacacore::vendor::primalucelab {
+
+namespace {
+
+// IsMoving stays true from the GOTO until a frame shows the motor running or at its target, so a poll that lands
+// before the motor starts never reads as arrived (INDI waits 2 s for the same reason).
+constexpr auto kMoveHold = std::chrono::milliseconds(2000);
+// The ESATTO ends a move in two stages: a run that stops a few hundred steps short, a pause, then a short final
+// approach (ESATTO 2" LP: 216884, stopped, then 217418, the pause under 0.2 s). A stop short of the target is read as
+// that pause for this long before it counts as the end of the move (an end stop, a stall).
+constexpr auto kSettleHold = std::chrono::milliseconds(1500);
+// The vendor driver caches replies for 200 ms; a status frame is two exchanges.
+constexpr auto kStatusTtl = std::chrono::milliseconds(150);
+constexpr auto kTemperatureTtl = std::chrono::seconds(2);
+constexpr const char* kCacheLabel = "PrimaLuceLab focuser";  // the status cache's label, its fault text prefix
+constexpr const char* kLog = "PrimaLuceLab";
+
+}  // namespace
+
+class PrimaLuceFocuserDriver : public FocuserDriver, protected alpacacore::AsyncConnectable {
+public:
+    ALPACA_EXPOSE_CONNECT_ERROR()
+
+    PrimaLuceFocuserDriver(int device_number, PrimaLuceConnectionConfig config,
+                           util::ConnectionResolver<PrimaLuceConnectionConfig> resolver, util::TaskClock& clock)
+        : AsyncConnectable(kLog),
+          clock_(clock),
+          device_number_(device_number),
+          session_(std::move(config), std::move(resolver), clock),
+          status_cache_(kCacheLabel, kStatusTtl, 3, kLog, clock),
+          temperature_cache_(std::string(kCacheLabel) + " temperature", kTemperatureTtl, 3, kLog, clock) {}
+
+    ~PrimaLuceFocuserDriver() override {
+        // Blocks new connection tasks and joins the one in flight: first, before the members it touches go.
+        shutdown_connection();
+        // The session holder member then drops this driver's hold on the link; the last holder closes the port.
+    }
+
+    int get_device_number() const override { return device_number_; }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return session_.consume_link_lost_at();
+    }
+    // Brand and model; the model is the unit's MODNAME, learned at the first connect and kept after a
+    // disconnect so the name does not flip back (the iOptron iEAF lesson).
+    std::string get_name() const override {
+        std::lock_guard<std::mutex> lock(identity_mutex_);
+        return modname_.empty() ? std::string("PrimaLuceLab Focuser") : util::branded_name("PrimaLuceLab", modname_);
+    }
+    DeviceType get_device_type() const override { return DeviceType::Focuser; }
+    std::string fallback_unique_id() const override { return "PRIMALUCELAB_FOCUSER_" + std::to_string(device_number_); }
+    std::string get_description() const override {
+        std::lock_guard<std::mutex> lock(identity_mutex_);
+        std::string d = "PrimaLuceLab focuser over USB serial";
+        if (!port_.empty()) d += " on " + port_;
+        if (!serial_.empty()) d += ", SN " + serial_;
+        return d;
+    }
+    std::string get_driver_info() const override { return "AlpacaCore PrimaLuceLab Focuser Driver"; }
+    std::string get_driver_version() const override { return alpacacore::kVersion; }
+    int get_interface_version() const override { return 4; }
+
+    // Web UI only, never DriverInfo. Read from the session's connect-time info; hidden once the link is lost.
+    std::optional<std::string> get_device_firmware() const override {
+        if (!connected_.load()) return std::nullopt;
+        const auto link = session_.current();
+        if (!link || !link->link_alive() || link->info().firmware.empty()) return std::nullopt;
+        return link->info().firmware;
+    }
+
+    // Lock-free (decision 0016 rule 3): the flag and the session's loss latch.
+    bool get_connected() const override { return connected_.load() && session_.alive(); }
+    // Decision 0009 rules 1 and 5: the session's loss reason, kept after a loss, else the status fault the cache
+    // latched (Connected stays true). Both are leaf-mutex reads; neither waits on the wire.
+    std::string get_link_fault() const override {
+        std::string lost = session_.link_fault();
+        if (!lost.empty()) return lost;
+        return status_cache_.fault();
+    }
+
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
+
+    void set_connected(bool connected) override {
+        // Whole transitions are serialized against each other (#528); getters never take this lock.
+        std::lock_guard<std::mutex> transition(transition_mutex_);
+        if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) return;
+        if (connected && consume_pending_disconnect(connected_.load())) return;
+        // Connect over a lost link reconnects (decision 0009 rule 4); a disconnect after a loss still tears down.
+        if (connected ? connected_.load() && session_.alive() : !connected_.load()) return;
+
+        if (!connected) {
+            teardown_locked();
+            ALPACA_LOG_INFO(kLog, "Focuser disconnected");
+            return;
+        }
+        teardown_locked();
+        (void)session_.consume_link_lost_at();  // the relink consumes the loss stamp (decision 0009 rule 3)
+        std::shared_ptr<PrimaLuceLink> link = session_.open();
+        {
+            // The unit now on the port, even if the rest of the connect fails: Name and Description never name
+            // the unit that was there before (a SESTO SENSO 3 SC refused its travel and the ESATTO 2 it replaced
+            // was still named, fork rig 2026-12-06).
+            std::lock_guard<std::mutex> lock(identity_mutex_);
+            modname_ = link->info().submodel.empty() ? link->info().modname : link->info().submodel;
+            serial_ = link->info().serial;
+            port_ = link->port();
+        }
+        std::int32_t max_step = 0;
+        try {
+            // The travel from the unit's last calibration: the vendor driver's MaxStep and MaxIncrement.
+            max_step = link->focuser_max_position();
+            if (max_step <= 0) {
+                throw AlpacaException(link->info().modname + " on " + link->port() +
+                                          " reports no calibrated travel (CAL_MAXPOS 0). Calibrate it in "
+                                          "PrimaLuceLab's software, then Connect again.",
+                                      AlpacaError::NotConnected);
+            }
+            // One frame before Connected is published, so every getter has an answer.
+            const PrimaLuceFocuserStatus status = link->focuser_status();
+            ALPACA_LOG_INFO(kLog, link->info().modname + " focuser connected on " + link->port() + " at step " +
+                                      std::to_string(status.position) + " of " + std::to_string(max_step));
+        } catch (...) {
+            link.reset();
+            session_.close();
+            throw;
+        }
+        max_step_.store(max_step);
+        step_size_.store(primalucelab_step_size_microns(link->info().modname).value_or(0.0));
+        status_cache_.reset();
+        temperature_cache_.reset();
+        session_.publish(std::move(link));
+        connected_.store(true);
+    }
+
+    // --- Focuser ---
+
+    bool get_absolute() const override { return true; }
+
+    bool get_is_moving() const override {
+        const PrimaLuceFocuserStatus status = read_status();
+        const auto now = clock_.now();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (status.moving) {
+            move_hold_.clear();  // the motor started: the start hold has done its job
+            settle_hold_.clear();
+            settle_armed_ = false;
+            return true;
+        }
+        if (!has_target_) return false;  // no move of ours in flight (connected idle, or after Halt)
+        if (status.position == target_) {
+            end_move_locked();
+            return false;
+        }
+        // Not started yet: the start hold answers until the motor runs or its deadline passes.
+        if (move_hold_.active(now)) return true;
+        // Stopped short: the pause before the ESATTO's final approach, until the settle window ends.
+        if (!settle_armed_) {
+            settle_hold_.arm(now, kSettleHold);
+            settle_armed_ = true;
+        }
+        if (settle_hold_.active(now)) return true;
+        ALPACA_LOG_WARN(kLog, "Focuser stopped at " + std::to_string(status.position) + ", " +
+                                  std::to_string(target_ - status.position) + " steps from the target " +
+                                  std::to_string(target_));
+        end_move_locked();
+        return false;
+    }
+
+    int get_max_step() const override {
+        ensure_connected();
+        return max_step_.load();
+    }
+
+    int get_max_increment() const override {
+        ensure_connected();
+        return max_step_.load();
+    }
+
+    int get_position() const override { return read_status().position; }
+
+    double get_step_size() const override {
+        ensure_connected();
+        const double s = step_size_.load();
+        // The vendor driver's table has no step size for this model (the 2" LP, the SESTO SENSO 3): it returns 0,
+        // which ASCOM clients would divide by. Not implemented is the honest answer.
+        if (s <= 0.0) {
+            throw AlpacaException("PrimaLuceLab publishes no step size for this model",
+                                  AlpacaError::PropertyNotImplemented);
+        }
+        return s;
+    }
+
+    bool get_temp_comp_available() const override {
+        ensure_connected();
+        return false;
+    }
+
+    bool get_temp_comp() const override {
+        ensure_connected();
+        return false;
+    }
+
+    void set_temp_comp(bool) override {
+        ensure_connected();
+        // TODO(primalucelab): the firmware has TCOMP; the vendor ASCOM driver's use of it is not read yet.
+        throw AlpacaException("Temperature compensation is not supported by this driver",
+                              AlpacaError::PropertyNotImplemented);
+    }
+
+    double get_temperature() const override {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
+        const auto link = connected_link();
+        // focuser_temperature() throws only once the link is lost (NotConnected); a missing reading is nullopt.
+        const std::optional<double> t = temperature_cache_.get([&link] { return link->focuser_temperature(); });
+        if (!t) {
+            throw AlpacaException("The focuser reports no temperature (no probe and no motor sensor reading)",
+                                  AlpacaError::DriverException);
+        }
+        return *t;
+    }
+
+    void halt() override {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
+        const auto link = connected_link();
+        lose_link_if_fault_stale(*link);
+        clear_hold();
+        // Sent even while a fault stands: a stop is never withheld. A latched fault still fails the call below.
+        try {
+            if (link->focuser_stop() == PrimaLuceAck::Refused) ALPACA_LOG_WARN(kLog, "Focuser refused MOT_STOP (Halt)");
+        } catch (...) {
+            status_cache_.invalidate();
+            throw;
+        }
+        status_cache_.invalidate();
+        throw_if_faulted();
+    }
+
+    void move(int position) override {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
+        const auto link = connected_link();
+        ensure_link_healthy(*link);
+        // A target outside 0..MaxStep goes to that limit: ConformU moves below 0 and above MaxStep and expects the
+        // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, issue #2028).
+        position = std::clamp(position, 0, std::max(max_step_.load(), 0));
+        {
+            // Armed before the command goes out (decision 0022 rule 2's shape).
+            std::lock_guard<std::mutex> lock(mutex_);
+            target_ = position;
+            has_target_ = true;
+            settle_hold_.clear();
+            settle_armed_ = false;
+            move_hold_.arm(clock_.now(), kMoveHold);
+        }
+        PrimaLuceAck ack = PrimaLuceAck::Silent;
+        try {
+            ack = link->focuser_goto(position);
+        } catch (...) {
+            clear_hold();
+            status_cache_.invalidate();
+            throw;
+        }
+        status_cache_.invalidate();
+        if (ack == PrimaLuceAck::Silent) {
+            // TODO(primalucelab): where the "done" of a GOTO sits is unconfirmed on the rig; an answer without one
+            // is logged by the link and the move is watched through the status frame.
+            return;
+        }
+        if (ack != PrimaLuceAck::Refused) return;
+        clear_hold();
+        const PrimaLuceFocuserStatus now = link->focuser_status();
+        if (now.position == position) return;  // already there
+        throw AlpacaException("The focuser refused the move to " + std::to_string(position) + " (it is at " +
+                                  std::to_string(now.position) + ")",
+                              AlpacaError::DriverException);
+    }
+
+private:
+    void ensure_connected() const {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
+        (void)connected_link();
+    }
+
+    // One read of the session: a Disconnect racing this call leaves either the whole link or none.
+    std::shared_ptr<PrimaLuceLink> connected_link() const {
+        auto link = connected_.load() ? session_.current() : nullptr;
+        if (!link) throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
+        if (!link->link_alive()) {
+            throw AlpacaException("PrimaLuceLab link lost; Connect again once the focuser is back",
+                                  AlpacaError::NotConnected);
+        }
+        return link;
+    }
+
+    PrimaLuceFocuserStatus read_status() const {
+        const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
+        const auto link = connected_link();
+        try {
+            return status_cache_.get([&link] { return link->focuser_status(); });
+        } catch (const AlpacaException&) {
+            // A loss inside the refill is NotConnected however many reads failed before it (decision 0009 rule 3),
+            // and so is a fault that has now stood past the staleness bound (rule 2).
+            lose_link_if_fault_stale(*link);
+            throw;
+        }
+    }
+
+    // Decision 0009 rule 2: a status fault that has stood past util::kLinkStalenessBound on the task clock loses
+    // the link, found by the next failed read or write. The loss is the session's, so an ARCO on the same unit
+    // reads Connected false too. Takes no driver lock: the session's I/O lock, then the cache's leaf fault mutex.
+    void lose_link_if_fault_stale(PrimaLuceLink& link) const {
+        const std::string fault = status_cache_.fault();
+        if (link.lose_link_if([this] { return status_cache_.fault_stale(); },
+                              "focuser status fault stood for " + std::to_string(util::kLinkStalenessBound.count()) +
+                                  " s with no good reply: " + fault)) {
+            throw AlpacaException("PrimaLuceLab link lost; Connect again once the focuser is back",
+                                  AlpacaError::NotConnected);
+        }
+    }
+
+    // Decision 0009 rule 1: a latched fault fails a write as it fails a read. Only a good status frame clears it.
+    void throw_if_faulted() const {
+        if (const std::string fault = status_cache_.fault(); !fault.empty()) {
+            throw AlpacaException(std::string(kCacheLabel) + " communications compromised: " + fault,
+                                  AlpacaError::DriverException);
+        }
+    }
+
+    void ensure_link_healthy(PrimaLuceLink& link) const {
+        lose_link_if_fault_stale(link);
+        throw_if_faulted();
+    }
+
+    void clear_hold() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        end_move_locked();
+    }
+
+    // Caller holds mutex_. The move is over (arrived, halted, refused, torn down): no hold, no target to settle onto.
+    void end_move_locked() const {
+        move_hold_.clear();
+        settle_hold_.clear();
+        settle_armed_ = false;
+        has_target_ = false;
+    }
+
+    // Caller holds transition_mutex_. Driver state first, then the session (driver-lifecycle: state is cleared
+    // before the close, so a throwing close cannot trap the driver half-connected).
+    void teardown_locked() {
+        connected_.store(false);
+        clear_hold();
+        status_cache_.reset();
+        temperature_cache_.reset();
+        session_.close();
+    }
+
+    util::TaskClock& clock_;
+    const int device_number_;
+    detail::PrimaLuceSessionHolder session_;
+    std::atomic<bool> connected_{false};
+    std::atomic<std::int32_t> max_step_{0};
+    std::atomic<double> step_size_{0.0};
+    std::mutex transition_mutex_;  // set_connected() against set_connected() only (#528)
+    // Leaf: the identity learned at connect (name, description). Never held across an exchange.
+    mutable std::mutex identity_mutex_;
+    std::string modname_;
+    std::string serial_;
+    std::string port_;
+    // Leaf state lock: the move target and hold. Never held across an exchange; taken after a refill returns.
+    mutable std::mutex mutex_;
+    mutable util::HoldWindow move_hold_;
+    mutable util::HoldWindow settle_hold_;
+    mutable bool settle_armed_ = false;  // the settle window was armed for this stop
+    mutable bool has_target_ = false;    // a move of ours is in flight
+    int target_ = 0;
+    // Each cache's lock is held across its refill and then the session's I/O lock: cache -> I/O -> nothing else.
+    mutable util::TtlStatusCache<PrimaLuceFocuserStatus> status_cache_;
+    mutable util::TtlStatusCache<std::optional<double>> temperature_cache_;
+};
+
+std::unique_ptr<FocuserDriver> create_primalucelab_focuser(int device_number, const std::string& serial_port,
+                                                           util::TaskClock& clock) {
+    PrimaLuceConnectionConfig config;
+    config.serial_port = serial_port;
+    return std::make_unique<PrimaLuceFocuserDriver>(device_number, std::move(config),
+                                                    util::ConnectionResolver<PrimaLuceConnectionConfig>{}, clock);
+}
+
+std::unique_ptr<FocuserDriver> create_primalucelab_focuser_deferred(
+    int device_number, util::ConnectionResolver<PrimaLuceConnectionConfig> resolver, util::TaskClock& clock) {
+    if (!resolver) {
+        throw AlpacaException("PrimaLuceLab focuser: a connection resolver is required", AlpacaError::InvalidValue);
+    }
+    return std::make_unique<PrimaLuceFocuserDriver>(device_number, PrimaLuceConnectionConfig{}, std::move(resolver),
+                                                    clock);
+}
+
+PrimaLuceConnectionConfig resolve_primalucelab_by_index(int index, const catalog::AttachedDeviceRoots& roots) {
+    const auto ports = enumerate_primalucelab_ports(roots);
+    if (ports.empty()) {
+        throw AlpacaException(util::serial_auto_detect_failed_message("PrimaLuceLab focuser"),
+                              AlpacaError::NotConnected);
+    }
+    if (index < 0 || index >= static_cast<int>(ports.size())) {
+        throw AlpacaException("PrimaLuceLab index " + std::to_string(index) + " out of range (detected " +
+                                  std::to_string(ports.size()) + ")",
+                              AlpacaError::InvalidValue);
+    }
+    PrimaLuceConnectionConfig config;
+    config.serial_port = ports[static_cast<std::size_t>(index)].port_path;
+    ALPACA_LOG_INFO(kLog, "Auto-detected a PrimaLuceLab focuser at " + config.serial_port);
+    return config;
+}
+
+std::unique_ptr<FocuserDriver> create_primalucelab_focuser_by_index(int device_number, int index,
+                                                                    util::TaskClock& clock) {
+    return create_primalucelab_focuser_deferred(
+        device_number, [index] { return resolve_primalucelab_by_index(index); }, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_primalucelab_focuser_link_lost_at_for_testing(
+    FocuserDriver& driver) {
+    return dynamic_cast<PrimaLuceFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+}  // namespace alpacacore::vendor::primalucelab

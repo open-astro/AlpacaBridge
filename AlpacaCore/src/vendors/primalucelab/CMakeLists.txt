@@ -1,0 +1,24 @@
+cmake_minimum_required(VERSION 3.20)
+
+# PrimaLuceLab ESATTO / SESTO SENSO 3 focusers and the ARCO rotator plugged into them: one JSON serial
+# protocol over the focuser's USB port (115200 8N1). No vendor SDK. Sources: PrimaLuceLab's ASCOM driver 3.7
+# and INDI (AlpacaCore/external/PrimaLuceLab/ESATTO-ARCO-protocol.md).
+set(PRIMALUCELAB_SOURCES
+    primalucelab_json.cpp
+    primalucelab_protocol_wrapper.cpp
+    primalucelab_focuser_driver.cpp
+    primalucelab_rotator_driver.cpp
+    primalucelab_catalog.cpp
+)
+
+add_library(alpacacore_primalucelab STATIC ${PRIMALUCELAB_SOURCES})
+
+target_include_directories(alpacacore_primalucelab PRIVATE
+    ${CMAKE_SOURCE_DIR}/include
+)
+
+find_package(Threads REQUIRED)
+target_link_libraries(alpacacore_primalucelab PRIVATE Threads::Threads)
+
+# Links down to alpacacore, never the reverse (open-astro#710).
+target_link_libraries(alpacacore_primalucelab PRIVATE alpacacore)

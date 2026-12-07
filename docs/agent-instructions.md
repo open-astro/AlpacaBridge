@@ -47,6 +47,7 @@ These hold the cross-vendor rules. Read every one the task touches.
 | Bisque, Paramount, TheSkyX | [Bisque](../.github/instructions/bisque.instructions.md) |
 | Astroasis Oasis | [Astroasis](../.github/instructions/astroasis.instructions.md) |
 | Deep Sky Dad FP1/FP2 flat panels | [Deep Sky Dad](../.github/instructions/deepskydad.instructions.md) |
+| PrimaLuceLab ESATTO, SESTO SENSO 3 focusers and the ARCO rotator | [PrimaLuceLab](../.github/instructions/primalucelab.instructions.md) |
 | Gemini focuser, covers, flat panels, PDH | [Gemini](../.github/instructions/gemini.instructions.md) |
 | WandererAstro covers, rotators, SFW wheels, boxes | [WandererAstro](../.github/instructions/wandererastro.instructions.md) |
 | WeeWX weather integration | [WeeWX](../.github/instructions/weewx.instructions.md) |

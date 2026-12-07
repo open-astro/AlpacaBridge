@@ -129,6 +129,16 @@
     "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 5},
     "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 5}
   },
+  "primalucelab/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 0},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 27.5},
+    "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "serial", "portPath": "Example"}
+  },
+  "primalucelab/rotator": {
+    "defaults": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 0},
+    "filled": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 27.5},
+    "connectionType=serial": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "serial", "portPath": "Example"}
+  },
   "qhy/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "qhy", "connectionType": null, "cameraIndex": 0},
     "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "qhy", "connectionType": null, "cameraIndex": 27.5}

@@ -3413,6 +3413,9 @@ document.getElementById('vendor').addEventListener('change', function() {
     } else if (vendor === 'ifr') {
         document.getElementById('ifr-config').style.display = 'block';
         updateIfrConfigFields();
+    } else if (vendor === 'primalucelab') {
+        document.getElementById('primalucelab-config').style.display = 'block';
+        updatePrimaLuceConfigFields();
     } else if (vendor === 'gphoto') {
         document.getElementById('gphoto-config').style.display = 'block';
     } else if (vendor === 'touptek') {
@@ -3602,6 +3605,33 @@ function updateRemoteAlpacaConfigFields() {
             const serial = this.value === 'serial';
             document.getElementById(`ifr-${kind}-auto-config`).style.display = serial ? 'none' : 'block';
             document.getElementById(`ifr-${kind}-serial-config`).style.display = serial ? 'block' : 'none';
+        });
+    }
+});
+
+// PrimaLuceLab offers a Focuser and the ARCO Rotator from one vendor block, as the iFR does: show the one the
+// Device Type names, and disable the other's inputs so its values cannot leak into this device's config.
+function updatePrimaLuceConfigFields() {
+    const focuserSection = document.getElementById('primalucelab-focuser-config');
+    const rotatorSection = document.getElementById('primalucelab-rotator-config');
+    if (!focuserSection || !rotatorSection) {
+        return;
+    }
+    const deviceTypeSelect = document.getElementById('device-type');
+    const isRotator = deviceTypeSelect && normalizeDeviceType(deviceTypeSelect.value) === 'rotator';
+    focuserSection.style.display = isRotator ? 'none' : 'block';
+    rotatorSection.style.display = isRotator ? 'block' : 'none';
+    setFieldGroupEnabled(focuserSection, !isRotator);
+    setFieldGroupEnabled(rotatorSection, isRotator);
+}
+
+['focuser', 'rotator'].forEach(kind => {
+    const select = document.getElementById(`primalucelab-${kind}-connection-type`);
+    if (select) {
+        select.addEventListener('change', function() {
+            const serial = this.value === 'serial';
+            document.getElementById(`primalucelab-${kind}-auto-config`).style.display = serial ? 'none' : 'block';
+            document.getElementById(`primalucelab-${kind}-serial-config`).style.display = serial ? 'block' : 'none';
         });
     }
 });
@@ -4872,6 +4902,13 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (deviceData.connectionType !== 'serial') {
             const ifrIndex = readOptionalNumber(formData, `${prefix}Index`);
             deviceData.ifrIndex = ifrIndex !== null ? ifrIndex : 0;
+        }
+    } else if (deviceData.vendor === 'primalucelab') {
+        // Both halves carry the same fields under their own prefixed names (the FormData collision rule).
+        const prefix = normalizedType === 'rotator' ? 'primaluceRotator' : 'primaluceFocuser';
+        if (deviceData.connectionType !== 'serial') {
+            const primaluceIndex = readOptionalNumber(formData, `${prefix}Index`);
+            deviceData.primaluceIndex = primaluceIndex !== null ? primaluceIndex : 0;
         }
     } else if (deviceData.vendor === 'touptek' && normalizedType === 'switch') {
         if (deviceData.switchType === 'thermal') {
