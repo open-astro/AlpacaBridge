@@ -276,7 +276,7 @@ TEST_CASE("ZWO motion owner - MoveAxis does not wait for the other axis's guide 
     rig.driver->pulse_guide(0, 1000);
     REQUIRE(latch.wait_entered());
     auto& jog = rig.call([&] { rig.driver->move_axis(0, 1.0); });
-    const bool returned = ready(jog, 1000ms);  // a rendezvous on the wire, within the latch's 2 s self-release
+    const bool returned = ready(jog, 1000ms);  // a rendezvous on the wire, within the latch's 20 s self-release
     latch.release();
     REQUIRE(ready(jog, kReal));
     jog.get();
