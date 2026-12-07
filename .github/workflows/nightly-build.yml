@@ -305,13 +305,15 @@ jobs:
         # As ci.yml's sanitizer step, with every vendor ON. CMake seeds the flags
         # from CXXFLAGS / LDFLAGS on a fresh configure and run_all_tests.sh wipes
         # its build tree first. -fno-sanitize-recover makes detected UB a hard failure.
+        # gold: with every vendor ON the ASan binary's text passed BFD ld's reach for its aarch64 long-branch stubs
+        # (R_AARCH64_CALL26 truncated, nightlies of 2026-12-07), as in ci.yml's coverage step (#3273).
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           CCACHE_MAXSIZE: 2G
           ALPACACORE_ENABLE_ALL_VENDORS: "ON"
           CXXFLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
-          LDFLAGS: "-fsanitize=address,undefined"
+          LDFLAGS: "-fsanitize=address,undefined -fuse-ld=gold"
           ASAN_OPTIONS: "abort_on_error=1:detect_leaks=1"
           LSAN_OPTIONS: "suppressions=${{ github.workspace }}/scripts/lsan_suppressions.txt"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
