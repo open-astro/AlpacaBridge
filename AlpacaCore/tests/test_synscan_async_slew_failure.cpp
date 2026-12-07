@@ -5788,9 +5788,8 @@ TEST_CASE("SynScan disconnect - a status sample abandoned by a closing Disconnec
 }
 
 // The same check before a measurement's first exchange: a slew body that reads the end of its GOTO after the Disconnect
-// raised closing_ (and before the teardown cancels the body) takes no sample, whose first exchange is a second `L`. An
-// `L` the body sent just before closing_ rose may be answered "over" too, so the body then ends with no `L` counted
-// after it: either way a sample would add letters beyond one `L`.
+// raised closing_ (and before the teardown cancels the body) takes no sample, whose first exchange is a second `L`. The
+// body is parked on the clock, with no exchange in flight, when the Disconnect runs.
 TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconnect sends no exchange",
           "[synscan][telescope][goto-safety][send-fault]") {
     alpacacore::test::FakeTaskClock clock;
@@ -5804,10 +5803,13 @@ TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconn
     std::atomic<std::thread::id> body{};
     std::atomic<bool> closing{false};
     std::atomic<bool> body_done{false};
+    std::atomic<int> body_sends{0};  // every exchange the body has started, before or after closing_
     std::mutex sent_mutex;
     std::string sent_after_closing;  // the first letters of what the body sends once closing_ is raised
     SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& cmd) {
-        if (body.load() == std::this_thread::get_id() && closing.load()) {
+        if (body.load() != std::this_thread::get_id()) return false;
+        body_sends.fetch_add(1);
+        if (closing.load()) {
             std::lock_guard<std::mutex> guard(sent_mutex);
             sent_after_closing += cmd.empty() ? '?' : cmd[0];
         }
@@ -5832,6 +5834,15 @@ TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconn
             return false;
         },
         30s));
+    // Two more polls, each stepped only after the body parked and left only once its exchange has started: the body
+    // woke before it sent, so a wait found after that send is its next one, and no exchange is in flight at `closing`.
+    for (int round = 0; round < 2; ++round) {
+        const int before = body_sends.load();
+        REQUIRE(clock.wait_for_waiter_thread(body.load(), 10s));
+        clock.advance(250ms);
+        REQUIRE(wait_until([&] { return body_sends.load() > before; }, 10s));
+    }
+    REQUIRE(clock.wait_for_waiter_thread(body.load(), 10s));
     alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] {
         // The handset first, then `closing`: an `L` counted after `closing` is always answered "over", never "slewing".
         alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_interrupt(false);  // the reads answer
@@ -5855,13 +5866,13 @@ TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconn
         std::lock_guard<std::mutex> guard(sent_mutex);
         sent = sent_after_closing;
     }
-    CHECK((sent.empty() || sent == "L"));  // the read that finds the GOTO over, and no sample after it
+    CHECK(body_ended);
+    CHECK(sent == "L");  // the read that finds the GOTO over, and no sample after it
     teardown_held.release();
     clock.drain_until([&] { return !driver->get_connected(); }, 50ms, 10s);
     closer.join();
     alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
     CHECK(closing_raised);
-    CHECK(body_ended);
 }
 
 // A Disconnect that meets a connect task in flight records itself against the task, and still tears a connected
