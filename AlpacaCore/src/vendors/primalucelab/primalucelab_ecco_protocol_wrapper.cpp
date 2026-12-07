@@ -73,14 +73,14 @@ util::SerialLink open_ecco_link(const std::string& port_path, util::SerialClaimK
     return link;
 }
 
+// Each exit returns a temporary: a named result at function scope gives gcc 13's coverage an exception-cleanup line
+// on the closing brace that no test runs (the coverage ratchet counts it).
 EccoExchange ecco_read_all(util::SerialLink& link, const std::string& port_path) {
-    EccoExchange out;
     tcflush(link.fd(), TCIFLUSH);
     note_wire_read(port_path);
     if (!link.write_all(std::string(kReadAll))) {
-        out.err = errno;
-        out.dead = link.lost();
-        return out;
+        const int err = errno;
+        return EccoExchange{std::nullopt, link.lost(), err};
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kReplyTimeoutMs);
     for (;;) {  // read_until() ends at the deadline with Timeout
@@ -90,18 +90,12 @@ EccoExchange ecco_read_all(util::SerialLink& link, const std::string& port_path)
         spec.skip.clear();
         spec.max_len = kMaxReplyLen;
         const auto r = util::read_until(link, spec, deadline);
-        if (r.outcome == util::ReadOutcome::LinkDead) {
-            out.dead = true;
-            out.err = r.err;
-            break;
-        }
-        if (r.outcome != util::ReadOutcome::Terminator) break;
+        if (r.outcome == util::ReadOutcome::LinkDead) return EccoExchange{std::nullopt, true, r.err};
+        if (r.outcome != util::ReadOutcome::Terminator) return EccoExchange{};
         std::string text = trim(r.bytes);
         if (text.empty()) continue;  // the LF of a CRLF
-        out.reply = std::move(text);
-        break;
+        return EccoExchange{std::move(text), false, 0};
     }
-    return out;  // one exit after the loop, so the function's end runs (the coverage ratchet counts it)
 }
 #endif
 
