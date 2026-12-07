@@ -355,6 +355,19 @@ private:
         return CoverState::Error;
     }
 
+    // A move is over once a poll asked after the command finds the motor still at the wanted end. The poll drops the
+    // target then, whether or not a client read the state in between: a target kept past the move would take a later
+    // move outside the driver for this one and, 120 s after the command, report it as an Error.
+    void note_settled(const AltoStatus& s, util::TaskClock::clock::time_point asked_at) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (cover_target_ == CoverTarget::None || s.moving || asked_at <= cover_command_at_) return;
+        const AltoEnd end = end_of(s.position);
+        if ((cover_target_ == CoverTarget::Open && end == AltoEnd::Open) ||
+            (cover_target_ == CoverTarget::Closed && end == AltoEnd::Closed)) {
+            cover_target_ = CoverTarget::None;
+        }
+    }
+
     void clear_cover_command_locked() {
         cover_target_ = CoverTarget::None;
         cover_halted_ = false;
@@ -375,7 +388,10 @@ private:
     AltoStatus probe() {
         // An exchange that saw the port gone throws NotConnected and leaves the link's loss verdict set.
         try {
-            return link_.status();
+            const auto asked_at = clock_.now();
+            AltoStatus s = link_.status();
+            note_settled(s, asked_at);
+            return s;
         } catch (...) {
             if (!link_.link_alive()) {
                 link_lost_at_.note(clock_.now());
