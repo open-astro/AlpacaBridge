@@ -104,3 +104,14 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   its sibling, and the ALTO scan counts it without a probe. A `MODNAME` without `ALTO` is refused. Fake:
   `tests/fake_primalucelab_alto.h` (moves advance on the `POSITION` read, or run until `finish_move()`); cases in
   `test_primalucelab_alto.cpp`, in `alpacacore_primalucelab_tests`.
+  - Served state per getter ([decision 0010](../../docs/decisions/0010-snapshot-served-state.md) rule 6). The poll
+    reads `MOT1` `POSITION` and `STATUS` every 500 ms, and a frame is stale once it is older than 1 s (two poll
+    periods); stale alone never refuses. Three failed polls in a row latch a fault; the next good poll clears it. A
+    fault that stands for `util::kLinkStalenessBound`, or a port gone at once, loses the link, and its loss time is
+    stamped once and consumed by the next Connect
+    ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3).
+  - `CoverState` (and `CoverMoving`, which is `CoverState == Moving`): a stale frame is served as the last motor
+    reading. During a commanded move only a frame measured after the command can end it, so a stale frame keeps
+    `Moving` (the 120 s bound still applies). A latched fault reads `Unknown`; a lost link throws `NotConnected`.
+  - `CalibratorState`, `CalibratorChanging`, `Brightness` and `MaxBrightness` are static (no calibrator) and read no
+    frame.
