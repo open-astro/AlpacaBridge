@@ -19,10 +19,12 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::primalucelab {
@@ -110,5 +112,11 @@ std::unique_ptr<ObservingConditionsDriver> create_primalucelab_ecco_by_index(
 /// must come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_ecco_link_lost_at_for_testing(
     ObservingConditionsDriver& driver);
+
+/// Test seam: replaces the thread factory of the driver's poll slot, so a case can make the poll's start at the end
+/// of a Connect fail. Call only while no Connect is in flight. `driver` must come from the factories above (anything
+/// else throws std::bad_cast).
+void set_ecco_poll_spawn_for_testing(ObservingConditionsDriver& driver,
+                                     std::function<std::thread(std::function<void()>)> spawn);
 
 }  // namespace alpacacore::vendor::primalucelab

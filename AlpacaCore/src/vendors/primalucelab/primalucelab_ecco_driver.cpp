@@ -565,9 +565,9 @@ public:
 
     // A reading now, on the caller's thread. A failed Refresh reaches the caller and does not count towards the
     // latch (only the poll's reads do); a good one clears a standing fault, as a good poll does. A reading younger
-    // than kMinReadSpacing is kept and nothing is sent: the module would answer Ta low.
+    // than kMinReadSpacing is kept and nothing is sent: the module would answer Ta low. read_now() refuses a driver
+    // that is not connected, under the I/O lock.
     void refresh() override {
-        require_connected();
         const auto reading = read_now();
         if (!reading) return;
         bool restored = false;
@@ -610,6 +610,10 @@ public:
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_lost_at_.consume();
+    }
+
+    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        poll_op_.set_spawn_for_testing(std::move(spawn));
     }
 
 private:
@@ -750,11 +754,11 @@ private:
     std::optional<EccoReading> read_now() {
         std::lock_guard<std::mutex> io(io_mutex_);
 #ifndef _WIN32
-        if (!link_ || !connected_.load()) {
-            throw AlpacaException("PrimaLuceLab ECCO not connected", AlpacaError::NotConnected);
-        }
         {
+            // Under io_mutex_ Connected implies an open link: a loss closes it and clears Connected under this lock,
+            // and a Disconnect clears Connected before it closes.
             std::lock_guard<std::mutex> lock(data_mutex_);
+            require_connected_locked();
             if (reading_fresh_locked()) return std::nullopt;
         }
         bool dead = false;
@@ -979,6 +983,11 @@ std::unique_ptr<ObservingConditionsDriver> create_primalucelab_ecco_by_index(int
 std::optional<util::TaskClock::clock::time_point> consume_ecco_link_lost_at_for_testing(
     ObservingConditionsDriver& driver) {
     return dynamic_cast<EccoDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_ecco_poll_spawn_for_testing(ObservingConditionsDriver& driver,
+                                     std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<EccoDriver&>(driver).set_poll_spawn_for_testing(std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::primalucelab

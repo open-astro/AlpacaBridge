@@ -25,9 +25,11 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -138,6 +140,11 @@ TEST_CASE("PrimaLuceLab ECCO packet - firmware 1.0 probe keys, missing values an
     REQUIRE(no_status.has_value());
     CHECK_FALSE(no_status->status.has_value());
     for (const auto& probe : no_status->probes) CHECK(probe.state == pll::EccoProbeState::Missing);
+
+    // A field with no value is kept as an empty one and does not stop the parse.
+    auto bare = pll::parse_ecco_reply("#ECCO2;FW 2.0;Ls;Ta 2212!");
+    REQUIRE(bare.has_value());
+    CHECK(*bare->temperature_c == Catch::Approx(22.12));
 
     CHECK_FALSE(pll::parse_ecco_reply("").has_value());
     CHECK_FALSE(pll::parse_ecco_reply("{\"res\":{\"get\":{\"SN\":\"ESATTO\"}}}").has_value());
@@ -570,6 +577,85 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a cable pulled during 
     CHECK(driver->get_link_fault().empty());
 }
 
+// Falsified by: primalucelab_ecco_driver.cpp read_all_on() not reporting the link dead when the #GW! write fails
+// (the Refresh fails DriverException and Connected stays true on an unplugged module).
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a Refresh on an unplugged module loses the link",
+          "[primalucelab][ecco][observingconditions][fake][link-lost]") {
+    EccoRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    const std::string node = rig.fake().slave_path();
+
+    rig.fake().sever_link();
+    rig.clock().advance(1500ms);  // past the read spacing, short of the next poll
+    require_alpaca_error([&] { d.refresh(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(d.get_connected());
+    CHECK(d.get_link_fault().find("serial link lost") != std::string::npos);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));
+    // A Refresh after the loss names it.
+    CHECK(alpaca_error_message([&] { d.refresh(); }, AlpacaError::NotConnected).find("link lost") != std::string::npos);
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp read_now() returning a reply parse_ecco_reply() refused.
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a reply that is not an ECCO packet fails the Refresh",
+          "[primalucelab][ecco][observingconditions][fake]") {
+    EccoRig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+
+    rig.fake().set_foreign_reply("{\"res\":{\"get\":{\"SN\":\"ESATTO30001\"}}}");
+    rig.clock().advance(1500ms);
+    const auto message = alpaca_error_message([&] { d.refresh(); }, AlpacaError::DriverException);
+    CHECK(message.find("Unexpected reply") != std::string::npos);
+    CHECK(d.get_connected());
+    CHECK(d.get_temperature() == Catch::Approx(22.12));  // the last reading is kept
+}
+
+// #2894: a Connect whose poll thread the OS refuses fails, releases the port and leaves the driver disconnected.
+// Falsified by: primalucelab_ecco_driver.cpp connect_locked() without its catch around start_polling() (Connected
+// reads true with no poll, and the port stays held).
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a refused poll thread fails the Connect",
+          "[primalucelab][ecco][observingconditions][fake]") {
+    FakeTaskClock clock;
+    FakePrimaLuceLabEcco fake;
+    REQUIRE(fake.ok());
+    auto driver = pll::create_primalucelab_ecco(0, fake.slave_path(), clock);
+    pll::set_ecco_poll_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK(error_code_of([&] { driver->set_connected(true); }) == AlpacaError::DriverException);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+    CHECK(clock.waiter_count() == 0);
+
+    pll::set_ecco_poll_spawn_for_testing(*driver,
+                                         [](std::function<void()> body) { return std::thread(std::move(body)); });
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    CHECK(driver->get_temperature() == Catch::Approx(22.12));
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp handshake() treating a dead link as no reply (the connect retries a
+// closed port and fails without naming the loss).
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a module unplugged during the connect fails it",
+          "[primalucelab][ecco][observingconditions][fake][link-lost]") {
+    FakeTaskClock clock;
+    FakePrimaLuceLabEcco fake;
+    REQUIRE(fake.ok());
+    const std::string node = fake.slave_path();
+    auto driver = pll::create_primalucelab_ecco(0, node, clock);
+
+    fake.gate_next();
+    driver->connect();
+    REQUIRE(fake.wait_gate_reached(kBound));
+    fake.sever_link();
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, kBound));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_last_connect_error().find("went away during the connect") != std::string::npos);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));
+}
+
 // Falsified by: primalucelab_ecco_driver.cpp set_connected() without its record_disconnect_if_connect_in_flight()
 // check (the Disconnect waits for the held handshake).
 TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a Disconnect during a connect returns at once (#1757)",
@@ -658,6 +744,9 @@ TEST_CASE("PrimaLuceLab ECCO auto-detect - the production factory constructs wit
     std::unique_ptr<alpacacore::ObservingConditionsDriver> driver;
     REQUIRE_NOTHROW(driver = pll::create_primalucelab_ecco_by_index(0, 0));
     CHECK_FALSE(driver->get_connected());
+    require_alpaca_error(
+        [] { (void)pll::create_primalucelab_ecco_deferred(0, alpacacore::util::ConnectionResolver<Info>{}); },
+        AlpacaError::InvalidValue);
 }
 
 // Falsified by: primalucelab_ecco_driver.cpp probe_ecco_port() returning true for any reply (the focuser-like port
@@ -684,6 +773,43 @@ TEST_CASE("PrimaLuceLab ECCO scan - finds the ECCO among FTDI ports and never pr
 
     CHECK(pll::resolve_ecco_by_index(0, tree.roots()).serial_port == canonical(ecco.slave_path()));
     require_alpaca_error([&] { (void)pll::resolve_ecco_by_index(1, tree.roots()); }, AlpacaError::InvalidValue);
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp enumerate_ecco_ports() probing a port another device holds, probing the
+// port of a connected ECCO instead of counting it, or listing a port that never answered.
+TEST_CASE("PrimaLuceLab ECCO scan - skips held and silent ports, counts a connected ECCO, finds raw nodes",
+          "[primalucelab][ecco][autodetect][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakePrimaLuceLabEcco raw;      // no by-id name: found through /dev/ttyUSB1
+    FakePrimaLuceLabEcco held;     // another device's link: never opened
+    FakePrimaLuceLabEcco mute;     // never answers
+    FakePrimaLuceLabEcco session;  // a connected ECCO holds it: counted, never probed
+    mute.set_muted(true);
+    tree.add_linked_port("ttyUSB1", raw.slave_path(), "0403", "FTDI", "FT230X Basic UART");
+    tree.add_by_id_link("usb-FTDI_FT230X_Basic_UART_D30HELD1-if00-port0", held.slave_path());
+    tree.add_by_id_link("usb-FTDI_FT230X_Basic_UART_D30MUTE1-if00-port0", mute.slave_path());
+    tree.add_by_id_link("usb-FTDI_FT230X_Basic_UART_D30SESS1-if00-port0", session.slave_path());
+    tree.add_port("ttyUSB2", "0403", "FTDI", "FT230X Basic UART");  // a plain file: the probe cannot open it
+
+    auto other =
+        alpacacore::util::SerialPortClaim::acquire(held.slave_path(), alpacacore::util::SerialClaimKind::Link, "Other");
+    REQUIRE(other.held());
+    FakeTaskClock clock;
+    auto driver = pll::create_primalucelab_ecco(0, session.slave_path(), clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    const int session_reads = session.count("#GW");
+
+    const auto ports = pll::enumerate_ecco_ports(tree.roots());
+    std::vector<std::string> found;
+    for (const auto& p : ports) found.push_back(p.port_path + "|" + p.model);
+    INFO(found.size());
+    CHECK(std::count(found.begin(), found.end(), canonical(raw.slave_path()) + "|ECCO2") == 1);
+    CHECK(std::count(found.begin(), found.end(), canonical(session.slave_path()) + "|") == 1);
+    CHECK(ports.size() == 2);
+    CHECK(held.requests().empty());
+    CHECK(mute.count("#GW") >= 1);
+    CHECK(session.count("#GW") == session_reads);
+    driver->set_connected(false);
 }
 
 TEST_CASE("PrimaLuceLab ECCO scan - nothing found refuses NotConnected", "[primalucelab][ecco][autodetect][fake]") {
