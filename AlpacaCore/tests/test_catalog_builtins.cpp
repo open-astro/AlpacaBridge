@@ -32,7 +32,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <limits>
 #include <optional>
 #include <span>
@@ -62,7 +64,13 @@
 #endif
 
 #ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
+#include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+#include <termios.h>
+
+#include "fake_ioptron_ieaf.h"
+#include "fake_ioptron_mount.h"
 #endif
 
 #ifdef ALPACACORE_ENABLE_GEMINI
@@ -4680,6 +4688,26 @@ const DeviceKey kIoptronSwitchKey{"ioptron", DeviceType::Switch};
 const DeviceKey kIoptronFocuserKey{"ioptron", DeviceType::Focuser};
 const DeviceKey kIoptronFilterWheelKey{"ioptron", DeviceType::FilterWheel};
 const DeviceKey kIoptronCameraKey{"ioptron", DeviceType::Camera};
+
+#ifdef ALPACACORE_ENABLE_IOPTRON
+class ScopedIoptronCatalogScan {
+public:
+    explicit ScopedIoptronCatalogScan(alpacacore::vendor::ioptron::iOptronScanHooks hooks = {}) {
+        namespace ioptron = alpacacore::vendor::ioptron;
+        if (!hooks.enumerate_ports) {
+            hooks.enumerate_ports = [] { return std::vector<ioptron::iOptronPortInfo>{}; };
+        }
+        if (!hooks.enumerate_hosts) {
+            hooks.enumerate_hosts = [] { return std::vector<ioptron::iOptronNetworkHostInfo>{}; };
+        }
+        ioptron::set_ioptron_scan_hooks_for_testing(std::move(hooks));
+    }
+
+    ~ScopedIoptronCatalogScan() { alpacacore::vendor::ioptron::set_ioptron_scan_hooks_for_testing({}); }
+    ScopedIoptronCatalogScan(const ScopedIoptronCatalogScan&) = delete;
+    ScopedIoptronCatalogScan& operator=(const ScopedIoptronCatalogScan&) = delete;
+};
+#endif
 }  // namespace
 
 TEST_CASE("Builtin catalog - register_builtin_schemas describes the iOptron devices in every build",
@@ -4824,6 +4852,7 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
     auto named = catalog.create(kIoptronFilterWheelKey, named_wheel, 7);
     REQUIRE(named != nullptr);
     CHECK(named->get_device_number() == 7);
+    CHECK(dynamic_cast<FilterWheelDriver&>(*named).get_names() == std::vector<std::string>{"L", "R", "G"});
     // The factory refuses what normalize refuses: a serial wheel with no port.
     DeviceConfig wheel_no_port;
     wheel_no_port.set("connectionType", std::string{"serial"});
@@ -4840,14 +4869,33 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
     } catch (const AlpacaException& e) {
         CHECK(std::string(e.what()).find("gpioChip") != std::string::npos);
     }
+    DeviceConfig pass_through;
+    pass_through.set("name", std::string{"Always on"});
+    pass_through.set("pwm", true);
+    DeviceConfig mount;
+    mount.set("name", std::string{"Mount"});
+    mount.set("pwm", true);
+    DeviceConfig camera_port;
+    camera_port.set("name", std::string{"Camera"});
+    camera_port.set("pwm", false);
+
     DeviceConfig ports_cfg;
-    DeviceConfig port;
-    port.set("name", std::string{"Mount"});
-    port.set("pwm", true);
-    ports_cfg.set("ports", std::vector<DeviceConfig>{DeviceConfig{}, port});
+    ports_cfg.set("ports", std::vector<DeviceConfig>{pass_through, mount, camera_port});
     auto hub = catalog.create(kIoptronSwitchKey, ports_cfg, 10);
-    REQUIRE(hub != nullptr);
-    CHECK(hub->get_device_type() == DeviceType::Switch);
+    auto* switches = dynamic_cast<SwitchDriver*>(hub.get());
+    REQUIRE(switches != nullptr);
+    CHECK_FALSE(switches->get_connected());
+    CHECK(switches->get_max_switch() == 3);
+    CHECK(switches->get_switch_name(0) == "Always on");
+    CHECK(switches->get_switch_name(1) == "Mount");
+    CHECK(switches->get_switch_name(2) == "Camera");
+    CHECK(switches->get_max_switch_value(0) == 1.0);
+    CHECK(switches->get_max_switch_value(1) == 100.0);
+    CHECK(switches->get_max_switch_value(2) == 1.0);
+    CHECK_FALSE(switches->get_can_write(0));
+
+    ports_cfg.set("pwmFrequencyHz", std::int64_t{0});
+    require_alpaca_error([&] { (void)catalog.create(kIoptronSwitchKey, ports_cfg, 10); }, AlpacaError::InvalidValue);
 #else
     try {
         (void)catalog.create(kIoptronSwitchKey, sw, 9);
@@ -4858,6 +4906,312 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the iOptron device
 #endif
 #endif
 }
+
+#ifdef ALPACACORE_IOPTRON_POWERBOX
+TEST_CASE("Builtin catalog - iOptron PowerBox applies overrides only to its three ports", "[catalog][ioptron][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const std::size_t override_count = GENERATE(0, 1, 4);
+    CAPTURE(override_count);
+    DeviceConfig config;
+    if (override_count > 0) {
+        std::vector<DeviceConfig> overrides(override_count);
+        for (std::size_t i = 0; i < overrides.size(); ++i) {
+            if (i != 1) overrides[i].set("name", "Override " + std::to_string(i));
+        }
+        config.set("ports", std::move(overrides));
+    }
+
+    auto device = catalog.create(kIoptronSwitchKey, config, 10);
+    const auto* power_box = dynamic_cast<SwitchDriver*>(device.get());
+    REQUIRE(power_box != nullptr);
+    REQUIRE(power_box->get_max_switch() == 3);
+    CHECK_FALSE(power_box->get_connected());
+    CHECK(power_box->get_switch_name(0) == (override_count > 0 ? "Override 0" : "DC3 (always on)"));
+    CHECK(power_box->get_switch_name(1) == "DC1");
+    CHECK(power_box->get_switch_name(2) == (override_count > 2 ? "Override 2" : "DC2"));
+}
+
+TEST_CASE("Builtin catalog - iOptron PowerBox leave policy ignores a saved output", "[catalog][ioptron][unit]") {
+    // An incorrect startup policy would try the configured chip. Exercise
+    // that refusal only when the chip path cannot reach a real GPIO bank.
+    std::error_code error;
+    if (std::filesystem::exists("/dev/gpiochip1", error) || error) {
+        WARN("This startup-policy test requires an absent GPIO chip");
+        return;
+    }
+
+    alpacacore::test::TempPowerPortDir dir;
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("gpioChip", std::string{"/dev/gpiochip1"});
+    config.set("powerOnState", std::string{"leave"});
+    auto driver = catalog.create(kIoptronSwitchKey, config, 10);
+    REQUIRE(util::PowerPortStateStore::save(driver->get_unique_id(), 1, 100.0));
+
+    std::vector<std::string> output;
+    const alpacacore::test::CaseLogSink sink(logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("Could not apply the power-on state:")) output.emplace_back(message);
+    });
+    driver->apply_power_on_state(true);
+    CHECK(output.empty());
+}
+#endif
+
+#ifdef ALPACACORE_ENABLE_IOPTRON
+TEST_CASE("Builtin catalog - iOptron registers iGuider and rejects an invalid capture path",
+          "[catalog][ioptron][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const DeviceKey key{"iguider", DeviceType::Camera};
+    const auto views = catalog.describe();
+    const auto* camera = find_view(views, key);
+    REQUIRE(camera != nullptr);
+    CHECK(camera->available);
+
+    auto driver = catalog.create(key, DeviceConfig{}, 2);
+    REQUIRE(driver != nullptr);
+    CHECK(driver->get_device_type() == DeviceType::Camera);
+    CHECK(driver->get_device_number() == 2);
+
+    DeviceConfig invalid;
+    invalid.set("devicePath", std::string{"/tmp/non-video-device"});
+    REQUIRE(catalog.normalize(key, invalid, Source::Api).rejection.has_value());
+    require_alpaca_error([&] { (void)catalog.create(key, invalid, 2); }, AlpacaError::InvalidValue);
+
+    // The catalog accepts at most 256 characters. Construction defers all device I/O until Connect.
+    DeviceConfig capture;
+    std::string path = "/dev/video";
+    path.resize(256, '0');
+    capture.set("devicePath", path);
+    const auto valid = catalog.normalize(key, capture, Source::Api);
+    REQUIRE_FALSE(valid.rejection.has_value());
+    CHECK(string_at(valid.config, "devicePath") == path);
+    CHECK(catalog.create(key, capture, 2) != nullptr);
+
+    path.push_back('0');
+    capture.set("devicePath", path);
+    REQUIRE(catalog.normalize(key, capture, Source::Api).rejection.has_value());
+    require_alpaca_error([&] { (void)catalog.create(key, capture, 2); }, AlpacaError::InvalidValue);
+}
+
+TEST_CASE("Builtin catalog - iOptron iFR exposes both device halves and validates their configuration",
+          "[catalog][ioptron][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const auto& identities = catalog.usb_serial_identities();
+    const auto device_type = GENERATE(DeviceType::Focuser, DeviceType::Rotator);
+    const DeviceKey key{"ifr", device_type};
+    const auto* view = find_view(views, key);
+    REQUIRE(view != nullptr);
+    CHECK(view->available);
+
+    auto driver = catalog.create(key, DeviceConfig{}, 2);
+    REQUIRE(driver != nullptr);
+    CHECK(driver->get_device_type() == device_type);
+    CHECK(driver->get_device_number() == 2);
+
+    const auto identity = std::find_if(identities.begin(), identities.end(),
+                                       [&](const UsbSerialIdentity& row) { return row.key == key; });
+    REQUIRE(identity != identities.end());
+    CHECK(std::find(identity->tokens.begin(), identity->tokens.end(), "PL2303") != identity->tokens.end());
+
+    DeviceConfig no_port;
+    no_port.set("connectionType", std::string{"serial"});
+    require_alpaca_error([&] { (void)catalog.create(key, no_port, 2); }, AlpacaError::InvalidValue);
+    DeviceConfig bad_model;
+    bad_model.set("model", std::string{"ifr9"});
+    require_alpaca_error([&] { (void)catalog.create(key, bad_model, 2); }, AlpacaError::InvalidValue);
+}
+
+TEST_CASE("Builtin catalog - iOptron iEAF connects through the configured serial path", "[catalog][ioptron][unit]") {
+    alpacacore::test::FakeIoptronIeaf hardware;
+    hardware.set_position(4521);
+
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    config.set("portPath", hardware.slave_path());
+
+    const DeviceCatalog catalog = builtin_catalog();
+    auto device = catalog.create(kIoptronFocuserKey, config, 4);
+    auto* focuser = dynamic_cast<FocuserDriver*>(device.get());
+    REQUIRE(focuser != nullptr);
+    REQUIRE(hardware.connects() == 0);
+    REQUIRE_NOTHROW(focuser->set_connected(true));
+    REQUIRE(focuser->get_connected());
+    CHECK(hardware.connects() == 1);
+    CHECK(focuser->get_position() == 4521);
+}
+
+namespace {
+
+// These factories use the system's scan roots. Empty-bus cases only run
+// when discovery has no USB serial node to probe.
+bool ioptron_discovery_bus_is_empty() {
+    std::error_code error;
+    const std::filesystem::path by_id = "/dev/serial/by-id";
+    if ((std::filesystem::exists(by_id, error) && !std::filesystem::is_empty(by_id, error)) || error) {
+        return false;
+    }
+    for (int i = 0; i < 10; ++i) {
+        if (std::filesystem::exists("/dev/ttyUSB" + std::to_string(i), error) || error) {
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("Builtin catalog - iOptron iEAF defers an empty serial path to discovery", "[catalog][ioptron][unit]") {
+    if (!ioptron_discovery_bus_is_empty()) {
+        WARN("An empty USB serial bus is required for this discovery test");
+        return;
+    }
+
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+
+    const DeviceCatalog catalog = builtin_catalog();
+    auto device = catalog.create(kIoptronFocuserKey, config, 4);
+    REQUIRE(device != nullptr);
+    CHECK_FALSE(device->get_connected());
+    CHECK(alpacacore::test::alpaca_error_message([&] { device->set_connected(true); }, AlpacaError::NotConnected) ==
+          "No iOptron iEAF focuser found on any serial port.");
+}
+
+// Falsified by: ioptron_filterwheel_driver.cpp treating an empty path as a serial device.
+TEST_CASE("iOptron iEFW Filter Wheel Driver - an empty serial path falls back to discovery",
+          "[catalog][ioptron][filterwheel][unit]") {
+    if (!ioptron_discovery_bus_is_empty()) {
+        WARN("An empty USB serial bus is required for this discovery test");
+        return;
+    }
+
+    auto wheel = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, "");
+    CHECK(alpacacore::test::alpaca_error_message([&] { wheel->set_connected(true); }, AlpacaError::NotConnected) ==
+          "No iOptron iEFW filter wheel found on any serial port.");
+    CHECK_FALSE(wheel->get_connected());
+}
+
+TEST_CASE("Builtin catalog - iOptron keeps default optics for zero measurements", "[catalog][ioptron][unit]") {
+    const ScopedIoptronCatalogScan no_discovery;
+    alpacacore::test::PtyIoptronMount mount;
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    config.set("portPath", mount.slave_path());
+    config.set("syncTimeOnConnect", false);
+    // Signed zero is valid input, but an unset optical measurement retains
+    // the driver's default positive zero when exposed to an Alpaca client.
+    config.set("apertureDiameter", -0.0);
+    config.set("focalLength", -0.0);
+
+    const DeviceCatalog catalog = builtin_catalog();
+    auto device = catalog.create(kIoptronTelescopeKey, config, 3);
+    auto* telescope = dynamic_cast<TelescopeDriver*>(device.get());
+    REQUIRE(telescope != nullptr);
+    telescope->set_connected(true);
+    REQUIRE(telescope->get_connected());
+    CHECK(telescope->get_aperture_diameter() == 0.0);
+    CHECK_FALSE(std::signbit(telescope->get_aperture_diameter()));
+    CHECK(telescope->get_focal_length() == 0.0);
+    CHECK_FALSE(std::signbit(telescope->get_focal_length()));
+}
+
+TEST_CASE("Builtin catalog - iOptron telescope connects through its configured serial or TCP endpoint",
+          "[catalog][ioptron][unit]") {
+    const ScopedIoptronCatalogScan no_discovery;
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("apertureDiameter", 0.2);
+    config.set("focalLength", 1.2);
+    config.set("siteElevation", 256.0);
+    config.set("syncTimeOnConnect", false);
+    auto connect_and_check = [&] {
+        auto device = catalog.create(kIoptronTelescopeKey, config, 3);
+        auto* telescope = dynamic_cast<TelescopeDriver*>(device.get());
+        REQUIRE(telescope != nullptr);
+        REQUIRE_NOTHROW(telescope->set_connected(true));
+        REQUIRE(telescope->get_connected());
+        CHECK(telescope->get_aperture_diameter() == 0.2);
+        CHECK(telescope->get_focal_length() == 1.2);
+        CHECK(telescope->get_site_elevation() == 256.0);
+        return device;
+    };
+
+    SECTION("TCP uses the configured loopback address, port and reply timeout") {
+        alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+        REQUIRE(mount.ok());
+        config.set("connectionType", std::string{"network"});
+        config.set("host", std::string{"127.0.0.1"});
+        config.set("tcpPort", static_cast<std::int64_t>(mount.port()));
+        config.set("responseTimeoutMs", std::int64_t{2000});
+        mount.set_command_reply_delay(":MountInfo#", std::chrono::milliseconds(350));
+        auto device = connect_and_check();
+        // Connect can succeed without a model reply. The name proves the delayed exchange completed.
+        CHECK(device->get_name() == "iOptron HAE16 EQ");
+        device->set_connected(false);
+    }
+
+    SECTION("serial opens the configured pseudo-terminal at the configured baud rate") {
+        alpacacore::test::PtyIoptronMount mount;
+        config.set("connectionType", std::string{"serial"});
+        config.set("portPath", mount.slave_path());
+        config.set("baudRate", std::int64_t{38400});
+        auto device = connect_and_check();
+        struct termios line {};
+        REQUIRE(::tcgetattr(mount.keepalive_fd(), &line) == 0);
+        CHECK(::cfgetispeed(&line) == B38400);
+        CHECK(::cfgetospeed(&line) == B38400);
+        device->set_connected(false);
+    }
+}
+
+TEST_CASE("Builtin catalog - iOptron telescope discovers an omitted serial or network endpoint",
+          "[catalog][ioptron][unit]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("mountIndex", std::int64_t{1});
+    config.set("syncTimeOnConnect", false);
+    auto connect_and_check = [&] {
+        auto telescope = catalog.create(kIoptronTelescopeKey, config, 3);
+        REQUIRE_NOTHROW(telescope->set_connected(true));
+        CHECK(telescope->get_connected());
+        telescope->set_connected(false);
+    };
+
+    SECTION("empty connection type selects the indexed serial discovery result") {
+        alpacacore::test::PtyIoptronMount mount;
+        ioptron::iOptronScanHooks hooks;
+        hooks.enumerate_ports = [path = mount.slave_path()] {
+            return std::vector<ioptron::iOptronPortInfo>{{"/dev/ttyUSB-nonexistent-ioptron", {}, "0012"},
+                                                         {path, {}, "0012"}};
+        };
+        const ScopedIoptronCatalogScan scan(std::move(hooks));
+        config.set("connectionType", std::string{});
+        connect_and_check();
+    }
+
+    SECTION("empty host selects the indexed network discovery result") {
+        alpacacore::test::FakeIoptronMount mount;
+        REQUIRE(mount.ok());
+        ioptron::iOptronScanHooks hooks;
+        hooks.enumerate_hosts = [port = mount.port()] {
+            return std::vector<ioptron::iOptronNetworkHostInfo>{{"127.0.0.1", 0, "0012"}, {"127.0.0.1", port, "0012"}};
+        };
+        const ScopedIoptronCatalogScan scan(std::move(hooks));
+        config.set("connectionType", std::string{"network"});
+        connect_and_check();
+    }
+}
+
+TEST_CASE("Builtin catalog - iOptron telescope rejects an invalid configured site elevation",
+          "[catalog][ioptron][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("siteElevation", 10001.0);
+    require_alpaca_error([&] { (void)catalog.create(kIoptronTelescopeKey, config, 3); }, AlpacaError::InvalidValue);
+}
+#endif
 
 TEST_CASE("Builtin catalog - iOptron telescope normalize keeps the arm's refusals and texts",
           "[catalog][ioptron][unit]") {
@@ -4873,7 +5227,11 @@ TEST_CASE("Builtin catalog - iOptron telescope normalize keeps the arm's refusal
     const auto saved = catalog.normalize(kIoptronTelescopeKey, bad_type, Source::Persisted);
     CHECK_FALSE(saved.rejection.has_value());
     CHECK(string_at(saved.config, "connectionType") == "serial");
-    REQUIRE_FALSE(saved.warnings.empty());
+    CHECK(saved.warnings ==
+          std::vector<std::string>{R"(saved config has connectionType "carrier-pigeon", which is not one this driver )"
+                                   R"(knows; treating it as "serial" so the connect fails on the port path instead of )"
+                                   "auto-probing",
+                                   "Serial port path is required"});
 
     // "", auto and network pass with no endpoint: an empty network host sweeps the subnet at connect.
     for (const char* type : {"", "auto", "network"}) {
@@ -4895,6 +5253,14 @@ TEST_CASE("Builtin catalog - iOptron telescope normalize keeps the arm's refusal
     CHECK_FALSE(serial_saved.rejection.has_value());
     CHECK(serial_saved.warnings == std::vector<std::string>{"Serial port path is required"});
 
+    serial.set("portPath", std::string{"/dev/ttyUSB10"});
+    for (const Source source : {Source::Api, Source::Persisted}) {
+        const auto configured = catalog.normalize(kIoptronTelescopeKey, serial, source);
+        CHECK_FALSE(configured.rejection.has_value());
+        CHECK(configured.warnings.empty());
+        CHECK(string_at(configured.config, "portPath") == "/dev/ttyUSB10");
+    }
+
     // The site range is checked first, per field, with the router's wording.
     DeviceConfig site;
     site.set("connectionType", std::string{"carrier-pigeon"});
@@ -4912,6 +5278,22 @@ TEST_CASE("Builtin catalog - iOptron telescope normalize keeps the arm's refusal
     const auto longitude = catalog.normalize(kIoptronTelescopeKey, site, Source::Api);
     REQUIRE(longitude.rejection.has_value());
     CHECK(*longitude.rejection == "siteLongitude 180.5 is out of range: must be between -180 and 180 degrees");
+    // An exact pole or antimeridian is a valid configured site.
+    DeviceConfig endpoint;
+    for (const double sign : {-1.0, 1.0}) {
+        CAPTURE(sign);
+        endpoint.set("siteLatitude", sign * 90.0);
+        endpoint.set("siteLongitude", sign * 180.0);
+        const auto result = catalog.normalize(kIoptronTelescopeKey, endpoint, Source::Api);
+        REQUIRE_FALSE(result.rejection.has_value());
+        const auto* latitude = result.config.find_value("siteLatitude");
+        const auto* longitude = result.config.find_value("siteLongitude");
+        REQUIRE(latitude != nullptr);
+        REQUIRE(longitude != nullptr);
+        CHECK(same_scalar(*latitude, ConfigValue{sign * 90.0}));
+        CHECK(same_scalar(*longitude, ConfigValue{sign * 180.0}));
+    }
+
     // No range on the elevation, as the arm had none.
     DeviceConfig elevation;
     elevation.set("connectionType", std::string{"auto"});

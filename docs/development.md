@@ -405,6 +405,14 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   proved against their mutant applied by hand; the baseline was built from the triage, not from a second
   Mull run. Its entries are classified `equivalent` (unreachable lines included, with an "Unreachable:"
   reason), `misreport` or `skipped-gap`; count them in the JSON.
+- iOptron's iGuider V4L2 wrapper runs in `alpacacore_iguider_v4l2_tests`, which replaces Linux video
+  syscalls with a fake that tracks descriptor, stream, and buffer ownership. Its weekly shard builds
+  with `_GLIBCXX_ASSERTIONS` to detect out-of-bounds access when a frame's buffer index or length
+  check is mutated.
+  The weekly comparator uses `scripts/mutation_baselines/ioptron.json` for the catalog and
+  iGuider V4L2 shards. Use `scripts/mutation_baselines/manual/ioptron.json` for local comparisons of
+  the other iOptron sources. Move entries for a new weekly scope into the weekly baseline when its
+  shard is added.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 

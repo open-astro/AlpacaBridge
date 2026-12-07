@@ -22,6 +22,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_ifr_rotator_driver.h>
 #include <alpacacore/version.h>
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <future>
@@ -173,6 +174,58 @@ TEST_CASE("iOptron iFR Rotator Driver - State machine", "[ioptron][ifr][rotator]
     }
 }
 
+TEST_CASE("iOptron iFR Rotator Driver - arrival clears the hold at the angular seam and tolerance",
+          "[ioptron][ifr][rotator][unit]") {
+    struct Scenario {
+        double target;
+        double reported_position;
+        bool arrived;
+    };
+    constexpr std::array cases{Scenario{0.0, 359.99, true}, Scenario{359.99, 0.0, true},  Scenario{0.0, 0.02, true},
+                               Scenario{45.0, 44.99, true}, Scenario{20.0, 200.0, false}, Scenario{200.0, 20.0, false}};
+    const auto scenario = GENERATE(0, 1, 2, 3, 4, 5);
+    CAPTURE(scenario);
+    const auto& sample = cases[scenario];
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+
+    driver->move_absolute(sample.target);
+    fake.set_rotator_mechanical(sample.reported_position);
+    CHECK(driver->get_is_moving() == !sample.arrived);
+    if (!sample.arrived) {
+        next_poll(clock);
+        fake.set_rotator_mechanical(sample.target);
+        CHECK_FALSE(driver->get_is_moving());
+    }
+
+    // A later stationary sample away from the target must not resurrect the startup hold.
+    next_poll(clock);
+    fake.set_rotator_mechanical(5.0);
+    CHECK_FALSE(driver->get_is_moving());
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - a target just below 360 degrees uses the final wire step",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto driver = connected_rotator(fake, clock);
+
+    driver->move_absolute(std::nextafter(360.0, 0.0));
+    CHECK(fake.count(":RM129599999#") == 1);
+}
+
+TEST_CASE("iOptron iFR Rotator Driver - a truncated firmware reply leaves the version unavailable",
+          "[ioptron][ifr][rotator][unit]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    fake.override_reply(":FW1#", "ABCDEFx#");
+    auto driver = connected_rotator(fake, clock);
+
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+    CHECK(driver->get_mechanical_position() == Catch::Approx(35.0));
+}
+
 TEST_CASE("iOptron iFR Rotator Driver - Unsupported members", "[ioptron][ifr][rotator][unit]") {
     FakeIoptronIfr fake;
     FakeTaskClock clock;
@@ -240,10 +293,11 @@ TEST_CASE("iOptron iFR Rotator Driver - Reverse mirrors Position, not the mechan
     }
 
     SECTION("MoveMechanical while reversed goes to the physical angle") {
+        driver->sync(100.0);  // At 35° mechanical this establishes a nonzero offset in the reversed frame.
         driver->move_mechanical(90.0);
         settle(*driver, clock);
         CHECK(driver->get_mechanical_position() == Catch::Approx(90.0));
-        CHECK(driver->get_position() == Catch::Approx(270.0));
+        CHECK(driver->get_position() == Catch::Approx(45.0));
     }
 
     SECTION("Reverse back restores the normal frame") {
@@ -267,7 +321,8 @@ TEST_CASE("iOptron iFR Rotator Driver - a unit that stops answering faults, then
         require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::DriverException);
     }
     CHECK(rotator->get_connected());
-    CHECK_FALSE(rotator->get_link_fault().empty());
+    const auto fault = rotator->get_link_fault();
+    REQUIRE_FALSE(fault.empty());
     // Every write is refused while the fault stands: none may read as done on a silent ack.
     require_alpaca_error([&] { rotator->move_absolute(90.0); }, AlpacaError::DriverException);
     require_alpaca_error([&] { rotator->set_reverse(true); }, AlpacaError::DriverException);
@@ -277,7 +332,14 @@ TEST_CASE("iOptron iFR Rotator Driver - a unit that stops answering faults, then
     require_alpaca_error([&] { rotator->move_absolute(90.0); }, AlpacaError::NotConnected);
     CHECK_FALSE(rotator->get_connected());
     CHECK_FALSE(focuser->get_connected());
+    CHECK(rotator->get_link_fault() == "iFR rotator status fault stood for 30 s with no good reply: " + fault);
     CHECK(rotator->get_link_fault() == focuser->get_link_fault());
+
+    fake.set_silent(false);
+    rotator->set_connected(true);
+    CHECK(rotator->get_connected());
+    CHECK(rotator->get_link_fault().empty());
+    CHECK(fake.handshakes() == 2);
     rotator->set_connected(false);
     focuser->set_connected(false);
 }
@@ -306,9 +368,18 @@ TEST_CASE("iOptron iFR Rotator Driver - a refused Reverse or move or Sync is a D
           static_cast<int>(AlpacaError::DriverException));
     CHECK(message == "The iFR rotator refused the Sync");
 
-    fake.override_reply(":RQ#", "0");  // a refused stop is logged; Halt itself succeeds
-    REQUIRE_NOTHROW(d->halt());
-    CHECK(fake.count(":RQ#") == 1);
+    std::vector<std::string> warnings;
+    {
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn,
+            [&](auto, std::string_view warning) { warnings.emplace_back(warning); });
+        REQUIRE_NOTHROW(d->halt());
+        CHECK(warnings.empty());
+        fake.override_reply(":RQ#", "0");  // a refused stop is logged; Halt itself succeeds
+        REQUIRE_NOTHROW(d->halt());
+    }
+    CHECK(warnings == std::vector<std::string>{"iFR rotator refused :RQ# (Halt)"});
+    CHECK(fake.count(":RQ#") == 2);
     d->set_connected(false);
 }
 
@@ -326,10 +397,22 @@ TEST_CASE("iOptron iFR Rotator Driver - a reversed Sync refused its direction ch
     CHECK(message == "The iFR rotator refused the direction change Sync needs");
     CHECK(fake.count(":RY") == 0);
 
+    std::vector<std::string> errors;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+                                             [&](auto, std::string_view error) { errors.emplace_back(error); });
+    fake.override_reply(":RY", "0");
+    CHECK(alpacacore::test::error_code_of([&] { d->sync(20.0); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message == "The iFR rotator refused the Sync");
+    CHECK(d->get_reverse());
+    CHECK(errors.empty());
+    CHECK(fake.count(":RR0#") == 1);
+
     fake.override_reply(":RR0#", "0");  // the restore is refused: the Sync stands, the error is logged
     REQUIRE_NOTHROW(d->sync(20.0));
-    CHECK(fake.count(":RY") == 1);
-    CHECK(fake.count(":RR0#") == 1);
+    CHECK(fake.count(":RY") == 2);
+    CHECK(fake.count(":RR0#") == 2);
+    CHECK(errors == std::vector<std::string>{"iFR rotator: Reverse could not be restored after Sync; check it"});
     d->set_connected(false);
 }
 
@@ -394,6 +477,13 @@ TEST_CASE("iOptron iFR Rotator Driver - TargetPosition is set while connected an
     d->set_target_position(10.0);
     CHECK(d->get_target_position() == 10.0);
     d->set_connected(false);
+    CHECK(alpacacore::test::error_code_of([&] { (void)d->get_target_position(); }) ==
+          static_cast<int>(AlpacaError::NotConnected));
+    CHECK(alpacacore::test::error_code_of([&] { d->set_target_position(15.0); }) ==
+          static_cast<int>(AlpacaError::NotConnected));
+    REQUIRE_NOTHROW(d->set_connected(true));
+    CHECK(d->get_target_position() == 0.0);
+    d->set_connected(false);
     CHECK_FALSE(ifr::create_ifr_rotator_by_index(0, 0)->get_connected());  // the scan waits for the connect
 }
 
@@ -425,8 +515,11 @@ TEST_CASE("iOptron iFR rotator - a lost link is stamped once on the task clock a
     FakeIoptronIfr third;
     alpacacore::test::ReplugPort port(first);
     auto driver = ifr::create_ifr_rotator(0, port.path.string(), "ifr3", clock);
+    auto focuser = ifr::create_ifr_focuser(0, port.path.string(), "ifr3", clock);
     driver->set_connected(true);
+    focuser->set_connected(true);
     REQUIRE(driver->get_connected());
+    CHECK(driver->get_position() == Catch::Approx(35.0));
     CHECK_FALSE(ifr::consume_ifr_rotator_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
 
     clock.advance(one);
@@ -436,6 +529,11 @@ TEST_CASE("iOptron iFR rotator - a lost link is stamped once on the task clock a
     clock.advance(10 * one);
     require_alpaca_error([&] { driver->move_absolute(10.0); }, AlpacaError::NotConnected);  // fails again, lost
     CHECK(ifr::consume_ifr_rotator_link_lost_at_for_testing(*driver) == lost_at);
+    CHECK_FALSE(focuser->get_connected());
+    CHECK_FALSE(ifr::consume_ifr_focuser_link_lost_at_for_testing(*focuser).has_value());
+    require_alpaca_error([&] { (void)focuser->get_step_size(); }, AlpacaError::NotConnected);
+    CHECK(ifr::consume_ifr_focuser_link_lost_at_for_testing(*focuser) == clock.now());
+    focuser->set_connected(false);
 
     port.replug(second);
     driver->set_connected(true);
@@ -448,5 +546,7 @@ TEST_CASE("iOptron iFR rotator - a lost link is stamped once on the task clock a
     REQUIRE(driver->get_connected());
     CHECK_FALSE(ifr::consume_ifr_rotator_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(ifr::consume_ifr_rotator_link_lost_at_for_testing(*driver).has_value());
     ifr::reset_ifr_link_registry_for_testing();
 }

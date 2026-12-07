@@ -90,6 +90,7 @@ public:
 
     int position() const { return position_.load(); }
     void set_position(int p) { position_.store(p); }
+    void set_firmware_build(int build) { firmware_build_.store(build); }
     /// One shot, then spent: the reply to the next command handled, whichever it is (even one the fake then stays
     /// silent on) is held for @p delay. A connect waiting on that reply stays open that long; used by the contract
     /// sweep to make Connecting observable.
@@ -101,13 +102,13 @@ public:
         hold_prefix_ = prefix;
         hold_prefix_ms_ = static_cast<int>(delay.count());
     }
-    /// One shot, then spent: the next command starting with @p prefix is answered with @p reply verbatim (no '#'
-    /// added) in place of its normal answer, and changes no state. For a reply shape the unit rarely sends: a
-    /// refused or garbled ack byte, or a reply too long for the wrapper's buffer.
-    void override_reply(const std::string& prefix, const std::string& reply) {
+    /// Answer the next @p count commands starting with @p prefix with @p reply verbatim, including its
+    /// own terminator, and leave the fake's device state untouched.
+    void override_reply(const std::string& prefix, const std::string& reply, int count = 1) {
         std::lock_guard<std::mutex> lock(mutex_);
         override_prefix_ = prefix;
         override_reply_ = reply;
+        override_remaining_ = count;
     }
     /// The slot :WP# reports once the wheel has settled.
     int wheel_slot() const { return wheel_slot_.load(); }
@@ -164,10 +165,10 @@ private:
                 prefix_hold_ms = hold_prefix_ms_;
                 hold_prefix_.clear();
             }
-            if (!override_prefix_.empty() && cmd.rfind(override_prefix_, 0) == 0) {
+            if (override_remaining_ > 0 && !override_prefix_.empty() && cmd.starts_with(override_prefix_)) {
                 override_hit = true;
                 overridden = override_reply_;
-                override_prefix_.clear();
+                --override_remaining_;
             }
         }
         if (silent_.load()) return;
@@ -180,7 +181,8 @@ private:
             alpacacore::test::connect_hold(std::chrono::milliseconds(hold_ms));  // connect_hold_gate.h
         if (prefix_hold_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(prefix_hold_ms));
         if (cmd == ":DeviceInfo#") {
-            std::snprintf(reply, sizeof(reply), "%+06d%02d%04d#", position_.load(), model_.load(), 100);
+            std::snprintf(reply, sizeof(reply), "%+06d%02d%04d#", position_.load(), model_.load(),
+                          firmware_build_.load());
         } else if (cmd == ":FI#") {
             // Temperature 20.00 C = 29315 (Kelvin x 100); dir 1 = not reversed.
             // Sign plus zero-padded digits, as the real unit sends ("+013211..."): the
@@ -236,9 +238,11 @@ private:
     int hold_prefix_ms_ = 0;
     std::string override_prefix_;  // override_reply(); guarded by mutex_
     std::string override_reply_;
+    int override_remaining_ = 0;
 
     std::atomic<int> position_{1000};
     std::atomic<int> model_{2};
+    std::atomic<int> firmware_build_{100};
     std::array<std::atomic<int>, 8> stored_offsets_{};
     std::atomic<int> wheel_slot_{0};
     std::atomic<int> wheel_target_{0};
