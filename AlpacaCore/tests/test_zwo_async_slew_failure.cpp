@@ -1344,7 +1344,7 @@ TEST_CASE("ZWO async - a stale pulse drain start never cuts a newer accepted pul
     auto a = std::async(std::launch::async, [&] { driver->pulse_guide(0, 500); });
     REQUIRE(latch.wait_entered());  // A decided to start the drain and has not started it
     auto reset = std::async(std::launch::async, [&] { driver->abort_slew(); });
-    // An AbortSlew takes about 240 ms here (its ":Q"); kInitiatorBudget stays under the latch's 2 s self-release.
+    // An AbortSlew takes about 240 ms here (its ":Q"); kInitiatorBudget stays under the latch's 20 s self-release.
     const bool reset_while_held = reset.wait_for(kInitiatorBudget) == std::future_status::ready;
     if (!reset_while_held) latch.release();  // the reset waits for A's start: let A start, then the reset runs
     reset.wait();
@@ -1395,7 +1395,7 @@ TEST_CASE("ZWO async - a stale pulse drain start never cuts a pulse after a reco
         return alpacacore::test::settle_connected(*driver, false, std::chrono::seconds(5)) &&
                alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5));
     });
-    // Stays under the latch's 2 s self-release.
+    // Stays under the latch's 20 s self-release.
     const bool cycled_while_held = cycle.wait_for(std::chrono::milliseconds(1500)) == std::future_status::ready;
     if (!cycled_while_held) latch.release();  // the teardown waits for A's start: let A start, then it runs
     REQUIRE(cycle.get());

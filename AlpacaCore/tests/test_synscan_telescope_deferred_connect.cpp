@@ -19,14 +19,20 @@
 
 #include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
+#include <termios.h>
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include "catch2_compat.h"
 #include "deferred_connect_cases.h"
+#include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "pty_responder.h"
 
 namespace {
 
@@ -134,6 +140,28 @@ TEST_CASE("SynScan telescope auto-detect - a port that opens but does not echo i
     REQUIRE(alpacacore::test::settle_connected(*driver, false));
 }
 
+TEST_CASE("SynScan telescope auto-detect - the echo failure names the TCP host and port",
+          "[synscan][telescope][unit]") {
+    Fake silent([](const std::string& chunk) -> std::string {
+        if (!chunk.empty() && chunk[0] == 'K') return "";
+        return synscan_responder(chunk);
+    });
+    REQUIRE(silent.ok());
+    const Info info = endpoint(silent.port());
+    auto driver = make_driver()([info]() -> Info { return info; });
+    REQUIRE_THROWS_WITH(
+        driver->set_connected(true),
+        Catch::Matchers::ContainsSubstring("echo test on 127.0.0.1:" + std::to_string(info.tcp_port) + " - check"));
+}
+
+TEST_CASE("SynScan telescope auto-detect - a network endpoint with no host fails with the bare message",
+          "[synscan][telescope][unit]") {
+    Info info = endpoint(4030);
+    info.host.clear();
+    auto driver = make_driver()([info]() -> Info { return info; });
+    REQUIRE_THROWS_WITH(driver->set_connected(true), "Failed to connect to SynScan mount");
+}
+
 TEST_CASE("SynScan telescope auto-detect - the production factory constructs with no hardware",
           "[synscan][telescope][unit]") {
     {
@@ -177,4 +205,120 @@ TEST_CASE("SynScan catalog applies configured alignment, optics and site elevati
     CHECK(telescope.get_aperture_diameter() == 0.25);
     CHECK(telescope.get_focal_length() == 1.5);
     CHECK(telescope.get_site_elevation() == 225.0);
+}
+
+namespace {
+
+alpacacore::catalog::DeviceConfig network_config(const Info& info) {
+    alpacacore::catalog::DeviceConfig config;
+    config.set("connectionType", std::string{"network"});
+    config.set("host", info.host);
+    config.set("tcpPort", static_cast<std::int64_t>(info.tcp_port));
+    config.set("responseTimeoutMs", static_cast<std::int64_t>(info.response_timeout_ms));
+    return config;
+}
+
+std::unique_ptr<alpacacore::AlpacaDriver> create_synscan(const alpacacore::catalog::DeviceConfig& config) {
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_builtin_schemas(catalog);
+    alpacacore::catalog::register_builtin_factories(catalog);
+    return catalog.create(alpacacore::catalog::DeviceKey{"synscan", alpacacore::DeviceType::Telescope}, config, 0);
+}
+
+}  // namespace
+
+TEST_CASE("SynScan catalog maps synscanVersion v3 to the 16-bit position read in any spelling",
+          "[synscan][catalog][unit]") {
+    using namespace alpacacore;
+    using namespace alpacacore::catalog;
+    for (const char* spelling : {"V3", "3"}) {
+        INFO(spelling);
+        std::mutex mutex;
+        std::string position_reads;
+        Fake handset([&](const std::string& command) {
+            if (command == "e" || command == "E") {
+                std::lock_guard<std::mutex> lock(mutex);
+                position_reads += command;
+            }
+            return synscan_responder(command);
+        });
+        REQUIRE(handset.ok());
+        DeviceConfig config = network_config(endpoint(handset.port()));
+        config.set("synscanVersion", std::string{spelling});
+        auto driver = create_synscan(config);
+        auto& telescope = dynamic_cast<TelescopeDriver&>(*driver);
+        REQUIRE_NOTHROW(telescope.set_connected(true));
+        (void)telescope.get_right_ascension();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            CHECK(position_reads.find('E') != std::string::npos);
+            CHECK(position_reads.find('e') == std::string::npos);
+        }
+        REQUIRE(alpacacore::test::settle_connected(telescope, false));
+    }
+}
+
+TEST_CASE("SynScan catalog maps alignmentMode equatorial to a German polar mount on an AZ-EQ mount",
+          "[synscan][catalog][unit]") {
+    using namespace alpacacore;
+    using namespace alpacacore::catalog;
+    Fake handset([](const std::string& command) {
+        if (command == "m") return std::string("\x05#", 2);  // AZ-EQ6: the geometry comes from the config
+        return synscan_responder(command);
+    });
+    REQUIRE(handset.ok());
+    DeviceConfig config = network_config(endpoint(handset.port()));
+    config.set("alignmentMode", std::string{"equatorial"});
+    auto driver = create_synscan(config);
+    auto& telescope = dynamic_cast<TelescopeDriver&>(*driver);
+    REQUIRE_NOTHROW(telescope.set_connected(true));
+    CHECK(telescope.get_alignment_mode() == AlignmentMode::GermanPolar);
+}
+
+TEST_CASE("SynScan catalog opens a serial connection on the configured port at the configured baud rate",
+          "[synscan][catalog][unit]") {
+    using namespace alpacacore;
+    using namespace alpacacore::catalog;
+    alpacacore::test::PtyResponder device(synscan_responder, "SynScan handset");
+    DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    config.set("portPath", device.slave_path());
+    config.set("baudRate", std::int64_t{19200});
+    auto driver = create_synscan(config);
+    auto& telescope = dynamic_cast<TelescopeDriver&>(*driver);
+    REQUIRE_NOTHROW(telescope.set_connected(true));
+    CHECK(device.received().substr(0, 1) == "K");
+    struct termios tty {};
+    REQUIRE(tcgetattr(device.keepalive_fd(), &tty) == 0);  // the keep-alive fd shares the driver's termios
+    CHECK(cfgetospeed(&tty) == B19200);
+    REQUIRE(alpacacore::test::settle_connected(telescope, false));
+}
+
+TEST_CASE("SynScan catalog gives the echo test the configured response timeout", "[synscan][catalog][unit]") {
+    using namespace alpacacore;
+    using namespace alpacacore::catalog;
+    Fake handset([](const std::string& command) {
+        if (!command.empty() && command[0] == 'K') std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        return synscan_responder(command);
+    });
+    REQUIRE(handset.ok());
+    Info info = endpoint(handset.port());
+    info.response_timeout_ms = 2000;
+    auto driver = create_synscan(network_config(info));
+    auto& telescope = dynamic_cast<TelescopeDriver&>(*driver);
+    REQUIRE_NOTHROW(telescope.set_connected(true));
+    REQUIRE(alpacacore::test::settle_connected(telescope, false));
+}
+
+TEST_CASE("SynScan catalog leaves the site elevation unset when the config has none", "[synscan][catalog][unit]") {
+    using namespace alpacacore;
+    using namespace alpacacore::catalog;
+    Fake handset(synscan_responder);
+    REQUIRE(handset.ok());
+    auto driver = create_synscan(network_config(endpoint(handset.port())));
+    auto& telescope = dynamic_cast<TelescopeDriver&>(*driver);
+    REQUIRE_NOTHROW(telescope.set_connected(true));
+    CHECK(alpacacore::test::error_code_of([&] { (void)telescope.get_site_elevation(); }) ==
+          static_cast<int>(AlpacaError::InvalidOperation));
+    REQUIRE(alpacacore::test::settle_connected(telescope, false));
 }

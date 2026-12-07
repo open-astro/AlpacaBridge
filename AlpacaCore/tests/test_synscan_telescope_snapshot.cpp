@@ -20,6 +20,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock_trust.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
@@ -39,8 +40,10 @@
 #include <future>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -469,6 +472,7 @@ TEST_CASE("SynScan snapshot - past the staleness bound DeviceState is empty with
     rig.clock().advance(alpacacore::util::kLinkStalenessBound + seconds(1));
     rig.poll_now();
     CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(sc::SynScanProtocolWrapper::instance().is_connected());  // the loss from silence releases the port
     CHECK(driver->get_device_state().empty());
     CHECK_FALSE(has_entry(*driver, "TimeStamp"));
     try {
@@ -860,6 +864,27 @@ TEST_CASE("SynScan snapshot - an unread site refuses SiteLatitude and SiteLongit
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan snapshot - a poll retry of the site read that fails leaves the site unread",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    const auto& st = rig.fake().st;
+    auto* const driver = &rig.driver();
+    st->w_silent = true;
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    const int w_before = st->w_count.load();
+    rig.clock().advance(seconds(3));  // past the site retry delay
+    for (int tick = 0; tick < 4; ++tick) {
+        rig.poll_now();  // a full sample, which retries the site, comes every fourth tick
+    }
+    CHECK(st->w_count.load() > w_before);
+    require_alpaca_error([&] { (void)driver->get_site_latitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&] { (void)driver->get_site_longitude(); }, alpacacore::AlpacaError::ValueNotSet);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan snapshot - a connect whose site read failed sends no second w in the same connect",
           "[synscan][telescope][snapshot]") {
     TcpRig rig(300, false);
@@ -881,6 +906,65 @@ bool site_served(const alpacacore::TelescopeDriver& driver) {
     } catch (const alpacacore::AlpacaException&) {
         return false;
     }
+}
+
+// SetPark on an equatorial mount saves an hour angle, so it tries an unread site again, no more than once per retry
+// delay and never while a slew body owns the wire.
+TEST_CASE("SynScan snapshot - SetPark reads an unread site once the retry delay has passed",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    const auto& st = rig.fake().st;
+    auto* const driver = &rig.driver();
+    st->w_silent = true;
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    REQUIRE_FALSE(site_served(*driver));
+    st->w_silent = false;
+    st->w_site = true;
+    rig.clock().advance(seconds(3));  // past the site retry delay
+    const int w_before = st->w_count.load();
+    driver->set_park();
+    CHECK(st->w_count.load() == w_before + 1);
+    CHECK(site_served(*driver));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan snapshot - two SetParks within the retry delay send one site read",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    const auto& st = rig.fake().st;
+    auto* const driver = &rig.driver();
+    st->w_silent = true;
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    rig.clock().advance(seconds(3));  // past the site retry delay
+    const int w_before = st->w_count.load();
+    driver->set_park();
+    driver->set_park();
+    CHECK(st->w_count.load() == w_before + 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan snapshot - SetPark during a slew sends no site read behind the slew",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    const auto& st = rig.fake().st;
+    auto* const driver = &rig.driver();
+    st->w_silent = true;
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    rig.clock().advance(seconds(3));  // past the site retry delay, so only the running slew keeps the read away
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));  // the body waits out the start hold
+    const int w_before = st->w_count.load();
+    driver->set_park();
+    CHECK(st->w_count.load() == w_before);
+    driver->set_connected(false);
 }
 
 TEST_CASE("SynScan snapshot - a configured, handset-read or set site is served", "[synscan][telescope][snapshot]") {
@@ -1304,6 +1388,28 @@ TEST_CASE("SynScan snapshot - a never-connected second device's teardown leaves 
     connected->set_connected(false);
 }
 
+// open-astro#2070 for the destructor: it raises the wrapper interrupt before it joins the poll, so a poll read in
+// flight on a silent handset ends at once instead of after the response timeout.
+TEST_CASE("SynScan snapshot - destroying a connected driver interrupts a read a silent handset never answers",
+          "[synscan][telescope][snapshot][connect]") {
+    FakeTaskClock clock;
+    TcpHandset fake;
+    REQUIRE(fake.server.ok());
+    auto driver = make_tcp_driver(fake, clock, kDefaultResponseTimeoutMs, true);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kSettle));
+    fake.st->mute = true;
+    const int before = fake.st->transactions.load();
+    clock.advance(kPollPeriod);  // the next tick sends `L`, which the handset never answers
+    const auto deadline = std::chrono::steady_clock::now() + seconds(2);
+    while (fake.st->transactions.load() == before && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(milliseconds(5));
+    }
+    REQUIRE(fake.st->transactions.load() > before);  // the poll is inside its read
+    std::this_thread::sleep_for(milliseconds(100));  // real time: let the read settle into its wait
+    const auto elapsed = timed([&] { driver.reset(); });
+    CHECK(elapsed < seconds(1));
+}
+
 // Decision 0009 rule 2a (issue #1723): a pulled cable loses a serial link at once. The handset answers on a pty behind
 // a by-id style link (ReplugPort), so a case pulls the cable mid-exchange (PtyResponder::unplug_on) or while idle
 // (unplug) and plugs a new handset in under the same name. The driver runs on a FakeTaskClock, as above.
@@ -1374,6 +1480,27 @@ TEST_CASE("SynScan Link - a cable pulled during a command loses the link at once
     CHECK(std::abs(driver.get_right_ascension() - ra_at_connect) < 1e-9);
 }
 
+// A Disconnect over the lost link ends the dead session, so the next Connect finds nothing to tear down.
+TEST_CASE("SynScan Link - a Connect after a Disconnect of a lost link opens a session without a teardown",
+          "[synscan][telescope][unit][fake][link-lost]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    rig.fake().handset->unplug();
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    check_lost(driver);
+    driver.set_connected(false);
+    rig.fake().replug();
+
+    std::atomic<int> teardowns{0};
+    sc::set_closing_hook_for_testing(driver, [&] { ++teardowns; });
+    driver.set_connected(true);
+    sc::set_closing_hook_for_testing(driver, {});
+    CHECK(driver.get_connected());
+    CHECK(teardowns.load() == 0);
+}
+
 TEST_CASE("SynScan Link - a write to a pulled mount loses the link at once and Disconnect clears the reason",
           "[synscan][telescope][unit][fake][link-lost]") {
     SerialRig rig;
@@ -1416,6 +1543,73 @@ TEST_CASE("SynScan Link - EBADF on a command write loses the link at once",
           std::string::npos);
     driver.set_connected(false);
     CHECK(driver.get_link_fault().empty());
+}
+
+// A write that fails for a reason that is not a lost link (a full device, ENOSPC) fails the command and keeps the port.
+TEST_CASE("SynScan Link - a command write that fails with ENOSPC fails the command and keeps the link",
+          "[synscan][telescope][unit][fake][link-lost]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    const std::string pts = rig.fake().handset->slave_path();
+    const auto before = alpacacore::test::fds_open_on(pts);
+    connect_serial(rig);
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(pts));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_full(fd));
+
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::DriverException);
+    CHECK(driver.get_connected());
+    CHECK(driver.get_link_fault().find("link lost") == std::string::npos);
+}
+
+// The line operators read to see which mount went: it names the TCP endpoint or the serial port.
+TEST_CASE("SynScan Link - the link lost log names the TCP endpoint or the serial port",
+          "[synscan][telescope][unit][fake][link-lost]") {
+    std::mutex mutex;
+    std::vector<std::string> lost;
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
+            if (level != alpacacore::logging::LogLevel::Error || component != "SynScan") return;
+            if (message.rfind("Mount link lost on ", 0) != 0) return;
+            std::lock_guard<std::mutex> lock(mutex);
+            lost.emplace_back(message);
+        });
+    const auto logged = [&] {
+        std::lock_guard<std::mutex> lock(mutex);
+        return lost;
+    };
+
+    SECTION("TCP") {
+        TcpRig rig(3000);
+        auto& driver = rig.driver();
+        driver.set_connected(true);
+        REQUIRE(driver.get_connected());
+        rig.pause(true);
+        REQUIRE(rig.fake().server.drop_connections());
+        require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+        const auto lines = logged();
+        REQUIRE(lines.size() == 1);
+        const std::string where = "127.0.0.1:" + std::to_string(rig.fake().server.port());
+        CHECK(lines[0].rfind("Mount link lost on " + where + ": SynScan network link lost", 0) == 0);
+        driver.set_connected(false);
+    }
+    SECTION("serial") {
+        SerialRig rig;
+        ReleasePort release_port{rig.driver()};
+        auto& driver = rig.driver();
+        connect_serial(rig);
+        rig.fake().handset->unplug();
+        require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+        const auto lines = logged();
+        REQUIRE(lines.size() == 1);
+        CHECK(lines[0].rfind("Mount link lost on " + rig.fake().port.path.string() + ": SynScan serial link lost", 0) ==
+              0);
+    }
 }
 
 TEST_CASE("SynScan Link - a hangup in a fire-and-forget command's reply drain fails that call and Connect reopens it",
@@ -1724,6 +1918,27 @@ TEST_CASE("SynScan Link - a Connect after a clean Disconnect sends no relink sto
     CHECK_FALSE(relink_stops_first(rig.fake().handset->received()));
 }
 
+TEST_CASE("SynScan Link - a relink stop that went out is not owed again by the next Connect",
+          "[synscan][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+    rig.fake().handset->unplug();
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    rig.fake().replug();
+    alpacacore::test::call_stepping(rig.clock(), [&] { driver.set_connected(true); });  // the relink stop is verified
+    REQUIRE(driver.get_connected());
+    REQUIRE(relink_stops_first(rig.fake().handset->received()));
+
+    driver.set_connected(false);
+    rig.fake().replug();
+    alpacacore::test::call_stepping(rig.clock(), [&] { driver.set_connected(true); });
+    REQUIRE(driver.get_connected());
+    CHECK_FALSE(relink_stops_first(rig.fake().handset->received()));
+}
+
 TEST_CASE("SynScan Link - a Disconnect over a lost link keeps the relink stop for the next Connect",
           "[synscan][telescope][unit][fake][link-lost][goto-safety]") {
     SerialRig rig;
@@ -1756,6 +1971,17 @@ TEST_CASE("SynScan findhomeissensorsearch is false", "[synscan][telescope][findh
     CHECK_FALSE(driver->can_action("findhomeissensorsearch"));
     require_alpaca_error([&] { (void)driver->action("findhomeissensorsearch", ""); },
                          alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("SynScan findhomeissensorsearch - an unknown action name is not an action while connected",
+          "[synscan][telescope][findhome-sensor]") {
+    TcpRig rig;
+    REQUIRE(rig.fake().server.ok());
+    REQUIRE(rig.connect());
+    auto* const driver = &rig.driver();
+    CHECK_FALSE(driver->can_action("no-such-action"));
+    CHECK_FALSE(driver->can_action(""));
+    driver->set_connected(false);
 }
 
 // #2412 (#2652 review): the relink stop is verified like AbortSlew's: a mount still moving after 3 stops fails the
@@ -1850,6 +2076,17 @@ TEST_CASE("SynScan raw commands - CommandBool with raw=false returns the reply (
     CHECK_FALSE(driver.command_bool("L", false));  // "0#": no GOTO
     CHECK(rig.fake().st->l_count.load() == l_before + 1);
     CHECK_FALSE(driver.command_bool("L", true));
+}
+
+TEST_CASE("SynScan raw commands - CommandBool returns true for a reply of 1 (#2858)",
+          "[synscan][telescope][unit][fake][goto-safety]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    rig.fake().st->slewing = true;  // `L` answers "1#": a GOTO in progress
+    CHECK(driver.command_bool("L", false));
+    CHECK(driver.command_bool("L", true));
 }
 
 // ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
