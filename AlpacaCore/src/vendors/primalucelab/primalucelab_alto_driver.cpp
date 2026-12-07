@@ -16,6 +16,7 @@
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
@@ -77,6 +78,8 @@ public:
               // A port the link saw gone is already released; its disconnect() would clear the loss reason
               // get_link_fault() keeps until the next Connect or Disconnect (decision 0009 rule 5).
               [this] {
+                  // Decision 0009 rule 3: first detection wins, so a loss the probe already stamped keeps its time.
+                  link_lost_at_.note(clock_.now());
                   if (link_.link_alive()) link_.disconnect();
               }) {}
 
@@ -160,6 +163,7 @@ public:
         if (connected_.load()) {
             teardown_locked();  // a lost link: start from a clean driver
         }
+        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
         AltoInfo info;
         std::string port;
         util::connect_resolved(
@@ -244,6 +248,10 @@ public:
 
     void set_connect_task_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));
+    }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
     }
 
     // --- Cover ---
@@ -369,7 +377,10 @@ private:
         try {
             return link_.status();
         } catch (...) {
-            if (!link_.link_alive()) state_.lose_link();
+            if (!link_.link_alive()) {
+                link_lost_at_.note(clock_.now());
+                state_.lose_link();
+            }
             throw;
         }
     }
@@ -416,6 +427,7 @@ private:
     std::string port_;
 
     // Declared last: the poll body touches everything above, so the module (whose destructor joins) goes first.
+    util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3; consumed by the next Connect. Outlives state_'s poll
     util::OperationGeneration state_poll_generation_;
     util::PolledState<AltoStatus> state_;
 };
@@ -442,6 +454,11 @@ void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
     if (auto* alto = dynamic_cast<PrimaLuceAltoDriver*>(&driver)) {
         alto->set_connect_task_spawn_for_testing(std::move(spawn));
     }
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_primalucelab_alto_link_lost_at_for_testing(
+    CoverCalibratorDriver& driver) {
+    return dynamic_cast<PrimaLuceAltoDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 PrimaLuceConnectionConfig resolve_primalucelab_alto_by_index(int alto_index,

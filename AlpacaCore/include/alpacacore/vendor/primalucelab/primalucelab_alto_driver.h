@@ -20,6 +20,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -54,5 +55,10 @@ PrimaLuceConnectionConfig resolve_primalucelab_alto_by_index(int alto_index,
 /// first connect. Other drivers are left alone.
 void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
                                       std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam (decision 0009 rule 3): the loss time an ALTO driver stamped, cleared by the read. Nullopt when no loss
+/// was stamped since the last Connect or read.
+std::optional<util::TaskClock::clock::time_point> consume_primalucelab_alto_link_lost_at_for_testing(
+    CoverCalibratorDriver& driver);
 
 }  // namespace alpacacore::vendor::primalucelab

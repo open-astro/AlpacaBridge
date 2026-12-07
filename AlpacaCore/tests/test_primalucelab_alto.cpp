@@ -380,6 +380,46 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - An unplugged ALTO loses th
     CHECK(rig.driver->get_link_fault().empty());  // decision 0009 rule 5
 }
 
+// Falsified by: primalucelab_alto_driver.cpp probe() and the PolledState on_lost callback not calling
+// link_lost_at_.note(), or a Connect not consuming the stamp.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A lost link stamps its loss time once; a Connect consumes it",
+          "[primalucelab][covercalibrator][fake][link-lost]") {
+    using namespace std::chrono_literals;
+    {
+        Rig rig;  // a port gone: the probe stamps the loss
+        REQUIRE(rig.connect());
+        CHECK_FALSE(pll::consume_primalucelab_alto_link_lost_at_for_testing(*rig.driver).has_value());
+        rig.alto.unplug();
+        rig.clock.advance(kPeriod);
+        const auto lost_at = rig.clock.now();
+        REQUIRE(rig.clock.wait_for_woken_settled(kBound));
+        REQUIRE_FALSE(rig.driver->get_connected());
+        rig.clock.advance(5s);  // a later read keeps the first detection's time
+        CHECK(pll::consume_primalucelab_alto_link_lost_at_for_testing(*rig.driver) == lost_at);
+        CHECK_FALSE(pll::consume_primalucelab_alto_link_lost_at_for_testing(*rig.driver).has_value());
+    }
+    {
+        Rig rig;  // a silent unit past the staleness bound: the on_lost callback stamps it, a Connect consumes it
+        const auto lose = [&] {
+            rig.alto.set_silent(true);
+            rig.tick(3, kSilentBound);
+            rig.clock.advance(31s);
+            const auto lost_at = rig.clock.now();
+            REQUIRE(rig.clock.wait_for_woken_settled(kSilentBound));
+            REQUIRE_FALSE(rig.driver->get_connected());
+            rig.alto.set_silent(false);
+            return lost_at;
+        };
+        REQUIRE(rig.connect());
+        lose();
+        REQUIRE(rig.connect());
+        CHECK_FALSE(pll::consume_primalucelab_alto_link_lost_at_for_testing(*rig.driver).has_value());
+
+        const auto lost_at = lose();
+        CHECK(pll::consume_primalucelab_alto_link_lost_at_for_testing(*rig.driver) == lost_at);
+    }
+}
+
 // Falsified by: primalucelab_alto_link.cpp connect() taking a unit whose MODNAME is not an ALTO.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A port with no ALTO refuses the connect",
           "[primalucelab][covercalibrator][fake]") {
