@@ -3346,6 +3346,37 @@ int main() {
     }
 
     {
+        // case: accept descriptor loss rebinds the listener and serves a fresh connection
+        Watchdog watchdog(std::chrono::seconds(20), "successful accept-side rebind");
+        LogWaiter logs;
+        std::atomic<bool> lose_listener{false};
+        alpacahttp::Server::SystemCalls calls;
+        calls.accept = [&](int fd, sockaddr* address, socklen_t* length) {
+            if (lose_listener.exchange(false)) {
+                errno = EBADF;
+                return -1;
+            }
+            return ::accept(fd, address, length);
+        };
+        alpacahttp::Server rebind_server(lifecycle_config("TestServerAcceptRebind"), calls);
+        rebind_server.start_async();
+        const std::uint16_t port = logs.wait_listening_port(1);
+        EXPECT(port != 0);
+
+        lose_listener = true;
+        // The first connection wakes accept. It belongs to the listener that rebind closes.
+        const int client = connect_local(port);
+        EXPECT(client >= 0);
+        EXPECT(logs.wait_for_count("HTTP listener descriptor went bad in accept(); rebinding", 1));
+        EXPECT(logs.wait_for_count("HTTP listener recreated after descriptor loss", 1));
+        ::close(client);
+
+        EXPECT(is_ok(request_once(port, kApiVersionsRequest)));
+        EXPECT(rebind_server.is_running());
+        EXPECT(rebind_server.bound_port() == port);
+    }
+
+    {
         // case: a listener accept reports lost and no rebind can replace stops the server
         Watchdog watchdog(std::chrono::seconds(20), "accept-side rebind that gives up");
         LogWaiter logs;
