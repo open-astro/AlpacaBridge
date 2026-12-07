@@ -89,6 +89,7 @@ alpacacore::ImageArray expose(alpacacore::CameraDriver& camera, double seconds) 
 }  // namespace
 
 extern "C" void* __real__Znwm(std::size_t size);
+// This wrapper covers the whole test binary. Only the armed iGuider test thread pauses.
 extern "C" void* __wrap__Znwm(std::size_t size) {
     constexpr std::size_t frame_bytes = FakeIGuiderV4L2::kWidth * FakeIGuiderV4L2::kHeight * sizeof(std::int32_t);
     if (size == frame_bytes && pending_image_allocation != nullptr) {

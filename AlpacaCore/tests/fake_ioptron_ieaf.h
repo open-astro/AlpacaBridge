@@ -165,7 +165,7 @@ private:
                 prefix_hold_ms = hold_prefix_ms_;
                 hold_prefix_.clear();
             }
-            if (override_remaining_ > 0 && cmd.starts_with(override_prefix_)) {
+            if (override_remaining_ > 0 && !override_prefix_.empty() && cmd.starts_with(override_prefix_)) {
                 override_hit = true;
                 overridden = override_reply_;
                 --override_remaining_;
