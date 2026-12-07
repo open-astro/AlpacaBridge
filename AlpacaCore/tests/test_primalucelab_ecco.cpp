@@ -118,7 +118,7 @@ TEST_CASE("PrimaLuceLab ECCO packet - St bits per probe port", "[primalucelab][e
     CHECK(*with_status(288).probes[0].temperature_c == Catch::Approx(22.03));
 }
 
-// Falsified by: primalucelab_ecco_driver.cpp integer() without the kMaxIntegerDigits bound.
+// Falsified by: primalucelab_ecco_driver.cpp integer() without the kMaxFieldDigits bound.
 TEST_CASE("PrimaLuceLab ECCO packet - an over-long St trusts no probe", "[primalucelab][ecco][unit]") {
     // 4294967296 wraps to 0 in the cast to int: every probe would read Ok.
     auto noise = pll::parse_ecco_reply("#ECCO2;FW 2.0;St 4294967296;Ta 2212;T1 2115;T2 2236;T3 2203!");
@@ -129,6 +129,26 @@ TEST_CASE("PrimaLuceLab ECCO packet - an over-long St trusts no probe", "[primal
     auto padded = pll::parse_ecco_reply("#ECCO2;FW 2.0;St 000072;Ta 2212;T1 2115;T2 2236;T3 2203!");
     REQUIRE(padded.has_value());
     CHECK(padded->status == 72);
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp hundredths() without the kMaxFieldDigits bound.
+TEST_CASE("PrimaLuceLab ECCO packet - an over-long reading is no reading", "[primalucelab][ecco][unit]") {
+    // Line noise in a field: without a bound, Ta would serve 1234567.89 degC.
+    auto noise = pll::parse_ecco_reply(
+        "#ECCO2;FW 2.0;St 0;Ta 123456789;Ha -1234567;Pa +1234567;T1 2115;T2 99999999999999999999;T3 2203!");
+    REQUIRE(noise.has_value());
+    CHECK_FALSE(noise->temperature_c.has_value());
+    CHECK_FALSE(noise->humidity.has_value());
+    CHECK_FALSE(noise->pressure_hpa.has_value());
+    CHECK_FALSE(noise->probes[1].temperature_c.has_value());
+    // The other fields still parse.
+    CHECK(*noise->probes[0].temperature_c == Catch::Approx(22.03));
+    // Six digits, signed or not, are still a reading: the widest real field is Pa.
+    auto wide = pll::parse_ecco_reply("#ECCO2;FW 2.0;St 0;Ta -999999;Pa 103500;T1 2115;T2 2236;T3 +2203!");
+    REQUIRE(wide.has_value());
+    CHECK(*wide->temperature_c == Catch::Approx(-9999.99));
+    CHECK(*wide->pressure_hpa == Catch::Approx(1035.0));
+    CHECK(*wide->probes[0].temperature_c == Catch::Approx(22.03));
 }
 
 TEST_CASE("PrimaLuceLab ECCO packet - firmware 1.0 probe keys, missing values and other lines",

@@ -5788,7 +5788,8 @@ TEST_CASE("SynScan disconnect - a status sample abandoned by a closing Disconnec
 }
 
 // The same check before a measurement's first exchange: a slew body that reads the end of its GOTO after the Disconnect
-// raised closing_ (and before the teardown cancels the body) takes no sample, whose first exchange is a second `L`.
+// raised closing_ (and before the teardown cancels the body) takes no sample, whose first exchange is a second `L`. The
+// body is parked on the clock, with no exchange in flight, when the Disconnect runs.
 TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconnect sends no exchange",
           "[synscan][telescope][goto-safety][send-fault]") {
     alpacacore::test::FakeTaskClock clock;
@@ -5801,10 +5802,14 @@ TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconn
     alpacacore::test::Latch teardown_held;
     std::atomic<std::thread::id> body{};
     std::atomic<bool> closing{false};
+    std::atomic<bool> body_done{false};
+    std::atomic<int> body_sends{0};  // every exchange the body has started, before or after closing_
     std::mutex sent_mutex;
     std::string sent_after_closing;  // the first letters of what the body sends once closing_ is raised
     SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& cmd) {
-        if (body.load() == std::this_thread::get_id() && closing.load()) {
+        if (body.load() != std::this_thread::get_id()) return false;
+        body_sends.fetch_add(1);
+        if (closing.load()) {
             std::lock_guard<std::mutex> guard(sent_mutex);
             sent_after_closing += cmd.empty() ? '?' : cmd[0];
         }
@@ -5815,6 +5820,7 @@ TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconn
         return std::thread([&, fn = std::move(fn)] {
             body = std::this_thread::get_id();
             fn();
+            body_done = true;
         });
     });
     handset->report_slewing = true;  // the body keeps polling for the end of the GOTO
@@ -5828,26 +5834,39 @@ TEST_CASE("SynScan disconnect - the end of GOTO measurement of a closing Disconn
             return false;
         },
         30s));
+    // Two more polls, each stepped only after the body parked and left only once its exchange has started: the body
+    // woke before it sent, so a wait found after that send is its next one, and no exchange is in flight at `closing`.
+    for (int round = 0; round < 2; ++round) {
+        const int before = body_sends.load();
+        REQUIRE(clock.wait_for_waiter_thread(body.load(), 10s));
+        clock.advance(250ms);
+        REQUIRE(wait_until([&] { return body_sends.load() > before; }, 10s));
+    }
+    REQUIRE(clock.wait_for_waiter_thread(body.load(), 10s));
     alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, [&] {
-        closing = true;
+        // The handset first, then `closing`: an `L` counted after `closing` is always answered "over", never "slewing".
         alpacacore::vendor::synscan::SynScanProtocolWrapper::instance().set_interrupt(false);  // the reads answer
         handset->report_slewing = false;
         handset->no_motion = true;  // the next status read says the GOTO is over
+        closing = true;
         teardown_held.block();
     });
     std::thread closer([&] { driver->set_connected(false); });
     const bool closing_raised = wait_until([&] { return closing.load(); }, 5s);
-    wait_until(
+    // Step the body until it has ended, so what it sent is complete however slowly it runs.
+    const bool body_ended = wait_until(
         [&] {
+            if (body_done.load()) return true;
             if (clock.wait_for_waiter_thread(body.load(), 10ms)) clock.advance(250ms);
-            return false;
+            return body_done.load();
         },
-        500ms);
+        20s);
     std::string sent;
     {
         std::lock_guard<std::mutex> guard(sent_mutex);
         sent = sent_after_closing;
     }
+    CHECK(body_ended);
     CHECK(sent == "L");  // the read that finds the GOTO over, and no sample after it
     teardown_held.release();
     clock.drain_until([&] { return !driver->get_connected(); }, 50ms, 10s);

@@ -76,23 +76,25 @@ std::string trim(std::string_view s) {
     return std::string(s.substr(a, b - a));
 }
 
-// A value in hundredths ("2212" is 22.12); "N.A.", "--", "---" and anything not an integer are no reading.
+// The most digits a numeric field carries, sign not counted. The widest real field is Pa (station pressure in
+// hundredths of a hPa: 97226 is 972.26 hPa), and St is a bit field under 0x200. A longer field is line noise: it gives
+// no value, instead of a huge reading or an St that wraps in the cast to int.
+constexpr std::size_t kMaxFieldDigits = 6;
+
+// A value in hundredths ("2212" is 22.12); "N.A.", "--", "---", anything not an integer and anything over
+// kMaxFieldDigits digits are no reading.
 std::optional<double> hundredths(const std::string& text) {
     if (text.empty() || text == "N.A." || text == "--" || text == "---") return std::nullopt;
     std::size_t i = (text[0] == '-' || text[0] == '+') ? 1 : 0;
-    if (i == text.size()) return std::nullopt;
+    if (i == text.size() || text.size() - i > kMaxFieldDigits) return std::nullopt;
     for (std::size_t k = i; k < text.size(); ++k) {
         if (!std::isdigit(static_cast<unsigned char>(text[k]))) return std::nullopt;
     }
     return static_cast<double>(std::strtol(text.c_str(), nullptr, 10)) / 100.0;
 }
 
-// St is a bit field under 0x200; six digits is ample, and a longer field (line noise) fails instead of wrapping in
-// the cast to int.
-constexpr std::size_t kMaxIntegerDigits = 6;
-
 std::optional<int> integer(const std::string& text) {
-    if (text.empty() || text.size() > kMaxIntegerDigits) return std::nullopt;
+    if (text.empty() || text.size() > kMaxFieldDigits) return std::nullopt;
     for (const char c : text) {
         if (!std::isdigit(static_cast<unsigned char>(c))) return std::nullopt;
     }
