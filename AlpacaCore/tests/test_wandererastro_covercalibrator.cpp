@@ -840,6 +840,67 @@ TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read unt
     CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(2500));
 }
 
+// A read the probe counts, whatever it answers: the back-off is a pace, so only a count can see it.
+namespace {
+std::atomic<int> g_cover_probe_reads{0};
+std::atomic<bool> g_cover_probe_read_fails{false};
+ssize_t counting_probe_read(int fd, void* buffer, std::size_t size) {
+    g_cover_probe_reads.fetch_add(1);
+    if (g_cover_probe_read_fails.load()) {
+        errno = EINVAL;
+        return -1;
+    }
+    return ::read(fd, buffer, size);
+}
+}  // namespace
+
+// Falsified by: wandererastro_protocol_wrapper.cpp:154 probe_port() not backing off after a LinkDead read (`==` to `!=`
+// on the LinkDead test): the loop spins on the hung-up port until the deadline.
+TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read at a back-off pace, not in a spin",
+          "[wandererastro][covercalibrator][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20), std::chrono::seconds(60));
+    const std::string port = cover.slave_path();
+    tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
+    g_cover_probe_reads.store(0);
+    g_cover_probe_read_fails.store(false);
+    struct RestoreRead {
+        util::TtyReadFn previous;
+        ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
+    } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
+
+    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_ports(); });
+    REQUIRE(wait_until([&] { return alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    cover.sever_link();
+    CHECK(scan.get().empty());
+    // A 50 ms pause per failed read over the 2.5 s window is about 50 reads; a spin makes tens of thousands.
+    CHECK(g_cover_probe_reads.load() > 5);
+    CHECK(g_cover_probe_reads.load() < 200);
+}
+
+// Falsified by: wandererastro_protocol_wrapper.cpp:155 probe_port() not backing off after a read error that is not a
+// hangup (`==` to `!=` on the Timeout test, or `!=` to `==` on its err test): the loop spins until the deadline.
+TEST_CASE("WandererAstro Cover scan - a read error that persists is retried at a back-off pace, not in a spin",
+          "[wandererastro][covercalibrator][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", cover.slave_path(), "1a86", "", "USB Serial");
+    g_cover_probe_reads.store(0);
+    g_cover_probe_read_fails.store(true);
+    struct RestoreRead {
+        util::TtyReadFn previous;
+        ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
+    } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
+
+    CHECK(wanderer::enumerate_wanderer_ports().empty());
+    CHECK(g_cover_probe_reads.load() > 5);
+    CHECK(g_cover_probe_reads.load() < 200);
+}
+
 // Falsified by: wandererastro_covercalibrator_driver.cpp set_connected not assigning the auto-detected port to
 // effective.serial_port, so the connect refuses an empty portPath.
 TEST_CASE("WandererAstro CoverCalibrator Driver - auto-detect picks the indexed cover and names what it found",

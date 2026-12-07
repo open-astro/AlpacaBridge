@@ -897,14 +897,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 595,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "check(Api::get_Option(handle, Api::OPTION_HEAT, &value), \"get_Option(HEAT)\");",
-    "classification": "misreport",
-    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_heat==13"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
     "at": 601,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "check(Api::put_Option(handle, Api::OPTION_HEAT, level), \"put_Option(HEAT)\");",
@@ -926,14 +918,6 @@
     "line": "int value = 0;",
     "classification": "equivalent",
     "reason": "Dead initialiser: the SDK overwrites it on success and check() throws otherwise"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 608,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "check(Api::get_Option(handle, Api::OPTION_FAN, &value), \"get_Option(FAN)\");",
-    "classification": "misreport",
-    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): get_fan==14"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -1022,14 +1006,6 @@
     "line": "y = 0.0f;",
     "classification": "equivalent",
     "reason": "Dead store: every path overwrites y (an SDK success writes it, the failure branch zeroes it)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 689,
-    "mutator": "cxx_lt_to_ge",
-    "line": "if (Api::get_PixelSize(handle, resolution_index, &x, &y) < 0) {",
-    "classification": "misreport",
-    "reason": "metadata_reads_and_their_refusals (C-API, not run): get_pixel_size(h,0) must give 3.76 and 3.8"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -1278,14 +1254,6 @@
     "line": "return value & 0xff;",
     "classification": "misreport",
     "reason": "filter_wheel_slot_home_and_position (C-API, not run): 0x0103 must read 3"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 855,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "check(Api::put_Option(handle, Api::OPTION_FILTERWHEEL_POSITION, position & 0xff),",
-    "classification": "misreport",
-    "reason": "filter_wheel_slot_home_and_position (C-API, not run): set_filter_wheel_position(0x1104), then option==0x04"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -1817,6 +1785,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
+    "at": 1172,
+    "mutator": "cxx_init_const",
+    "line": "bool active_16bit = true;",
+    "classification": "equivalent",
+    "reason": "Dead initialiser: the one locked block that reads it assigns it from camera_info_.bit_depth_max first, and the exposure body only runs after that"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
     "at": 1173,
     "mutator": "cxx_init_const",
     "line": "bool saved_stream_clean = false;",
@@ -2273,14 +2249,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
-    "at": 58,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (auto pwm = record.find(kTouptekPortPwm)) ports[i].pwm_enabled = *pwm;",
-    "classification": "equivalent",
-    "reason": "A disengaged optional<bool> read (UB) that in practice gives the default false"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
     "at": 78,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "return vendor::touptek::create_touptek_camera(device_number, static_cast<int>(config.get(kTouptekCameraIndex)));",
@@ -2473,6 +2441,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",
+    "at": 146,
+    "mutator": "cxx_init_const",
+    "line": "int backlash_max = sdk.aaf_range(handle, ToupAAF::RangeMax, ToupAAF::GetBacklash,",
+    "classification": "misreport",
+    "reason": "the connect makes one AAF range query per limit: \"the connect queries the MaxStep and backlash ranges once each\" fails with the edit (aaf_range called 1 time, not 2)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",
     "at": 152,
     "mutator": "cxx_assign_const",
     "line": "max_step_limit_ = max_step;",
@@ -2590,6 +2566,14 @@
     "line": "if (connected_.load()) {",
     "classification": "equivalent",
     "reason": "set_connected(false) on a disconnected driver is a no-op"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
+    "at": 146,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "The record is made either way, and a disconnected switch then returns at the idempotency check"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_thermal_switch_driver.cpp",
