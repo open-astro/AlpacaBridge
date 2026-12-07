@@ -551,6 +551,21 @@ std::unique_ptr<alpacacore::TelescopeDriver> connect_pulse_guide_mount(
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     // The canned reply answers the AUX-bus probe, so an autoguider port is found.
     REQUIRE(driver->get_can_pulse_guide());
+    // The connect's blind AUX commands drain a reply for 40 ms of real time (celestron_protocol_wrapper.cpp,
+    // send_command_blind); a reply that comes later stays on the wire and is read as the answer to the next exchange
+    // (seen: the position read got an L reply), which leaves the frame without a position. Read the position again
+    // until a frame holds it.
+    REQUIRE(alpacacore::test::wait_until(
+        [&] {
+            static_cast<void>(alpacacore::vendor::celestron::poll_status_now_for_testing(*driver));
+            try {
+                static_cast<void>(driver->get_right_ascension());
+                return true;
+            } catch (const alpacacore::AlpacaException&) {
+                return false;
+            }
+        },
+        std::chrono::seconds(5)));
     return driver;
 }
 
@@ -622,6 +637,9 @@ TEST_CASE("Celestron Telescope Driver - a short Dec pulse does not end IsPulseGu
     // The canned mount cannot answer the status poll, and three failed polls latch a fault IsPulseGuiding refuses;
     // this case is about the pulse timers, so the poll stays off.
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
+
+    // The paused poll body may still be inside its first tick and not yet parked. Count it before the clock moves.
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
 
     driver->pulse_guide(2, 2000);  // East, RA, 2.0 s (one chunk)
     step_clock(clock, std::chrono::milliseconds(100));

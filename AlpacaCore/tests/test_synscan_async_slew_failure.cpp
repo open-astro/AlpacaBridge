@@ -119,6 +119,26 @@ void start_ra_pulse_parked(alpacacore::test::FakeTaskClock& clock, alpacacore::T
     REQUIRE(clock.wait_for_waiter_thread(body_id.get(), std::chrono::milliseconds(5000)));
 }
 
+// Starts the async GOTO and returns once its body is parked on the clock, so its GOTO is on the wire and the work it
+// does after the send is done: a case that then fixes the handset's state and polls once is not overwritten by the
+// body.
+void start_slew_parked(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver, double ra_hours,
+                       double dec_degrees) {
+    auto body_thread = std::make_shared<std::promise<std::thread::id>>();
+    auto body_id = body_thread->get_future();
+    auto named = std::make_shared<std::atomic<bool>>(false);
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(driver, [body_thread, named](std::function<void()> body) {
+        std::thread thread(std::move(body));
+        if (!named->exchange(true)) {
+            body_thread->set_value(thread.get_id());
+        }
+        return thread;
+    });
+    driver.slew_to_coordinates_async(ra_hours, dec_degrees);
+    REQUIRE(body_id.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    REQUIRE(clock.wait_for_waiter_thread(body_id.get(), std::chrono::milliseconds(5000)));
+}
+
 // Steps the clock until the pulse is over: its IsPulseGuiding window has closed and `ended` (the command that ends the
 // pulse has reached the handset) holds, so a slow stop exchange cannot be read half done.
 bool advance_until_pulse_ended(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
@@ -4929,7 +4949,7 @@ TEST_CASE("SynScan async - a deadline stop that fails does not write the cached 
     auto driver = connect_with_hanging_goto(*st, server, clock);
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
 
-    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    start_slew_parked(clock, *driver, 5.5, 20.0);
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
     st->tracking_mode.store(0);  // the keypad turned tracking off; the driver's cache keeps the old mode
     poll_believing_the_keypad(*st, *driver);
