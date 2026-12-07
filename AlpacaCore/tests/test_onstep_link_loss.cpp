@@ -2345,6 +2345,37 @@ TEST_CASE("OnStep link loss - a read that times out after the adapter's node wen
     CHECK_FALSE(wrapper.link_alive());
 }
 
+// A second report of a loss already recorded changes nothing: the first detection keeps its reason and its stamp.
+// The exchange's own node check reports the second loss, after link_alive() on another thread reported the first.
+TEST_CASE("OnStep link loss - a second loss report keeps the first one's reason and stamp",
+          "[onstep][serial][connected]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::PtyPair pty("OnStep record_loss silent pty");
+    PortLink link(pty.slave_path());
+    OnStepProtocolWrapper wrapper;  // a link of its own, outside the registry (#2223)
+    wrapper.set_task_clock(clock);
+    ConnectionInfo info = serial_info(link);
+    info.response_timeout_ms = 50;
+    REQUIRE(wrapper.connect(info));
+    DisconnectOnExit disconnect{wrapper};
+    const auto first_stamp = clock.now();
+    // The read ends on silence with mutex_ held. The node goes, and another thread's link_alive() records the loss
+    // before the exchange's own node check reports it again.
+    std::atomic<bool> alive_seen{true};
+    OneShotHook hook(LinkLossHookPoint::ReadEndedQuiet, [&] {
+        pty.sever();
+        std::thread([&] { alive_seen.store(wrapper.link_alive()); }).join();
+        clock.advance(std::chrono::seconds(5));
+    });
+    const auto t = thrown_by([&] { (void)wrapper.send_command(":GVP#"); });
+    CHECK_FALSE(alive_seen.load());
+    CHECK(t.code == alpacacore::AlpacaError::NotConnected);
+    CHECK(t.message.find("the adapter was removed") != std::string::npos);
+    CHECK(wrapper.link_lost_reason().find("re-enumerated") != std::string::npos);  // link_alive()'s, not the exchange's
+    CHECK(wrapper.consume_link_lost_at() == first_stamp);
+    CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
+}
+
 // A loss link_alive() found while an exchange held the port leaves the port open (it closes it once nothing holds
 // it); acquire() on that key then closes the lost link before it opens a fresh one (decision 0009 rule 5).
 TEST_CASE("OnStep link loss - acquire closes a lost link an exchange kept open before it opens a fresh one",
