@@ -243,6 +243,9 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
 - The rows must cover the intended source files and lines without overlap. End a file's last line
   range past its current last line (`2001-999999`) so added lines stay covered.
 - A shard that reports no mutants fails the comparison.
+- Each run of the test binary starts through `.github/scripts/mull-test-scope.sh` (Mull's `--test-program`) in its own
+  3 GB systemd scope, so a mutant that allocates without end (gphoto's zero-length bulb poll passes 20 GB) is killed
+  alone, counts as killed, and cannot take Mull or the 16 GB runner down (#3259). Mull itself runs with no limit.
 - Split by where the slow mutants are, not by mutant count: a mutant that hangs holds a worker for Mull's
   timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so it
   shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if

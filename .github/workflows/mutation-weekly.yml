@@ -407,12 +407,21 @@ jobs:
             ranges: "qhy_camera_driver.cpp:1325-1984"
             mutant_timeout_ms: 600000
             minutes: 360
+          # Run 47706991484: camera-4 reached 120 of 130 mutants in 339 minutes, 0.35 per minute, and hit the 360-minute limit; two shards of 65, estimated at 3.3 hours.
           - vendor: qhy
-            shard: camera-4
+            shard: camera-4a
             scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
             option: QHY
             packages: ""
-            ranges: "qhy_camera_driver.cpp:1985-999999"
+            ranges: "qhy_camera_driver.cpp:1985-2163"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera-4b
+            scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
+            option: QHY
+            packages: ""
+            ranges: "qhy_camera_driver.cpp:2164-999999"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
@@ -444,12 +453,21 @@ jobs:
             mutant_timeout_ms: 600000
             minutes: 360
           # Run 47633472569: 188 of 285 mutants in 344 minutes, 0.55 per minute; two shards of about 140, estimated at 4.3 hours.
+          # Run 47706991484: focuser-wire-1 reached 127 of 144 mutants in 342 minutes, 0.37 per minute, and hit the 360-minute limit; two shards of 68 and 72, estimated at 3.3 to 3.5 hours.
           - vendor: qhy
-            shard: focuser-wire-1
+            shard: focuser-wire-1a
             scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
             option: QHY
             packages: ""
-            ranges: "qhy_qfocuser_protocol_wrapper.cpp:1-306"
+            ranges: "qhy_qfocuser_protocol_wrapper.cpp:1-201"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: focuser-wire-1b
+            scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
+            option: QHY
+            packages: ""
+            ranges: "qhy_qfocuser_protocol_wrapper.cpp:202-306"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
@@ -569,18 +587,21 @@ jobs:
         # its mutants too. --allow-surviving: the compare step decides.
         # --timeout: the build step's MULL_CONFIG export does not reach this
         # step, so the bound is passed again here.
-        # The memory scope: a mutant that allocates without end (gphoto's
-        # zero-length bulb poll passed 20 GB before Mull's timeout, #3259) took
-        # the 16 GB runner down and lost every report. Mull and its test runs
-        # share a 12 GB cgroup; past it the kernel kills the largest process
-        # (the mutant, which counts as killed) and OOMPolicy=continue keeps
-        # Mull running. Not `ulimit -d`: it counts reserved address space, and
-        # Bisque's binary reserves about 7 GB with under 60 MB resident.
+        # The memory scope (#3259): a mutant that allocates without end (gphoto's
+        # zero-length bulb poll passed 20 GB before Mull's timeout) took the 16 GB
+        # runner down and lost every report. Each run of the test binary goes
+        # through --test-program, a wrapper that starts it in its own 3 GB
+        # systemd scope (4 workers, 12 GB at most). The runaway mutant dies alone
+        # with 137, which Mull counts as killed, and Mull runs outside any limit
+        # (it is small). One scope around Mull and the mutants took Mull down
+        # with them on Ubuntu 24.04's systemd 255. Not `ulimit -d`: it counts
+        # reserved address space, and Bisque's binary reserves about 7 GB with
+        # under 60 MB resident.
         working-directory: AlpacaCore/build-mull/tests
         run: |
-          sudo systemd-run --quiet --scope -p MemoryMax=12G -p MemorySwapMax=0 -p OOMPolicy=continue \
-            --uid="$(id -u)" --gid="$(id -g)" \
+          export MULL_TEST_BINARY="${PWD}/${TEST_TARGET:-alpacacore_tests}"
           mull-runner-18 --workers "$(nproc)" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
+            --test-program "${GITHUB_WORKSPACE}/.github/scripts/mull-test-scope.sh" \
             --reporters IDE --reporters Elements \
             --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${REPORT_NAME}" \
             "./${TEST_TARGET:-alpacacore_tests}"
