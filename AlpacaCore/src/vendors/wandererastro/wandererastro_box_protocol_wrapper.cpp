@@ -203,7 +203,9 @@ std::optional<BoxState> await_frame(int fd, int timeout_ms) {
     spec.terminators = "A";
     spec.max_len = MAX_TOKEN_LEN + 1;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    for (;;) {
+    // Checked per token: read_until() only times out on a quiet line, and a stream that never goes quiet would
+    // otherwise keep the loop going past the deadline.
+    while (std::chrono::steady_clock::now() < deadline) {
         const util::ReadResult reply = util::read_until(fd, spec, deadline);
         if (reply.outcome == util::ReadOutcome::Overflow) {
             continue;

@@ -32,8 +32,8 @@
 # so the nightly-build tag stays on the last green commit and the next cron
 # tries the same commit again.
 #
-# A second job builds all vendors with ASan + UBSan and runs the full suite
-# (issue #1740): ci.yml's ASan + UBSan job builds vendors OFF and its TSan job
+# A second job builds all vendors with ASan + UBSan and runs the full suite,
+# split over three shards (issue #1740; sharded after the 2026-12-07 run took 114 minutes): ci.yml's ASan + UBSan job builds vendors OFF and its TSan job
 # runs only the [stress] and [stress-guard] tags, so most vendor tests ran
 # under no sanitizer, and none under ASan or UBSan. It does not gate the
 # .deb build: a sanitizer finding is a signal filed as its own issue, and
@@ -41,7 +41,7 @@
 #
 # Both test jobs set CTEST_RERUN_FAILED=1: a case that fails in the
 # oversubscribed pool runs once more alone, and that run is the verdict
-# (run_all_tests.sh). A sanitizer finding fails again; a scheduler race
+# (run_all_tests.sh; each ASan shard reruns its own failures). A sanitizer finding fails again; a scheduler race
 # does not, and it cost a different case on most nights before this.
 #
 # Upstream builds main only (the cron, or `gh workflow run nightly-build.yml
@@ -210,14 +210,22 @@ jobs:
           key: ccache-nightly-optimized-${{ github.sha }}
 
   test-sanitizers:
-    name: Test all vendors, ASan + UBSan (arm64)
+    name: Test all vendors, ASan + UBSan (arm64, shard ${{ matrix.shard }}/3)
     # Follows the check job's skip: an unchanged main is not tested twice.
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-24.04-arm
-    # The 2026-12-06 run hit 90 minutes at test 8194 of 9042 (build 17 min, tests 70 min); the three before took
-    # 86 to 90. test_log_size_cap (836 s) and test_routing (704 s) set the tail under ASan.
-    timeout-minutes: 150
+    # Three shards, as ci.yml's build-vendors-shard: each builds the whole tree and runs every third test
+    # (CTEST_SHARD, run_all_tests.sh), with its own rerun-alone verdict. One runner took 114 minutes on
+    # 2026-12-07 (build 17 min, tests 81 min, rerun 15 min); the old bound was 150. A shard
+    # needs about 17 + 81 / 3 = 44 minutes plus a rerun; 90 leaves room for test_log_size_cap (836 s) and
+    # test_routing (704 s), which set the tail under ASan.
+    timeout-minutes: 90
+    strategy:
+      # Every shard runs to the end, so one red shard does not hide another's failures.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v4.x pinned (immutable ref)
@@ -285,7 +293,8 @@ jobs:
 
       - name: Restore the compiler cache
         # Keyed per job: these objects are sanitizer-instrumented. Not
-        # `ccache-asan-` (the vendors-OFF PR job's prefix; docs-drift check 20).
+        # `ccache-asan-` (the vendors-OFF PR job's prefix; docs-drift check 20). All three
+        # shards restore the one key; shard 1 alone saves it (below).
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cache/ccache
@@ -307,6 +316,7 @@ jobs:
           LSAN_OPTIONS: "suppressions=${{ github.workspace }}/scripts/lsan_suppressions.txt"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
           CTEST_RERUN_FAILED: "1"
+          CTEST_SHARD: ${{ matrix.shard }}/3
         run: |
           ccache --zero-stats
           ./run_all_tests.sh
@@ -316,7 +326,9 @@ jobs:
         run: ccache --show-stats
 
       - name: Save the compiler cache
-        if: always()
+        # Every shard compiles the same tree, so one of them saves it: a second
+        # save of the same key would be refused.
+        if: always() && matrix.shard == 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cache/ccache

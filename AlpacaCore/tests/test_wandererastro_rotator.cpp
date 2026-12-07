@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -43,6 +44,7 @@
 #include "connect_hold_gate.h"
 #include "driver_rig.h"
 #include "fake_pty_write.h"
+#include "fake_serial_streamer.h"
 #include "fake_task_clock.h"
 #include "fake_wandererastro_rotator.h"
 #include "pty_responder.h"
@@ -1225,6 +1227,25 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - handshake resumes after an o
     REQUIRE(wrapper.connect(rotator_config(rotator.slave_path(), 1)) == "WandererRotatorMini");
     CHECK(wrapper.get_state().firmware_version == 20250101);
     CHECK(wrapper.get_state().mechanical_angle == 18.0);
+}
+
+// Endless overlong input: every read overflows and the line never goes quiet, so only the deadline ends the
+// handshake read.
+TEST_CASE(
+    "WandererAstro Rotator Protocol Wrapper - an overlong field that never ends stops the handshake at its deadline",
+    "[wandererastro][rotator][unit][fake]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeSerialStreamer rotator(std::string(256 * 1024, 'x'), 0ms);
+    wanderer::WandererRotatorProtocolWrapper wrapper;
+    auto connect = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of(
+            [&] { (void)wrapper.connect(rotator_config(rotator.slave_path(), 1)); });
+    });
+    const bool ended = connect.wait_for(20s) == std::future_status::ready;
+    if (!ended) rotator.sever_link();  // unblock the hung connect so the case can fail instead of hanging
+    CHECK(ended);
+    CHECK(connect.get() == static_cast<int>(alpacacore::AlpacaError::NotConnected));
+    CHECK_FALSE(wrapper.is_connected());
 }
 
 // Falsified by: wandererastro_rotator_driver.cpp set_connected not assigning the auto-detected port to
