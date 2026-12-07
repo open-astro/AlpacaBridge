@@ -76,7 +76,11 @@ driver throws `PropertyNotImplemented` for it, as AlpacaBridge does for an unkno
 Not sent: `CAL_STATUS` (calibration), `BKLASH`, `TCOMP`, `DIMLEDS`, `F_OUTW`/`F_INW`. INDI documents that
 an aborted calibration leaves the zero position invalid (a move then ran 60 s against the inner end of an
 ESATTO 2"; the 2" LP has an end sensor at its inner end only), so calibrating stays in PrimaLuceLab's
-software.
+software. INDI starts a calibration two ways, both as the web interface does: `CAL_STATUS`
+`ManageCalibInMinPosWithSensorAct` with the focuser fully in at its sensor, and, on an LP only, `CAL_STATUS`
+`exec` away from the sensor, which moves in to the sensor and sets the zero position there (indilib/indi
+a619f371f). The firmware keeps an aborted calibration running about 1 min at the sensor and about 2 min
+with `exec` (e427f8305).
 
 ## Rotator (`MOT2`, INDI only)
 
