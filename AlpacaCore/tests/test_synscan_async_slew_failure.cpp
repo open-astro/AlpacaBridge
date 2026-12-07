@@ -5958,6 +5958,10 @@ TEST_CASE("SynScan connect - a Disconnect recorded against a queued connect is h
             case 'z':
             case 'Z':
                 return "12AB0500,20000500#";
+            case 'h':
+                return alpacacore::test::synscan_time_reply();
+            case 'w':
+                return alpacacore::test::synscan_site_reply();
             default:
                 return "0#";
         }
