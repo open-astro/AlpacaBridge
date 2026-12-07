@@ -165,13 +165,15 @@ TEST_CASE("PrimaLuceLab ECCO packet - a reading out of its range is no reading",
     CHECK(*low.humidity == Catch::Approx(0.0));
     CHECK(*low.pressure_hpa == Catch::Approx(300.0));
     CHECK(*low.probes[0].temperature_c == Catch::Approx(-50.0));
-    auto high = parse("8500", "10000", "110000", "8500");
+    auto high = parse("8500", "10500", "110000", "8500");
     CHECK(*high.temperature_c == Catch::Approx(85.0));
-    CHECK(*high.humidity == Catch::Approx(100.0));
+    CHECK(*high.humidity == Catch::Approx(100.0));  // Ha goes to 105 %, served as 100
     CHECK(*high.pressure_hpa == Catch::Approx(1100.0));
     CHECK(*high.probes[0].temperature_c == Catch::Approx(85.0));
+    CHECK(*parse("2212", "10000", "97226", "2203").humidity == Catch::Approx(100.0));
+    CHECK(*parse("2212", "9999", "97226", "2203").humidity == Catch::Approx(99.99));
     // One hundredth past each limit: no reading. The other fields of the packet still read.
-    for (const auto& out : {parse("-5001", "-1", "29999", "-5001"), parse("8501", "10001", "110001", "8501")}) {
+    for (const auto& out : {parse("-5001", "-1", "29999", "-5001"), parse("8501", "10501", "110001", "8501")}) {
         CHECK_FALSE(out.temperature_c.has_value());
         CHECK_FALSE(out.humidity.has_value());
         CHECK_FALSE(out.pressure_hpa.has_value());
@@ -403,12 +405,13 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a value the module doe
     require_alpaca_error([&] { (void)d.get_dew_point(); }, AlpacaError::DriverException);
 }
 
-// Falsified by: primalucelab_ecco_driver.cpp parse_ecco_reply() reading Ha without in_range() (100.50 % is served).
+// Falsified by: primalucelab_ecco_driver.cpp parse_ecco_reply() reading Ha without in_range() (110.00 % is served
+// as 100).
 TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a value out of its range is not served",
           "[primalucelab][ecco][observingconditions][fake]") {
     EccoRig rig;
     REQUIRE(rig.fake().ok());
-    rig.fake().set_ambient("2212", "10050", "97226");
+    rig.fake().set_ambient("2212", "11000", "97226");
     REQUIRE(rig.connect());
     auto& d = rig.driver();
     CHECK(d.get_temperature() == Catch::Approx(22.12));
@@ -417,6 +420,20 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a value out of its ran
     require_alpaca_error([&] { (void)d.get_dew_point(); }, AlpacaError::DriverException);
     CHECK(d.get_connected());
     CHECK(d.get_link_fault().empty());  // one bad field is not a link fault
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp parse_ecco_reply() without the kHumidityMax clamp (100.50 % is served).
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a humidity overshoot near saturation reads 100 %",
+          "[primalucelab][ecco][observingconditions][fake]") {
+    EccoRig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_ambient("2212", "10050", "97226");
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK(d.get_humidity() == Catch::Approx(100.0));
+    CHECK(d.get_dew_point() == Catch::Approx(22.12));  // saturated air: the dew point is the air temperature
+    CHECK(d.get_temperature() == Catch::Approx(22.12));
+    CHECK(d.get_link_fault().empty());
 }
 
 TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - firmware 1.0 probe keys",
