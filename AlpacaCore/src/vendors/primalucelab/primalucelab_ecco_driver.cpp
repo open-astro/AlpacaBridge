@@ -87,8 +87,12 @@ std::optional<double> hundredths(const std::string& text) {
     return static_cast<double>(std::strtol(text.c_str(), nullptr, 10)) / 100.0;
 }
 
+// St is a bit field under 0x200; six digits is ample, and a longer field (line noise) fails instead of wrapping in
+// the cast to int.
+constexpr std::size_t kMaxIntegerDigits = 6;
+
 std::optional<int> integer(const std::string& text) {
-    if (text.empty()) return std::nullopt;
+    if (text.empty() || text.size() > kMaxIntegerDigits) return std::nullopt;
     for (const char c : text) {
         if (!std::isdigit(static_cast<unsigned char>(c))) return std::nullopt;
     }
@@ -636,11 +640,13 @@ private:
         link_ = open_ecco_link(port, util::SerialClaimKind::Link, &error);
         if (!link_) throw AlpacaException(error, AlpacaError::NotConnected);
         link_port_ = port;
-        // An auto-detect probe, or the link a Disconnect closed, may have read this port moments ago: a read now
-        // would answer Ta low (kEccoMinReadSpacing). Wire time, in the wrapper (decision 0005 rule 6).
-        ecco_wait_read_spacing(port);
         std::string last_reply;
         for (int attempt = 0; attempt < kHandshakeAttempts; ++attempt) {
+            // An auto-detect probe, or the link a Disconnect closed, may have read this port moments ago, and a
+            // retry follows its unanswered try after only the 1 s reply timeout: the module may have taken that try
+            // and lost the reply. A read now would answer Ta low (kEccoMinReadSpacing). Wire time, in the wrapper
+            // (decision 0005 rule 6).
+            ecco_wait_read_spacing(port);
             const auto exchange = ecco_read_all(link_, port);
             if (exchange.dead) {
                 close_link_locked();

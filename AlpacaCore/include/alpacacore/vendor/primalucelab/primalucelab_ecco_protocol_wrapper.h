@@ -54,8 +54,9 @@ EccoExchange ecco_read_all(util::SerialLink& link, const std::string& port_path)
 #endif
 
 /// Sleeps, on the steady clock, until kEccoMinReadSpacing has passed since the last #GW! on @p port_path by any ECCO
-/// link or probe in the process (at most kEccoMinReadSpacing). A new link calls it before its first read: the port
-/// may have been read moments ago by an auto-detect probe or by the link a Disconnect closed.
+/// link or probe in the process (at most kEccoMinReadSpacing). A new link calls it before each handshake read: the
+/// port may have been read moments ago by an auto-detect probe, by the link a Disconnect closed, or by a handshake
+/// try whose reply was lost.
 void ecco_wait_read_spacing(const std::string& port_path);
 
 }  // namespace alpacacore::vendor::primalucelab

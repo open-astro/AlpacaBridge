@@ -118,6 +118,19 @@ TEST_CASE("PrimaLuceLab ECCO packet - St bits per probe port", "[primalucelab][e
     CHECK(*with_status(288).probes[0].temperature_c == Catch::Approx(22.03));
 }
 
+// Falsified by: primalucelab_ecco_driver.cpp integer() without the kMaxIntegerDigits bound.
+TEST_CASE("PrimaLuceLab ECCO packet - an over-long St trusts no probe", "[primalucelab][ecco][unit]") {
+    // 4294967296 wraps to 0 in the cast to int: every probe would read Ok.
+    auto noise = pll::parse_ecco_reply("#ECCO2;FW 2.0;St 4294967296;Ta 2212;T1 2115;T2 2236;T3 2203!");
+    REQUIRE(noise.has_value());
+    CHECK_FALSE(noise->status.has_value());
+    for (const auto& probe : noise->probes) CHECK(probe.state == pll::EccoProbeState::Missing);
+    // Six digits still parse.
+    auto padded = pll::parse_ecco_reply("#ECCO2;FW 2.0;St 000072;Ta 2212;T1 2115;T2 2236;T3 2203!");
+    REQUIRE(padded.has_value());
+    CHECK(padded->status == 72);
+}
+
 TEST_CASE("PrimaLuceLab ECCO packet - firmware 1.0 probe keys, missing values and other lines",
           "[primalucelab][ecco][unit]") {
     auto v1 = pll::parse_ecco_reply("#ECCO;FW 1.0;St 0;Ta 1500;Ha N.A.;Pa --;T5 1001;T6 1002;T7 ---!");
@@ -389,6 +402,20 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a reconnect waits out 
     REQUIRE(rig.connect());
     CHECK(std::chrono::steady_clock::now() - started >= 1s);
     CHECK(d.get_temperature() == Catch::Approx(22.12));  // 20.89 had the handshake gone out at once
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp open_and_identify() calling ecco_wait_read_spacing() once, before the
+// handshake loop (the retry follows the lost try after only the 1 s reply timeout).
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a handshake retry waits out the read spacing",
+          "[primalucelab][ecco][observingconditions][fake]") {
+    EccoRig rig;
+    REQUIRE(rig.fake().ok());
+    // The module takes the first #GW! and its reply is lost. The retry follows the 1 s reply timeout; a module that
+    // counts a read within 1.3 s as quick answers it Ta low unless the driver waits out the 1.5 s spacing.
+    rig.fake().set_quick_read_error(true, 1300ms);
+    rig.fake().lose_replies(1);
+    REQUIRE(rig.connect());
+    CHECK(rig.driver().get_temperature() == Catch::Approx(22.12));  // 20.89 with the retry at once
 }
 
 // Falsified by: primalucelab_ecco_driver.cpp read_now() without the read_spaced_locked() check.
