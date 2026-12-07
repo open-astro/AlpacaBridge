@@ -1496,7 +1496,18 @@ TEST_CASE("SynScan AbortSlew - a finished RA pulse no longer counts as running w
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     REQUIRE(driver->get_tracking());
+    const int restores_before = st->command_count('T');
     driver->pulse_guide(2, 100);
+    // The pulse thread sends its stop's `T` restore in real time, after the clock has reached the pulse's end, and the
+    // driver holds the mode that `T` wrote for kTrackingReadSettle from the clock time it ran at. Leaping the clock
+    // 5 s at once on a loaded runner put that time near 5 s, so the abort below still fell inside the hold, skipped
+    // its read of the keypad's mode and wrote its own `T`. Step in small settled steps until the restore has landed,
+    // so it is anchored near the pulse's end, then pass the hold.
+    REQUIRE(wait_until([&] {
+        clock.advance(std::chrono::milliseconds(100));
+        clock.wait_for_woken_settled(std::chrono::seconds(2));
+        return st->command_count('T') == restores_before + 1 && st->tracking_mode.load() == 1;
+    }));
     // No getter is read while waiting: only IsPulseGuiding clears the driver's pulse flag, and the pulse's end
     // time (duration plus completion delay) has passed by now. The wait also outlasts the 3 s the driver holds the
     // mode its pulse-end restore wrote (kTrackingReadSettle): a keypad change inside that window is not seen.
@@ -2860,14 +2871,19 @@ TEST_CASE("SynScan - site, time and Sync writes are refused while the mount move
     } else {
         rig.start_move(0);
     }
-    const int requests = rig.st->requests.load();
+    // Only the write commands are counted: a GOTO body or the MoveAxis cap may still exchange status reads meanwhile.
+    const auto writes = [&] {
+        return rig.st->command_count('W') + rig.st->command_count('H') + rig.st->command_count('s') +
+               rig.st->command_count('S');
+    };
+    const int writes_before = writes();
     require_alpaca_error([&] { rig.driver->set_site_latitude(10.0); }, alpacacore::AlpacaError::InvalidOperation);
     require_alpaca_error([&] { rig.driver->set_site_longitude(10.0); }, alpacacore::AlpacaError::InvalidOperation);
     require_alpaca_error([&] { rig.driver->set_utc_date(std::chrono::system_clock::now()); },
                          alpacacore::AlpacaError::InvalidOperation);
     require_alpaca_error([&] { rig.driver->sync_to_coordinates(5.5, 20.0); },
                          alpacacore::AlpacaError::InvalidOperation);
-    CHECK(rig.st->requests.load() == requests);
+    CHECK(writes() == writes_before);
 
     // AbortSlew verifies its stop on the task clock (#2412), after it returns (#3202).
     REQUIRE_NOTHROW(alpacacore::test::abort_slew_stepping(rig.clock, *rig.driver));
@@ -3274,30 +3290,53 @@ TEST_CASE("SynScan AbortSlew - a resend whose turn finds a newer command sends n
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> finished{false};
+    std::atomic<bool> resend_queued{false};
+    std::atomic<bool> newer_queued{false};
     auto driver = start_hanging_goto(*st, server, clock);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    // The AbortSlew verify runs on the slew slot; its reads take no wire turn, so its only turn is the resend's.
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker = std::this_thread::get_id();
+            body();
+            finished = true;
+        });
+    });
     st->ignore_cancels.store(1);  // the first stop is lost, so the verify resends
 
     REQUIRE_NOTHROW(driver->abort_slew());
     REQUIRE(st->command_count('M') == 1);
-    // Sender 1 is the verify's resend: it holds there, ticket taken, until sender 2 (the newer command) has queued.
-    auto senders = std::make_shared<std::atomic<int>>(0);
-    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [senders] {
-        if (senders->fetch_add(1) == 0) {
-            (void)wait_until([&] { return senders->load() >= 2; }, 5s);
+    // The resend (the slot thread's turn) holds there, ticket taken, until the newer command has queued behind it.
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (std::this_thread::get_id() == worker.load()) {
+            resend_queued = true;
+            (void)wait_until([&] { return newer_queued.load(); }, 5s);
+        } else {
+            newer_queued = true;
         }
     });
-    bool resend_queued = false;
-    for (int i = 0; i < 400 && !resend_queued; ++i) {
-        clock.wait_for_waiters(1, std::chrono::milliseconds(50));
-        clock.advance(std::chrono::milliseconds(250));
-        resend_queued = senders->load() >= 1;
-    }
-    REQUIRE(resend_queued);
+    // Step only while the slot thread itself waits on the clock: the paused poll always does, so stepping on any
+    // waiter could spend the budget while the verify was still on the socket.
+    const auto step = [&] {
+        if (finished.load() || clock.wait_for_waiter_thread(worker.load(), 10ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(2s);
+        }
+    };
+    REQUIRE(wait_until([&] {
+        step();
+        return resend_queued.load();
+    }));
     auto newer = std::async(std::launch::async, [&] { driver->move_axis(0, 1.0); });  // claims after the resend queued
-    REQUIRE(wait_until([&] { return senders->load() >= 2; }, 5s));
+    REQUIRE(wait_until([&] { return newer_queued.load(); }, 5s));
     REQUIRE_NOTHROW(newer.get());
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
-    (void)advance_until(clock, [] { return false; }, std::chrono::seconds(1), 3);
+    REQUIRE(wait_until([&] {
+        step();
+        return finished.load();
+    }));
     CHECK(st->command_count('M') == 1);                 // the superseded verify sent no second stop
     CHECK(read_slewing(*driver) == SlewingRead::True);  // the MoveAxis owns the state
     driver->set_connected(false);

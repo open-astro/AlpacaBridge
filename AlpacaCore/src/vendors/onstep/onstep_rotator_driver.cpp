@@ -682,7 +682,7 @@ private:
     double target_position_ = 0.0;            // under mutex_
     bool has_target_position_ = false;        // under mutex_
     mutable std::mutex firmware_mutex_;
-    // Leaf: orders link_up()'s stamp against release_link(); only link_lost_at_'s own lock is taken under it.
+    // Orders link_up()'s stamp against release_link(); only link_lost_at_'s own mutex is taken under it, no I/O.
     mutable std::mutex stamp_mutex_;
     std::string firmware_;
 

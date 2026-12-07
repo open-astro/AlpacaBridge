@@ -594,7 +594,7 @@ private:
     bool temperature_probe_ = false;          // :F<n>t# read a temperature at connect; under mutex_
     bool temp_comp_available_ = false;        // and :F<n>c# answered 0 or 1; under mutex_
     mutable std::mutex firmware_mutex_;
-    // Leaf: orders link_up()'s stamp against release_link(); only link_lost_at_'s own lock is taken under it.
+    // Orders link_up()'s stamp against release_link(); only link_lost_at_'s own mutex is taken under it, no I/O.
     mutable std::mutex stamp_mutex_;
     std::string firmware_;
 
