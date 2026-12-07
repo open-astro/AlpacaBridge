@@ -652,6 +652,24 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingCondi
 
 </details>
 
+### PrimaLuceLab
+
+| Model | Connection | Linux<br>(arm64) | Status |
+|-------|------------|------------------|--------|
+| ECCO2 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ECCO2/) |
+
+<details>
+<summary><strong>PrimaLuceLab ECCO2 ObservingConditions Driver Notes</strong></summary>
+
+- **Connection**: the ECCO2's own USB port (FTDI FT-X, 9600 8N1), not the focuser's. Auto-detect probes FTDI and PrimaLuceLab-named ports with the module's read command; `primaluceIndex` counts ECCO modules only.
+- **Sensors**: Temperature, Humidity, Pressure (station pressure, not reduced to sea level) and DewPoint (computed from the first two). The rest answer `PropertyNotImplemented`. `AveragePeriod` is 0 only.
+- **Probes**: the Action `eccoprobes` returns the temperatures and states (ok, missing, uncalibrated) of the three probe ports, 5 to 7. AlpacaBridge only reads the module: calibrate the probes and set the LED in PrimaLuceLab's software.
+- **Read spacing**: the module reads its temperature 1.23 °C low for each read sent within about 1 s of the last one, so the driver keeps reads at least 1.5 s apart: a Refresh or a poll sooner than that serves the last reading.
+- **ConformU**: 4.6.0-rc.1 (build 56430) on a Raspberry Pi (Debian 13, arm64) over localhost, 2026-12-07, an ECCO2 with firmware 2.0 and three probes: 0 errors, 0 issues, 0 timing issues (interface version 2; DeviceState 20 ms).
+- **Protocol**: `AlpacaCore/external/PrimaLuceLab/ECCO-protocol.md`.
+
+</details>
+
 ### WeeWX
 
 | Source | Connection | Linux<br>(arm64) | Status |

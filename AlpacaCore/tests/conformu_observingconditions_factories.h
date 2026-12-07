@@ -43,6 +43,12 @@
 #include "fake_http_client.h"
 #endif
 
+#ifdef FAKE_CONFORMU_PRIMALUCELAB
+#include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
+
+#include "fake_primalucelab_ecco.h"
+#endif
+
 #ifdef FAKE_CONFORMU_OPENWEATHER
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 
@@ -173,6 +179,18 @@ inline std::unique_ptr<ObservingConditionsDriver> make_openweather_observingcond
     config.longitude = 11.62;
     return vendor::openweather::create_openweather_observingconditions(device_number, config,
                                                                        openweather_feed().client());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_PRIMALUCELAB
+// The ECCO2 fake (fake_primalucelab_ecco.h) over a pseudo-terminal, answering #GW! with the rig's packet. The poll
+// runs on the real task clock every 2 s.
+inline FakePrimaLuceLabEcco& primalucelab_ecco() {
+    static FakePrimaLuceLabEcco fake;
+    return fake;
+}
+inline std::unique_ptr<ObservingConditionsDriver> make_primalucelab_ecco_observingconditions(int device_number) {
+    return vendor::primalucelab::create_primalucelab_ecco(device_number, primalucelab_ecco().slave_path());
 }
 #endif
 

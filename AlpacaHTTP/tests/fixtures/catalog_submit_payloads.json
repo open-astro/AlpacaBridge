@@ -134,6 +134,11 @@
     "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 27.5},
     "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "serial", "portPath": "Example"}
   },
+  "primalucelab/observingconditions": {
+    "defaults": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 0},
+    "filled": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 27.5},
+    "connectionType=serial": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "serial", "portPath": "Example"}
+  },
   "primalucelab/rotator": {
     "defaults": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 0},
     "filled": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 27.5},

@@ -102,7 +102,7 @@ const OFFERED = {
     dome: ['remotealpaca'],
     filterwheel: ['ioptron', 'playerone', 'qhy', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
     focuser: ['astroasis', 'celestron', 'gemini', 'ifr', 'ioptron', 'onstep', 'primalucelab', 'qhy', 'remotealpaca', 'touptek', 'zwo'],
-    observingconditions: ['openweather', 'remotealpaca', 'weewx'],
+    observingconditions: ['openweather', 'primalucelab', 'remotealpaca', 'weewx'],
     rotator: ['ifr', 'onstep', 'primalucelab', 'remotealpaca', 'wandererastro', 'zwo'],
     safetymonitor: ['remotealpaca'],
     switch: ['celestron', 'gemini', 'ioptron', 'onstep', 'playerone', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
@@ -235,6 +235,7 @@ const INDEX_FIELDS_AT_BASE = [
     { fieldId: 'ifr-rotator-index', vendor: 'ifr', deviceType: 'rotator', configKey: 'ifrIndex' },
     { fieldId: 'primalucelab-focuser-index', vendor: 'primalucelab', deviceType: 'focuser', configKey: 'primaluceIndex' },
     { fieldId: 'primalucelab-rotator-index', vendor: 'primalucelab', deviceType: 'rotator', configKey: 'primaluceIndex' },
+    { fieldId: 'primalucelab-ecco-index', vendor: 'primalucelab', deviceType: 'observingconditions', configKey: 'primaluceIndex' },
 ];
 
 test('the index fields derived from index.html and the catalog are the ones app.js kept by hand', () => {

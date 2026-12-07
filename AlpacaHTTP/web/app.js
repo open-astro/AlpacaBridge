@@ -3609,23 +3609,28 @@ function updateRemoteAlpacaConfigFields() {
     }
 });
 
-// PrimaLuceLab offers a Focuser and the ARCO Rotator from one vendor block, as the iFR does: show the one the
-// Device Type names, and disable the other's inputs so its values cannot leak into this device's config.
+// PrimaLuceLab offers a Focuser, the ARCO Rotator and the ECCO2 ObservingConditions from one vendor block, as the
+// iFR does: show the one the Device Type names, and disable the others' inputs so their values cannot leak into this
+// device's config.
 function updatePrimaLuceConfigFields() {
-    const focuserSection = document.getElementById('primalucelab-focuser-config');
-    const rotatorSection = document.getElementById('primalucelab-rotator-config');
-    if (!focuserSection || !rotatorSection) {
+    const sections = {
+        focuser: document.getElementById('primalucelab-focuser-config'),
+        rotator: document.getElementById('primalucelab-rotator-config'),
+        observingconditions: document.getElementById('primalucelab-ecco-config'),
+    };
+    if (!sections.focuser || !sections.rotator || !sections.observingconditions) {
         return;
     }
     const deviceTypeSelect = document.getElementById('device-type');
-    const isRotator = deviceTypeSelect && normalizeDeviceType(deviceTypeSelect.value) === 'rotator';
-    focuserSection.style.display = isRotator ? 'none' : 'block';
-    rotatorSection.style.display = isRotator ? 'block' : 'none';
-    setFieldGroupEnabled(focuserSection, !isRotator);
-    setFieldGroupEnabled(rotatorSection, isRotator);
+    const type = deviceTypeSelect ? normalizeDeviceType(deviceTypeSelect.value) : 'focuser';
+    const shown = sections[type] ? type : 'focuser';
+    Object.keys(sections).forEach(kind => {
+        sections[kind].style.display = kind === shown ? 'block' : 'none';
+        setFieldGroupEnabled(sections[kind], kind === shown);
+    });
 }
 
-['focuser', 'rotator'].forEach(kind => {
+['focuser', 'rotator', 'ecco'].forEach(kind => {
     const select = document.getElementById(`primalucelab-${kind}-connection-type`);
     if (select) {
         select.addEventListener('change', function() {
@@ -4905,7 +4910,8 @@ document.getElementById('device-form').addEventListener('submit', async function
         }
     } else if (deviceData.vendor === 'primalucelab') {
         // Both halves carry the same fields under their own prefixed names (the FormData collision rule).
-        const prefix = normalizedType === 'rotator' ? 'primaluceRotator' : 'primaluceFocuser';
+        const prefixes = { rotator: 'primaluceRotator', observingconditions: 'primaluceEcco' };
+        const prefix = prefixes[normalizedType] || 'primaluceFocuser';
         if (deviceData.connectionType !== 'serial') {
             const primaluceIndex = readOptionalNumber(formData, `${prefix}Index`);
             deviceData.primaluceIndex = primaluceIndex !== null ? primaluceIndex : 0;

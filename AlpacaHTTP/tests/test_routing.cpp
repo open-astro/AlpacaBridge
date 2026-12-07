@@ -3993,6 +3993,37 @@ int main() {
         EXPECT(rotator.value("primaluceIndex", -1) == 2);
         remove_device(router, "primalucelab", "rotator", 9872);
     }
+    {
+        // case: primalucelab ecco configs round-trip
+        // The ECCO2 carries the same fields on its own port: both connection types survive the sanitizer.
+        const auto serial =
+            roundtrip_config(router,
+                             {{"vendor", "primalucelab"},
+                              {"deviceType", "observingconditions"},
+                              {"deviceNumber", 9873},
+                              {"connectionType", "serial"},
+                              {"portPath", "/dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_D30A-if00-port0"},
+                              {"primaluceIndex", 1}},
+                             "ObservingConditions", 9873);
+        EXPECT(serial.is_object() && !serial.empty());
+        EXPECT(serial.value("vendor", "") == "primalucelab");
+        EXPECT(serial.value("connectionType", "") == "serial");
+        EXPECT(serial.value("portPath", "") == "/dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_D30A-if00-port0");
+        EXPECT(serial.value("primaluceIndex", -1) == 1);
+        remove_device(router, "primalucelab", "observingconditions", 9873);
+
+        const auto automatic = roundtrip_config(router,
+                                                {{"vendor", "primalucelab"},
+                                                 {"deviceType", "observingconditions"},
+                                                 {"deviceNumber", 9874},
+                                                 {"connectionType", "auto"},
+                                                 {"primaluceIndex", 2}},
+                                                "ObservingConditions", 9874);
+        EXPECT(automatic.is_object() && !automatic.empty());
+        EXPECT(automatic.value("connectionType", "") == "auto");
+        EXPECT(automatic.value("primaluceIndex", -1) == 2);
+        remove_device(router, "primalucelab", "observingconditions", 9874);
+    }
 #endif
 
 #ifdef ALPACACORE_ENABLE_QHY
@@ -9909,7 +9940,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 61);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 62);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build

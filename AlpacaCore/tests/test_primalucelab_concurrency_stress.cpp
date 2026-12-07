@@ -20,7 +20,9 @@
 #ifndef _WIN32
 
 #include <alpacacore/focuser_driver.h>
+#include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/rotator_driver.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 
@@ -30,6 +32,7 @@
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
 #include "fake_primalucelab.h"
+#include "fake_primalucelab_ecco.h"
 #include "rotator_sync_offset_test_dir.h"
 
 using alpacacore::AlpacaDriver;
@@ -54,6 +57,16 @@ void rotator_operate(alpacacore::test::StressCallGuard& guard, alpacacore::Rotat
     guard([&] { rotator.move_absolute(40.0); });
     guard([&] { rotator.halt(); });
     guard([&] { rotator.sync(40.0); });
+}
+
+void ecco_operate(alpacacore::test::StressCallGuard& guard, alpacacore::ObservingConditionsDriver& ecco) {
+    guard([&] { static_cast<void>(ecco.get_temperature()); });
+    guard([&] { static_cast<void>(ecco.get_humidity()); });
+    guard([&] { static_cast<void>(ecco.get_pressure()); });
+    guard([&] { static_cast<void>(ecco.get_dew_point()); });
+    guard([&] { static_cast<void>(ecco.get_time_since_last_update("")); });
+    guard([&] { static_cast<void>(ecco.action("eccoprobes", "")); });
+    guard([&] { ecco.refresh(); });
 }
 
 }  // namespace
@@ -184,6 +197,43 @@ TEST_CASE("PrimaLuceLab ARCO - destruction races an in-flight connect", "[primal
         []() { return std::make_unique<alpacacore::test::FakePrimaLuceLab>(); },
         [](alpacacore::test::FakePrimaLuceLab& fake) -> std::unique_ptr<AlpacaDriver> {
             return alpacacore::vendor::primalucelab::create_primalucelab_rotator(0, fake.slave_path());
+        },
+        25);
+}
+
+TEST_CASE("PrimaLuceLab ECCO - concurrent connect/disconnect/operate stress",
+          "[primalucelab][ecco][observingconditions][stress]") {
+    alpacacore::test::FakePrimaLuceLabEcco fake;
+    auto driver = alpacacore::vendor::primalucelab::create_primalucelab_ecco(0, fake.slave_path());
+    REQUIRE(alpacacore::test::settle_connected(*driver, true));
+
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) {
+        ecco_operate(guard, static_cast<alpacacore::ObservingConditionsDriver&>(d));
+    });
+    CHECK(alpacacore::test::settle_connected(*driver, false));
+
+    INFO(guard.report());
+    CHECK(guard.unexpected_count() == 0);
+    CHECK(guard.total_calls() > 0);
+    CHECK(fake.other_requests() == 0);  // only #GW! went on the wire
+}
+
+TEST_CASE("PrimaLuceLab ECCO - a racing disconnect is never dropped",
+          "[primalucelab][ecco][observingconditions][stress]") {
+    alpacacore::test::FakePrimaLuceLabEcco fake;
+    auto driver = alpacacore::vendor::primalucelab::create_primalucelab_ecco(0, fake.slave_path());
+    CHECK_FALSE(alpacacore::test::connect_then_disconnect_settles_disconnected(*driver));
+    CHECK_FALSE(alpacacore::test::connected_then_connect_disconnect_settles_disconnected(*driver, false));
+    CHECK_FALSE(alpacacore::test::connected_then_connect_disconnect_settles_disconnected(*driver, true));
+}
+
+TEST_CASE("PrimaLuceLab ECCO - destruction races an in-flight connect",
+          "[primalucelab][ecco][observingconditions][stress]") {
+    alpacacore::test::run_destruction_during_connect_stress_fresh_fake(
+        []() { return std::make_unique<alpacacore::test::FakePrimaLuceLabEcco>(); },
+        [](alpacacore::test::FakePrimaLuceLabEcco& fake) -> std::unique_ptr<AlpacaDriver> {
+            return alpacacore::vendor::primalucelab::create_primalucelab_ecco(0, fake.slave_path());
         },
         25);
 }

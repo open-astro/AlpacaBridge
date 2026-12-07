@@ -1719,7 +1719,7 @@
                   </div>
                 </div>
 
-                <!-- PrimaLuceLab Configuration: an ESATTO or SESTO SENSO 3 focuser and the ARCO plugged into it, one USB link -->
+                <!-- PrimaLuceLab Configuration: an ESATTO or SESTO SENSO 3 focuser and the ARCO plugged into it, one USB link; the ECCO2 on its own -->
                 <div id="primalucelab-config" data-vendor="primalucelab" class="vendor-config" style="display: none;">
                   <div id="primalucelab-focuser-config" data-device-type="focuser" style="display: none;">
                     <h3>PrimaLuceLab Focuser Configuration</h3>
@@ -1775,6 +1775,35 @@
                             <label for="primalucelab-rotator-port-path">Serial Port:</label>
                             <input type="text" id="primalucelab-rotator-port-path" name="primaluceRotatorPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
                             <small>The focuser's USB port. Give the focuser and its ARCO the same port.</small>
+                        </div>
+                    </div>
+                  </div>
+
+                  <div id="primalucelab-ecco-config" data-device-type="observingconditions" style="display: none;">
+                    <h3>PrimaLuceLab ECCO2 Configuration</h3>
+                    <small style="color: var(--form-note-text);">The ECCO2 environmental module on its own USB port: temperature, humidity, station pressure and the dew point computed from them. The temperatures of the three probe ports are read with the eccoprobes action. AlpacaBridge only reads the ECCO: calibrate the probes and set the LED in PrimaLuceLab's software.</small>
+
+                    <div class="form-group">
+                        <label for="primalucelab-ecco-connection-type">Connection Type:</label>
+                        <select id="primalucelab-ecco-connection-type" name="primaluceEccoConnectionType" data-config-key="connectionType" data-config-blank="default">
+                            <option value="auto">Auto-Detect (Recommended)</option>
+                            <option value="serial">Serial Port</option>
+                        </select>
+                    </div>
+
+                    <div id="primalucelab-ecco-auto-config" class="connection-config">
+                        <div class="form-group">
+                            <label for="primalucelab-ecco-index">ECCO Index:</label>
+                            <input type="number" id="primalucelab-ecco-index" name="primaluceEccoIndex" data-config-key="primaluceIndex" value="0" min="0" data-config-save="manual">
+                            <small>0-based index when more than one ECCO is plugged in.</small>
+                        </div>
+                    </div>
+
+                    <div id="primalucelab-ecco-serial-config" class="connection-config" style="display: none;">
+                        <div class="form-group">
+                            <label for="primalucelab-ecco-port-path">Serial Port:</label>
+                            <input type="text" id="primalucelab-ecco-port-path" name="primaluceEccoPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
+                            <small>The ECCO's own USB port, not the focuser's.</small>
                         </div>
                     </div>
                   </div>
