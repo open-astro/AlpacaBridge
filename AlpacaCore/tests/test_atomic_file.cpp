@@ -58,10 +58,16 @@ struct FileSizeLimit {
     }
 };
 
+// A directory of this process's own under the temp directory: Mull runs several copies of the test binary at once, and
+// a shared fixed name lets one copy remove or replace another's files mid-case (#3274).
+fs::path own_temp_dir(const std::string& name) {
+    return fs::temp_directory_path() / (name + "_" + std::to_string(::getpid()));
+}
+
 }  // namespace
 
 TEST_CASE("write_file_atomic - replaces the file and leaves no temp", "[atomic-file][unit]") {
-    const fs::path dir = fs::temp_directory_path() / "atomic_file_ok";
+    const fs::path dir = own_temp_dir("atomic_file_ok");
     fs::remove_all(dir);
     fs::create_directories(dir);
     const fs::path target = dir / "state.json";
@@ -73,7 +79,7 @@ TEST_CASE("write_file_atomic - replaces the file and leaves no temp", "[atomic-f
 }
 
 TEST_CASE("write_file_atomic - a failed write keeps the old file and removes the temp", "[atomic-file][unit]") {
-    const fs::path dir = fs::temp_directory_path() / "atomic_file_fail";
+    const fs::path dir = own_temp_dir("atomic_file_fail");
     fs::remove_all(dir);
     fs::create_directories(dir);
     const fs::path target = dir / "state.json";
@@ -139,7 +145,7 @@ TEST_CASE("write_file_atomic - a failed fsync keeps the old file and removes the
 // Falsified by: atomic_file.cpp create_with_mode() without its permissions() call (the stale temp keeps its 0777
 // through O_TRUNC, and so does the file).
 TEST_CASE("write_file_atomic - a mode is exact and does not carry the old file's", "[atomic-file][unit]") {
-    const fs::path dir = fs::temp_directory_path() / "atomic_file_mode";
+    const fs::path dir = own_temp_dir("atomic_file_mode");
     fs::remove_all(dir);
     fs::create_directories(dir);
     const fs::path target = dir / "secrets.json";
@@ -160,7 +166,7 @@ TEST_CASE("write_file_atomic - a mode is exact and does not carry the old file's
 // A temp the mode cannot be created for (its directory is gone) throws and writes nothing.
 // Falsified by: create_with_mode() ignoring a failed open() (the ofstream's own error text instead).
 TEST_CASE("write_file_atomic - a mode on a temp it cannot create throws", "[atomic-file][unit]") {
-    const fs::path target = fs::temp_directory_path() / "atomic_file_no_dir" / "secrets.json";
+    const fs::path target = own_temp_dir("atomic_file_no_dir") / "secrets.json";
     fs::remove_all(target.parent_path());
     try {
         alpacacore::util::write_file_atomic(target, "secret", fs::perms::owner_read | fs::perms::owner_write);

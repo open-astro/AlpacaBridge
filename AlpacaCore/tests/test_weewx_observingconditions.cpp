@@ -16,6 +16,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/weewx/weewx_observingconditions_driver.h>
 #include <alpacacore/version.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
@@ -488,7 +489,9 @@ TEST_CASE("WeeWX ObservingConditions Driver - connect refuses a non-HTTP feed UR
     // The feed URL is user-set, and libcurl accepts every protocol it was built with
     // (file://, ldap://, ...). A file:// URL holding a valid payload is the observable
     // case: it connects unless the fetch is limited to http and https.
-    const auto path = std::filesystem::temp_directory_path() / "alpacabridge-weewx-scheme-test.json";
+    // The process id keeps a parallel copy of this binary (Mull runs several) from removing the file first (#3274).
+    const auto path = std::filesystem::temp_directory_path() /
+                      ("alpacabridge-weewx-scheme-test-" + std::to_string(::getpid()) + ".json");
     {
         std::ofstream out(path);
         out << full_payload();
