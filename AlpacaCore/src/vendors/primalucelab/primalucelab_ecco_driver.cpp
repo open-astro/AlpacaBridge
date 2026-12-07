@@ -103,14 +103,17 @@ std::optional<int> integer(const std::string& text) {
 
 // The values a real reading can have (#3323). Not the module's ratings: the ECCO2 manual (v1.2) gives only
 // "-20 to +60 degC" for exposure and no sensor ranges, so these limits keep any real reading and drop only line
-// noise that fits in kMaxFieldDigits. Pa is station pressure: 300 hPa is above the highest observatory.
+// noise that fits in kMaxFieldDigits. Pa is station pressure: 300 hPa is above the highest observatory. Ha goes to
+// 105 %: a capacitive humidity sensor reads a little over 100 % near saturation, just when dew matters, and that
+// reading is served as kHumidityMax.
 struct ReadingRange {
     double min;
     double max;
 };
 constexpr ReadingRange kTemperatureRangeC{-50.0, 85.0};   // Ta and the probes
-constexpr ReadingRange kHumidityRange{0.0, 100.0};        // Ha, %
+constexpr ReadingRange kHumidityRange{0.0, 105.0};        // Ha, %
 constexpr ReadingRange kPressureRangeHpa{300.0, 1100.0};  // Pa
+constexpr double kHumidityMax = 100.0;                    // ASCOM Humidity is 0 to 100
 
 // A value outside @p range is no reading, the same as N.A.
 std::optional<double> in_range(std::optional<double> value, const ReadingRange& range) {
@@ -215,6 +218,7 @@ std::optional<EccoReading> parse_ecco_reply(std::string_view line) {
     reading.serial = value_of("Sn");
     reading.temperature_c = in_range(hundredths(value_of("Ta")), kTemperatureRangeC);
     reading.humidity = in_range(hundredths(value_of("Ha")), kHumidityRange);
+    if (reading.humidity) reading.humidity = std::min(*reading.humidity, kHumidityMax);  // a saturation overshoot
     reading.pressure_hpa = in_range(hundredths(value_of("Pa")), kPressureRangeHpa);
     reading.status = integer(value_of("St"));
     // Firmware 2.0 sends T1..T3 with T1 on port 7 and T3 on port 5 (rig, 2026-12-07; the vendor driver reads them
