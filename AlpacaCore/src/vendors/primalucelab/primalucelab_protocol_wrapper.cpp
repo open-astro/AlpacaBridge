@@ -39,7 +39,6 @@ namespace {
 
 using detail::get_inner;
 using detail::kHandshakeReadTimeoutMs;
-using detail::kReplyTimeoutMs;
 using detail::request;
 
 constexpr int kHandshakeRetries = 3;
