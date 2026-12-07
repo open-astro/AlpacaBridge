@@ -68,6 +68,9 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      # About half the account's concurrent arm64 jobs: a full run held 44 at once (2026-12-07) and PR CI and the
+      # merge queue waited behind it. Rows then run in waves; each row's 360-minute bound is per job, unchanged.
+      max-parallel: 24
       matrix:
         include:
           - vendor: weewx
