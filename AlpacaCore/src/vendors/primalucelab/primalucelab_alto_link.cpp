@@ -39,13 +39,14 @@ constexpr detail::TransportNames kAltoNames{kAltoOwner, "PrimaLuceLab ALTO", "AL
 constexpr const char* kLog = "PrimaLuceLab";
 constexpr int kHandshakeRetries = 3;
 
-std::string compact_upper(std::string_view s) {
-    std::string out;
-    for (const char c : s) {
-        if (c == ' ' || c == '_' || c == '-') continue;
-        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
-    }
-    return out;
+bool is_name_separator(char c) { return c == ' ' || c == '_' || c == '-'; }
+
+// Takes its result by value: a local string's cleanup on the closing brace is a line only an exception runs
+// (testing.instructions.md, SDK seams).
+std::string compact_upper(std::string s) {
+    s.erase(std::remove_if(s.begin(), s.end(), is_name_separator), s.end());
+    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return s;
 }
 
 std::shared_ptr<detail::Transport> require(const std::shared_ptr<detail::Transport>& t) {
@@ -58,7 +59,7 @@ std::shared_ptr<detail::Transport> require(const std::shared_ptr<detail::Transpo
 bool primalucelab_is_alto(std::string_view modname) {
     // INDI's ALTO driver reads MODNAME only to log it; the models are ALTO-1, ALTO-2, ALTO-3 and ALTO-3L (manual).
     // TODO(primalucelab): confirm the ALTO's exact MODNAME on the rig.
-    return compact_upper(modname).find("ALTO") != std::string::npos;
+    return compact_upper(std::string(modname)).find("ALTO") != std::string::npos;
 }
 
 const std::vector<std::string>& primalucelab_alto_usb_tokens() {
@@ -76,15 +77,18 @@ bool probe_primalucelab_alto_port(const std::string& port_path, std::string& mod
     return true;
 }
 
+namespace {
+
+// A named function, not a lambda: gcov counts a multi-line lambda's header as a line of its own.
+bool alto_raw_node_matches(const util::UsbTtyDescriptor& descriptor) {
+    return util::usb_tty_descriptor_matches(descriptor, primalucelab_alto_usb_tokens());
+}
+
+}  // namespace
+
 std::vector<PrimaLucePortInfo> enumerate_primalucelab_alto_ports(const catalog::AttachedDeviceRoots& roots) {
-    return detail::scan_ports(
-        roots,
-        {kAltoOwner, &primalucelab_alto_usb_tokens(),
-         [](const util::UsbTtyDescriptor& descriptor) {
-             return util::usb_tty_descriptor_matches(descriptor, primalucelab_alto_usb_tokens());
-         },
-         "a PrimaLuceLab ALTO",
-         [](const std::string& port, std::string& modname) { return probe_primalucelab_alto_port(port, modname); }});
+    return detail::scan_ports(roots, {kAltoOwner, &primalucelab_alto_usb_tokens(), alto_raw_node_matches,
+                                      "a PrimaLuceLab ALTO", probe_primalucelab_alto_port});
 }
 
 class AltoLink::Impl {
@@ -156,11 +160,6 @@ public:
         return t ? t->link_fault() : std::string();
     }
 
-    bool lose_link_if(const std::function<bool()>& stale, const std::string& reason) {
-        const auto t = transport_.load();
-        return t && t->lose_link_if(stale, reason);
-    }
-
     AltoStatus status() {
         const auto t = require(transport_.load());
         auto [position, status] = t->get_pair("MOT1", "POSITION", "STATUS");
@@ -213,10 +212,6 @@ void AltoLink::disconnect() { impl_->disconnect(); }
 bool AltoLink::link_alive() const noexcept { return impl_->link_alive(); }
 
 std::string AltoLink::link_fault() const { return impl_->link_fault(); }
-
-bool AltoLink::lose_link_if(const std::function<bool()>& stale, const std::string& reason) {
-    return impl_->lose_link_if(stale, reason);
-}
 
 AltoStatus AltoLink::status() { return impl_->status(); }
 

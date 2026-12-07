@@ -15,7 +15,6 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
-#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -79,11 +78,10 @@ public:
     AltoInfo connect(const PrimaLuceConnectionConfig& config);
     void disconnect();
 
-    /// False once an exchange saw the port gone, or lose_link_if() lost it. True while nothing is held.
+    /// False once an exchange saw the port gone. True while nothing is held. A unit that stays plugged in but stops
+    /// answering is lost by the driver's PolledState (decision 0009 rule 2), not here.
     bool link_alive() const noexcept;
     std::string link_fault() const;
-    /// Decision 0009 rule 2 for a unit that stays plugged in but stops answering. True when the link is lost.
-    bool lose_link_if(const std::function<bool()>& stale, const std::string& reason);
 
     AltoStatus status();
     /// set MOT1 POSITION, clamped to 0..100.

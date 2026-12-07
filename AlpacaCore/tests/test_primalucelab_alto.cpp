@@ -179,6 +179,7 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - The calibrator is not pres
     require_alpaca_error([&]() { (void)driver->get_calibrator_changing(); }, AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->calibrator_on(1); }, AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->calibrator_off(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&]() { driver->set_brightness(1); }, AlpacaError::NotConnected);
 
     Rig rig;
     REQUIRE(rig.connect());
@@ -188,6 +189,7 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - The calibrator is not pres
     require_alpaca_error([&]() { (void)rig.driver->get_brightness(); }, AlpacaError::PropertyNotImplemented);
     require_alpaca_error([&]() { rig.driver->calibrator_on(1); }, AlpacaError::MethodNotImplemented);
     require_alpaca_error([&]() { rig.driver->calibrator_off(); }, AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&]() { rig.driver->set_brightness(1); }, AlpacaError::MethodNotImplemented);
     CHECK(rig.alto.count("BRIGHTNESS") == 0);
 }
 
@@ -391,6 +393,38 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A port with no ALTO refuse
     CHECK(contains(why, "GIOTTO"));
     CHECK_FALSE(driver->get_connected());
     CHECK(giotto.count("\"set\"") == 0);
+}
+
+// Falsified by: primalucelab_alto_link.cpp connect() opening an empty port path, or taking a unit that refused
+// every MODNAME get as an ALTO.
+TEST_CASE("PrimaLuceLab ALTO link - connect refuses an empty port and a unit that never names itself",
+          "[primalucelab][covercalibrator][fake]") {
+    pll::AltoLink link;
+    const auto empty =
+        alpacacore::test::alpaca_error_message([&] { (void)link.connect(port_config("")); }, AlpacaError::NotConnected);
+    CHECK(contains(empty, "no serial port"));
+
+    FakePrimaLuceAlto alto;
+    alto.refuse("\"MODNAME\"");
+    const auto why = alpacacore::test::alpaca_error_message([&] { (void)link.connect(port_config(alto.slave_path())); },
+                                                            AlpacaError::NotConnected);
+    CHECK(contains(why, "No PrimaLuceLab ALTO answered"));
+    CHECK(alto.count("\"MODNAME\"") == 3);  // every handshake attempt was sent
+    CHECK(link.link_fault().empty());       // nothing was held
+}
+
+// Falsified by: primalucelab_alto_driver.cpp set_connected(true) taking Connected when PolledState::start() published
+// no frame (the first status poll read no usable position).
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A first status with no usable position refuses the connect",
+          "[primalucelab][covercalibrator][fake]") {
+    FakePrimaLuceAlto alto;
+    alto.override_value("POSITION", "5000");
+    auto driver = pll::create_primalucelab_alto(0, alto.slave_path());
+    const auto why =
+        alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::DriverException);
+    CHECK(contains(why, "first status poll"));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(alto.count("\"set\"") == 0);
 }
 
 // Falsified by: primalucelab_alto_link.cpp connect() refusing a unit that does not answer SN or SWVERS.
