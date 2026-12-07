@@ -289,7 +289,7 @@ A failed run opens one issue, `Scheduled run failing: Mutation testing (weekly)`
 (see [Scheduled run failures](#scheduled-run-failures)); the next green run closes it. Open the run's
 job summary: it lists each new survivor as its file and line, its Mull mutator and the source line. The
 artifact's `<vendor>.json` is the full report, in the
-[Mutation Testing Elements](https://stryker-mutator.io/docs/mutation-testing-elements/) format.
+[Mutation Testing Elements](https://github.com/stryker-mutator/mutation-testing-elements) format.
 For each new survivor:
 
 1. Apply the same edit by hand and run the suite. If a case fails, it is a `misreport`.
