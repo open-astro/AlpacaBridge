@@ -248,9 +248,9 @@ private:
     std::vector<std::string> requests_;
     std::vector<std::string> refused_;
     std::vector<std::pair<std::string, std::string>> overrides_;
-    std::string modname_ = "GIOTTO";  // as the rig's unit behind the ALTO-1 answers
+    std::string modname_ = "GIOTTO";    // as the rig's unit behind the ALTO-1 answers
     std::string firmware_ = "1.03.09";  // the rig's GIOTTO behind the ALTO-1
-    int max_ = 255;  // not yet read from a unit: the rig run replaces it
+    int max_ = 255;                     // not yet read from a unit: the rig run replaces it
     bool light_ = false;
     int level_ = 0;
 };

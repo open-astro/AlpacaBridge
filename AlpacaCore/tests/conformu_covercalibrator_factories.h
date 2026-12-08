@@ -30,7 +30,6 @@
 #endif
 #ifdef FAKE_CONFORMU_PRIMALUCELAB
 #include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
-
 #include <alpacacore/vendor/primalucelab/primalucelab_giotto_driver.h>
 
 #include "fake_primalucelab_alto.h"

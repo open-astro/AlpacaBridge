@@ -34,8 +34,8 @@ void register_primalucelab_schema(DeviceCatalog& catalog) {
         schema.key = DeviceKey{"primalucelab", device.type};
         schema.display_name = device.display_name;
         schema.build_option = "ALPACACORE_ENABLE_PRIMALUCELAB";
-        schema.fields = device.type == DeviceType::CoverCalibrator ? primalucelab_covercalibrator_fields()
-                                                                   : primalucelab_fields();
+        schema.fields =
+            device.type == DeviceType::CoverCalibrator ? primalucelab_covercalibrator_fields() : primalucelab_fields();
         catalog.add(std::move(schema));
     }
 }

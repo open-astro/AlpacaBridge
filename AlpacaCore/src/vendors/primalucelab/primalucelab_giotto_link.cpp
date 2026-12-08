@@ -148,8 +148,8 @@ public:
         transport_.store(t);
         ALPACA_LOG_INFO(kLog, "GIOTTO link open on " + port + ": " + info.modname +
                                   (info.firmware.empty() ? std::string() : ", firmware " + info.firmware) +
-                                  (info.serial.empty() ? std::string() : ", SN " + info.serial) +
-                                  ", brightness 0.." + std::to_string(info.max_brightness));
+                                  (info.serial.empty() ? std::string() : ", SN " + info.serial) + ", brightness 0.." +
+                                  std::to_string(info.max_brightness));
         return info;
     }
 
@@ -199,9 +199,9 @@ private:
             max = level_of(t.get("", "MAX_BRIGHTNESS"));
         } catch (const AlpacaException& e) {
             if (!t.port_open()) throw;
-            throw AlpacaException("The PrimaLuceLab GIOTTO on " + port +
-                                      " did not report its MAX_BRIGHTNESS: " + e.what(),
-                                  AlpacaError::NotConnected);
+            throw AlpacaException(
+                "The PrimaLuceLab GIOTTO on " + port + " did not report its MAX_BRIGHTNESS: " + e.what(),
+                AlpacaError::NotConnected);
         }
         if (!max || *max < 1) {
             throw AlpacaException("The PrimaLuceLab GIOTTO on " + port + " reported no usable MAX_BRIGHTNESS",

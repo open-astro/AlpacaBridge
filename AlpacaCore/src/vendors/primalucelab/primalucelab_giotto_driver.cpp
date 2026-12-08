@@ -88,9 +88,7 @@ public:
 
     DeviceType get_device_type() const override { return DeviceType::CoverCalibrator; }
 
-    std::string fallback_unique_id() const override {
-        return "PRIMALUCELAB_GIOTTO_" + std::to_string(device_number_);
-    }
+    std::string fallback_unique_id() const override { return "PRIMALUCELAB_GIOTTO_" + std::to_string(device_number_); }
 
     std::string get_description() const override {
         std::lock_guard<std::mutex> lock(identity_mutex_);
@@ -235,9 +233,9 @@ public:
         (void)served();
         const int max = max_brightness_.load();
         if (brightness > max) {
-            throw AlpacaException("Brightness " + std::to_string(brightness) + " out of range [0, " +
-                                      std::to_string(max) + "]",
-                                  AlpacaError::InvalidValue);
+            throw AlpacaException(
+                "Brightness " + std::to_string(brightness) + " out of range [0, " + std::to_string(max) + "]",
+                AlpacaError::InvalidValue);
         }
         std::lock_guard<std::mutex> command(command_mutex_);
         // The level first, so the panel never lights at the previous one. A Silent answer is no error: INDI's LIGHT
