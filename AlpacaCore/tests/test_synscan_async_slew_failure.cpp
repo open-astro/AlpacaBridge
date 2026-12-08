@@ -3085,7 +3085,7 @@ TEST_CASE("SynScan MoveAxis - each non-zero MoveAxis restarts the 60 s bound", "
     // between its read of the clock and its wait and move its 100 s deadline later, so the verified stop outruns the
     // steps left below.
     rig.start_move(0);
-    rig.advance(std::chrono::seconds(40));           // 80 s from the first, 40 s from the renewal
+    rig.advance(std::chrono::seconds(40));  // 80 s from the first, 40 s from the renewal
     CHECK(rig.stops(kRaMotor) == 0);
     CHECK(read_slewing(*rig.driver) == SlewingRead::True);
     rig.advance(std::chrono::seconds(21));
@@ -4363,6 +4363,116 @@ TEST_CASE("SynScan AbortSlew - a refused stop check throws after the stops and l
     std::string message;
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
     CHECK(message.find("the stop check did not start") != std::string::npos);
+    driver->set_connected(false);
+}
+
+// A stop check that never started holds no stop under verification: past the GOTO's 8 s window nothing the driver
+// started still counts as motion, so a site write is accepted (#3202, #3274).
+TEST_CASE("SynScan AbortSlew - a refused stop check leaves no stop under verification for the site write",
+          "[synscan][telescope][async][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    (void)advance_until(clock, [] { return false; }, std::chrono::seconds(1), 9);  // past the 8 s GOTO window
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+
+    CHECK_THROWS(driver->abort_slew());
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_site_latitude(10.0); }) == 0);
+    driver->set_connected(false);
+}
+
+// A verify that failed after 3 stops keeps its error for Slewing, but it is over: no stop is under verification once
+// the body has returned, so a site write is accepted past the GOTO's 8 s window (#3202, #3274).
+TEST_CASE("SynScan AbortSlew - a stop check that failed holds no stop under verification for the site write",
+          "[synscan][telescope][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = start_hanging_goto(*st, server, clock);
+    (void)advance_until(clock, [] { return false; }, std::chrono::seconds(1), 9);  // past the 8 s GOTO window
+    const auto body_ended = std::make_shared<std::atomic<bool>>(false);            // the body thread never outlives it
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [body_ended](std::function<void()> body) {
+        return std::thread([body_ended, body = std::move(body)] {
+            body();
+            body_ended->store(true);
+        });
+    });
+    st->ignore_cancels.store(100);
+
+    REQUIRE_NOTHROW(driver->abort_slew());
+    REQUIRE(advance_until(clock, [&] { return body_ended->load(); }));
+    std::string message;
+    REQUIRE(read_slewing(*driver, &message) == SlewingRead::Threw);
+    CHECK(message == kStopNotVerified);
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_site_latitude(10.0); }) == 0);
+    st->ignore_cancels.store(0);
+    driver->set_connected(false);
+}
+
+// A stop (here a Dec MoveAxis(1, 0)) ends the verify's claim while the verify body is still held at its resend's wire
+// turn. From the stop on, the verify no longer holds Slewing true, though its body has not yet seen the stop (#3202).
+TEST_CASE("SynScan AbortSlew - a stop that overtakes the verify ends its hold on Slewing at once",
+          "[synscan][telescope][goto-safety][motion-owner]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> finished{false};
+    std::atomic<bool> resend_queued{false};
+    std::atomic<bool> newer_queued{false};
+    std::atomic<bool> released{false};
+    auto driver = start_hanging_goto(*st, server, clock);
+    (void)advance_until(clock, [] { return false; }, std::chrono::seconds(1), 9);  // past the 8 s GOTO window
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker = std::this_thread::get_id();
+            body();
+            finished = true;
+        });
+    });
+    st->drift_counts.store(2000);  // the `M` clears the GOTO flag, but the mount keeps moving: the verify resends
+
+    REQUIRE_NOTHROW(driver->abort_slew());
+    // The resend holds at its turn, ticket taken, until the case has read Slewing behind the stop.
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (std::this_thread::get_id() == worker.load()) {
+            resend_queued = true;
+            (void)wait_until([&] { return released.load(); }, 5s);
+        } else {
+            newer_queued = true;
+        }
+    });
+    // A woken verify that reaches the held resend is off the clock until the stop queues: stop waiting for it then.
+    const auto step = [&] {
+        if (finished.load() || clock.wait_for_waiter_thread(worker.load(), 10ms)) {
+            clock.advance(250ms);
+            (void)wait_until([&] { return resend_queued.load() || clock.wait_for_woken_settled(10ms); }, 2s);
+        }
+    };
+    REQUIRE(wait_until([&] {
+        step();
+        return resend_queued.load();
+    }));
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);               // the frame: no GOTO in progress
+    CHECK(read_slewing(*driver) == SlewingRead::True);                               // the verify holds it
+    auto stop = std::async(std::launch::async, [&] { driver->move_axis(1, 0.0); });  // cancels the verify's claim
+    REQUIRE(wait_until([&] { return newer_queued.load(); }, 5s));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    released = true;
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    REQUIRE_NOTHROW(stop.get());
+    REQUIRE(wait_until([&] {
+        step();
+        return finished.load();
+    }));
+    st->drift_counts.store(0);
     driver->set_connected(false);
 }
 
