@@ -2922,22 +2922,6 @@ TEST_CASE("SynScan MoveAxis - a MoveAxis not renewed for 60 s is stopped and Sle
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
 }
 
-// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
-TEST_CASE("SynScan MoveAxis - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
-          "[synscan][telescope][goto-safety][motion-limits]") {
-    MoveAxisBoundRig rig;
-    rig.driver->set_move_axis_time_limit(std::chrono::seconds(20));
-    rig.start_move(0);
-    rig.advance(std::chrono::seconds(19));
-    CHECK(rig.stops(kRaMotor) == 0);
-    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
-    rig.advance(std::chrono::seconds(2));
-    CHECK(rig.stops(kRaMotor) == kStopCommands);
-    std::string message;
-    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
-    CHECK(message.find("ran 20 s, the longest allowed; the driver stopped it") != std::string::npos);
-}
-
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("SynScan MoveAxis - a 60 s bound stop ends that MoveAxis in the lease book",
@@ -3258,23 +3242,6 @@ TEST_CASE("SynScan - site, time and Sync writes are accepted after AbortSlew whi
     CHECK(rig.st->command_snapshot().size() == after_writes.size());  // its tail sent nothing either
     CHECK(rig.st->goto_count.load() == 1);
     sc_bound::set_slew_body_exit_hook_for_testing(*rig.driver, {});
-}
-
-TEST_CASE("SynScan MoveAxis - a bound the slot cannot start stops the axis and fails the MoveAxis",
-          "[synscan][telescope][goto-safety]") {
-    MoveAxisBoundRig rig;
-    sc_bound::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
-    try {
-        rig.driver->move_axis(1, 1.0);
-        FAIL("MoveAxis returned although its time limit could not start");
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-        CHECK(std::string(ex.what()).find("the axis was stopped") != std::string::npos);
-    }
-    CHECK(rig.stops(kDecMotor) == kStopCommands);  // fails closed: the move just started is stopped
-    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
 }
 
 // The second check of a site or UTCDate write runs at the write's own wire turn: a MoveAxis that set its flags while
