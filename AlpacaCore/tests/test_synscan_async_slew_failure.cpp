@@ -1400,6 +1400,69 @@ TEST_CASE("SynScan AbortSlew - a stop of an RA pulse does not publish the settli
     driver->set_connected(false);
 }
 
+// A guide pulse runs its motor under the driver as a MoveAxis does: the handset's tracking read is not believed while
+// the pulse's window is open, on either axis.
+TEST_CASE("SynScan PulseGuide - a running pulse does not publish the handset's tracking read",
+          "[synscan][telescope][pulseguiding][tracking]") {
+    const int direction = GENERATE(0, 2);  // North: the Dec motor; East: the RA motor
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    using alpacacore::vendor::synscan::poll_status_now_for_testing;
+    driver->set_tracking(false);
+    advance_for(clock, std::chrono::milliseconds(3500));  // past the settle of the tracking write
+    driver->pulse_guide(direction, 3000);
+    st->tracking_read_override = 1;  // the handset reads 1 while the motor runs
+    poll_status_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_tracking());
+    st->tracking_read_override = -1;
+    driver->set_connected(false);
+}
+
+// A handset that never answers `t` leaves the mode unknown: no poll may publish a mode it did not read.
+TEST_CASE("SynScan Tracking - a handset that never answers the tracking read leaves Tracking not known",
+          "[synscan][telescope][tracking]") {
+    auto st = make_handset();
+    st->reject_tracking_read = true;
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, endpoint(server.port(), 300), alpacacore::vendor::synscan::SynScanVersion::V4);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::poll_status_now_for_testing(*driver);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_tracking(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message.find("not known yet") != std::string::npos);
+    driver->set_connected(false);
+}
+
+// A poll whose `t` read failed keeps the mode the driver holds, whether a poll read it or a Tracking write set it: no
+// value is taken from a read that did not answer.
+TEST_CASE("SynScan Tracking - a poll whose tracking read fails keeps the mode the driver holds",
+          "[synscan][telescope][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 300);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    using alpacacore::vendor::synscan::poll_status_now_for_testing;
+    REQUIRE(driver->get_tracking());  // read from the handset
+    st->reject_tracking_read = true;
+    poll_status_now_for_testing(*driver);
+    CHECK(driver->get_tracking());
+    driver->set_tracking(false);
+    advance_for(clock, std::chrono::milliseconds(3500));  // past the settle of the tracking write
+    poll_status_now_for_testing(*driver);
+    CHECK_FALSE(driver->get_tracking());
+    st->reject_tracking_read = false;
+    driver->set_connected(false);
+}
+
 // A SynScan V4 handset (firmware 6.04) answered the first command after stopping a 4 deg/s MoveAxis 1.55 s later
 // (rig TRACE, 2026-12-05). A status poll exchange caught in that time held the line, and the next MoveAxis stop waited
 // 1.7 s behind it. The poll ticks every 1 s: after a stop of a moving axis it sends nothing until kStopQuietWindow.
