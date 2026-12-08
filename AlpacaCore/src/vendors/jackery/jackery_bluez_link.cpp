@@ -133,7 +133,10 @@ int read_value(sd_bus_message* m, Value& out) {
     out.sig = std::string(1, type);
     if (type == SD_BUS_TYPE_STRING || type == SD_BUS_TYPE_OBJECT_PATH) {
         const char* s = nullptr;
-        const int got = sd_bus_message_read_basic(m, type, static_cast<void*>(&s));
+        // sd-bus writes a `const char*` through the void* out-param for a string or object path,
+        // so a const char** here is required, not a mistake.
+        // NOLINTNEXTLINE(bugprone-multi-level-implicit-pointer-conversion): the out-param needs a const char**
+        const int got = sd_bus_message_read_basic(m, type, &s);
         out.text = text_of(s);
         return got;
     }
