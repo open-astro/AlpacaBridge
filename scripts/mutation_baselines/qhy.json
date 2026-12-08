@@ -166,21 +166,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
-    "at": 101,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(focuser));",
-    "identity": [
-      1,
-      5,
-      0,
-      36,
-      "((void)(catalog), (void)(std::move(focuser)))"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay omitted registration of the focuser factory. The existing builtin catalog test failed because the QHY focuser factory was unavailable."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
     "at": 105,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add_usb_serial_identity({DeviceKey{\"qhy\", DeviceType::Focuser}, vendor::qhy::qfocuser_usb_tokens(), {}});",
@@ -358,21 +343,6 @@
     ],
     "classification": "equivalent",
     "reason": "The initiator lock excludes new moves while teardown cancels and joins. Each started body clears the pending target on arrival or failure, and a failed start clears it in the caller. Connected is already false by the time teardown handles the slot."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
-    "at": 171,
-    "mutator": "cxx_remove_void_call",
-    "line": "pending_target_.reset();",
-    "identity": [
-      1,
-      17,
-      0,
-      40,
-      "(void)(pending_target_)"
-    ],
-    "classification": "equivalent",
-    "reason": "The transition lock serializes Connect and teardown. A fresh driver has no pending target, and a reconnect runs after teardown has joined the old move and cleared its target. Position becomes readable only after the new connection is published."
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",

@@ -102,15 +102,12 @@ struct FakeApi {
     FAKE_NOOP(put_ExpoAGain)
     FAKE_NOOP(get_Roi)
     FAKE_NOOP(put_Roi)
-    FAKE_NOOP(get_Option)
     FAKE_NOOP(get_Size)
     FAKE_NOOP(get_FinalSize)
     FAKE_NOOP(get_RawFormat)
     FAKE_NOOP(get_Temperature)
     FAKE_NOOP(get_SerialNumber)
-    FAKE_NOOP(get_PixelSize)
     FAKE_NOOP(ST4PlusGuide)
-    FAKE_NOOP(ST4PlusGuideState)
     FAKE_NOOP(AAF)
 #undef FAKE_NOOP
 
@@ -138,6 +135,10 @@ struct FakeApi {
         close_calls = 0;
         put_expo_time_hr = 0;
         put_option_hr = 0;
+        last_put_option = 0;
+        last_put_option_value = -1;
+        guide_state_hr = 0;
+        camera_model.flag = FLAG_MONO | FLAG_ST4;
         version_hr = 0;
         pull_hr = 0;
     }
@@ -177,7 +178,29 @@ struct FakeApi {
     static int get_ProductionDate(HToupcam, char* out) { return write_version(out, "20260310"); }
 
     static int put_ExpoTime(HToupcam, unsigned) { return put_expo_time_hr; }
-    static int put_Option(HToupcam, unsigned long long, int) { return put_option_hr; }
+    // What put_Option was last asked to write, and what the option reads answer: heat 13, fan 14, others 0.
+    static inline unsigned long long last_put_option = 0;
+    static inline int last_put_option_value = -1;
+    static int put_Option(HToupcam, unsigned long long option, int value) {
+        last_put_option = option;
+        last_put_option_value = value;
+        return put_option_hr;
+    }
+    static int get_Option(HToupcam, unsigned long long option, int* value) {
+        *value = option == OPTION_HEAT ? 13 : option == OPTION_FAN ? 14 : 0;
+        return 0;
+    }
+
+    // get_PixelSize answers 3.76 x 3.8 um at resolution 0 and refuses any other; ST4PlusGuideState answers
+    // guide_state_hr.
+    static int get_PixelSize(HToupcam, unsigned resolution, float* x, float* y) {
+        if (resolution != 0) return kE_INVALIDARG;
+        *x = 3.76f;
+        *y = 3.8f;
+        return 0;
+    }
+    static inline int guide_state_hr = 0;
+    static int ST4PlusGuideState(HToupcam) { return guide_state_hr; }
 
     static int get_ExpoTime(HToupcam, unsigned* value) {
         *value = 1000;
@@ -333,7 +356,91 @@ void check_version_reads() {
     CHECK(sdk.get_production_date(h).empty());
 }
 
+template <class Brand>
+void check_bit_depth_ladder() {
+    using Api = FakeApi<Brand>;
+    Api::reset();
+    ToupcamFamilySDK<Api> wrapper;
+    ToupTekSDK& sdk = wrapper;
+    // The widest raw flag the model carries sets the depth; a model with none is 8-bit.
+    const std::pair<unsigned long long, int> ladder[] = {{Api::FLAG_RAW16, 16}, {Api::FLAG_RAW14, 14},
+                                                         {Api::FLAG_RAW12, 12}, {Api::FLAG_RAW11, 11},
+                                                         {Api::FLAG_RAW10, 10}, {0, 8}};
+    for (const auto& [flag, depth] : ladder) {
+        Api::camera_model.flag = Api::FLAG_MONO | flag;
+        const auto cameras = sdk.enumerate_cameras();
+        REQUIRE(cameras.size() == 2);
+        CHECK(cameras[0].bit_depth_max == depth);
+    }
+    Api::reset();
+}
+
+template <class Brand>
+void check_option_accessors_use_their_own_option() {
+    using Api = FakeApi<Brand>;
+    Api::reset();
+    ToupcamFamilySDK<Api> wrapper;
+    ToupTekSDK& sdk = wrapper;
+    const HToupcam h = Api::handle(0);
+
+    CHECK(sdk.get_heat(h) == 13);
+    CHECK(sdk.get_fan(h) == 14);
+
+    sdk.set_filter_wheel_position(h, 0x1104);
+    CHECK(Api::last_put_option == Api::OPTION_FILTERWHEEL_POSITION);
+    CHECK(Api::last_put_option_value == 0x04);  // the low byte only: the direction bit stays 0
+}
+
+template <class Brand>
+void check_pixel_size_and_guiding() {
+    using Api = FakeApi<Brand>;
+    Api::reset();
+    ToupcamFamilySDK<Api> wrapper;
+    ToupTekSDK& sdk = wrapper;
+    const HToupcam h = Api::handle(0);
+
+    float x = -1.0f;
+    float y = -1.0f;
+    sdk.get_pixel_size(h, 0, x, y);
+    CHECK(x == 3.76f);
+    CHECK(y == 3.8f);
+    sdk.get_pixel_size(h, 1, x, y);  // a refused read reports 0 x 0, not a throw
+    CHECK(x == 0.0f);
+    CHECK(y == 0.0f);
+
+    // S_OK is guiding, S_FALSE (1) is a different success meaning not guiding, a failure throws.
+    Api::guide_state_hr = 0;
+    CHECK(sdk.is_guiding(h));
+    Api::guide_state_hr = 1;
+    CHECK_FALSE(sdk.is_guiding(h));
+    Api::guide_state_hr = kE_INVALIDARG;
+    CHECK_THROWS_AS(sdk.is_guiding(h), AlpacaException);
+}
+
 }  // namespace
+
+// Falsified by: toupcam_family_sdk.h:284 the FLAG_RAW11 bit depth assigned a constant other than 11.
+TEST_CASE("ToupcamFamilySDK - the maximum raw bit depth follows the widest raw flag",
+          "[touptek][altair][toupcam_family][unit]") {
+    SECTION("Toupcam") { check_bit_depth_ladder<ToupcamBrand>(); }
+    SECTION("Altaircam") { check_bit_depth_ladder<AltairBrand>(); }
+}
+
+// Falsified by: toupcam_family_sdk.h:595 (get_heat), :608 (get_fan) and :855 (the filter wheel position write)
+// replacing the SDK call with a constant, or :855 OR-ing the position with 0xff instead of masking it.
+TEST_CASE("ToupcamFamilySDK - heat, fan and filter wheel position reads and writes use their own option",
+          "[touptek][altair][toupcam_family][unit]") {
+    SECTION("Toupcam") { check_option_accessors_use_their_own_option<ToupcamBrand>(); }
+    SECTION("Altaircam") { check_option_accessors_use_their_own_option<AltairBrand>(); }
+}
+
+// Falsified by: toupcam_family_sdk.h:689 treating S_OK from get_PixelSize as a refusal (`< 0` to `<= 0`), and :714
+// answering is_guiding for every code but S_OK (`==` to `!=`).
+TEST_CASE("ToupcamFamilySDK - pixel size reads and the guiding state tell success from refusal",
+          "[touptek][altair][toupcam_family][unit]") {
+    SECTION("Toupcam") { check_pixel_size_and_guiding<ToupcamBrand>(); }
+    SECTION("Altaircam") { check_pixel_size_and_guiding<AltairBrand>(); }
+}
 
 TEST_CASE("ToupcamFamilySDK - enumerate_cameras skips filter wheels, focusers and model-less entries",
           "[touptek][altair][toupcam_family][unit]") {

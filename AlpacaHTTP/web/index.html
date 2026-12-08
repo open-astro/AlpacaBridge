@@ -1719,7 +1719,7 @@
                   </div>
                 </div>
 
-                <!-- PrimaLuceLab Configuration: an ESATTO or SESTO SENSO 3 focuser and the ARCO plugged into it, one USB link; the ECCO2 on its own -->
+                <!-- PrimaLuceLab Configuration: an ESATTO or SESTO SENSO 3 focuser and the ARCO plugged into it (one USB link); the ECCO2 and the ALTO cover motor each on its own -->
                 <div id="primalucelab-config" data-vendor="primalucelab" class="vendor-config" style="display: none;">
                   <div id="primalucelab-focuser-config" data-device-type="focuser" style="display: none;">
                     <h3>PrimaLuceLab Focuser Configuration</h3>
@@ -1804,6 +1804,35 @@
                             <label for="primalucelab-ecco-port-path">Serial Port:</label>
                             <input type="text" id="primalucelab-ecco-port-path" name="primaluceEccoPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
                             <small>The ECCO's own USB port, not the focuser's.</small>
+                        </div>
+                    </div>
+                  </div>
+
+                  <div id="primalucelab-alto-config" data-device-type="covercalibrator" style="display: none;">
+                    <h3>PrimaLuceLab ALTO Cover Motor Configuration</h3>
+                    <small style="color: var(--form-note-text);">An ALTO on its own USB port (12 V power connected). A GIOTTO panel plugged through the ALTO shows up as a separate USB device and is not driven here. Calibrate the ALTO's closed and open positions in PrimaLuceLab's software first.</small>
+
+                    <div class="form-group">
+                        <label for="primalucelab-alto-connection-type">Connection Type:</label>
+                        <select id="primalucelab-alto-connection-type" name="primaluceAltoConnectionType" data-config-key="connectionType" data-config-blank="default">
+                            <option value="auto">Auto-Detect (Recommended)</option>
+                            <option value="serial">Serial Port</option>
+                        </select>
+                    </div>
+
+                    <div id="primalucelab-alto-auto-config" class="connection-config">
+                        <div class="form-group">
+                            <label for="primalucelab-alto-index">ALTO Index:</label>
+                            <input type="number" id="primalucelab-alto-index" name="primaluceAltoIndex" data-config-key="primaluceIndex" value="0" min="0" data-config-save="manual">
+                            <small>0-based index when more than one ALTO is plugged in. Focusers are counted separately.</small>
+                        </div>
+                    </div>
+
+                    <div id="primalucelab-alto-serial-config" class="connection-config" style="display: none;">
+                        <div class="form-group">
+                            <label for="primalucelab-alto-port-path">Serial Port:</label>
+                            <input type="text" id="primalucelab-alto-port-path" name="primaluceAltoPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
+                            <small>The ALTO's own USB port, not the GIOTTO's.</small>
                         </div>
                     </div>
                   </div>
