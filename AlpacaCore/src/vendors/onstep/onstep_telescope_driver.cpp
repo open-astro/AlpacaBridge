@@ -643,7 +643,7 @@ public:
             tracking_before_slew_ = false;
             status_read_since_move_ = false;
             begin_motion_command_locked();  // no stored motion failure or stop check outlives a session (#2406)
-            if (relink_stops_sent) {  // checked by the status poll and sent again, as AbortSlew's
+            if (relink_stops_sent) {        // checked by the status poll and sent again, as AbortSlew's
                 relink_stop_check_ = true;
                 abort_stop_rounds_ = 1;
                 abort_next_round_ = clock_.now() + kAbortStopRound;
@@ -2585,7 +2585,7 @@ private:
     // the firmware ends it by itself (#1098). Nobody was in control of that motion, however short the outage, so the
     // connect that follows a loss stops it with the same commands AbortSlew sends, before anything else. No recorded
     // loss (e.g. a fresh start) stops nothing: no stamp is not evidence that anything ran unattended. The outage,
-    // from the last time the link was seen alive, is only logged. Tracking is kept. Returns whether the stops were sent.
+    // from the last time the link was seen alive, is only logged. Tracking is kept. Returns whether stops were sent.
     bool stop_motion_after_link_loss_locked() {
         auto& link = OnStepProtocolWrapper::instance();  // the loss stamps: no I/O
         const auto lost_at = link.consume_link_lost_at();
