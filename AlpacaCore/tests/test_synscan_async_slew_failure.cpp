@@ -366,9 +366,19 @@ TEST_CASE("SynScan async - AbortSlew clears a stored slew failure (#575)", "[syn
         0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
+    // The body stores its error before it returns, and AbortSlew verifies a stop whenever the slew slot still runs a
+    // body (#2412): reading Threw is not enough, wait for the body itself to end so the abort is a plain no-op send.
+    std::atomic<bool> body_returned{false};
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            body();
+            body_returned = true;
+        });
+    });
     st->reject_goto.store(true);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10s));
+    REQUIRE(wait_until([&] { return body_returned.load(); }, 10s));
 
     REQUIRE_NOTHROW(driver->abort_slew());
     CHECK(read_slewing(*driver) == SlewingRead::False);
@@ -2992,7 +3002,10 @@ TEST_CASE("SynScan MoveAxis - each non-zero MoveAxis restarts the 60 s bound", "
     MoveAxisBoundRig rig;
     rig.start_move(0);
     rig.advance(std::chrono::seconds(40));
-    REQUIRE_NOTHROW(rig.driver->move_axis(0, 2.0));  // renewed at 40 s
+    // Renewed at 40 s. The renewal spawns a new cap body: wait until it is parked on the clock, or a step can land
+    // between its read of the clock and its wait and move its 100 s deadline later, so the verified stop outruns the
+    // steps left below.
+    rig.start_move(0);
     rig.advance(std::chrono::seconds(40));           // 80 s from the first, 40 s from the renewal
     CHECK(rig.stops(kRaMotor) == 0);
     CHECK(read_slewing(*rig.driver) == SlewingRead::True);

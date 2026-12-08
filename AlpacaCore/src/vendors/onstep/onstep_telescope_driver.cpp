@@ -2362,23 +2362,38 @@ public:
     // a link drop the stops fail and the message says so. The other axis keeps
     // moving, without a re-send until the next MoveAxis.
     void stop_move_without_resend_locked(int axis, std::uint64_t generation, const AlpacaException& refusal) {
-        if (move_axis_generation_.current() != generation || !manual_axis_slewing_[axis]) {
+        const std::optional<std::string> stop_error =
+            stop_refused_move_locked(axis, move_axis_generation_.current() == generation);
+        if (!stop_error) {
             throw refusal;
         }
         std::string message = std::string("MoveAxis could not keep the move going (") + refusal.what() + ")";
-        const std::string stop_error = stop_axis_locked(axis);
+        if (stop_error->empty()) {
+            message += "; the axis was stopped";
+        } else {
+            message += "; stopping the axis failed too: " + *stop_error;  // Slewing stays true (#742)
+        }
+        ALPACA_LOG_WARN("OnStep", message);
+        throw AlpacaException(message, AlpacaError::DriverException);
+    }
+
+    // The stop of a move whose re-send or cap the slot refused, sent as MoveAxis(axis, 0) sends it. Nothing is sent,
+    // and nullopt returned, when the move is no longer the latest or the axis no longer reads as moving: a newer
+    // MoveAxis, a stop, AbortSlew or a disconnect owns the axis, and these stops would end that newer command.
+    // Otherwise returns the stop error, empty when the axis stopped.
+    std::optional<std::string> stop_refused_move_locked(int axis, bool latest) {
+        if (!latest || !manual_axis_slewing_[axis]) {
+            return std::nullopt;
+        }
+        std::string stop_error = stop_axis_locked(axis);
         if (stop_error.empty()) {
             manual_axis_slewing_[axis] = false;
             move_axis_cap_.cancel(axis);
-            message += "; the axis was stopped";
-        } else {
-            message += "; stopping the axis failed too: " + stop_error;  // Slewing stays true (#742)
         }
         if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
             clear_manual_motion_locked();
         }
-        ALPACA_LOG_WARN("OnStep", message);
-        throw AlpacaException(message, AlpacaError::DriverException);
+        return stop_error;
     }
 
     std::pair<double, double> get_axis_rate_range(int axis) const override {
@@ -2971,32 +2986,22 @@ private:
     // ended does not lift it. A renewal supersedes the body, MoveAxis(axis, 0), AbortSlew and every motion command
     // that clears the manual motion cancel it, and a disconnect joins it.
     util::MoveAxisCap::Body move_axis_cap_body(int axis, const util::MoveAxisCap::Ticket& ticket) {
-        return {
-            .hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); },
-            .outcome = [this, axis](const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
-                                    const std::string& text) { keep_move_axis_cap_outcome(axis, ctx, outcome, text); },
-            .emergency_stop = [this, axis, ticket] { return stop_refused_cap(axis, ticket); },
-        };
+        util::MoveAxisCap::Body body;
+        body.hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); };
+        body.outcome = std::bind_front(&OnStepTelescopeDriver::keep_move_axis_cap_outcome, this, axis);
+        body.emergency_stop = [this, axis, ticket] { return stop_refused_cap(axis, ticket); };
+        return body;
     }
 
-    // The stop of a move whose cap the slot refused (fail closed), sent as MoveAxis(axis, 0) sends it. Nothing is sent
-    // when a newer MoveAxis, a stop, AbortSlew or a disconnect took the axis meanwhile: its stops would end that newer
-    // command. A stop that fails leaves Slewing true (#742) and throws.
+    // The stop of a move whose cap the slot refused (fail closed): false when a newer command owns the axis (nothing
+    // sent), true when stopped; throws when the stop failed, and Slewing stays true (#742).
     bool stop_refused_cap(int axis, const util::MoveAxisCap::Ticket& ticket) {
         StateLock lock(lock_gate_);
-        if (!move_axis_cap_.latest(ticket) || !manual_axis_slewing_[axis]) {
-            return false;
+        const std::optional<std::string> stop_error = stop_refused_move_locked(axis, move_axis_cap_.latest(ticket));
+        if (stop_error && !stop_error->empty()) {
+            throw AlpacaException(*stop_error, AlpacaError::DriverException);
         }
-        const std::string stop_error = stop_axis_locked(axis);
-        if (!stop_error.empty()) {
-            throw AlpacaException(stop_error, AlpacaError::DriverException);
-        }
-        manual_axis_slewing_[axis] = false;
-        move_axis_cap_.cancel(axis);
-        if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
-            clear_manual_motion_locked();
-        }
-        return true;
+        return stop_error.has_value();
     }
 
     // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, and the axis

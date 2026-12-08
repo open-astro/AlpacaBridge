@@ -225,14 +225,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remote_alpaca_client.cpp",
-    "at": 461,
-    "mutator": "cxx_lt_to_le",
-    "line": "if (century < 0 || year_low < 0 || month < 1 || month > 12 || day < 1 || hour < 0 || hour > 23 || minute < 0 ||",
-    "classification": "skipped-gap",
-    "reason": "`century < 0` -> `century <= 0` refuses years 0000 to 0099; no case parses a year before 100. Real gap, skipped: the parser's range is documented in the out-of-scope parse_utc overflow note"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remote_alpaca_client.cpp",
     "at": 471,
     "mutator": "cxx_lt_to_le",
     "line": "if (at < text.size() && text[at] == '.') {",
@@ -689,6 +681,36 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 877,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (width > 0 && height > 0 && planes > 0) {",
+    "classification": "equivalent",
+    "reason": "Equivalent on the arm64 build Mull runs on: `height >= 0` (and `planes >= 0`) lets a zero through, and the division `room / h` (`room / p`) by zero is 0 on arm64 (UDIV does not trap), so `w <= 0` / `w * h <= 0` is false for a positive width and height and the cap stays the ceiling, as before. Run by hand on arm64 over 147 size combinations including zeros, the original and both mutants return identical caps; on x86_64 the same edit traps with SIGFPE and the existing image_fetch_bounds cases kill it.",
+    "identity": [
+      1,
+      29,
+      0,
+      30,
+      ">="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
+    "at": 877,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (width > 0 && height > 0 && planes > 0) {",
+    "classification": "equivalent",
+    "reason": "Equivalent on the arm64 build Mull runs on: `height >= 0` (and `planes >= 0`) lets a zero through, and the division `room / h` (`room / p`) by zero is 0 on arm64 (UDIV does not trap), so `w <= 0` / `w * h <= 0` is false for a positive width and height and the cap stays the ceiling, as before. Run by hand on arm64 over 147 size combinations including zeros, the original and both mutants return identical caps; on x86_64 the same edit traps with SIGFPE and the existing image_fetch_bounds cases kill it.",
+    "identity": [
+      1,
+      43,
+      0,
+      44,
+      ">="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 883,
     "mutator": "cxx_div_to_mul",
     "line": "if (w <= room / h && w * h <= room / p) cap = w * h * p * kElementBytes + kSlack;",
@@ -870,14 +892,6 @@
     "line": "if (command_hook_) command_hook_();",
     "classification": "equivalent",
     "reason": "Same as :183:17: the only installed hook (test_remotealpaca_covercalibrator.cpp:400) is a no-op on every call after OpenCover's, and it is null in production."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
-    "at": 254,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (command_hook_) command_hook_();",
-    "classification": "equivalent",
-    "reason": "command_hook_ is a test seam that is null in production. Among the alpacacore_tests cases that drive this driver, only test_remotealpaca_covercalibrator.cpp:400 installs it, and that hook blocks only on its first call (held.exchange). OpenCover's body makes that first call, so the Halt body's call returns at once, and skipping it is indistinguishable."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
@@ -1446,14 +1460,6 @@
     "line": "const auto stopped = [&stop] { return stop && stop(); };",
     "classification": "equivalent",
     "reason": "The only stop passed in is refresh()'s superseded() (line 269), and it can never be true while the body runs. Superseded needs command_generation_ to move or b.superseded to be set (util/async_operation.h:389). Both happen only in command_op_.start() (async_operation.h:234/248), and only run_command() calls that (upstream_proxy.h:373). The previous caller holds command_order_mutex_ until its body has set done after body(ctx) returned (upstream_proxy.h:367-398), so no start can land during a measurement. Disconnect, Connect and the destructor use cancel_all_and_join(), which gives Cancelled (async_operation.h:291), not Superseded. stop() is therefore always false and stopped() is false with or without the mutant. The poll's sample() passes no stop."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
-    "at": 317,
-    "mutator": "cxx_lt_to_le",
-    "line": "for (std::size_t i = 0; i < kSensorCount; ++i) {",
-    "classification": "equivalent",
-    "reason": "With 'i <= kSensorCount' at remotealpaca_observingconditions_driver.cpp:92, the loop reads kSensors[13] one past the constexpr array, and only after none of the 13 known names matched. In Mull's build that memory is fixed rodata. Mull reported the mutant survived, so the read did not crash; the 'Moonlight' probes at test_remotealpaca_observingconditions.cpp:229-235 get past it. The garbage entry cannot equal an input that already failed all 13 names, so the function returns nullopt exactly as before. The mutant is UB and would be caught only by ASan or bounds-checked builds, which Mull did not use."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
@@ -2465,14 +2471,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
-    "at": 178,
-    "mutator": "cxx_remove_void_call",
-    "line": "[this] { return probe(); }, [this] { on_lost(); }),",
-    "classification": "equivalent",
-    "reason": "Without the on_lost() call at upstream_proxy.h:178 (body at :511-516), loss_text_ stays empty and connected_ stays true after a module-latched loss. - Every Connected reader ANDs in the latch: connected() at :200 and each driver's get_connected(), e.g. remotealpaca_safetymonitor_driver.cpp:84. - loss_reason_locked() at :440-447 computes the same text live (fault, else 'no answer for N s') when loss_text_ is empty and link_lost() is true. After a loss the poll has ended (polled_state.h run() returns), so the fault cannot change before reset(). - lost(), link_fault(), disconnect()'s `lost` (:337) and not_connected_text all go through loss_reason_locked(). - The raw connected_flag() is read only by record_disconnect_if_connect_in_flight/consume_pending_disconnect. Those differ only when an async connect task is in flight during a loss, and the outcome there is the same (drop the connect)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
     "at": 187,
     "mutator": "cxx_remove_void_call",
     "line": "state_.stop_and_join();",
@@ -2590,14 +2588,6 @@
     "line": "if (!connected_.load()) return;  // a refusal already took it down",
     "classification": "equivalent",
     "reason": "on_lost runs only from PolledState::cycle() (polled_state.h:328-336), after a Connect stored connected_ true, because connect() joins the poll first (upstream_proxy.h:269). connected_ is false at that point only after lose_link (upstream_proxy.h:521-527) set loss_text_ to a non-empty reason. In that state loss_reason_locked() (upstream_proxy.h:441) returns loss_text_ unchanged, and storing false again changes nothing. Dropping the early return therefore changes no state."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
-    "at": 513,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (!connected_.load()) return;  // a refusal already took it down",
-    "classification": "equivalent",
-    "reason": "With the early return always taken, on_lost leaves connected_ true and loss_text_ empty after a latched loss. Every reader still derives the same answer from the latch: connected() and get_connected() AND in !link_lost() (upstream_proxy.h:200, covercalibrator_driver.cpp:117). loss_reason_locked() (upstream_proxy.h:441-447) computes the same fault or 'no answer' text live, and the poll has ended, so that text no longer changes. disconnect() reads lost from loss_reason_locked(), and connect() stores false before reset() (upstream_proxy.h:274). The only remaining read of connected_flag() is in the AsyncConnectable record/consume gates. There it matters only if a sync Disconnect lands while a connect task is queued but has not yet taken transition_mutex_. That is a scheduling race with no seam (set_connection_spawn_for_testing is protected and not exposed for remotealpaca)."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
