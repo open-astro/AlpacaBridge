@@ -3171,6 +3171,40 @@ TEST_CASE("SynScan PulseGuide - a refused RA pulse timer start drops the last kn
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan GOTO landing - an AbortSlew that restores tracking drops the last known RA (#1030)",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    // As the jog case above: 15" of keypad motion leaves the true RA nearer the stale landing's one-second neighbour,
+    // so a last known RA kept past AbortSlew's stop and tracking restore turns the reads one second of RA wrong.
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->sawtooth.store(true);
+    st->sawtooth_epoch.store(st->now().time_since_epoch().count());
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }));
+    REQUIRE(true_ra_error_arcsec(*st, kTargetRa) < 3.0);
+    REQUIRE(driver->get_tracking());  // AbortSlew restores the mode after its RA stop
+
+    st->ignore_nudges.store(true);  // the RA stop must not make the fake drift
+    st->ra_raw.fetch_add(static_cast<uint32_t>(std::lround(kCountsPerSecondOfRa)));  // 15 arcsec of keypad motion
+    const double moved_arcsec = true_ra_error_arcsec(*st, kTargetRa);
+    REQUIRE(moved_arcsec > 8.0);
+    REQUIRE(moved_arcsec < 22.0);
+    REQUIRE_NOTHROW(driver->abort_slew());  // nothing moving: the stops and the restore, no verify
+
+    const double true_ra_hours = st->ra_now() / (kCountsMask + 1.0) * 24.0;
+    for (const double phase : {0.15, 0.5, 0.9}) {
+        advance_to_sawtooth_phase(clock, *st, phase);
+        CAPTURE(phase);
+        CHECK(ra_error_arcsec(*driver, true_ra_hours) < 3.0);
+    }
+    driver->set_connected(false);
+}
+
 // A read inside the handset tick's uncertainty can land one second of RA either side; the last known RA picks the side.
 // An RA pulse end moves that reference to the pulse estimate, so reads on both sides of the tick stay right.
 TEST_CASE("SynScan PulseGuide - an RA pulse end moves the readback reference to the pulse estimate (#1030)",
