@@ -73,6 +73,7 @@ set(TEST_SOURCES
     test_motion_guards.cpp
     test_raw_command_policy.cpp
     test_move_axis_lease.cpp
+    test_move_axis_cap.cpp
     test_lock_gate.cpp
     test_capture_session.cpp
     test_connection_resolver.cpp
