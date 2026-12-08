@@ -5234,9 +5234,14 @@ TEST_CASE("SynScan disconnect - a Disconnect while the stop of an unconfirmed st
         driver->set_connected(false);
         disconnected = true;
     });
+    // No step before the closing hook has run: a step before it can wake the verifier for an ordinary read, decided
+    // while the driver was not yet closing, that reaches the wire after `closing` is set and counts as late (#3274).
+    // The hook's own step is the one that wakes the verifier.
+    const bool hook_ran = wait_until([&] { return closing.load(); }, 10s);
     const bool closed = clock.drain_until([&] { return disconnected.load(); }, 250ms, 10s);
     disconnect.join();
     alpacacore::vendor::synscan::set_closing_hook_for_testing(*driver, {});
+    CHECK(hook_ran);
     CHECK(closed);
     CHECK(closing.load());
     CHECK(late_reads.load() == 0);
