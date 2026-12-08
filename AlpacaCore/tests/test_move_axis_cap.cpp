@@ -239,3 +239,12 @@ TEST_CASE("MoveAxisCap - a cap on one axis leaves the other axis's cap running",
     REQUIRE(rig.outcome_count() == 1);
     CHECK(rig.outcomes[0].second.rfind("MoveAxis on axis 0 ", 0) == 0);
 }
+
+TEST_CASE("MoveAxisCap - a default ticket is never the latest arm and starts nothing", "[move-axis-cap]") {
+    CapRig rig;
+    rig.cap.set_spawn_for_testing(refuse_thread);  // a start that reached the slot would throw
+    const MoveAxisCap::Ticket none{};
+    CHECK_FALSE(rig.cap.latest(none));
+    CHECK_NOTHROW(rig.cap.start(none, rig.body()));
+    CHECK(rig.emergency_stops.load() == 0);
+}

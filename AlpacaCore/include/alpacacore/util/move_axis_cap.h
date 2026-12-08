@@ -49,13 +49,16 @@ namespace alpacacore::util {
  * Locks: the shared state is two atomic serials, so arm(), cancel(), cancel_all() and latest() take no lock of the
  * module's beyond the slot mutex that AsyncOperation::cancel() takes as a leaf. start() takes the axis's start lock
  * first, with no driver lock held, and keeps it across the start and a refused start's emergency stop, so two starts
- * on one axis run one at a time. No lock of the module is held while a Body callback runs.
+ * on one axis run one at a time. The order is start lock -> driver locks -> slot mutex. The hooks and the outcome run
+ * with no lock of the module's held; the emergency stop runs under the start lock. A Body callback never calls start()
+ * or join() on the module: start() would take the start lock again, and join() would wait on the calling body.
  */
 class MoveAxisCap {
 public:
     enum class Outcome : std::uint8_t { Stopped, StopFailed };
 
     /// One arm of one axis: the token its start() must still hold. A later arm or a cancel of the axis retires it.
+    /// Serials start at 1, so a default Ticket is never the latest arm.
     struct Ticket {
         int axis = 0;
         HoldWindow window;
@@ -73,7 +76,9 @@ public:
         std::function<void(const OperationContext&, Outcome, const std::string& text)> outcome;
         /// Called when the slot refuses the start, with no lock of the module's held except the start lock. Stops
         /// the axis and returns true, or returns false having sent nothing when a newer command owns the axis (the
-        /// driver checks latest() under its own lock); throws when the stop failed.
+        /// driver checks latest() under its own lock); throws when the stop failed. start() then throws in every
+        /// case: "the cap could not start (...)", plus "; the axis was stopped" after true, nothing more after false,
+        /// or "; the emergency stop failed: ..." after a throw.
         std::function<bool()> emergency_stop;
     };
 
@@ -98,7 +103,9 @@ public:
     }
 
     /// True while `ticket` is its axis's latest arm. May be called under the driver's state lock.
-    bool latest(const Ticket& ticket) const { return serials_[ticket.axis].load() == ticket.serial; }
+    bool latest(const Ticket& ticket) const {
+        return ticket.serial != 0 && serials_[ticket.axis].load() == ticket.serial;
+    }
 
     /// With no driver lock held. Starts the body of `ticket` when it is still its axis's latest arm, else nothing.
     /// A start the slot refuses runs `body.emergency_stop` and throws DriverException.
