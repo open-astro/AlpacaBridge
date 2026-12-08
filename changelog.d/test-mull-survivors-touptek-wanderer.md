@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **The weekly Mull compare is green for ToupTek and WandererAstro** (ToupTek and WandererAstro tests, issue #3259). New cases over the shared ToupTek wrapper's fake `Api` cover the RAW11 bit depth, the heat, fan and filter wheel position options, the pixel size read and the guiding state, and the catalog case now checks the factory's own refusal text for an unknown `switchType`. Two cases per WandererAstro Cover and filter wheel scan count the probe's reads, so a hung-up port or a persistent read error that is no longer backed off (50 ms) fails them. Three ToupTek survivors are triaged into the baseline (two equivalent, one Mull misreport), and the stale entries the run listed are pruned.

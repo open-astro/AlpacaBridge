@@ -1156,21 +1156,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
-    "at": 47,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected_.load()) {",
-    "identity": [
-      1,
-      13,
-      0,
-      30,
-      "((void)(connected_), true)"
-    ],
-    "classification": "equivalent",
-    "reason": "The protocol destructor disconnects when the branch is bypassed; its disconnect function is idempotent when forced on an already disconnected instance."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
     "at": 53,
     "mutator": "cxx_remove_void_call",
     "line": "connected_.store(false);",
@@ -1321,66 +1306,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
-    "at": 195,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!firmware || !angle || !backlash || !reverse) {",
-    "identity": [
-      1,
-      14,
-      0,
-      22,
-      "((void)(firmware), true)"
-    ],
-    "classification": "misreport",
-    "reason": "Disengaged optional dereference diagnosed by the libstdc++ assertion build; normal release can fail to detect the bad access."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
-    "at": 195,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!firmware || !angle || !backlash || !reverse) {",
-    "identity": [
-      1,
-      27,
-      0,
-      32,
-      "((void)(angle), true)"
-    ],
-    "classification": "misreport",
-    "reason": "Disengaged optional dereference diagnosed by the libstdc++ assertion build; normal release can fail to detect the bad access."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
-    "at": 195,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!firmware || !angle || !backlash || !reverse) {",
-    "identity": [
-      1,
-      37,
-      0,
-      45,
-      "((void)(backlash), true)"
-    ],
-    "classification": "misreport",
-    "reason": "Disengaged optional dereference diagnosed by the libstdc++ assertion build; normal release can fail to detect the bad access."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
-    "at": 195,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!firmware || !angle || !backlash || !reverse) {",
-    "identity": [
-      1,
-      50,
-      0,
-      57,
-      "((void)(reverse), true)"
-    ],
-    "classification": "misreport",
-    "reason": "Disengaged optional dereference diagnosed by the libstdc++ assertion build; normal release can fail to detect the bad access."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
     "at": 230,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "tcflush(fd, TCIFLUSH);",
@@ -1468,21 +1393,6 @@
     ],
     "classification": "misreport",
     "reason": "Removing disconnect caused SIGABRT on destruction during an active move."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
-    "at": 391,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!handshake.has_value() || handshake->model.rfind(kRotatorModelPrefix, 0) != 0) {",
-    "identity": [
-      1,
-      14,
-      0,
-      35,
-      "((void)(handshake), true)"
-    ],
-    "classification": "misreport",
-    "reason": "Disengaged optional dereference diagnosed by the libstdc++ assertion build; normal release can fail to detect the bad access."
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",

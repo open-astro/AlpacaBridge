@@ -28,6 +28,11 @@
 
 #include "fake_deepskydad_flatpanel.h"
 #endif
+#ifdef FAKE_CONFORMU_PRIMALUCELAB
+#include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
+
+#include "fake_primalucelab_alto.h"
+#endif
 #ifdef FAKE_CONFORMU_GEMINI
 #include <alpacacore/vendor/gemini/gemini_flatpanel_driver.h>
 
@@ -82,6 +87,24 @@ inline FakeDeepSkyDadFlatPanel& deepskydad_flatpanel() {
 }
 inline std::unique_ptr<CoverCalibratorDriver> make_deepskydad_flatpanel(int device_number) {
     return vendor::deepskydad::create_deepskydad_covercalibrator(device_number, deepskydad_flatpanel().slave_path());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_PRIMALUCELAB
+// The ALTO's travel time is not measured yet; 20 status polls (about 10 s at the driver's 500 ms poll) keep the move
+// visible to ConformU, which would otherwise judge the cover synchronous.
+inline constexpr int kPrimaLuceAltoTravelPolls = 20;
+inline FakePrimaLuceAlto& primalucelab_alto() {
+    static FakePrimaLuceAlto fake;
+    static const bool configured = [] {
+        fake.set_polls(kPrimaLuceAltoTravelPolls);
+        return true;
+    }();
+    (void)configured;
+    return fake;
+}
+inline std::unique_ptr<CoverCalibratorDriver> make_primalucelab_alto(int device_number) {
+    return vendor::primalucelab::create_primalucelab_alto(device_number, primalucelab_alto().slave_path());
 }
 #endif
 
