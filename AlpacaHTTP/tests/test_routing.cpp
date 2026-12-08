@@ -4024,6 +4024,36 @@ int main() {
         EXPECT(automatic.value("primaluceIndex", -1) == 2);
         remove_device(router, "primalucelab", "observingconditions", 9874);
     }
+    {
+        // case: primalucelab ALTO cover motor config round-trips
+        // The ALTO uses the same fields on its own port: serial with portPath, then auto with primaluceIndex.
+        const auto serial = roundtrip_config(router,
+                                             {{"vendor", "primalucelab"},
+                                              {"deviceType", "covercalibrator"},
+                                              {"deviceNumber", 9873},
+                                              {"connectionType", "serial"},
+                                              {"portPath", "/dev/serial/by-id/usb-Silicon_Labs_CP2102N-if00-port0"},
+                                              {"primaluceIndex", 0}},
+                                             "CoverCalibrator", 9873);
+        EXPECT(serial.is_object() && !serial.empty());
+        EXPECT(serial.value("vendor", "") == "primalucelab");
+        EXPECT(serial.value("connectionType", "") == "serial");
+        EXPECT(serial.value("portPath", "") == "/dev/serial/by-id/usb-Silicon_Labs_CP2102N-if00-port0");
+        EXPECT(serial.value("primaluceIndex", -1) == 0);
+        remove_device(router, "primalucelab", "covercalibrator", 9873);
+
+        const auto by_index = roundtrip_config(router,
+                                               {{"vendor", "primalucelab"},
+                                                {"deviceType", "covercalibrator"},
+                                                {"deviceNumber", 9874},
+                                                {"connectionType", "auto"},
+                                                {"primaluceIndex", 1}},
+                                               "CoverCalibrator", 9874);
+        EXPECT(by_index.is_object() && !by_index.empty());
+        EXPECT(by_index.value("connectionType", "") == "auto");
+        EXPECT(by_index.value("primaluceIndex", -1) == 1);
+        remove_device(router, "primalucelab", "covercalibrator", 9874);
+    }
 #endif
 
 #ifdef ALPACACORE_ENABLE_QHY
@@ -9940,7 +9970,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 62);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 63);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build

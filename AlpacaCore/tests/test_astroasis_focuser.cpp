@@ -1511,3 +1511,57 @@ TEST_CASE("Astroasis Focuser Driver - a lost link is stamped once on the task cl
     REQUIRE(rig.driver().get_connected());
     CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
 }
+
+// Falsified by: astroasis_focuser_driver.cpp:354 test link_alive() in the catch of probe() as always false (a poll
+// that failed with the link alive stamps a loss that has not happened, the case finds the stamp at the first tick);
+// astroasis_focuser_driver.cpp:65 delete the link_lost_at_.note(clock_.now()) call in the on_lost callback (the loss
+// by silence is never stamped).
+TEST_CASE("Astroasis Focuser Driver - a loss by silence is stamped when the bound passes, not at the first failed poll",
+          "[astroasis][focuser][snapshot][unit]") {
+    using alpacacore::vendor::astroasis::consume_link_lost_at_for_testing;
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    (void)rig.connect();
+    REQUIRE(rig.driver().get_connected());
+
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->dead = true;  // reads time out: the link stays alive, only the answers stop
+    }
+    rig.tick();
+    REQUIRE(rig.driver().get_connected());
+    CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());  // a failed poll is not a loss yet
+
+    rig.clock().advance(std::chrono::seconds(31));
+    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+    const auto lost_at = rig.clock().now();
+    const auto deadline = std::chrono::steady_clock::now() + kBound;
+    while (rig.clock().waiter_count() != 0 && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE_FALSE(rig.driver().get_connected());
+    CHECK(consume_link_lost_at_for_testing(rig.driver()) == lost_at);
+}
+
+// Falsified by: astroasis_focuser_driver.cpp:345 delete the link_lost_at_.note(clock_.now()) call in probe() (a loss
+// that a Move's failed write latched is never stamped: the poll that finds it does not run an exchange).
+TEST_CASE("Astroasis Focuser Driver - a loss latched by a failed Move is stamped by the next poll",
+          "[astroasis][focuser][snapshot][unit]") {
+    using alpacacore::vendor::astroasis::consume_link_lost_at_for_testing;
+    AstroasisRig rig;
+    const auto& state = rig.fake().state;
+    (void)rig.connect();
+    REQUIRE(rig.driver().get_connected());
+
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->removed = true;
+    }
+    CHECK_THROWS_AS(rig.driver().move(2000), alpacacore::AlpacaException);    // the write fails and latches the loss
+    CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());  // no poll has seen it yet
+
+    rig.tick();
+    const auto lost_at = rig.clock().now();
+    REQUIRE_FALSE(rig.driver().get_connected());
+    CHECK(consume_link_lost_at_for_testing(rig.driver()) == lost_at);
+}

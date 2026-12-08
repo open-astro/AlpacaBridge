@@ -395,6 +395,18 @@
   },
   {
     "vendor": "primalucelab",
+    "deviceType": "covercalibrator",
+    "displayName": "PrimaLuceLab ALTO Cover Motor",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_PRIMALUCELAB",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "primaluceIndex", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex"}
+    ]
+  },
+  {
+    "vendor": "primalucelab",
     "deviceType": "focuser",
     "displayName": "PrimaLuceLab Focuser (ESATTO, SESTO SENSO 3)",
     "available": true,

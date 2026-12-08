@@ -3271,7 +3271,14 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the ToupTek device
 
     DeviceConfig bad_thermal;
     bad_thermal.set("switchType", std::string{"Thermal"});
-    require_alpaca_error([&] { (void)catalog.create(kTouptekSwitchKey, bad_thermal, 7); }, AlpacaError::InvalidValue);
+    // The factory's own refusal, by its text: a build without StellaVita also answers InvalidValue ("not built").
+    try {
+        (void)catalog.create(kTouptekSwitchKey, bad_thermal, 7);
+        FAIL("an unknown switchType must throw");
+    } catch (const AlpacaException& e) {
+        CHECK(e.error_code() == AlpacaError::InvalidValue);
+        CHECK(std::string(e.what()) == "Unknown ToupTek switchType 'Thermal' (expected 'thermal' or 'stellavita')");
+    }
 #ifdef ALPACACORE_TOUPTEK_STELLAVITA
     auto powerbox = catalog.create(kTouptekSwitchKey, DeviceConfig{}, 8);  // the default is stellavita
     REQUIRE(powerbox != nullptr);
