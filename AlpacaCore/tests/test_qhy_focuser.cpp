@@ -1237,18 +1237,19 @@ TEST_CASE("QHY Q-Focuser wrapper - a reply fragment cannot finish after its read
     alpacacore::test::FakeQhyQFocuser fake;
     alpacacore::vendor::qhy::QFocuserProtocolWrapper wrapper;
     auto config = wrapper_config(fake);
-    config.serial_timeout_ms = 500;
+    config.serial_timeout_ms = 2000;
     (void)wrapper.connect(config);
     fake.set_reply(5, "");
+    // The fake counts the proactive kick and then the fallback kick that the wrapper writes when its 200 ms
+    // slice ends with no complete object. That second kick is the slice boundary: no sleep stands in for it.
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.quiescent(); }));
+    const int kicks_before = fake.kicks();
 
     auto sender = std::async(std::launch::async, [&] {
-        if (!alpacacore::test::wait_until([&] { return fake.count("\"cmd_id\":5}") == 1; }, 1s)) return false;
-        const auto command_seen = std::chrono::steady_clock::now();
-        std::this_thread::sleep_until(command_seen + 180ms);
+        if (!alpacacore::test::wait_until([&] { return fake.count("\"cmd_id\":5}") == 1; }, 5s)) return false;
         fake.send_raw(R"({"idx":5,"pos":1200)");
-        std::this_thread::sleep_until(command_seen + 215ms);
+        if (!alpacacore::test::wait_until([&] { return fake.kicks() >= kicks_before + 2; }, 5s)) return false;
         fake.send_raw("}");
-        std::this_thread::sleep_until(command_seen + 240ms);
         fake.send_raw(R"({"idx":5,"pos":1300})");
         return true;
     });

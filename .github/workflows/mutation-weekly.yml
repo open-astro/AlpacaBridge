@@ -126,12 +126,21 @@ jobs:
             mutant_timeout_ms: 480000
             minutes: 360
           # Run 47633472569: 174 of 295 mutants in 341 minutes, 0.51 per minute; two shards of about 148, estimated at 4.8 hours.
+          # Run 47952468791: flatpanel-wire-1 (149 mutants; 5 h 49 min in run 47877716040) passed the 360-minute limit; two shards of 73 and 76, estimated at 3 hours.
           - vendor: gemini
-            shard: flatpanel-wire-1
+            shard: flatpanel-wire-1a
             scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
             option: GEMINI
             packages: ""
-            ranges: "gemini_flatpanel_protocol_wrapper.cpp:1-347"
+            ranges: "gemini_flatpanel_protocol_wrapper.cpp:1-150"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: gemini
+            shard: flatpanel-wire-1b
+            scope: 'vendors/gemini/gemini_flatpanel_protocol_wrapper[.]cpp$'
+            option: GEMINI
+            packages: ""
+            ranges: "gemini_flatpanel_protocol_wrapper.cpp:151-347"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: gemini
