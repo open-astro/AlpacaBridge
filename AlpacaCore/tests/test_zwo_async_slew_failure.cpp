@@ -1991,6 +1991,52 @@ TEST_CASE("ZWO goto-safety - a reconnect after a link lost during a GOTO or a Mo
     }
 }
 
+TEST_CASE("ZWO goto-safety - a reconnect's :Q is checked and sent again while the mount still moves",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    const int ignored = GENERATE(1, 10);
+    CAPTURE(ignored);
+    REQUIRE(rig.mount.drop_link());
+    for (int i = 0; i < 40 && rig.driver->get_connected(); ++i) rig.tick();
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.mount.ignore_stops(ignored);
+    const int q_before = count_exact(rig.mount, ":Q");
+    rig.connect();
+    run_polls(rig, std::chrono::seconds(4), std::chrono::seconds(1));
+    std::string message;
+    const auto slewing = read_slewing(*rig.driver, &message);
+    CAPTURE(message, rig.mount.slewing());
+    if (ignored == 1) {
+        CHECK(count_exact(rig.mount, ":Q") == q_before + 2);
+        CHECK(slewing == SlewingRead::False);
+    } else {
+        CHECK(count_exact(rig.mount, ":Q") == q_before + 3);
+        CHECK(slewing == SlewingRead::Threw);
+    }
+}
+
+TEST_CASE("ZWO goto-safety - a link lost again before the reconnect's :Q is verified leaves the stop owed",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    start_held_goto(rig);
+    const auto lose_and_reconnect = [&] {
+        REQUIRE(rig.mount.drop_link());
+        for (int i = 0; i < 40 && rig.driver->get_connected(); ++i) rig.tick(std::chrono::milliseconds(50));
+        REQUIRE_FALSE(rig.driver->get_connected());
+        rig.connect();
+    };
+    rig.mount.ignore_stops(1);
+    lose_and_reconnect();
+    REQUIRE(rig.mount.slewing());
+    const int q_before = count_exact(rig.mount, ":Q");
+    lose_and_reconnect();
+    CHECK(count_exact(rig.mount, ":Q") == q_before + 1);
+    CHECK_FALSE(rig.mount.slewing());
+}
+
 TEST_CASE("ZWO goto-safety - the slew bound's :Q is checked and sent again while the mount still moves",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;

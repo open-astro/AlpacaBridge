@@ -391,6 +391,9 @@ datagrams before each send so replies cannot get off-by-one.
     however short the outage. A GOTO-mode axis found running after a link loss is stopped too: it is never
     tracking. The #521 window (`kRelinkMotionPreserveWindow`) now keeps only a speed-mode axis the driver
     cannot attribute (tracking, most likely); a first connect with no loss stamp still stops nothing.
+    A stop that fails, or an axis still running after the 2 s connect budget, is handed to AbortSlew's stop check
+    (`relink_stop_unverified_`, #3348): Slewing reads true until it verifies and raises when it does not. The check
+    stops both axes, so it does not run beside an axis the window kept running.
   - *MoveAxis cap.* One MoveAxis call keeps its axis running for `util::kMaxMoveAxisDuration` (60 s) at most
     (`enforce_move_axis_cap_locked()`, run by every status poll, so it adds no clock waiter); a new MoveAxis call on the axis restarts it. On expiry the axis gets `:L`,
     RA's drive stays off (no tracking restore: the client that owned the jog is gone) and Slewing raises.

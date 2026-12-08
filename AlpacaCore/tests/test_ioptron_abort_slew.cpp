@@ -17,6 +17,7 @@
 #ifndef _WIN32
 
 #include <alpacacore/telescope_driver.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 
 #include <chrono>
@@ -543,6 +544,68 @@ TEST_CASE("iOptron AbortSlew - a disconnect ends the stop check, which sends no 
     advance_for(rig.clock, std::chrono::seconds(5));
     CHECK(rig.stops() == stops);
     CHECK_FALSE(rig.driver->get_connected());
+}
+
+// Issue #2396 (AB-9): the :Q# a reconnect sends for a GOTO the lost link left running is a stop like AbortSlew's, so a
+// mount that ignores it must not read as stopped.
+TEST_CASE("iOptron Link - a relink stop the mount ignores is sent again, then Slewing raises",
+          "[ioptron][telescope][abort][unit][link-lost][goto-safety]") {
+    const bool status_lies = GENERATE(false, true);
+    CAPTURE(status_lies);
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    alpacacore::test::FakeTaskClock clock;
+    REQUIRE(mount.ok());
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, endpoint(mount.port()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    mount.ignore_stops(10);
+    driver->slew_to_coordinates_async(6.0, 45.0);
+    REQUIRE(wait_for_command(mount, ":MS1#", 1));
+    REQUIRE(mount.moving());
+    // The fault latches and stands past the staleness bound: the link is lost with the GOTO running.
+    const auto lose_link = [&] {
+        mount.set_fail_reads(true);
+        for (int i = 0; i < 4; ++i) CHECK_THROWS(driver->sync_to_coordinates(12.0, 20.0));
+        clock.advance(alpacacore::util::kLinkStalenessBound);
+        CHECK_THROWS((void)driver->get_tracking());
+        REQUIRE_FALSE(driver->get_connected());
+        mount.set_fail_reads(false);
+    };
+    lose_link();
+    mount.status_lies_until_stable(status_lies);
+
+    const int q_before = mount.count(":Q#");
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string then = GENERATE(std::string("never obeys"), std::string("obeys"), std::string("lost again"));
+    CAPTURE(then);
+    if (then == "lost again") {
+        lose_link();
+        mount.ignore_stops(0);
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+        CHECK_FALSE(mount.moving());  // the stop was still owed
+        driver->set_connected(false);
+        return;
+    }
+    if (then == "obeys") {
+        mount.ignore_stops(0);
+        CHECK(advance_until(clock, [&] { return !mount.moving(); }));
+        advance_for(clock, std::chrono::seconds(4));
+        CHECK(mount.count(":Q#") == q_before + 2);
+        CHECK(slewing_error(*driver).empty());
+        CHECK_FALSE(driver->get_slewing());
+        driver->set_connected(false);
+        return;
+    }
+    advance_until(clock, [&] { return !slewing_error(*driver).empty(); });
+    const std::string error = slewing_error(*driver);
+    const std::string outcome = !error.empty() ? error : (driver->get_slewing() ? "true" : "false");
+    CAPTURE(outcome);
+    CHECK(mount.moving());
+    CHECK(outcome == kStopNotVerified);
+    CHECK(mount.count(":Q#") == q_before + 3);
+    driver->set_connected(false);
 }
 
 #endif
