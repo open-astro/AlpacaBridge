@@ -412,6 +412,38 @@ TEST_CASE("SynScan async - Park returns immediately, AtPark flips when the slew 
     driver->set_connected(false);
 }
 
+// The settle time runs after the park GOTO ends, before AtPark: a 5 s settle parks 5 s of virtual time later than none.
+// Virtual time moves only while the Park body waits on the clock, so both parks take the same steps but the settle.
+TEST_CASE("SynScan async - Park waits the slew settle time before AtPark", "[synscan][telescope][async][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
+        std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    park_body.install(*driver);
+    const auto park_time = [&](int settle_seconds) {
+        driver->set_slew_settle_time(settle_seconds);
+        const auto start = clock.now();
+        driver->park();
+        REQUIRE(park_body.finish(clock));
+        REQUIRE(driver->get_at_park());
+        const auto took = clock.now() - start;
+        driver->unpark();
+        return took;
+    };
+    const auto without_settle = park_time(0);
+    const auto with_settle = park_time(5);
+    INFO("park without settle " << std::chrono::duration<double>(without_settle).count() << " s, with a 5 s settle "
+                                << std::chrono::duration<double>(with_settle).count() << " s");
+    CHECK(with_settle - without_settle >= std::chrono::seconds(5));
+    CHECK(with_settle - without_settle <= std::chrono::seconds(5) + std::chrono::milliseconds(300));
+    driver->set_connected(false);
+}
+
 // #2824: the park deadline is the shared slew budget (util::park_time_budget(), 300 s), and its stop is verified.
 TEST_CASE("SynScan async - a park still slewing at the 300 s slew budget is stopped, and the stop is verified",
           "[synscan][telescope][async][goto-safety]") {
