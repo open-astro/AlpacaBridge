@@ -176,6 +176,9 @@ std::string read_json_object(int fd, int timeout_ms, bool& link_dead,
     std::string buf;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (std::chrono::steady_clock::now() < deadline) {
+        // A give-way mid-frame drops the bytes read so far on purpose: the command's own read skips the rest as
+        // leading garbage (no '{') and its tcflush clears what is left. Returning the partial buffer would hand
+        // the caller a frame that does not parse.
         if (commands_waiting != nullptr && commands_waiting->load() > 0) return {};
         auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
