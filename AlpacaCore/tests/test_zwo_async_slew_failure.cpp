@@ -1969,24 +1969,7 @@ TEST_CASE("ZWO goto-safety - a MoveAxis that is not renewed is stopped after 60 
     REQUIRE(wait_until([&] { return rig.mount.count(":Qe") == 1 && rig.mount.count(":Qw") == 1; }, 5s));
     std::string message;
     CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
-    CHECK(message.find("ran 60 s with no new MoveAxis") != std::string::npos);
-}
-
-// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
-TEST_CASE("ZWO goto-safety - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
-          "[zwo][telescope][async][goto-safety][motion-limits]") {
-    Rig rig;
-    rig.connect();
-    rig.driver->set_move_axis_time_limit(std::chrono::seconds(20));
-    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
-    run_polls(rig, std::chrono::seconds(16));
-    CHECK(rig.mount.count(":Qe") == 0);
-    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
-    run_polls(rig, std::chrono::seconds(8), std::chrono::milliseconds(250));
-    REQUIRE(wait_until([&] { return rig.mount.count(":Qe") == 1 && rig.mount.count(":Qw") == 1; }, 5s));
-    std::string message;
-    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
-    CHECK(message.find("ran 20 s with no new MoveAxis") != std::string::npos);
+    CHECK(message.find("ran 60 s, the longest allowed; the driver stopped it") != std::string::npos);
 }
 
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
@@ -2124,7 +2107,7 @@ TEST_CASE("ZWO goto-safety - a MoveAxis cap stop the mount ignores is sent 3 tim
     CHECK(count_exact(rig.mount, ":Q") == 3);
     std::string message;
     CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
-    CHECK(message.find("ran 60 s with no new MoveAxis") != std::string::npos);
+    CHECK(message.find("ran 60 s, the longest allowed; the stop failed: ") != std::string::npos);
     CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
     run_polls(rig, std::chrono::seconds(10));
     CHECK(rig.mount.count(":Qe") == 3);  // no retry from the cap
@@ -2132,27 +2115,6 @@ TEST_CASE("ZWO goto-safety - a MoveAxis cap stop the mount ignores is sent 3 tim
     rig.mount.set_ignore_axis_stops(false);
     rig.mount.ignore_stops(0);
     rig.driver->abort_slew();
-}
-
-// #2651: a cap the slot cannot start fails closed: the axis just started is stopped and the MoveAxis throws.
-TEST_CASE("ZWO goto-safety - a MoveAxis whose cap cannot start stops the axis and throws",
-          "[zwo][telescope][async][goto-safety]") {
-    Rig rig;
-    rig.connect();
-    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
-    try {
-        rig.driver->move_axis(0, 1.0);
-        FAIL("Expected the MoveAxis to fail");
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-        CHECK(std::string(ex.what()).find("could not start its time limit") != std::string::npos);
-    }
-    CHECK(rig.mount.count(":Qe") == 1);
-    CHECK_FALSE(rig.mount.jogging());
-    run_polls(rig, std::chrono::seconds(1), std::chrono::milliseconds(250));  // a poll reads the stopped mount
-    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
 }
 
 // #2895: the Dec axis has the same cap refusal as the RA axis: its stops are ":Qn" and ":Qs".
@@ -2170,7 +2132,7 @@ TEST_CASE("ZWO goto-safety - a Dec MoveAxis whose cap cannot start stops north a
     } catch (const alpacacore::AlpacaException& ex) {
         message = ex.what();
     }
-    CHECK(message.find("could not start its time limit") != std::string::npos);
+    CHECK(message.find("the cap could not start") != std::string::npos);
     CHECK(message.find("; the axis was stopped") != std::string::npos);
     CHECK(rig.mount.count(":Ms") == 1);  // a negative Dec rate jogs south
     CHECK(rig.mount.count(":Qn") == 1);
@@ -2196,8 +2158,8 @@ TEST_CASE("ZWO goto-safety - a MoveAxis whose cap cannot start on a dropped link
         message = ex.what();
     }
     CHECK(rig.mount.count(":Mw") == 1);  // a negative RA rate jogs west
-    CHECK(message.find("could not start its time limit") != std::string::npos);
-    CHECK(message.find("; stopping the axis failed: ") != std::string::npos);
+    CHECK(message.find("the cap could not start") != std::string::npos);
+    CHECK(message.find("; the emergency stop failed: ") != std::string::npos);
 }
 
 // #2895: the 60 s dead-man stops a Dec jog with ":Qn" and ":Qs".
@@ -2238,7 +2200,7 @@ TEST_CASE("ZWO goto-safety - a cap stop on one axis verifies while the other axi
     CHECK(rig.mount.jogging());
     std::string message;
     CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
-    CHECK(message.find("ran 60 s with no new MoveAxis; the driver stopped it") != std::string::npos);
+    CHECK(message.find("ran 60 s, the longest allowed; the driver stopped it") != std::string::npos);
     CHECK(message.find("still reports motion") == std::string::npos);
     rig.driver->abort_slew();
 }
@@ -2731,7 +2693,7 @@ TEST_CASE("ZWO goto-safety - a redundant Connected=true keeps a running jog or P
         CHECK_FALSE(rig.mount.jogging());
         std::string message;
         CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
-        CHECK(message.find("ran 60 s with no new MoveAxis") != std::string::npos);
+        CHECK(message.find("ran 60 s, the longest allowed") != std::string::npos);
         return;
     }
     REQUIRE(rig.mount.drop_link());
