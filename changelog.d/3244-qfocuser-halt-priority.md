@@ -4,4 +4,4 @@
 
 ### Added (tests)
 
-- QHY Q-Focuser: the test fake now copies the firmware's quiet spell and garbled duplicate reply after each temperature read. A `Halt` sent while the background read is stuck in that spell finishes within 1 s, and a reply held behind the garbled frame arrives within 150 ms of it.
+- QHY Q-Focuser: the test fake now copies the firmware's quiet spell and garbled duplicate reply after each temperature read. A `Halt` sent while the background read is stuck in that spell finishes within 1 s, a reply held behind the garbled frame arrives well within the old 200 ms nudge (the test allows 180 ms), and a background read sends no extra nudge once a command is waiting.
