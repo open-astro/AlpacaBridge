@@ -69,6 +69,9 @@ public:
     };
 
     /// What one start runs. Per start, so the callbacks can carry the driver's own context (a claim, a move id).
+    /// Rule: the hooks' stop and the outcome each re-check, under the driver's own lock, that this move still owns
+    /// the axis (connected, not cancelled or superseded, the jog still the one this body capped) before they send or
+    /// keep anything. latest() is no substitute: a body can start for a ticket a cancel has just retired.
     struct Body {
         /// The verified stop's hooks, built on the body's thread as it starts; they run once the limit has passed.
         std::function<StopVerifyHooks(OperationContext&)> hooks;
@@ -110,9 +113,11 @@ public:
         return ticket;
     }
 
-    /// True while `ticket` is its axis's latest arm. May be called under the driver's state lock. The lock-free read
-    /// is enough: the start lock serialises starts, and arm() and cancel() bump the serial before they cancel the slot,
-    /// so a driver adds no read of its own lock around it.
+    /// True while `ticket` is its axis's latest arm: one atomic load, so it may be called under the driver's state
+    /// lock. It is a filter, not a guarantee: cancel() does not take the start lock, so a cancel can land between
+    /// start()'s latest() check and the slot start, and a body can then start for a retired ticket. That is safe only
+    /// because every Body re-checks ownership under the driver's own lock before it sends a stop and before it keeps
+    /// an outcome (see Body).
     bool latest(const Ticket& ticket) const {
         return ticket.serial != 0 && serials_[ticket.axis].load() == ticket.serial;
     }
