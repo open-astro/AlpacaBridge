@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **PrimaLuceLab ECCO2 re-scan case no longer reaches into another test's fake**. In "re-scans when the resolved endpoint dies" the old fake ECCO was destroyed, which freed its `/dev/pts` number. Under parallel ctest another test process could get that number, and the driver's retry of the old path then connected to that process's fake: this case saw no second scan, and "skips held and silent ports" saw requests on a port it holds. Both failed together in a merge-queue run. Now each endpoint is a link to its fake's node, the old endpoint dies by removing its link, and every fake lives until the case ends, so no pts number is freed while the driver may still retry one. The asserts did not change.

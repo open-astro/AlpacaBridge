@@ -931,8 +931,18 @@ TEST_CASE("PrimaLuceLab ECCO auto-detect - resolves at connect and reuses the en
 
 TEST_CASE("PrimaLuceLab ECCO auto-detect - re-scans when the resolved endpoint dies",
           "[primalucelab][ecco][observingconditions][fake]") {
-    std::unique_ptr<FakePrimaLuceLabEcco> fake;
-    alpacacore::test::check_deferred_connect_re_resolves<Info>(make_deferred(), [&fake] { return spawn(fake); });
+    // Each endpoint is a link to its fake's /dev/pts node, and the old endpoint dies by removing its link. Destroying
+    // the old fake instead would free its pts number: a test in another ctest process could get it, and the retry of
+    // the old path would then connect to that test's fake (no second scan here, stray requests there). The fakes live
+    // until the case ends, so no number is freed while the driver may still retry one.
+    std::vector<std::unique_ptr<FakePrimaLuceLabEcco>> fakes;
+    std::unique_ptr<alpacacore::test::ReplugPort> link;
+    alpacacore::test::check_deferred_connect_re_resolves<Info>(make_deferred(), [&fakes, &link] {
+        link.reset();  // the old node vanishes
+        fakes.push_back(std::make_unique<FakePrimaLuceLabEcco>());
+        link = std::make_unique<alpacacore::test::ReplugPort>(*fakes.back());
+        return Info{link->path.string()};
+    });
 }
 
 TEST_CASE("PrimaLuceLab ECCO auto-detect - the production factory constructs with no hardware",
