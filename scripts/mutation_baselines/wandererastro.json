@@ -1855,5 +1855,20 @@
     ],
     "classification": "equivalent",
     "reason": "The reader still calls SerialLink::note_error, which rejects non-loss errno unless the link was already lost. On the latter path the existing latch keeps the first loss reason and a stop is already requested. The non-loss EINVAL test passed the ARM64 replay."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
+    "at": 48,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      1,
+      13,
+      0,
+      30,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The protocol destructor already disconnects, and the forced extra disconnect on an already disconnected rotator has no reader, port or connected session to tear down (same as the box and cover drivers' destructors). Replayed by hand: the 155 rotator cases pass with the branch forced."
   }
 ]

@@ -289,86 +289,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 277,
-    "mutator": "cxx_and_to_or",
-    "line": "if (info.flags & Api::FLAG_RAW16)",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): Cam 14 expects bit_depth_max 14"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 278,
-    "mutator": "cxx_assign_const",
-    "line": "info.bit_depth_max = 16;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): Full Cam bit_depth_max==16"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 279,
-    "mutator": "cxx_and_to_or",
-    "line": "else if (info.flags & Api::FLAG_RAW14)",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): Cam 12 expects 12"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 280,
-    "mutator": "cxx_assign_const",
-    "line": "info.bit_depth_max = 14;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): Cam 14 bit_depth_max==14"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 281,
-    "mutator": "cxx_and_to_or",
-    "line": "else if (info.flags & Api::FLAG_RAW12)",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): Cam 11 expects 11"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 282,
-    "mutator": "cxx_assign_const",
-    "line": "info.bit_depth_max = 12;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): Cam 12 bit_depth_max==12"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 283,
-    "mutator": "cxx_and_to_or",
-    "line": "else if (info.flags & Api::FLAG_RAW11)",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): Cam 10 expects 10"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 285,
-    "mutator": "cxx_and_to_or",
-    "line": "else if (info.flags & Api::FLAG_RAW10)",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): Cam 8 with no flags expects 8"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 286,
-    "mutator": "cxx_assign_const",
-    "line": "info.bit_depth_max = 10;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): Cam 10 bit_depth_max==10"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 288,
-    "mutator": "cxx_assign_const",
-    "line": "info.bit_depth_max = 8;  // FLAG_RAW8, or no raw-depth flag at all",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): Cam 8 bit_depth_max==8"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
     "at": 357,
     "mutator": "cxx_init_const",
     "line": "unsigned value = 0;",
@@ -1006,22 +926,6 @@
     "line": "y = 0.0f;",
     "classification": "equivalent",
     "reason": "Dead store: every path overwrites y (an SDK success writes it, the failure branch zeroes it)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 690,
-    "mutator": "cxx_assign_const",
-    "line": "x = 0.0f;",
-    "classification": "misreport",
-    "reason": "metadata_reads_and_their_refusals (C-API, not run): after the refused get_pixel_size(h,1), x==0"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 691,
-    "mutator": "cxx_assign_const",
-    "line": "y = 0.0f;",
-    "classification": "misreport",
-    "reason": "metadata_reads_and_their_refusals (C-API, not run): after the refused read, y==0"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -2782,5 +2686,21 @@
     "line": "const int limit = connected_.load() ? static_cast<int>(elements_.size())",
     "classification": "equivalent",
     "reason": "While connected, the fallback count equals elements_.size()"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 439,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "check(Api::get_Option(handle, option, &value), \"get_Option\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): CHECK(sdk.get_option(h, OPTION_RAW) == 4). Replayed by hand in alpacacore_touptek_c_api_tests: the case fails with the call replaced by 1 and passes with it restored."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
+    "at": 439,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "check(Api::get_Option(handle, option, &value), \"get_Option\");",
+    "classification": "misreport",
+    "reason": "each_option_accessor_uses_its_own_option (C-API, not run): CHECK(sdk.get_option(h, OPTION_RAW) == 4). Replayed by hand in alpacacore_touptek_c_api_tests: the case fails with the call replaced by 0 and passes with it restored."
   }
 ]

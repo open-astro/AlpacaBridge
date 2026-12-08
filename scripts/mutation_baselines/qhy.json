@@ -1742,21 +1742,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",
-    "at": 69,
-    "mutator": "cxx_remove_void_call",
-    "line": "shutdown_connection();",
-    "classification": "misreport",
-    "reason": "The exact omission of shutdown_connection aborts the existing ARM64 concurrent connect/disconnect/operate stress case because the asynchronous connection task was not joined.",
-    "identity": [
-      1,
-      9,
-      0,
-      30,
-      ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",
     "at": 115,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "bool get_connected() const override { return connected_.load() && util::LinkEpoch::is_open(link_.load()); }",
@@ -2372,21 +2357,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_qfocuser_protocol_wrapper.cpp",
-    "at": 333,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({resolved, name, true});",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 Q-Focuser scan case that lists a port held by another Q-Focuser without probing it.",
-    "identity": [
-      1,
-      17,
-      0,
-      61,
-      "((void)(candidates), (void)(resolved), (void)(name), (void)(true))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_qfocuser_protocol_wrapper.cpp",
     "at": 336,
     "mutator": "cxx_remove_void_call",
     "line": "candidates.push_back({resolved, name, false});",
@@ -2459,5 +2429,28 @@
       38,
       "((void)(modes), (void)(\"Normal\"))"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
+    "at": 101,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(focuser));",
+    "classification": "misreport",
+    "reason": "The omission fails the existing builtin catalog test (alpacacore_tests, 'Builtin catalog - register_builtin_factories makes the QHY devices available only when built'): creating the QHY Q-Focuser through the catalog throws because no factory was registered. Replayed by hand on x86_64: the 'Builtin catalog*' cases fail with the line replaced and pass with it restored."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
+    "at": 171,
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_target_.reset();",
+    "identity": [
+      1,
+      17,
+      0,
+      40,
+      "(void)(pending_target_)"
+    ],
+    "classification": "equivalent",
+    "reason": "pending_target_ is set only while connected, and every path out of that state clears it: the move body on arrival or failure, the caller when the start throws, and teardown. The connect branch runs from a disconnected driver, where it is already empty. Replayed by hand: the 90 CFW3 cases pass with the line removed."
   }
 ]

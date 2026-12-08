@@ -2596,5 +2596,20 @@
     "line": "connected_.store(false);",
     "classification": "equivalent",
     "reason": "connect() stores false at :274 before anything can throw, and connected_.store(true) at :320 is the last statement of the try, so nothing after it throws. Other writers only store false: lose_link :525, on_lost :515. Connect is serialized by transition_mutex_. So connected_ is already false whenever the catch at :321 runs."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_covercalibrator_driver.cpp",
+    "at": 254,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (command_hook_) command_hook_();",
+    "identity": [
+      2,
+      17,
+      0,
+      30,
+      "((void)(command_hook_), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "command_hook_ is a test seam that is null in production. Among the alpacacore_tests cases that drive this driver, only test_remotealpaca_covercalibrator.cpp:400 installs it, and that hook blocks only on its first call (held.exchange). OpenCover's body makes that first call, so CalibratorOn's call returns at once, and skipping it is indistinguishable. Replayed by hand: the 23 'Remote Alpaca CoverCalibrator' cases pass with the call skipped."
   }
 ]
