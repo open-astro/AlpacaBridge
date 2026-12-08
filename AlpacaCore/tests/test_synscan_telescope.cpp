@@ -2201,7 +2201,10 @@ TEST_CASE("SynScan Telescope Driver - a relink whose stops cannot be sent fails 
     std::string message;
     {
         SendFault fault([](const std::string& c) { return c == "M"; });
-        CHECK(alpacacore::test::error_code_of([&] { d.set_connected(true); }, &message) != 0);
+        // Stepped: a relink whose stop is sent waits on the task clock, so a missed fault fails here instead of
+        // hanging.
+        CHECK(alpacacore::test::error_code_of(
+                  [&] { alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); }); }, &message) != 0);
     }
     CHECK(message.find("the stop for the motion running when the link dropped did not take: Failed to send command "
                        "to mount") != std::string::npos);
@@ -2220,7 +2223,8 @@ TEST_CASE("SynScan Telescope Driver - a relink with two failed stops reports the
     {
         // The cancel's send fails first; the axis stops after it meet the closed link and fail with another reason.
         SendFault fault([](const std::string& c) { return c == "M"; }, EPIPE);
-        CHECK(alpacacore::test::error_code_of([&] { d.set_connected(true); }, &message) != 0);
+        CHECK(alpacacore::test::error_code_of(
+                  [&] { alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); }); }, &message) != 0);
     }
     CHECK(message.find("did not take: SynScan network link lost (write)") != std::string::npos);
     CHECK_FALSE(d.get_connected());
@@ -2250,7 +2254,7 @@ TEST_CASE("SynScan Telescope Driver - a relink whose stop failed sends no tracki
     rig.drop_link_during_goto();
     {
         SendFault fault([](const std::string& c) { return c == "M"; });
-        CHECK_THROWS(d.set_connected(true));
+        CHECK_THROWS(alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); }));
     }
     CHECK(rig.handset.command_count('T') == 0);
 }
