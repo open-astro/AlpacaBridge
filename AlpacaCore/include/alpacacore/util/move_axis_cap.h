@@ -102,7 +102,9 @@ public:
         return ticket;
     }
 
-    /// True while `ticket` is its axis's latest arm. May be called under the driver's state lock.
+    /// True while `ticket` is its axis's latest arm. May be called under the driver's state lock. The lock-free read
+    /// is enough: the start lock serialises starts, and arm() and cancel() bump the serial before they cancel the slot,
+    /// so a driver adds no read of its own lock around it.
     bool latest(const Ticket& ticket) const {
         return ticket.serial != 0 && serials_[ticket.axis].load() == ticket.serial;
     }

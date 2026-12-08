@@ -2877,6 +2877,22 @@ TEST_CASE("Bisque MoveAxis - a move not renewed within 60 s is stopped, and Slew
     CHECK(logs.warn_or_worse.load() == 0);
 }
 
+// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
+TEST_CASE("Bisque MoveAxis - a configured 20 s cap stops a move at 20 s, not 60 s",
+          "[bisque][telescope][goto-safety][taskclock][motion-limits]") {
+    ClockedBisque rig;
+    rig.driver->set_move_axis_time_limit(std::chrono::seconds(20));
+    rig.move(0, 0.5);
+    rig.clock.advance(std::chrono::seconds(19));
+    poll_now(*rig.driver);
+    CHECK(rig.mount.move_stops.load() == 0);
+    CHECK(rig.driver->get_slewing());
+    rig.advance_caps(std::chrono::seconds(2));
+    CHECK(rig.mount.move_stops.load() == 1);
+    CHECK(contains(slewing_failure(*rig.driver),
+                   "MoveAxis on axis 0 ran 20 s, the longest allowed; the driver stopped both axes"));
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, both axes, as DoCommand(10) stops both.
 TEST_CASE("Bisque MoveAxis - a cap stop ends both axes' MoveAxis in the lease book",
           "[bisque][telescope][goto-safety][taskclock][move-axis-lease]") {
