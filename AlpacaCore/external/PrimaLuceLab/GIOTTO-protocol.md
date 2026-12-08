@@ -32,12 +32,12 @@ Every GIOTTO key is unit-wide, under no node.
 | get `MODNAME` | model: `GIOTTO` on the rig. INDI does not read it at its handshake; this driver refuses a unit whose `MODNAME` does not contain `GIOTTO` (case, spaces, `-` and `_` ignored) |
 | get `SWVERS` | object; `SWAPP` is the firmware (`1.03.09` on the rig), read for the web UI. No firmware floor is known, so none is applied |
 | get `SN` | serial number, read for the description: `GIOTTO`, the size, then the unit's serial (`GIOTTO15000362`, a GIOTTO 150, on the rig) |
-| get `MAX_BRIGHTNESS` | the top of the brightness range, ASCOM's `MaxBrightness`. INDI's handshake fails without it, and so does this driver's connect (a value below 1 too). 114 on the rig's GIOTTO 120 and GIOTTO 150; the 220, 255 and 320 are **unconfirmed** |
+| get `MAX_BRIGHTNESS` | the top of the brightness range, ASCOM's `MaxBrightness`. INDI's handshake fails without it, and so does this driver's connect (a value below 1 too). 114 on the rig's GIOTTO 120, 150 and 255; the 220 and 320 are **unconfirmed** |
 | get `BRIGHTNESS` | the level the panel holds, 0..`MAX_BRIGHTNESS`, lit or not. During a fade it already reads the new level |
 | set `BRIGHTNESS` n | set the level; answers `"done"` (INDI checks for it) |
 | get `LIGHT` | 1 lit, 0 dark (INDI: `value == 1`) |
 | set `LIGHT` 1 / 0 | light on or off; answers `"done"` on the rig. INDI reads no reply, so this driver still takes no answer as no error and lets the next poll read the panel |
-| get `LIGHT_STATUS` | `off`, `fading` or `lighting` (rig). Not read by INDI |
+| get `LIGHT_STATUS` | `off`, `fading` or `lighting` (rig); `on` on a GIOTTO 255 lit at power-up (`LIGHT_ATPWON` 1). This driver only tests for `fading`. Not read by INDI |
 | get with several keys | one reply with every key asked: `{"LIGHT":"","BRIGHTNESS":""}` answers both (rig) |
 
 ## The driver's use
@@ -93,3 +93,16 @@ Raw serial from the Pi, AlpacaBridge not holding the port; each light change app
 - ConformU 4.6.0, this driver over localhost (run approved by the owner): 0 errors, 0 issues, 0 timing issues.
   `CalibratorOn` reached `Ready` after 0.6 s at 0, 28 and 56 and 1.1 s at 85 and 114 (ConformU polls the state about
   every 0.5 s); `CalibratorOff` was `Ready` at once. Report: `AlpacaCore/conformu/PrimaLuceLab/GIOTTO 120/Linux-arm64.txt`.
+
+## Observed on a GIOTTO 255 behind the ALTO-2 (fork rig, 2026-12-08)
+
+- `SN` `GIOTTO25500120`, `MODNAME` `GIOTTO`, `SWVERS` `{"SWAPP":"1.03.09","SWWEB":"1.1"}`, `MAX_BRIGHTNESS` 114,
+  `LIGHT_FADING` 1 with `LIGHT_FADING_TIME` 10, `NUM_STRIPLIGHTS` 1, and the same key set in an empty get as the 120.
+  USB: CP2102N `10c4:ea60` on port 2 of the ALTO-2's hub, the ALTO-2 on port 1.
+- `LIGHT_ATPWON` 1: after its 12 V was switched on the panel read `LIGHT` 1, `BRIGHTNESS` 0 and `LIGHT_STATUS` `on`, a
+  value the 120 and 150 never showed (they read `lighting` once lit). This driver tests only for `fading`, so the
+  panel was served lit at 0, `Ready`.
+- ConformU 4.6.0, this driver over localhost (run approved by the owner), starting from that state: 0 errors, 0
+  issues, 0 timing issues. `CalibratorOn` reached `Ready` after 0.6 s at 0, 28 and 56 and 1.1 s at 85 and 114;
+  `CalibratorOff` was `Ready` at once and left `LIGHT_STATUS` `off`. Report:
+  `AlpacaCore/conformu/PrimaLuceLab/GIOTTO 255/Linux-arm64.txt`.
