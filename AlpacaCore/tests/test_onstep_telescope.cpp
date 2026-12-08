@@ -1298,6 +1298,32 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis whose cap cannot start stops the
     driver->set_connected(false);
 }
 
+// #3304: when the stop after a refused cap start fails too, the MoveAxis error says so, not that the axis stopped.
+TEST_CASE("OnStep Telescope Driver - a refused cap start whose stop fails too reports it",
+          "[onstep][telescope][unit]") {
+    MoveAxisFake fake(true);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    // The link drops as the slot refuses: the stop that follows cannot be sent.
+    alpacacore::vendor::onstep::set_move_axis_cap_spawn_for_testing(
+        *driver, [&fake](const std::function<void()>&) -> std::thread {
+            (void)fake.server.drop_connections();
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    fake.guide_active->store(true);
+    try {
+        driver->move_axis(0, 1.0);
+        FAIL("MoveAxis returned success although no cap limits the move");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(ex.what()).find("; the emergency stop failed: ") != std::string::npos);
+        CHECK(std::string(ex.what()).find("the axis was stopped") == std::string::npos);
+    }
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(false);
+}
+
 // #1458: when the stop after a refused re-send fails too, the message says
 // so and Slewing stays true (#742): the mount may still be moving.
 TEST_CASE("OnStep Telescope Driver - a refused re-send whose stop fails too leaves Slewing true",

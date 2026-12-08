@@ -2632,16 +2632,14 @@ private:
     // body: the verified stop's hooks, the outcome it keeps for Slewing and the stop of a refused start (fail closed),
     // which is MoveAxis(axis, 0)'s own.
     util::MoveAxisCap::Body move_axis_cap_body(int axis) {
-        return {
-            .hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); },
-            .outcome = [this, axis](const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
-                                    const std::string& text) { keep_move_axis_cap_outcome(axis, ctx, outcome, text); },
-            .emergency_stop =
-                [this, axis] {
-                    static_cast<void>(move_axis_under_initiator(axis, 0.0));
-                    return true;
-                },
+        util::MoveAxisCap::Body body;
+        body.hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); };
+        body.outcome = std::bind_front(&BisqueTelescopeDriver::keep_move_axis_cap_outcome, this, axis);
+        body.emergency_stop = [this, axis] {
+            static_cast<void>(move_axis_under_initiator(axis, 0.0));
+            return true;
         };
+        return body;
     }
 
     // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, the axis still
