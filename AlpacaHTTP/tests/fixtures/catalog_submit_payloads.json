@@ -130,9 +130,9 @@
     "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 5}
   },
   "primalucelab/covercalibrator": {
-    "defaults": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 0},
-    "filled": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 27.5},
-    "connectionType=serial": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "serial", "portPath": "Example"}
+    "defaults": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceCoverModel": "alto", "primaluceIndex": 0},
+    "filled": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceCoverModel": "alto", "primaluceIndex": 27.5},
+    "connectionType=serial": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "serial", "primaluceCoverModel": "alto", "portPath": "Example"}
   },
   "primalucelab/focuser": {
     "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 0},

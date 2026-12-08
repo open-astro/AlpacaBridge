@@ -211,6 +211,10 @@ const std::vector<ConformuHost> kHosts = {
      "primalucelab-fake", "PrimaLuceLab ALTO cover motor (fake, test only)", "ALPACACORE_ENABLE_PRIMALUCELAB",
      "FakePrimaLuceAlto (simulated ALTO over a pseudo-terminal)",
      [] { return !cu::primalucelab_alto().slave_path().empty(); }, driver_of(cu::make_primalucelab_alto)},
+    {"primalucelab", "covercalibrator", "fake_primalucelab_giotto.h", alpacacore::DeviceType::CoverCalibrator,
+     "primalucelab-fake", "PrimaLuceLab GIOTTO flat panel (fake, test only)", "ALPACACORE_ENABLE_PRIMALUCELAB",
+     "FakePrimaLuceGiotto (simulated GIOTTO over a pseudo-terminal)",
+     [] { return !cu::primalucelab_giotto().slave_path().empty(); }, driver_of(cu::make_primalucelab_giotto)},
 #endif
 #ifdef FAKE_CONFORMU_ASTROASIS
     {"astroasis", "focuser", "fake_astroasis_hid.h", alpacacore::DeviceType::Focuser, "astroasis-fake",

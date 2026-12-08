@@ -31,7 +31,10 @@
 #ifdef FAKE_CONFORMU_PRIMALUCELAB
 #include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
 
+#include <alpacacore/vendor/primalucelab/primalucelab_giotto_driver.h>
+
 #include "fake_primalucelab_alto.h"
+#include "fake_primalucelab_giotto.h"
 #endif
 #ifdef FAKE_CONFORMU_GEMINI
 #include <alpacacore/vendor/gemini/gemini_flatpanel_driver.h>
@@ -105,6 +108,14 @@ inline FakePrimaLuceAlto& primalucelab_alto() {
 }
 inline std::unique_ptr<CoverCalibratorDriver> make_primalucelab_alto(int device_number) {
     return vendor::primalucelab::create_primalucelab_alto(device_number, primalucelab_alto().slave_path());
+}
+// The GIOTTO takes a level at once (no NotReady phase), so the fake needs no knob for ConformU.
+inline FakePrimaLuceGiotto& primalucelab_giotto() {
+    static FakePrimaLuceGiotto fake;
+    return fake;
+}
+inline std::unique_ptr<CoverCalibratorDriver> make_primalucelab_giotto(int device_number) {
+    return vendor::primalucelab::create_primalucelab_giotto(device_number, primalucelab_giotto().slave_path());
 }
 #endif
 

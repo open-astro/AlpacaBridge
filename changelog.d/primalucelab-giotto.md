@@ -1,0 +1,7 @@
+### Added
+
+- **PrimaLuceLab GIOTTO flat field panel** (AlpacaCore, vendor `primalucelab`): a CoverCalibrator driver for the GIOTTO on its own USB port (115200 8N1, PrimaLuceLab's JSON protocol, keys from INDI's `giotto.cpp`). `CalibratorOn(b)` sets the level, then the light; `CalibratorOff` turns the light off and keeps the level; `MaxBrightness` is the unit's `MAX_BRIGHTNESS`, read at connect. The cover is not present. Disconnect leaves the light as it is. It shares the PrimaLuceLab CoverCalibrator catalog entry with the ALTO: a new `primaluceCoverModel` field (`alto`, the default, or `giotto`) picks the device, and the index counts units of that model. The GIOTTO claims its port under its own owner name, so the ALTO and focuser scans skip a connected GIOTTO. Not yet validated on hardware.
+
+### Added (tests)
+
+- **PrimaLuceLab GIOTTO cases** (AlpacaCore): `test_primalucelab_giotto.cpp` over a pty fake GIOTTO (`fake_primalucelab_giotto.h`) on a fake clock (defaults, metadata, MODNAME matching, the cover not present, on/off order, levels out of range, refused and unanswered sets, an outside change, silent and unplugged units, a refused non-GIOTTO unit, an unusable `MAX_BRIGHTNESS` or first status, optional SN and firmware, deferred and by-index connects, the scans, and a Disconnect before an in-flight Connect), three `[stress]` cases, the contract sweep tier 1 entry and tier 2 host, the fake ConformU server row and the configuration round trip in `test_routing`.

@@ -20,20 +20,22 @@ namespace alpacacore::catalog {
 
 void register_primalucelab_schema(DeviceCatalog& catalog) {
     // One vendor entry ("PrimaLuceLab"): the two devices one focuser unit carries (the focuser, and the ARCO rotator
-    // plugged into it), and the ECCO2 environmental module and the ALTO cover motor, each on its own USB port.
+    // plugged into it), and the ECCO2 environmental module, the ALTO cover motor and the GIOTTO flat panel, each on
+    // its own USB port. The ALTO and the GIOTTO share the CoverCalibrator entry; primaluceCoverModel picks one.
     struct Device {
         DeviceType type;
         const char* display_name;
     } devices[] = {{DeviceType::Focuser, "PrimaLuceLab Focuser (ESATTO, SESTO SENSO 3)"},
                    {DeviceType::Rotator, "PrimaLuceLab ARCO Rotator"},
                    {DeviceType::ObservingConditions, "PrimaLuceLab ECCO2 Environmental Sensor"},
-                   {DeviceType::CoverCalibrator, "PrimaLuceLab ALTO Cover Motor"}};
+                   {DeviceType::CoverCalibrator, "PrimaLuceLab ALTO Cover Motor / GIOTTO Flat Panel"}};
     for (const auto& device : devices) {
         Schema schema;
         schema.key = DeviceKey{"primalucelab", device.type};
         schema.display_name = device.display_name;
         schema.build_option = "ALPACACORE_ENABLE_PRIMALUCELAB";
-        schema.fields = primalucelab_fields();
+        schema.fields = device.type == DeviceType::CoverCalibrator ? primalucelab_covercalibrator_fields()
+                                                                   : primalucelab_fields();
         catalog.add(std::move(schema));
     }
 }

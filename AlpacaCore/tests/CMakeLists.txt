@@ -593,7 +593,8 @@ endif()
 if(TARGET alpacacore_primalucelab)
     add_executable(alpacacore_primalucelab_tests
         test_primalucelab_focuser.cpp test_primalucelab_rotator.cpp test_primalucelab_link.cpp
-        test_primalucelab_json.cpp test_primalucelab_ecco.cpp test_primalucelab_alto.cpp)
+        test_primalucelab_json.cpp test_primalucelab_ecco.cpp test_primalucelab_alto.cpp
+        test_primalucelab_giotto.cpp)
     target_link_libraries(alpacacore_primalucelab_tests PRIVATE alpacacore alpacacore_primalucelab
         ${CATCH2_MAIN_TARGET})
     target_compile_definitions(alpacacore_primalucelab_tests PRIVATE ALPACACORE_ENABLE_PRIMALUCELAB)
