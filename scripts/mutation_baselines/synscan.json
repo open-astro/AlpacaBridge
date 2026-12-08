@@ -1977,6 +1977,21 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 3436,
+    "mutator": "cxx_assign_const",
+    "line": "guide_position_valid_ = false;",
+    "classification": "equivalent",
+    "reason": "fail_goto_not_started_locked (:3397) sets guide_position_valid_ = false right after position_override_until_ = min() (:3435); the mutant sets true. Same as the slew-timeout twin at :3500: getters :703/:838 and PulseGuide :1472 require now < position_override_until_ (min() here, so false); every site that makes the override live also sets the flag (:1521, :1995); :1604 and :1726 only matter for a running pulse, and a GOTO supersedes pulses before it starts. The hosted 16-worker run reported it Killed and the 64-worker board run Survived: a false kill by a test flaking under load.",
+    "identity": [
+      5,
+      31,
+      0,
+      32,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 3424,
     "mutator": "cxx_assign_const",
     "line": "guide_position_valid_ = false;",
