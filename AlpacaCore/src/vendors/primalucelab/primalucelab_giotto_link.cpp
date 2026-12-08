@@ -215,8 +215,8 @@ private:
         } catch (const AlpacaException& e) {
             if (e.error_code() == AlpacaError::NotConnected || mode == 1) throw;
             light_status_.store(0);
-            ALPACA_LOG_INFO(kLog, std::string("GIOTTO does not report LIGHT_STATUS (") + e.what() +
-                                      "): fades are not reported");
+            ALPACA_LOG_INFO(
+                kLog, std::string("GIOTTO does not report LIGHT_STATUS (") + e.what() + "): fades are not reported");
             return false;
         }
     }

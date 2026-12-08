@@ -48,8 +48,8 @@ struct GiottoInfo {
 
 /// One status frame: LIGHT, BRIGHTNESS and LIGHT_STATUS.
 struct GiottoStatus {
-    bool light = false;  // LIGHT == 1
-    int brightness = 0;  // the level the panel holds, lit or not (the new level at once, during a fade too)
+    bool light = false;   // LIGHT == 1
+    int brightness = 0;   // the level the panel holds, lit or not (the new level at once, during a fade too)
     bool fading = false;  // LIGHT_STATUS "fading"; false on a unit that does not report LIGHT_STATUS
     // Set by the driver, not the link: when the current fade was first seen (a command's write or a poll).
     std::chrono::steady_clock::time_point fading_since{};
