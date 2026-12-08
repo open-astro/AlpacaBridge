@@ -910,6 +910,9 @@ TEST_CASE("SkyWatcher async - a MoveAxis whose cap cannot start stops the axis a
 
 // #3304: the cap starts with no driver lock held, so a stop can take the axis between the move and a refused start.
 // The refused start's own stop then sends nothing: the newer command owns the axis (stop_refused_cap()'s owner check).
+// The newer stop runs on its own thread: the spawn hook runs under the cap slot's mutex, which that stop's cancel
+// needs, so it holds the state lock and waits there until the refusal throws; the refused start's stop then finds
+// the axis taken.
 TEST_CASE("SkyWatcher async - a refused cap start sends no stop once a newer stop owns the axis",
           "[skywatcher][async][moveaxis][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;
@@ -917,19 +920,35 @@ TEST_CASE("SkyWatcher async - a refused cap start sends no stop once a newer sto
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
     int stops_at_refusal = -1;
+    bool newer_holds_lock = false;
+    std::future<void> newer;
+    std::vector<std::future<void>> probes;  // a blocked probe's future must not join inside the hook
     sw::set_move_axis_cap_spawn_for_testing(*driver, [&](std::function<void()>) -> std::thread {
-        driver->move_axis(1, 0.0);  // the newer command: it stops the axis and takes it
         stops_at_refusal = mount.frames_seen('L');
+        newer = std::async(std::launch::async, [&] { driver->move_axis(1, 0.0); });  // the newer command
+        // The newer stop holds the state lock once a state read can no longer get it.
+        for (int i = 0; i < 100 && !newer_holds_lock; ++i) {
+            probes.push_back(std::async(std::launch::async, [&] { static_cast<void>(driver->get_at_park()); }));
+            newer_holds_lock = probes.back().wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
+        }
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
+    // On the clock: the stop's wire exchanges and its check body wait on the task clock.
     std::string message;
-    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }, &message) ==
-          alpacacore::AlpacaError::DriverException);
+    auto call = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }, &message);
+    });
+    REQUIRE(run_clock_until(
+        clock, [&] { return call.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; },
+        std::chrono::milliseconds(10000)));
+    CHECK(call.get() == alpacacore::AlpacaError::DriverException);
+    REQUIRE(newer_holds_lock);
+    REQUIRE(newer.valid());
+    newer.get();
     CHECK(message.rfind("MoveAxis on axis 1: the cap could not start (", 0) == 0);
     CHECK(message.find("stopped") == std::string::npos);  // the refused start sent no stop of its own
-    REQUIRE(stops_at_refusal >= 0);
     CHECK(mount.frames_seen('L') == stops_at_refusal);
-    CHECK_FALSE(mount.axis_running(2));
+    REQUIRE(run_clock_until(clock, [&] { return !mount.axis_running(2); }, std::chrono::milliseconds(10000)));
     driver->set_connected(false);
 }
 
