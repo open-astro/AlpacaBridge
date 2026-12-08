@@ -336,6 +336,14 @@ if(TARGET alpacacore_astroasis)
     # hidapi for the whole alpacacore_tests binary: any other code in it that calls hid_* gets the stub's bus.
     list(APPEND TEST_SOURCES astroasis_hidapi_stubs.cpp)
 endif()
+if(TARGET alpacacore_jackery)
+    # The codec, the shared Bluetooth session (JackeryLink over FakeJackeryBle behind LockedJackeryBle), the
+    # SafetyMonitor and Switch drivers, and their [stress] registrations (decision 0028). The real BlueZ adapter is
+    # linked here too but no case connects a production-built driver: its own cases run in
+    # alpacacore_jackery_c_api_tests below.
+    list(APPEND TEST_SOURCES test_jackery_protocol.cpp test_jackery_link.cpp test_jackery_safetymonitor.cpp
+         test_jackery_switch.cpp test_jackery_concurrency_stress.cpp)
+endif()
 if(TARGET alpacacore_svbony)
     list(APPEND TEST_SOURCES test_svbony_camera.cpp test_svbony_fake_sdk.cpp)
     # Camera lifecycle storm for the issue-#116 close-order/held-mutex fixes;
@@ -551,6 +559,10 @@ if(TARGET alpacacore_astroasis)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_astroasis)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_ASTROASIS)
 endif()
+if(TARGET alpacacore_jackery)
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_jackery)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_JACKERY)
+endif()
 
 # Driver-level build flags the registry also keys on (same names the router
 # uses; AlpacaHTTP/CMakeLists.txt defines them for the router the same way).
@@ -649,4 +661,11 @@ endif()
 if(TARGET alpacacore_gphoto)
     alpacacore_add_fake_c_api_tests(alpacacore_gphoto fake_gphoto_c_api.cpp test_gphoto_c_api_wrapper.cpp)
     target_link_options(alpacacore_gphoto_c_api_tests PRIVATE "LINKER:--wrap=nanosleep,--wrap=_Znwm")
+endif()
+
+# The BlueZ adapter over a single-threaded, never-blocking fake libsystemd (decision 0028 rule 12): this executable
+# links neither libsystemd nor alpacacore_jackery, so a sd_bus_* symbol the fake lacks is a link error and no case
+# can reach the host's system bus.
+if(TARGET alpacacore_jackery)
+    alpacacore_add_fake_c_api_tests(alpacacore_jackery fake_jackery_bluez_bus.cpp test_jackery_bluez_link.cpp)
 endif()
