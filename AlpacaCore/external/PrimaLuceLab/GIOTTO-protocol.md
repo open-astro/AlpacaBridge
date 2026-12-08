@@ -80,3 +80,6 @@ Raw serial from the Pi, AlpacaBridge not holding the port; each light change app
 - 10 to 60 while lit, read every 0.1 s: `BRIGHTNESS` reads 60 at once, `LIGHT_STATUS` `fading` for about 0.55 s,
   then `lighting`. The owner saw the panel brighten smoothly.
 - `LIGHT` 0: `"done"`, `LIGHT_STATUS` `off` at the first read (no fade), and `BRIGHTNESS` keeps 60.
+- This driver, ConformU 4.6.0 over localhost (run approved by the owner): 0 errors, 0 issues, 0 timing issues.
+  `CalibratorOn` at 0, 28, 56 and 85 reached `Ready` after 0.6 s, at 114 after 1.1 s; `CalibratorOff` was `Ready` at
+  once. Report: `AlpacaCore/conformu/PrimaLuceLab/GIOTTO 150/Linux-arm64.txt`.
