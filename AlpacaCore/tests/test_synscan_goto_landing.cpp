@@ -28,6 +28,7 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/pointing.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
@@ -45,6 +46,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <set>
 #include <string>
 #include <system_error>
@@ -2574,6 +2576,202 @@ TEST_CASE("SynScan GOTO safety - a far miss of exactly a quarter of the starting
 
     CHECK(st->goto_count.load() == 2);
     driver->set_connected(false);
+}
+
+// The landing limits are inclusive in the driver's arithmetic, at exactly kLandingToleranceArcsec (3"), a timed move's
+// reach (8 s at the guide rate: 120" at 15"/s) and kLandingFarMissArcsec (600"). Each case below lands the first GOTO
+// at raw 0 on one axis, so the driver reads that axis as exactly 0.0, and aims at the double whose miss from 0.0 the
+// driver computes as exactly the limit (found by the search below, with the driver's own expressions).
+namespace {
+
+// The 24-bit counts the driver sends for an aim (encode_angle(): round(degrees / 360 * 2^24)).
+uint32_t counts_of_hours(double hours) {
+    return static_cast<uint32_t>(std::lround(hours / 24.0 * 16777216.0)) & kCountsMask;
+}
+int32_t counts_of_degrees(double degrees) { return static_cast<int32_t>(std::lround(degrees / 360.0 * 16777216.0)); }
+
+// The first double outward from `estimate` for which `miss` gives exactly `limit`.
+template <typename Miss>
+double exactly_at(double estimate, double limit, Miss&& miss) {
+    double up = estimate;
+    double down = estimate;
+    for (int i = 0; i < 100000; ++i) {
+        if (miss(up) == limit) return up;
+        if (miss(down) == limit) return down;
+        up = std::nextafter(up, 1e9);
+        down = std::nextafter(down, -1e9);
+    }
+    FAIL("no aim gives a miss of exactly " << limit);
+    return estimate;
+}
+
+// The RA aim (hours) whose miss on the sky from an RA read of 0.0 at the target `dec` is exactly `limit` arcsec:
+// refine_goto_landing_rounds_locked()'s ra_error_arcsec times cos(dec).
+double ra_aim_missing_by(double limit, double dec) {
+    const auto sky = [dec](double ra) {
+        const double ra_error_arcsec = std::abs(alpacacore::util::shortest_ra_delta_hours(ra, 0.0)) * 15.0 * 3600.0;
+        return ra_error_arcsec * std::cos(dec * std::numbers::pi / 180.0);
+    };
+    return exactly_at(limit / 54000.0 / std::cos(dec * std::numbers::pi / 180.0), limit, sky);
+}
+
+// The Dec aim (degrees) whose miss from a Dec read of 0.0 is exactly `limit` arcsec.
+double dec_aim_missing_by(double limit) {
+    return exactly_at(limit / 3600.0, limit, [](double dec) { return std::abs(dec - 0.0) * 3600.0; });
+}
+
+// A timed move's reach as the driver computes it, at use_fast_guide_rate()'s rate.
+double fast_nudge_reach_arcsec() { return 8.0 * (15.0 / 3600.0) * 3600.0; }
+
+// Lands GOTO n (0-based) at raw RA 0 when it is sent the aim `ra`.
+void land_ra_at_zero(LandingOffsetHandset& st, std::size_t n, double ra) {
+    st.ra_offset_counts.store(0);
+    st.ra_scripted.store(true);
+    st.ra_offset_script[n].store((kCountsMask + 1 - counts_of_hours(ra)) & kCountsMask);
+}
+
+struct ExactLandingRig {
+    alpacacore::test::FakeTaskClock clock;
+    std::shared_ptr<LandingOffsetHandset> st = std::make_shared<LandingOffsetHandset>();
+    std::unique_ptr<alpacacore::test::FakeMountServer> server;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+    ExactLandingRig() {
+        st->attach(clock);
+        st->ra_offset_counts.store(0);
+    }
+    // Connects after the case scripted the handset, then slews to (ra, dec) and returns what the slew threw.
+    std::string slew(double ra, double dec) {
+        server = std::make_unique<alpacacore::test::FakeMountServer>(responder(st));
+        REQUIRE(server->ok());
+        driver = make_driver(server->port(), clock);
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+        use_fast_guide_rate(*driver);
+        try {
+            run_virtual(clock, [&] { driver->slew_to_coordinates(ra, dec); });
+        } catch (const std::exception& ex) {
+            return ex.what();
+        }
+        return {};
+    }
+    ~ExactLandingRig() {
+        if (driver) driver->set_connected(false);
+    }
+    ExactLandingRig(const ExactLandingRig&) = delete;
+    ExactLandingRig& operator=(const ExactLandingRig&) = delete;
+};
+
+}  // namespace
+
+TEST_CASE("SynScan GOTO landing - a landing exactly 3 arcsec off on either axis is on target (#880)",
+          "[synscan][telescope][goto-landing]") {
+    ExactLandingRig rig;
+    LandingWarnCounter warns;
+    double ra = kTargetRa;
+    double dec = kTargetDec;
+    SECTION("RA, on the sky") {
+        dec = 0.0;
+        ra = ra_aim_missing_by(3.0, dec);
+        land_ra_at_zero(*rig.st, 0, ra);
+    }
+    SECTION("Dec") {
+        dec = dec_aim_missing_by(3.0);
+        rig.st->dec_scripted.store(true);
+        rig.st->dec_offset_script[0].store(-counts_of_degrees(dec));
+    }
+    CHECK(rig.slew(ra, dec).empty());
+    CHECK(rig.st->goto_count.load() == 1);
+    CHECK(rig.st->nudge_starts.load() == 0);
+    CHECK(warns.warns.load() == 0);  // landed at once, not after the refinement passes ran out
+}
+
+TEST_CASE(
+    "SynScan GOTO landing - a landing exactly 600 arcsec off on either axis gets an aimed re-GOTO and not a repeat",
+    "[synscan][telescope][goto-landing][goto-safety]") {
+    ExactLandingRig rig;
+    double ra = kTargetRa;
+    double dec = kTargetDec;
+    bool ra_axis = false;
+    SECTION("RA, on the sky") {
+        ra_axis = true;
+        dec = 0.0;
+        ra = ra_aim_missing_by(600.0, dec);
+        land_ra_at_zero(*rig.st, 0, ra);
+        // The re-GOTO is aimed 600" past the target; it lands on the target.
+        rig.st->ra_offset_script[1].store((counts_of_hours(ra) + kCountsMask + 1 - counts_of_hours(2.0 * ra)) &
+                                          kCountsMask);
+    }
+    SECTION("Dec") {
+        dec = dec_aim_missing_by(600.0);
+        rig.st->dec_scripted.store(true);
+        rig.st->dec_offset_script[0].store(-counts_of_degrees(dec));
+        rig.st->dec_offset_script[1].store(counts_of_degrees(dec) - counts_of_degrees(2.0 * dec));
+    }
+    CHECK(rig.slew(ra, dec).empty());
+    REQUIRE(rig.st->goto_count.load() == 2);
+    // Not the #1105 far-miss repeat to the same target: the residual aims the second GOTO.
+    if (ra_axis) {
+        CHECK(rig.st->commanded_ra[1].load() == counts_of_hours(2.0 * ra));
+    } else {
+        CHECK(rig.st->commanded_dec[1].load() == static_cast<uint32_t>(counts_of_degrees(2.0 * dec)));
+    }
+}
+
+TEST_CASE("SynScan GOTO landing - a residual exactly a timed move's reach is finished by the move and not a re-GOTO",
+          "[synscan][telescope][goto-landing]") {
+    ExactLandingRig rig;
+    const double reach = fast_nudge_reach_arcsec();
+    double ra = kTargetRa;
+    double dec = kTargetDec;
+    SECTION("RA") {
+        dec = 0.0;
+        ra = ra_aim_missing_by(reach, dec);
+        land_ra_at_zero(*rig.st, 0, ra);
+    }
+    SECTION("Dec") {
+        dec = dec_aim_missing_by(reach);
+        rig.st->dec_scripted.store(true);
+        rig.st->dec_offset_script[0].store(-counts_of_degrees(dec));
+    }
+    CHECK(rig.slew(ra, dec).empty());
+    CHECK(rig.st->goto_count.load() == 1);
+    CHECK(rig.st->nudge_starts.load() >= 1);
+}
+
+// RA exactly 3" off on the sky is on target: a round that Dec drives neither moves the RA aim, nor nudges RA, nor (near
+// the pole, where the RA axis error is far past a timed move's reach) sends a re-GOTO for RA.
+TEST_CASE("SynScan GOTO landing - RA exactly 3 arcsec off on the sky is left alone while Dec is finished",
+          "[synscan][telescope][goto-landing]") {
+    ExactLandingRig rig;
+    SECTION("a Dec residual past a timed move's reach keeps the RA aim of the re-GOTO") {
+        const double ra = ra_aim_missing_by(3.0, 0.0);
+        land_ra_at_zero(*rig.st, 0, ra);
+        land_ra_at_zero(*rig.st, 1, ra);
+        rig.st->dec_scripted.store(true);
+        rig.st->dec_offset_script[0].store(3884);  // 300"
+        rig.st->dec_offset_script[1].store(3884);  // the re-GOTO is aimed 300" south and lands on the target
+        CHECK(rig.slew(ra, 0.0).empty());
+        REQUIRE(rig.st->goto_count.load() == 2);
+        CHECK(rig.st->commanded_ra[1].load() == rig.st->commanded_ra[0].load());
+    }
+    SECTION("a Dec residual inside a timed move's reach is finished by a Dec move alone") {
+        const double ra = ra_aim_missing_by(3.0, 0.0);
+        land_ra_at_zero(*rig.st, 0, ra);
+        rig.st->dec_scripted.store(true);
+        rig.st->dec_offset_script[0].store(129);  // 10"
+        CHECK(rig.slew(ra, 0.0).empty());
+        CHECK(rig.st->goto_count.load() == 1);
+        CHECK(rig.st->nudge_starts.load() == 1);  // the Dec move; RA is not nudged
+    }
+    SECTION("near the pole an RA axis error past a timed move's reach sends no re-GOTO") {
+        constexpr double kDec = 89.0;  // cos(89) puts the 3" on the sky at 172" of RA axis
+        const double ra = ra_aim_missing_by(3.0, kDec);
+        land_ra_at_zero(*rig.st, 0, ra);
+        rig.st->dec_scripted.store(true);
+        rig.st->dec_offset_script[0].store(129);  // 10"
+        CHECK(rig.slew(ra, kDec).empty());
+        CHECK(rig.st->goto_count.load() == 1);
+        CHECK(rig.st->nudge_starts.load() == 1);
+    }
 }
 
 // The origin is the polled frame at the GOTO's start: a frame older than its freshness bound gives none, and the
