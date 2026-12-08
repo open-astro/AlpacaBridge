@@ -1060,6 +1060,26 @@ TEST_CASE("SynScan snapshot - DestinationSideOfPier with no site refuses a fault
     driver->set_connected(false);
 }
 
+// Without a site, DestinationSideOfPier reads `w` with mutex_ released. A reset met there is a lost link (decision 0009
+// rule 2a), so the frame read after it answers NotConnected, not the pier side of the last frame.
+TEST_CASE("SynScan snapshot - DestinationSideOfPier with no site answers NotConnected when its site read meets a reset",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    auto* const driver = &rig.driver();
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    CHECK(driver->get_destination_side_of_pier(6.0, 10.0) == 1);  // the frame's handset E: pierWest
+    rig.clock().advance(seconds(3));                              // past the site retry delay: the next call reads `w`
+    REQUIRE(rig.fake().server.drop_connections());
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_destination_side_of_pier(6.0, 10.0); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::NotConnected));
+    INFO(message);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan snapshot - PulseGuide refuses while the handset slews even when the frame is older",
           "[synscan][telescope][snapshot]") {
     TcpRig rig;
