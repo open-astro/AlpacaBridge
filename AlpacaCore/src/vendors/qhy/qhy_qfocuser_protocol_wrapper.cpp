@@ -663,7 +663,12 @@ private:
 
     std::map<std::string, std::string> transact_locked(const std::string& cmd, int expected_idx, int timeout_ms,
                                                        int alt_idx = -2) {
-        return *exchange_locked(cmd, expected_idx, timeout_ms, alt_idx, false);
+        auto fields = exchange_locked(cmd, expected_idx, timeout_ms, alt_idx, false);
+        if (!fields.has_value()) {
+            // Unreachable: only a give-way exchange returns nullopt.
+            throw AlpacaException("Q-Focuser exchange for " + cmd + " returned no reply", AlpacaError::DriverException);
+        }
+        return std::move(*fields);
     }
 
     // transact_locked(), and with @p give_way (a state-poll read, #3244) nullopt when a client command is waiting
@@ -714,15 +719,19 @@ private:
         std::chrono::steady_clock::time_point fresh_deadline{};
         auto finish = [&](std::int32_t idx) { last_reply_idx_ = idx; };
         bool kick_soon = false;  // a reply was skipped: kick after kSkippedReplyKickMs, not kKickSliceMs (#3244)
+        // A client command is waiting for the port (#3244). The firmware still answers this command, and that reply
+        // is the one it holds for the next OUT, so the command reads past it as a stale reply. Checked at the top of
+        // each slice and as soon as a read comes back empty, before the fallback pause and kick, so a read gives way
+        // within kGiveWayCheckMs and sends no OUT while a command waits.
+        auto gives_way = [&] {
+            if (!give_way || commands_waiting_.load() == 0) return false;
+            ALPACA_LOG_TRACE(kLogTag, "Q-Focuser " + cmd + " gives way to a waiting command");
+            finish(expected_idx);
+            return true;
+        };
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         while (std::chrono::steady_clock::now() < deadline) {
-            if (give_way && commands_waiting_.load() > 0) {
-                // A client command is waiting for the port (#3244). The firmware still answers this command, and
-                // that reply is the one it holds for the next OUT, so the command reads past it as a stale reply.
-                ALPACA_LOG_TRACE(kLogTag, "Q-Focuser " + cmd + " gives way to a waiting command");
-                finish(expected_idx);
-                return std::nullopt;
-            }
+            if (gives_way()) return std::nullopt;
             bool link_dead = false;
             const auto slice_start = std::chrono::steady_clock::now();
             int slice_ms = kick_soon ? kSkippedReplyKickMs : kKickSliceMs;
@@ -731,7 +740,7 @@ private:
                 const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(fresh_deadline - slice_start);
                 if (left.count() <= 0) {
                     finish(stale_idx);
-                    return *stale;
+                    return stale;
                 }
                 slice_ms = static_cast<int>(std::min<long long>(slice_ms, left.count()));
             }
@@ -739,12 +748,13 @@ private:
                 read_json_object(serial_fd_, slice_ms, link_dead, give_way ? &commands_waiting_ : nullptr);
             if (link_dead) fail_link_locked();
             if (reply.empty()) {
+                if (gives_way()) return std::nullopt;
                 if (stale.has_value()) {
                     // No fresh reply inside the window: the link is not one behind (or the fresh reply was lost),
                     // so the first match stands. No re-kick: a kick only re-transmits what is already read.
                     if (std::chrono::steady_clock::now() >= fresh_deadline) {
                         finish(stale_idx);
-                        return *stale;
+                        return stale;
                     }
                     continue;
                 }
@@ -795,7 +805,7 @@ private:
         }
         if (stale.has_value()) {
             finish(stale_idx);
-            return *stale;
+            return stale;
         }
         throw AlpacaException("Q-Focuser timed out waiting for reply to " + cmd, AlpacaError::DriverException);
 #else

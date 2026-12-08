@@ -78,6 +78,13 @@ public:
         return commands_;
     }
 
+    /// Every command and every newline kick received so far, in wire order; a kick is "\n" (#3244: a state-poll
+    /// read that gives way to a waiting command sends no kick after the command starts waiting).
+    std::vector<std::string> wire() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return wire_;
+    }
+
     /// Number of received commands containing `needle` (e.g. "\"cmd_id\":6").
     int count(const std::string& needle) const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -222,6 +229,10 @@ private:
                 if (pending.empty() && buf[i] != '{') {
                     if (buf[i] == '\n') {
                         kicks_.fetch_add(1);
+                        {
+                            std::lock_guard<std::mutex> lock(mutex_);
+                            wire_.emplace_back("\n");
+                        }
                         if (garbage_.load()) {
                             pty_write_bounded(pty_.master_fd(), std::string(300, '{'), stop_);
                             continue;
@@ -258,6 +269,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             commands_.push_back(cmd);
+            wire_.push_back(cmd);
         }
         if (muted_.load()) return;
         const int id = field(cmd, "cmd_id");
@@ -344,6 +356,7 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> commands_;
+    std::vector<std::string> wire_;  // commands and kicks in wire order, guarded by mutex_
 
     std::atomic<int> position_{1000};
     std::atomic<int> target_{1000};

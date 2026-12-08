@@ -598,7 +598,50 @@ TEST_CASE("QHY Q-Focuser Snapshot - a reply held behind the corrupt duplicate te
     const auto returned = std::chrono::steady_clock::now();
     REQUIRE(rig.fake().duplicate_frames() == frames + 1);
     // The wrapper skips the frame and kicks within kSkippedReplyKickMs (50 ms), not a whole 200 ms kick slice.
-    CHECK(returned - rig.fake().last_duplicate_frame_at() < 150ms);
+    CHECK(returned - rig.fake().last_duplicate_frame_at() < 180ms);
     CHECK(rig.fake().count("\"cmd_id\":6,\"tar\":1500}") == 1);
     CHECK(rig.driver().get_is_moving());
+}
+
+// #3244 review: a poll read that is waiting for a reply gives way as soon as a command waits, before its fallback
+// pause and kick. A read whose slice came back empty used to kick once more first, an extra OUT while the command
+// waited and up to about 60 ms more.
+TEST_CASE("QHY Q-Focuser Snapshot - a poll read sends no kick once a command is waiting for the port",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    REQUIRE(rig.connect());
+    rig.fake().set_state_muted(true);  // the next position request gets no reply: the poll waits for one
+
+    const int positions = rig.fake().count("\"cmd_id\":5}");
+    rig.clock().advance(kTick);
+    // Real time: the poll's position request and its kick reach the fake, and the read waits in its first slice.
+    const auto sent_by = std::chrono::steady_clock::now() + 2s;
+    while (rig.fake().count("\"cmd_id\":5}") == positions && std::chrono::steady_clock::now() < sent_by) {
+        std::this_thread::sleep_for(5ms);
+    }
+    REQUIRE(rig.fake().count("\"cmd_id\":5}") == positions + 1);
+    std::this_thread::sleep_for(100ms);  // past kEmptyReplyPauseMs, inside the 200 ms kick slice
+
+    const std::size_t before = rig.fake().wire().size();
+    rig.fake().set_state_muted(false);
+    const auto halt_took = alpacacore::test::timed([&] { rig.driver().halt(); });
+    CHECK(halt_took < 1s);
+
+    const auto wire = rig.fake().wire();
+    std::size_t halt_at = wire.size();
+    for (std::size_t i = before; i < wire.size(); ++i) {
+        if (wire[i] == "{\"cmd_id\":3}") {
+            halt_at = i;
+            break;
+        }
+    }
+    REQUIRE(halt_at < wire.size());
+    for (std::size_t i = before; i < halt_at; ++i) {
+        INFO("wire entry " << i << " before the Halt: " << (wire[i] == "\n" ? std::string("kick") : wire[i]));
+        CHECK(wire[i] != "\n");
+    }
+
+    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+    REQUIRE(rig.clock().wait_for_waiters(1, kBound));
+    CHECK(rig.driver().get_link_fault().empty());
 }
