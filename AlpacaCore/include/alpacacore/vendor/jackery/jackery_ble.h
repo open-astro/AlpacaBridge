@@ -79,7 +79,7 @@ struct BluezTiming {
     std::chrono::milliseconds start_notify{3000};
     std::chrono::milliseconds write{1000};       // WriteValue type=command (the app's 1 s)
     std::chrono::milliseconds close_call{1000};  // StopNotify / Device1.Disconnect at close
-    std::chrono::milliseconds wait_slice{50};    // sd_bus_wait slice; the cancel flag is checked between slices
+    std::chrono::milliseconds wait_slice{50};    // sd_bus_wait slice; an open's wait checks the cancel flag between
 };
 
 /**
@@ -95,13 +95,15 @@ public:
     virtual ~JackeryBle() = default;
 
     /// Private bus, adapter check (first Adapter1 under GetManagedObjects), match rules,
-    /// SetDiscoveryFilter{Transport: le, DuplicateData: true}, StartDiscovery (InProgress tolerated).
-    /// Throws BleError{AdapterUnavailable|Bus|Timeout}.
-    virtual void start_scan() = 0;
+    /// SetDiscoveryFilter{Transport: le, DuplicateData: true}, StartDiscovery (InProgress tolerated). Each call is
+    /// waited for in wait_slice slices that check *cancel (`cancel` may be null).
+    /// Throws BleError{AdapterUnavailable|Bus|Timeout|Cancelled}.
+    virtual void start_scan(const std::atomic<bool>* cancel) = 0;
 
-    /// The next advert carrying ManufacturerData and 0xBDEE ServiceData that BlueZ refreshed after start_scan()
-    /// (InterfacesAdded, or a Device1 PropertiesChanged followed by GetAll), or nullopt at `deadline` or once
-    /// *cancel is set (`cancel` may be null).
+    /// The next advert carrying ManufacturerData and 0xBDEE ServiceData: first the cached advert of any such device
+    /// BlueZ already holds connected (a connected unit stops advertising), then each one BlueZ refreshed after
+    /// start_scan() (InterfacesAdded, or a Device1 PropertiesChanged followed by GetAll). nullopt at `deadline` or
+    /// once *cancel is set (`cancel` may be null).
     virtual std::optional<BleAdvert> next_advert(std::chrono::steady_clock::time_point deadline,
                                                  const std::atomic<bool>* cancel) = 0;
 
@@ -126,7 +128,7 @@ public:
     virtual std::vector<std::vector<std::uint8_t>> read(std::chrono::steady_clock::time_point deadline) = 0;
 
     /// Idempotent best effort: StopNotify, Device1.Disconnect (close_call timeouts, errors ignored), unref the match
-    /// slots, sd_bus_flush_close_unref.
+    /// slots, sd_bus_close_unref (never the flush variant: sd_bus_flush waits with no timeout).
     virtual void disconnect() noexcept = 0;
 
 protected:

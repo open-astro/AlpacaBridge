@@ -1,0 +1,14 @@
+### Added
+
+- **Jackery Explorer 1000 v2 power station** (AlpacaCore, new vendor `jackery`, issue #3345): a SafetyMonitor that reads unsafe below a battery charge threshold with hysteresis (unsafe below 20 %, safe again at 25 % by default; the first reading after Connect fails closed), and a read-only Switch with six gauges: battery %, input and output watts, battery temperature, and hours to empty and to full. Both read one unit over Bluetooth LE through BlueZ on the system D-Bus, with no cloud account or pairing, and share one Bluetooth session per unit (give both the same 15-character serial). The driver only ever sends the unit's status query: it cannot switch outputs, change settings or power the unit off. A lost link reads `IsSafe` false and is not reconnected on its own. On a Raspberry Pi, unblock Bluetooth once with `sudo rfkill unblock bluetooth`; a Pi 4 running the Wi-Fi hotspot may not connect, and a USB Bluetooth adapter helps. Configured from the web UI by the unit's serial. No hardware ConformU report yet.
+- **Decision 0028, Bluetooth LE through BlueZ** (docs, proposed): how AlpacaCore reaches Bluetooth devices: BlueZ over the system D-Bus with sd-bus, one private bus connection per unit and no thread, no new privilege, read-only by construction, BlueZ loss evidence mapped onto decision 0009, and a link-time fake libsystemd for tests.
+
+### Changed
+
+- **The package recommends `bluez`** (debian/control, issue #3345): `Recommends` now lists `bluez` beside `network-manager` and `polkitd`, for the Jackery driver.
+- **Host setup prints a Bluetooth hint** (scripts/host_setup.sh, issue #3345): `build_and_run.sh` and `install_alpaca_service.sh` print the `sudo rfkill unblock bluetooth` command when rfkill soft-blocks Bluetooth, as Raspberry Pi OS ships it. They only read sysfs and change nothing.
+
+### Added (tests)
+
+- **Jackery cases** (AlpacaCore, issue #3345): `test_jackery_protocol.cpp` (RC4, CRC-16/MODBUS, the advert decode, the session key, frame decode, page reassembly and the JSON reader; every salt of the one query decrypts to the status query), `test_jackery_link.cpp` (the shared session over a scripted `FakeJackeryUnit` with real crypto and paging), `test_jackery_safetymonitor.cpp` and `test_jackery_switch.cpp` (the required driver cases), `test_jackery_concurrency_stress.cpp` (the `[stress]` registrations), and `test_jackery_bluez_link.cpp`, which runs the real BlueZ adapter in its own `alpacacore_jackery_c_api_tests` executable over a single-threaded fake libsystemd. Contract sweep tier 1-3 entries and fake ConformU hosts for both devices.
+- **Host setup Bluetooth hint cases** (`scripts/test_host_setup.sh`): a soft-blocked Bluetooth radio prints the unblock command; an unblocked radio, another radio type or no rfkill node prints nothing; no case asks for sudo.

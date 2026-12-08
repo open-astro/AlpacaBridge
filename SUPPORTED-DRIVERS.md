@@ -790,11 +790,15 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device
 
 The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the SafetyMonitor device of another Alpaca server through this one. `IsSafe` reads `false` once the link is lost: at once when the other server refuses the connection, otherwise after `max(30 s, 3 x poll period)` with no answer. Before that it serves the last answer, which can be `true`, and once three polls in a row have failed it reports an error instead. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-safetymonitor-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
+The Jackery vendor (`jackery`, issue #3345) reads a Jackery Explorer 1000 v2 power station over Bluetooth LE through BlueZ (decision 0028). Its SafetyMonitor reads unsafe below a battery charge threshold (20 % by default) and safe again a few points higher (25 % by default); the first reading after Connect needs the higher mark, so it fails closed. `IsSafe` reads `false` once the Bluetooth link is lost, and nothing reconnects until the client connects again. The SafetyMonitor and the Switch of one unit share one Bluetooth session, so give both the same serial. On a Raspberry Pi, unblock Bluetooth once as root (`sudo rfkill unblock bluetooth`); a Pi 4 running the Wi-Fi hotspot may fail to connect, and a USB Bluetooth adapter helps. It has no hardware ConformU report yet, so it has no row here.
+
 [↑ Back to top](#alpacabridge-supported-drivers)
 
 ## Switch Drivers
 
 The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Switch device of another Alpaca server through this one. The number of switches and each switch's name, range and `CanWrite` are read once at Connect; the values are those of the last poll of the other server, and a write reads back at once. ConformU 4.6.0-rc.1 ran it against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30); it passes with no errors, warnings or issues, but notes two timing misses, `SetSwitch` and `SetSwitchValue` on the simulators' switch 0, which takes 3 s by its own settings and gives the same two straight against the simulators. The report gate refuses a timing miss, so no report is committed. A simulator is not hardware, so it has no row here yet.
+
+The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jackery Explorer 1000 v2 power station over Bluetooth LE: battery %, input and output watts, battery temperature, and hours to empty and to full (99.9 when not discharging or not charging). Every write is refused. It shares the unit's one Bluetooth session with the Jackery SafetyMonitor (see SafetyMonitor Drivers). It has no hardware ConformU report yet, so it has no row here.
 
 ### Celestron
 

@@ -195,6 +195,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/CMakeLists.txt")
     if(TARGET alpacacore_altair)
         add_definitions(-DALPACACORE_ENABLE_ALTAIR)
     endif()
+    if(TARGET alpacacore_jackery)
+        add_definitions(-DALPACACORE_ENABLE_JACKERY)
+    endif()
 else()
     # AlpacaCore is installed system-wide
     find_package(AlpacaCore REQUIRED)
@@ -272,6 +275,9 @@ else()
     endif()
     if(TARGET alpacacore_altair)
         add_definitions(-DALPACACORE_ENABLE_ALTAIR)
+    endif()
+    if(TARGET alpacacore_jackery)
+        add_definitions(-DALPACACORE_ENABLE_JACKERY)
     endif()
 endif()
 
@@ -531,6 +537,12 @@ if(ALPACAHTTP_BUILD_TESTS)
         target_link_libraries(fake_conformu_server alpacacore_openweather)
         target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_OPENWEATHER)
     endif()
+    # The Jackery hosts run over fake_jackery_ble.h; the server still links the real BlueZ adapter and libsystemd
+    # through alpacacore_jackery, which no host calls (decision 0028).
+    if(TARGET alpacacore_jackery)
+        target_link_libraries(fake_conformu_server alpacacore_jackery)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_JACKERY)
+    endif()
 
     # #646: route-table snapshot, dispatch reach and rejection fixture. Own
     # working directory for the same reason as test_routing (relative
@@ -715,6 +727,10 @@ if(ALPACAHTTP_BUILD_TESTS)
     # the cwd). fake_nm_bus.cpp answers the WiFi routes, so the host's system bus
     # is never reached; the host name and zlib calls are wrapped so a case can
     # make them fail. fake_usb_serial_tree.h lives under AlpacaCore/tests.
+    # With ALPACACORE_ENABLE_JACKERY on, the Jackery BlueZ adapter is linked in too:
+    # the sd-bus symbols fake_nm_bus.cpp defines bind to the fake, the rest to the
+    # host's libsystemd. That mix is safe only while no case here connects a Jackery
+    # device; a case that does belongs in alpacacore_jackery_c_api_tests (decision 0028).
     add_executable(test_router_management tests/test_router_management.cpp tests/fake_nm_bus.cpp)
     target_link_libraries(test_router_management alpacahttp)
     target_link_options(test_router_management PRIVATE "LINKER:--as-needed" "-Wl,--wrap=gethostname"

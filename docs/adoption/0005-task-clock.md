@@ -72,3 +72,5 @@ Symbol: `TaskClock`
 | Gemini PDH switch | `AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp` | adopted | #1987 | fault stamp (the decision 0009 staleness bound) |
 | iOptron iMate PowerBox switch | `AlpacaCore/src/vendors/ioptron/ioptron_switch_driver.cpp` | adopted | #2722 | the soft-PWM period waits, in `util::SoftPwmPorts` ([decision 0027](../decisions/0027-gpio-soft-pwm-composition.md)); the factory's test overload takes the clock |
 | ToupTek StellaVita switch | `AlpacaCore/src/vendors/touptek/touptek_switch_driver.cpp` | adopted | #2722 | as the iMate row |
+| Jackery safety monitor | `AlpacaCore/src/vendors/jackery/jackery_safetymonitor_driver.cpp` | adopted | #3345 | on the clock from its first slot (the `PolledState` poll): its period, frame age, fault stamp and link-loss stamp; the shared link reuses a reply younger than 2 s on this clock |
+| Jackery switch | `AlpacaCore/src/vendors/jackery/jackery_switch_driver.cpp` | adopted | #3345 | on the clock from its first slot (the `PolledState` poll): its period, frame age, fault stamp and link-loss stamp; the shared link reuses a reply younger than 2 s on this clock |

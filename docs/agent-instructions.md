@@ -49,6 +49,7 @@ These hold the cross-vendor rules. Read every one the task touches.
 | Deep Sky Dad FP1/FP2 flat panels | [Deep Sky Dad](../.github/instructions/deepskydad.instructions.md) |
 | PrimaLuceLab ESATTO, SESTO SENSO 3 focusers, the ARCO rotator and the ALTO cover motor | [PrimaLuceLab](../.github/instructions/primalucelab.instructions.md) |
 | Gemini focuser, covers, flat panels, PDH | [Gemini](../.github/instructions/gemini.instructions.md) |
+| Jackery Explorer power stations over Bluetooth LE (BlueZ) | [Jackery](../.github/instructions/jackery.instructions.md) |
 | WandererAstro covers, rotators, SFW wheels, boxes | [WandererAstro](../.github/instructions/wandererastro.instructions.md) |
 | WeeWX weather integration | [WeeWX](../.github/instructions/weewx.instructions.md) |
 | OpenWeather weather service | [OpenWeather](../.github/instructions/openweather.instructions.md) |

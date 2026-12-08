@@ -91,6 +91,18 @@ not to call it. Module names (Device Catalog, task clock, and so on) live in
 - Avoid: "forwarded device", "virtual device", "remote device" (ambiguous between the
   proxied device and the upstream's own), and "alpaca device" for either.
 
+## Power station vs power box
+
+- **Power station**: a portable battery unit with its own inverter and outputs, such as a
+  Jackery Explorer or an EcoFlow River. AlpacaBridge reads it as a SafetyMonitor (unsafe
+  below a battery threshold) and a read-only Switch of gauges, over Bluetooth LE
+  ([decision 0028](docs/decisions/0028-bluetooth-le-through-bluez.md)). It never switches
+  the unit's outputs.
+- **Power box**: a powered hub on the mount, such as a WandererAstro box, a Gemini PDH or
+  the ASIAIR power ports, whose output ports AlpacaBridge switches as a Switch device.
+- Avoid: "UPS", "battery box" or "power supply" for either, and "power switch" for a
+  power station's gauges.
+
 ## Fake evidence vs rig evidence
 
 - **Fake evidence**: a hardware-free test against a fake under `AlpacaCore/tests/`

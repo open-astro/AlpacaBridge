@@ -22,8 +22,10 @@
 #include <alpacacore/vendor/jackery/jackery_config.h>
 #include <alpacacore/vendor/jackery/jackery_protocol_wrapper.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
+#include <thread>
 
 namespace alpacacore::vendor::jackery {
 
@@ -36,12 +38,18 @@ std::unique_ptr<SafetyMonitorDriver> create_jackery_safetymonitor(int device_num
                                                                   JackeryBleFactory make_ble, util::TaskClock& clock,
                                                                   JackeryLinkTiming timing = {});
 
-/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when none was stamped or `driver` did
-/// not come from the factories above.
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when none was stamped. `driver` must
+/// come from the factories above (std::bad_cast otherwise).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SafetyMonitorDriver& driver);
 
 /// Test seam: while paused the poll keeps its period and samples nothing, so the frame ages without a failed poll
-/// (the contract sweep's stale-frame case). No effect on a driver from another factory.
+/// (the contract sweep's stale-frame case). `driver` must come from the factories above (std::bad_cast otherwise).
 void set_poll_paused_for_testing(SafetyMonitorDriver& driver, bool paused);
+
+/// Test seam: the thread the connection task runs on (AsyncConnectable::set_connection_spawn_for_testing). A spawn
+/// that holds the task before it runs lets a case queue a Disconnect against a Connect still in flight. Set it before
+/// the first connect or disconnect. `driver` must come from the factories above (std::bad_cast otherwise).
+void set_connection_spawn_for_testing(SafetyMonitorDriver& driver,
+                                      std::function<std::thread(std::function<void()>)> spawn);
 
 }  // namespace alpacacore::vendor::jackery

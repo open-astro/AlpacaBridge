@@ -15,7 +15,9 @@
 // GET /management/v1/devicecatalog reflects only whether a factory is registered. No bind(): the two devices of
 // one unit meet at Connect in the JackeryLink registry, keyed by serial.
 
+#include <optional>
 #include <string_view>
+#include <utility>
 
 #include "../../catalog/builtin_descriptors.h"
 #include "jackery_fields.h"
@@ -26,14 +28,16 @@ namespace {
 
 constexpr std::string_view kJackeryBuildOption = "ALPACACORE_ENABLE_JACKERY";
 
-// The full config with the serial upper-cased (the registry key and the advert's case), or the shared refusal.
+// The config with its serial upper-cased: the registry key and the advert's case.
+DeviceConfig with_upper_serial(DeviceConfig config) {
+    config.set(kJackerySerialNumber.key, vendor::jackery::jackery_serial_upper(config.get(kJackerySerialNumber)));
+    return config;
+}
+
+// The full config with the serial upper-cased, or the shared refusal.
 NormalizeResult normalize_jackery(const DeviceConfig& in, Source) {
-    NormalizeResult result{in, {}, jackery_refusal(in)};
-    if (!result.rejection) {
-        result.config.set(kJackerySerialNumber.key,
-                          vendor::jackery::jackery_serial_upper(in.get(kJackerySerialNumber)));
-    }
-    return result;
+    if (auto refusal = jackery_refusal(in)) return {.config = in, .warnings = {}, .rejection = std::move(refusal)};
+    return {.config = with_upper_serial(in), .warnings = {}, .rejection = std::nullopt};
 }
 
 }  // namespace

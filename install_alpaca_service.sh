@@ -76,6 +76,7 @@ ensure_device_groups() {
   host_setup_ensure_dialout "${ADD_DIALOUT}"
   host_setup_ensure_plugdev "${ADD_PLUGDEV}"
   host_setup_ensure_gpio "${ADD_GPIO}"
+  host_setup_bluetooth_hint
 }
 
 clean_build_dir() {

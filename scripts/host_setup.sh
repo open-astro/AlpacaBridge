@@ -12,7 +12,8 @@
 # https://www.gnu.org/licenses/agpl-3.0.html
 #
 # Host setup shared by build_and_run.sh and install_alpaca_service.sh (issue #1698): the vendor udev
-# rules, the QHY firmware and fxload, the vendor shared libraries, and the dialout and gpio groups.
+# rules, the QHY firmware and fxload, the vendor shared libraries, the dialout and gpio groups, and a
+# read-only hint when rfkill blocks Bluetooth.
 # Both scripts source this file, so a source build installed either way gets the same host. The .deb
 # does the same work in debian/rules and the maintainer scripts. Tested by scripts/test_host_setup.sh.
 #
@@ -187,6 +188,22 @@ host_setup_ensure_gpio() {
     if [[ "${current}" != "gpio 660" ]]; then
       sudo chgrp gpio "${node}" 2>/dev/null || true
       sudo chmod 0660 "${node}" 2>/dev/null || true
+    fi
+  done
+}
+
+# Print a hint when the Bluetooth radio is soft-blocked by rfkill, as Raspberry Pi OS ships it. The Jackery
+# power station driver needs Bluetooth, and the daemon never unblocks it itself (decision 0028 rule 8). Read-only:
+# it reads sysfs and changes nothing, so it asks for no sudo. HOST_SETUP_RFKILL_DIR overrides the rfkill sysfs
+# directory (the self-test points it at a fake tree).
+host_setup_bluetooth_hint() {
+  local rfkill_dir="${HOST_SETUP_RFKILL_DIR:-/sys/class/rfkill}" node
+  for node in "${rfkill_dir}"/*; do
+    [[ -r "${node}/type" && -r "${node}/soft" ]] || continue
+    [[ "$(cat "${node}/type" 2>/dev/null)" == "bluetooth" ]] || continue
+    if [[ "$(cat "${node}/soft" 2>/dev/null)" == "1" ]]; then
+      echo "Bluetooth is blocked; to use a Jackery power station run: sudo rfkill unblock bluetooth"
+      return 0
     fi
   done
 }

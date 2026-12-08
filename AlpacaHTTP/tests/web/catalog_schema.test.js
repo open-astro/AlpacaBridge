@@ -104,8 +104,8 @@ const OFFERED = {
     focuser: ['astroasis', 'celestron', 'gemini', 'ifr', 'ioptron', 'onstep', 'primalucelab', 'qhy', 'remotealpaca', 'touptek', 'zwo'],
     observingconditions: ['openweather', 'primalucelab', 'remotealpaca', 'weewx'],
     rotator: ['ifr', 'onstep', 'primalucelab', 'remotealpaca', 'wandererastro', 'zwo'],
-    safetymonitor: ['remotealpaca'],
-    switch: ['celestron', 'gemini', 'ioptron', 'onstep', 'playerone', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
+    safetymonitor: ['jackery', 'remotealpaca'],
+    switch: ['celestron', 'gemini', 'ioptron', 'jackery', 'onstep', 'playerone', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
     telescope: ['bisque', 'celestron', 'ioptron', 'onstep', 'remotealpaca', 'skywatcher', 'synscan', 'zwo'],
 };
 

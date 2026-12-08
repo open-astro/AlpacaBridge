@@ -138,3 +138,4 @@ referred to by its slug until it is written, and numbered then.
 - [Daemon privilege](0025-daemon-privilege.md)
 - [Vendored SDK binaries](0026-vendored-sdk-binaries.md)
 - [GPIO soft-PWM composition](0027-gpio-soft-pwm-composition.md)
+- [Bluetooth LE through BlueZ](0028-bluetooth-le-through-bluez.md)

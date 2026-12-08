@@ -92,6 +92,11 @@
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_JACKERY
+#include <alpacacore/vendor/jackery/jackery_config.h>
+#include <alpacacore/vendor/jackery/jackery_safetymonitor_driver.h>
+#include <alpacacore/vendor/jackery/jackery_switch_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_covercalibrator_driver.h>
@@ -500,6 +505,36 @@ inline ContractEntry contract_entry_ioptron_switch() {
                          "default_imate_powerbox_config(): "
                          "static port table; id 0 (DC3 always on) is read-only, id 1 (DC1) is writable"),
         1.0);
+}
+#endif
+
+#ifdef ALPACACORE_ENABLE_JACKERY
+// The Jackery Explorer power station's SafetyMonitor and read-only gauge Switch (decision 0028). Tier 1 builds them
+// through the production factories with the synthetic serial and never connects them: a connect would reach the host's
+// Bluetooth radio (jackery.instructions.md, Tests). Tier 2 connects them over fake_jackery_ble.h instead.
+inline vendor::jackery::JackeryConfig jackery_sweep_config() {
+    return vendor::jackery::JackeryConfig{"TESTJACKERY0001"};
+}
+inline ContractEntry contract_entry_jackery_safetymonitor() {
+    return make_entry(
+        "jackery_safetymonitor", "jackery", "safetymonitor", DeviceType::SafetyMonitor,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            return vendor::jackery::create_jackery_safetymonitor(n, jackery_sweep_config());
+        },
+        kSrcAgents);
+}
+inline ContractEntry contract_entry_jackery_switch() {
+    return with_switch_caps(
+        make_entry(
+            "jackery_switch", "jackery", "switch", DeviceType::Switch,
+            [](int n) -> std::unique_ptr<AlpacaDriver> {
+                return vendor::jackery::create_jackery_switch(n, jackery_sweep_config());
+            },
+            kSrcAgents),
+        DisconnectedRead::Static, DisconnectedRead::NotConnected, 0,
+        "JackerySwitchDriver kGauges: MaxSwitch is the 6-gauge table and answers disconnected; CanWrite and CanAsync "
+        "check the connection first; every gauge is read-only, so id 0 stands in for the writable id (the sweep's "
+        "write probes need only NotConnected while disconnected)");
 }
 #endif
 
@@ -1147,6 +1182,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #else
 #define CS_IOPTRON_POWERBOX(X)
 #endif
+#ifdef ALPACACORE_ENABLE_JACKERY
+#define CS_JACKERY(X) X(jackery_safetymonitor) X(jackery_switch)
+#else
+#define CS_JACKERY(X)
+#endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 #define CS_PLAYERONE(X) X(playerone_camera) X(playerone_filterwheel) X(playerone_switch) X(ioptron_camera)
 #else
@@ -1269,6 +1309,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_QHY(X) \
     CS_IOPTRON(X) \
     CS_IOPTRON_POWERBOX(X) \
+    CS_JACKERY(X) \
     CS_PLAYERONE(X) \
     CS_SYNSCAN(X) \
     CS_SKYWATCHER(X) \
@@ -1354,6 +1395,8 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     // The iMate PowerBox, compiled only with libgpiod.
     {"ioptron", "switch", "fake_ioptron_gpio.h"},
     {"iguider", "camera", "fake_iguider_v4l2.h"},
+    {"jackery", "safetymonitor", "fake_jackery_ble.h"},  // FakeJackeryUnit over FakeJackeryBle
+    {"jackery", "switch", "fake_jackery_ble.h"},         // the same unit, its gauges as a Switch
     {"astroasis", "focuser", "fake_astroasis_hid.h"},
     {"primalucelab", "focuser", "fake_primalucelab.h"},
     {"primalucelab", "rotator", "fake_primalucelab.h"},
@@ -1450,6 +1493,8 @@ inline constexpr SnapshotAdopterRow kSnapshotAdopterRoster[] = {
      "AlpacaCore/src/vendors/deepskydad/deepskydad_covercalibrator_driver.cpp"},
     {"primalucelab_covercalibrator", "primalucelab",
      "AlpacaCore/src/vendors/primalucelab/primalucelab_alto_driver.cpp"},
+    {"jackery_safetymonitor", "jackery", "AlpacaCore/src/vendors/jackery/jackery_safetymonitor_driver.cpp"},
+    {"jackery_switch", "jackery", "AlpacaCore/src/vendors/jackery/jackery_switch_driver.cpp"},
 };
 
 }  // namespace alpacacore::test::contract

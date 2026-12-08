@@ -215,7 +215,7 @@ TEST_CASE("Jackery protocol - the 0xBDEE service data decodes from a test-side e
     }
 }
 
-TEST_CASE("Jackery protocol - the session key is serial[9..15) + GUID + the session salt",
+TEST_CASE("Jackery protocol - the session key is serial characters 9 to 14 + GUID + the session salt",
           "[jackery][protocol][unit]") {
     const SessionKey key = test_key();
     const auto bytes = key.bytes();
@@ -228,7 +228,7 @@ TEST_CASE("Jackery protocol - the session key is serial[9..15) + GUID + the sess
     CHECK(Bytes(bytes.begin(), bytes.end()) == expected);
 
     // A copy holds the same bytes.
-    const SessionKey copy = key;  // NOLINT(performance-unnecessary-copy-initialization)
+    const SessionKey copy = key;  // NOLINT(performance-unnecessary-copy-initialization): the copy is what this checks
     CHECK(Bytes(copy.bytes().begin(), copy.bytes().end()) == expected);
 
     // A short serial is padded with zeros rather than read out of bounds.

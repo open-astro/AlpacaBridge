@@ -464,6 +464,16 @@ const std::vector<ConformuHost> kHosts = {
      "AlpacaUpstreamScript over FakeHttpClient (a scripted upstream Alpaca Dome device, in process)",
      [] { return true; }, driver_of(cu::make_remotealpaca_dome)},
 #endif
+#ifdef FAKE_CONFORMU_JACKERY
+    {"jackery", "safetymonitor", "fake_jackery_ble.h", alpacacore::DeviceType::SafetyMonitor, "jackery-fake",
+     "Jackery SafetyMonitor (fake power station, test only)", "ALPACACORE_ENABLE_JACKERY",
+     "FakeJackeryUnit over FakeJackeryBle (scripted Explorer 1000 v2 with real RC4/CRC/paged replies)",
+     [] { return true; }, driver_of(cu::make_jackery_safetymonitor)},
+    {"jackery", "switch", "fake_jackery_ble.h", alpacacore::DeviceType::Switch, "jackery-fake",
+     "Jackery Switch (fake power station, test only)", "ALPACACORE_ENABLE_JACKERY",
+     "FakeJackeryUnit over FakeJackeryBle (scripted Explorer 1000 v2 with real RC4/CRC/paged replies)",
+     [] { return true; }, driver_of(cu::make_jackery_switch)},
+#endif
 #ifdef FAKE_CONFORMU_WEEWX
     {"weewx", "observingconditions", "fake_http_client.h", alpacacore::DeviceType::ObservingConditions, "weewx-fake",
      "WeeWX Observing Conditions (fake feed, test only)", "ALPACACORE_ENABLE_WEEWX",

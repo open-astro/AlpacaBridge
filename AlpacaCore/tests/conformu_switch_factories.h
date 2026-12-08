@@ -31,6 +31,13 @@
 
 #include "alpaca_upstream_script.h"
 #endif
+#ifdef FAKE_CONFORMU_JACKERY
+#include <alpacacore/util/task_clock.h>
+#include <alpacacore/vendor/jackery/jackery_switch_driver.h>
+
+#include "conformu_observingconditions_factories.h"  // jackery_unit(): one power station serves both devices
+#include "fake_jackery_ble.h"
+#endif
 #ifdef FAKE_CONFORMU_ZWO
 #include <alpacacore/vendor/zwo/zwo_asiair_plus_switch_driver.h>
 #include <alpacacore/vendor/zwo/zwo_asiair_switch_driver.h>
@@ -234,6 +241,16 @@ inline FakeSerialStreamer& wandererastro_box() {
 }
 inline std::unique_ptr<SwitchDriver> make_wandererastro_box_switch(int device_number) {
     return vendor::wandererastro::create_wandererastro_box_switch(device_number, wandererastro_box().slave_path());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_JACKERY
+// The Jackery gauges over the same scripted unit as the SafetyMonitor (jackery_unit() in
+// conformu_observingconditions_factories.h): six read-only gauges from its default status; the poll runs on the real
+// task clock every 5 s.
+inline std::unique_ptr<SwitchDriver> make_jackery_switch(int device_number) {
+    return vendor::jackery::create_jackery_switch(device_number, jackery_config(),
+                                                  fake_jackery_ble_factory(jackery_unit()), util::default_task_clock());
 }
 #endif
 

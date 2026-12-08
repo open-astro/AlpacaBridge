@@ -22,6 +22,8 @@ ifr	focuser	fake_ioptron_ifr.h	run	3	AlpacaCore/conformu/iOptron/Fake/Fake-focus
 ifr	rotator	fake_ioptron_ifr.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-rotator-fake_ioptron_ifr-Linux-arm64.txt	-
 ioptron	switch	fake_ioptron_gpio.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-switch-fake_ioptron_gpio-Linux-arm64.txt	-
 iguider	camera	fake_iguider_v4l2.h	run	5	AlpacaCore/conformu/iOptron/Fake/Fake-camera-fake_iguider_v4l2-Linux-arm64.txt	-
+jackery	safetymonitor	fake_jackery_ble.h	run	6	AlpacaCore/conformu/Jackery/Fake/Fake-safetymonitor-fake_jackery_ble-Linux-arm64.txt	-
+jackery	switch	fake_jackery_ble.h	run	6	AlpacaCore/conformu/Jackery/Fake/Fake-switch-fake_jackery_ble-Linux-arm64.txt	-
 astroasis	focuser	fake_astroasis_hid.h	run	6	AlpacaCore/conformu/Astroasis/Fake/Fake-focuser-fake_astroasis_hid-Linux-arm64.txt	-
 gemini	focuser	fake_gemini_focuser.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-focuser-fake_gemini_focuser-Linux-arm64.txt	-
 gemini	covercalibrator	fake_gemini_flatpanel.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel-Linux-arm64.txt	-

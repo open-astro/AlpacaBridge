@@ -217,6 +217,33 @@ for f in Altair/libaltaircam.so PlayerOne/libPlayerOnePW.so QHY/lib/firmware/qhy
   cp "${tmp}/saved" "${fake_core}/external/${f}"
 done
 
+# The Bluetooth hint (decision 0028 rule 8): a soft-blocked bluetooth rfkill node prints the unblock command;
+# an unblocked radio, another radio type or no rfkill node prints nothing; no case asks for sudo.
+rfkill_fake="${tmp}/rfkill"
+mkdir -p "${rfkill_fake}/rfkill0" "${rfkill_fake}/rfkill1" "${tmp}/rfkill-empty"
+echo wlan > "${rfkill_fake}/rfkill0/type"
+echo 1 > "${rfkill_fake}/rfkill0/soft"
+echo bluetooth > "${rfkill_fake}/rfkill1/type"
+echo 1 > "${rfkill_fake}/rfkill1/soft"
+: > "${log}"
+hint="$(HOST_SETUP_RFKILL_DIR="${rfkill_fake}" PATH="${shims}:${PATH}" host_setup_bluetooth_hint)"
+if [[ "${hint}" == *"sudo rfkill unblock bluetooth"* && ! -s "${log}" ]]; then
+  echo "[PASS] Bluetooth hint: a soft-blocked radio prints the unblock command and asks for no sudo"
+else
+  echo "[FAIL] Bluetooth hint: a soft-blocked radio printed '${hint}' (sudo log: $(cat "${log}"))"
+  failures=$((failures + 1))
+fi
+echo 0 > "${rfkill_fake}/rfkill1/soft"
+for dir in "${rfkill_fake}" "${tmp}/rfkill-empty" "${tmp}/rfkill-missing"; do
+  hint="$(HOST_SETUP_RFKILL_DIR="${dir}" PATH="${shims}:${PATH}" host_setup_bluetooth_hint)"
+  if [[ -z "${hint}" && ! -s "${log}" ]]; then
+    echo "[PASS] Bluetooth hint: nothing printed for $(basename "${dir}") (wlan blocked, bluetooth unblocked, or no node)"
+  else
+    echo "[FAIL] Bluetooth hint: $(basename "${dir}") printed '${hint}'"
+    failures=$((failures + 1))
+  fi
+done
+
 if [[ "${failures}" -ne 0 ]]; then
   echo "host setup self-test: ${failures} failure(s)"
   exit 1

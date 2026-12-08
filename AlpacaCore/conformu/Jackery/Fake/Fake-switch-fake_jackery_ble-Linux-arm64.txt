@@ -1,0 +1,275 @@
+FAKE REPORT: ConformU against FakeJackeryUnit over FakeJackeryBle (scripted Explorer 1000 v2 with real RC4/CRC/paged replies), not hardware. Not hardware validation.
+09:20:59.282 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 08:09:42          
+09:20:59.282                                              
+09:20:59.282 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+09:20:59.282                                              
+09:20:59.282 Alpaca device:  (127.0.0.1:11111 Switch/0)          
+09:20:59.282                                              
+09:20:59.282 CreateDevice                        INFO     Creating Alpaca device: IP address: 127.0.0.1, IP Port: 11111, Alpaca device number: 0
+09:20:59.284 CreateDevice                        INFO     Alpaca device created OK
+09:20:59.284 CreateDevice                        INFO     Successfully created driver
+09:21:00.330 CreateDevice                        OK       Found a valid interface version: 3
+09:21:00.330 CreateDevice                        OK       Driver instance created successfully
+09:21:00.330                                              
+09:21:00.330 Connect to device                            
+09:21:00.399 Connected                           OK       Connected to device successfully using Connected = True
+09:21:00.955 Connected                           OK       Disconnected from device successfully using Connected = False
+09:21:00.960 Connect                             OK       Connected to device successfully using Connect()
+09:21:00.960                                              
+09:21:00.961 Common Driver Methods                        
+09:21:00.961 InterfaceVersion                    OK       3
+09:21:00.962 Connected                           OK       True
+09:21:00.966 Description                         OK       Jackery Explorer power station gauges over Bluetooth LE, serial ...0001
+09:21:00.967 DriverInfo                          OK       AlpacaCore Jackery Switch driver (read-only gauges, Bluetooth LE through BlueZ)
+09:21:00.967 DriverVersion                       OK       5.0.2
+09:21:00.968 Name                                OK       Jackery Explorer 1000 v2
+09:21:00.968                                              
+09:21:00.971 SupportedActions                    OK       Driver returned an empty action list
+09:21:00.971 Action                              INFO     Conform cannot test the Action method
+09:21:00.971                                              
+09:21:00.975 DeviceState                         OK       Received 19 operational state properties.
+09:21:00.975 DeviceState                         INFO     MaxSwitch: 6
+09:21:00.976 DeviceState                         OK         GetSwitch0 = True
+09:21:00.976 DeviceState                         OK         GetSwitchValue0 = 75
+09:21:00.976 DeviceState                         OK         StateChangeComplete0 = True
+09:21:00.976 DeviceState                         OK         GetSwitch1 = False
+09:21:00.976 DeviceState                         OK         GetSwitchValue1 = 0
+09:21:00.976 DeviceState                         OK         StateChangeComplete1 = True
+09:21:00.976 DeviceState                         OK         GetSwitch2 = True
+09:21:00.976 DeviceState                         OK         GetSwitchValue2 = 12
+09:21:00.976 DeviceState                         OK         StateChangeComplete2 = True
+09:21:00.976 DeviceState                         OK         GetSwitch3 = True
+09:21:00.976 DeviceState                         OK         GetSwitchValue3 = 23.3
+09:21:00.976 DeviceState                         OK         StateChangeComplete3 = True
+09:21:00.976 DeviceState                         OK         GetSwitch4 = True
+09:21:00.976 DeviceState                         OK         GetSwitchValue4 = 5.7
+09:21:00.976 DeviceState                         OK         StateChangeComplete4 = True
+09:21:00.976 DeviceState                         OK         GetSwitch5 = True
+09:21:00.976 DeviceState                         OK         GetSwitchValue5 = 99.9
+09:21:00.976 DeviceState                         OK         StateChangeComplete5 = True
+09:21:00.976 DeviceState                         OK         TimeStamp = 12/8/2026 4:21:00 PM
+09:21:00.978 DeviceState                         OK       Found all expected operational properties
+09:21:00.978                                              
+09:21:00.978 Properties                                   
+09:21:00.979 MaxSwitch                           OK       6
+09:21:00.979                                              
+09:21:00.979 Methods                                      
+09:21:00.999 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: CanWrite
+09:21:01.000 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: CanWrite
+09:21:01.001 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitch
+09:21:01.004 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitch
+09:21:01.006 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitchDescription
+09:21:01.007 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitchDescription
+09:21:01.007 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitchName
+09:21:01.008 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitchName
+09:21:01.009 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitchValue
+09:21:01.009 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitchValue
+09:21:01.010 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: MaxSwitchValue
+09:21:01.010 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: MaxSwitchValue
+09:21:01.011 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: MinSwitchValue
+09:21:01.011 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: MinSwitchValue
+09:21:01.012 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetSwitch
+09:21:01.012 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetSwitch
+09:21:01.013 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetSwitchValue
+09:21:01.013 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetSwitchValue
+09:21:01.014 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SwitchStep
+09:21:01.014 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SwitchStep
+09:21:01.015 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: CanAsync
+09:21:01.015 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: CanAsync
+09:21:01.016 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: CancelAsync
+09:21:01.016 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: CancelAsync
+09:21:01.016 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetAsync
+09:21:01.017 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetAsync
+09:21:01.017 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetAsyncValue
+09:21:01.018 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetAsyncValue
+09:21:01.018 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: StateChangeComplete
+09:21:01.019 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: StateChangeComplete
+09:21:01.055 GetSwitchName                       OK       Found switch 0
+09:21:01.055 GetSwitchName                       OK         Name: Battery
+09:21:01.055 GetSwitchDescription                OK         Description: Battery charge (%, read-only)
+09:21:01.056 MinSwitchValue                      OK         Minimum: 0
+09:21:01.056 MaxSwitchValue                      OK         Maximum: 100
+09:21:01.056 SwitchStep                          OK         Step size: 1
+09:21:01.056 SwitchStep                          OK         Step size is greater than zero
+09:21:01.056 SwitchStep                          OK         Step size is less than the range of possible values
+09:21:01.056 SwitchStep                          OK         The switch range is an integer multiple of the step size.
+09:21:01.056 CanWrite                            OK         CanWrite: False
+09:21:01.057 CanAsync                            OK         CanAsync: False
+09:21:01.558 GetSwitch                           OK         True
+09:21:02.061 GetSwitchValue                      OK         75
+09:21:02.063 SetSwitchName (0)                   OK       Optional member returned a NotImplementedException error.
+09:21:02.065 SetSwitch                           OK         CanWrite is False and a NotImplementedException was thrown
+09:21:02.066 SetSwitchValue                      OK         CanWrite is False and a NotImplementedException was thrown
+09:21:02.066 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
+09:21:02.066                                              
+09:21:02.067 GetSwitchName                       OK       Found switch 1
+09:21:02.067 GetSwitchName                       OK         Name: Input Power
+09:21:02.068 GetSwitchDescription                OK         Description: Total input power (W, read-only)
+09:21:02.068 MinSwitchValue                      OK         Minimum: 0
+09:21:02.069 MaxSwitchValue                      OK         Maximum: 5000
+09:21:02.069 SwitchStep                          OK         Step size: 1
+09:21:02.070 SwitchStep                          OK         Step size is greater than zero
+09:21:02.070 SwitchStep                          OK         Step size is less than the range of possible values
+09:21:02.070 SwitchStep                          OK         The switch range is an integer multiple of the step size.
+09:21:02.070 CanWrite                            OK         CanWrite: False
+09:21:02.071 CanAsync                            OK         CanAsync: False
+09:21:02.574 GetSwitch                           OK         False
+09:21:03.080 GetSwitchValue                      OK         0
+09:21:03.083 SetSwitchName (1)                   OK       Optional member returned a NotImplementedException error.
+09:21:03.085 SetSwitch                           OK         CanWrite is False and a NotImplementedException was thrown
+09:21:03.086 SetSwitchValue                      OK         CanWrite is False and a NotImplementedException was thrown
+09:21:03.086 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
+09:21:03.086                                              
+09:21:03.088 GetSwitchName                       OK       Found switch 2
+09:21:03.088 GetSwitchName                       OK         Name: Output Power
+09:21:03.089 GetSwitchDescription                OK         Description: Total output power (W, read-only)
+09:21:03.090 MinSwitchValue                      OK         Minimum: 0
+09:21:03.091 MaxSwitchValue                      OK         Maximum: 5000
+09:21:03.091 SwitchStep                          OK         Step size: 1
+09:21:03.091 SwitchStep                          OK         Step size is greater than zero
+09:21:03.091 SwitchStep                          OK         Step size is less than the range of possible values
+09:21:03.091 SwitchStep                          OK         The switch range is an integer multiple of the step size.
+09:21:03.093 CanWrite                            OK         CanWrite: False
+09:21:03.093 CanAsync                            OK         CanAsync: False
+09:21:03.595 GetSwitch                           OK         True
+09:21:04.097 GetSwitchValue                      OK         12
+09:21:04.100 SetSwitchName (2)                   OK       Optional member returned a NotImplementedException error.
+09:21:04.101 SetSwitch                           OK         CanWrite is False and a NotImplementedException was thrown
+09:21:04.102 SetSwitchValue                      OK         CanWrite is False and a NotImplementedException was thrown
+09:21:04.103 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
+09:21:04.103                                              
+09:21:04.103 GetSwitchName                       OK       Found switch 3
+09:21:04.103 GetSwitchName                       OK         Name: Battery Temperature
+09:21:04.104 GetSwitchDescription                OK         Description: Battery temperature (deg C, read-only)
+09:21:04.105 MinSwitchValue                      OK         Minimum: -40
+09:21:04.106 MaxSwitchValue                      OK         Maximum: 100
+09:21:04.106 SwitchStep                          OK         Step size: 0.1
+09:21:04.106 SwitchStep                          OK         Step size is greater than zero
+09:21:04.106 SwitchStep                          OK         Step size is less than the range of possible values
+09:21:04.106 SwitchStep                          OK         The switch range is an integer multiple of the step size.
+09:21:04.107 CanWrite                            OK         CanWrite: False
+09:21:04.107 CanAsync                            OK         CanAsync: False
+09:21:04.609 GetSwitch                           OK         True
+09:21:05.111 GetSwitchValue                      OK         23.3
+09:21:05.113 SetSwitchName (3)                   OK       Optional member returned a NotImplementedException error.
+09:21:05.114 SetSwitch                           OK         CanWrite is False and a NotImplementedException was thrown
+09:21:05.115 SetSwitchValue                      OK         CanWrite is False and a NotImplementedException was thrown
+09:21:05.115 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
+09:21:05.115                                              
+09:21:05.116 GetSwitchName                       OK       Found switch 4
+09:21:05.116 GetSwitchName                       OK         Name: Time To Empty
+09:21:05.117 GetSwitchDescription                OK         Description: Hours left at the present load (h; 99.9 = not discharging; read-only)
+09:21:05.117 MinSwitchValue                      OK         Minimum: 0
+09:21:05.118 MaxSwitchValue                      OK         Maximum: 99.9
+09:21:05.119 SwitchStep                          OK         Step size: 0.1
+09:21:05.119 SwitchStep                          OK         Step size is greater than zero
+09:21:05.119 SwitchStep                          OK         Step size is less than the range of possible values
+09:21:05.119 SwitchStep                          OK         The switch range is an integer multiple of the step size.
+09:21:05.119 CanWrite                            OK         CanWrite: False
+09:21:05.120 CanAsync                            OK         CanAsync: False
+09:21:05.622 GetSwitch                           OK         True
+09:21:06.126 GetSwitchValue                      OK         5.7
+09:21:06.128 SetSwitchName (4)                   OK       Optional member returned a NotImplementedException error.
+09:21:06.129 SetSwitch                           OK         CanWrite is False and a NotImplementedException was thrown
+09:21:06.130 SetSwitchValue                      OK         CanWrite is False and a NotImplementedException was thrown
+09:21:06.130 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
+09:21:06.130                                              
+09:21:06.131 GetSwitchName                       OK       Found switch 5
+09:21:06.131 GetSwitchName                       OK         Name: Time To Full
+09:21:06.131 GetSwitchDescription                OK         Description: Hours to full at the present input (h; 99.9 = not charging; read-only)
+09:21:06.132 MinSwitchValue                      OK         Minimum: 0
+09:21:06.133 MaxSwitchValue                      OK         Maximum: 99.9
+09:21:06.134 SwitchStep                          OK         Step size: 0.1
+09:21:06.134 SwitchStep                          OK         Step size is greater than zero
+09:21:06.134 SwitchStep                          OK         Step size is less than the range of possible values
+09:21:06.134 SwitchStep                          OK         The switch range is an integer multiple of the step size.
+09:21:06.134 CanWrite                            OK         CanWrite: False
+09:21:06.134 CanAsync                            OK         CanAsync: False
+09:21:06.636 GetSwitch                           OK         True
+09:21:07.140 GetSwitchValue                      OK         99.9
+09:21:07.144 SetSwitchName (5)                   OK       Optional member returned a NotImplementedException error.
+09:21:07.146 SetSwitch                           OK         CanWrite is False and a NotImplementedException was thrown
+09:21:07.146 SetSwitchValue                      OK         CanWrite is False and a NotImplementedException was thrown
+09:21:07.147 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
+09:21:07.147                                              
+09:21:07.186                                              
+09:21:07.186 Disconnect from device                       
+09:21:07.188 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+09:21:07.188                                              
+09:21:07.188 Conformance test has finished                
+09:21:07.188                                              
+09:21:07.188 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+09:21:07.188                                     
+09:21:07.188 Timing Summary                               See Help for further information.
+09:21:07.188 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+09:21:07.188 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+09:21:07.188 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+09:21:07.188 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+09:21:07.188                                              
+09:21:07.188 Connect                                      At 09:21:00.956 Connect                   0.001 seconds. ✓ (STANDARD)
+09:21:07.188 InterfaceVersion                             At 09:21:00.961 InterfaceVersion          0.000 seconds. ✓ (FAST)
+09:21:07.188 Connected                                    At 09:21:00.962 Connected                 0.001 seconds. ✓ (FAST)
+09:21:07.188 Description                                  At 09:21:00.966 Description               0.003 seconds. ✓ (FAST)
+09:21:07.188 DriverInfo                                   At 09:21:00.967 DriverInfo                0.001 seconds. ✓ (FAST)
+09:21:07.188 DriverVersion                                At 09:21:00.967 DriverVersion             0.001 seconds. ✓ (FAST)
+09:21:07.188 Name                                         At 09:21:00.968 Name                      0.000 seconds. ✓ (FAST)
+09:21:07.188 SupportedActions                             At 09:21:00.971 SupportedActions          0.003 seconds. ✓ (FAST)
+09:21:07.188 DeviceState                                  At 09:21:00.975 DeviceState               0.004 seconds. ✓ (FAST)
+09:21:07.188 MaxSwitch                                    At 09:21:00.979 MaxSwitch                 0.001 seconds. ✓ (FAST)
+09:21:07.188 SwitchName (0)                               At 09:21:01.055 SwitchName (0)            0.001 seconds. ✓ (FAST)
+09:21:07.188 GetSwitchDescription (0)                     At 09:21:01.055 GetSwitchDescription (0)  0.000 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (0)                           At 09:21:01.056 MinSwitchValue (0)        0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (0)                           At 09:21:01.056 MinSwitchValue (0)        0.000 seconds. ✓ (FAST)
+09:21:07.188 SwitchStep (0)                               At 09:21:01.056 SwitchStep (0)            0.000 seconds. ✓ (FAST)
+09:21:07.188 CanWrite (0)                                 At 09:21:01.056 CanWrite (0)              0.000 seconds. ✓ (FAST)
+09:21:07.188 CanAsync (0)                                 At 09:21:01.057 CanAsync (0)              0.000 seconds. ✓ (FAST)
+09:21:07.188 GetSwitch (0)                                At 09:21:01.057 GetSwitch (0)             0.000 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (0)                           At 09:21:01.559 MinSwitchValue (0)        0.001 seconds. ✓ (FAST)
+09:21:07.188 SwitchName (1)                               At 09:21:02.067 SwitchName (1)            0.001 seconds. ✓ (FAST)
+09:21:07.188 GetSwitchDescription (1)                     At 09:21:02.068 GetSwitchDescription (1)  0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (1)                           At 09:21:02.068 MinSwitchValue (1)        0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (1)                           At 09:21:02.069 MinSwitchValue (1)        0.001 seconds. ✓ (FAST)
+09:21:07.188 SwitchStep (1)                               At 09:21:02.069 SwitchStep (1)            0.001 seconds. ✓ (FAST)
+09:21:07.188 CanWrite (1)                                 At 09:21:02.070 CanWrite (1)              0.001 seconds. ✓ (FAST)
+09:21:07.188 CanAsync (1)                                 At 09:21:02.071 CanAsync (1)              0.000 seconds. ✓ (FAST)
+09:21:07.188 GetSwitch (1)                                At 09:21:02.071 GetSwitch (1)             0.000 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (1)                           At 09:21:02.579 MinSwitchValue (1)        0.006 seconds. ✓ (FAST)
+09:21:07.188 SwitchName (2)                               At 09:21:03.088 SwitchName (2)            0.002 seconds. ✓ (FAST)
+09:21:07.188 GetSwitchDescription (2)                     At 09:21:03.089 GetSwitchDescription (2)  0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (2)                           At 09:21:03.090 MinSwitchValue (2)        0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (2)                           At 09:21:03.090 MinSwitchValue (2)        0.001 seconds. ✓ (FAST)
+09:21:07.188 SwitchStep (2)                               At 09:21:03.091 SwitchStep (2)            0.001 seconds. ✓ (FAST)
+09:21:07.188 CanWrite (2)                                 At 09:21:03.093 CanWrite (2)              0.002 seconds. ✓ (FAST)
+09:21:07.188 CanAsync (2)                                 At 09:21:03.093 CanAsync (2)              0.000 seconds. ✓ (FAST)
+09:21:07.188 GetSwitch (2)                                At 09:21:03.094 GetSwitch (2)             0.000 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (2)                           At 09:21:03.596 MinSwitchValue (2)        0.001 seconds. ✓ (FAST)
+09:21:07.188 SwitchName (3)                               At 09:21:04.103 SwitchName (3)            0.001 seconds. ✓ (FAST)
+09:21:07.188 GetSwitchDescription (3)                     At 09:21:04.104 GetSwitchDescription (3)  0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (3)                           At 09:21:04.105 MinSwitchValue (3)        0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (3)                           At 09:21:04.106 MinSwitchValue (3)        0.000 seconds. ✓ (FAST)
+09:21:07.188 SwitchStep (3)                               At 09:21:04.106 SwitchStep (3)            0.001 seconds. ✓ (FAST)
+09:21:07.188 CanWrite (3)                                 At 09:21:04.107 CanWrite (3)              0.000 seconds. ✓ (FAST)
+09:21:07.188 CanAsync (3)                                 At 09:21:04.107 CanAsync (3)              0.000 seconds. ✓ (FAST)
+09:21:07.188 GetSwitch (3)                                At 09:21:04.108 GetSwitch (3)             0.000 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (3)                           At 09:21:04.610 MinSwitchValue (3)        0.001 seconds. ✓ (FAST)
+09:21:07.188 SwitchName (4)                               At 09:21:05.116 SwitchName (4)            0.001 seconds. ✓ (FAST)
+09:21:07.188 GetSwitchDescription (4)                     At 09:21:05.117 GetSwitchDescription (4)  0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (4)                           At 09:21:05.117 MinSwitchValue (4)        0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (4)                           At 09:21:05.118 MinSwitchValue (4)        0.001 seconds. ✓ (FAST)
+09:21:07.188 SwitchStep (4)                               At 09:21:05.119 SwitchStep (4)            0.001 seconds. ✓ (FAST)
+09:21:07.188 CanWrite (4)                                 At 09:21:05.119 CanWrite (4)              0.001 seconds. ✓ (FAST)
+09:21:07.188 CanAsync (4)                                 At 09:21:05.120 CanAsync (4)              0.001 seconds. ✓ (FAST)
+09:21:07.188 GetSwitch (4)                                At 09:21:05.121 GetSwitch (4)             0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (4)                           At 09:21:05.625 MinSwitchValue (4)        0.002 seconds. ✓ (FAST)
+09:21:07.188 SwitchName (5)                               At 09:21:06.131 SwitchName (5)            0.001 seconds. ✓ (FAST)
+09:21:07.188 GetSwitchDescription (5)                     At 09:21:06.131 GetSwitchDescription (5)  0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (5)                           At 09:21:06.132 MinSwitchValue (5)        0.001 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (5)                           At 09:21:06.133 MinSwitchValue (5)        0.001 seconds. ✓ (FAST)
+09:21:07.188 SwitchStep (5)                               At 09:21:06.134 SwitchStep (5)            0.001 seconds. ✓ (FAST)
+09:21:07.188 CanWrite (5)                                 At 09:21:06.134 CanWrite (5)              0.000 seconds. ✓ (FAST)
+09:21:07.188 CanAsync (5)                                 At 09:21:06.134 CanAsync (5)              0.000 seconds. ✓ (FAST)
+09:21:07.188 GetSwitch (5)                                At 09:21:06.135 GetSwitch (5)             0.000 seconds. ✓ (FAST)
+09:21:07.188 MinSwitchValue (5)                           At 09:21:06.638 MinSwitchValue (5)        0.001 seconds. ✓ (FAST)
+09:21:07.188 Disconnect                                   At 09:21:07.187 Disconnect                0.001 seconds. ✓ (STANDARD)
+09:21:07.188                                              
+09:21:07.188 Congratulations, all members returned within their target response times!!          
