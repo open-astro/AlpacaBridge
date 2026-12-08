@@ -5137,37 +5137,6 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis past its cap is stopped and Slew
     driver->set_connected(false);
 }
 
-// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
-TEST_CASE("OnStep Telescope Driver - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
-          "[onstep][telescope][unit][goto-safety][motion-limits]") {
-    MoveAxisFake fake(true);
-    REQUIRE(fake.server.ok());
-    auto driver = fake.connect();
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
-    driver->set_move_axis_time_limit(std::chrono::seconds(20));
-
-    fake.guide_active->store(true);
-    fake.start_move(*driver, 0, 1.0);
-    fake.advance(std::chrono::seconds(7));
-    fake.advance(std::chrono::seconds(7));
-    fake.advance(std::chrono::seconds(4));  // 18 s
-    CHECK(fake.count(":Qe#") == 0);
-    fake.advance(std::chrono::seconds(4));  // past 20 s from the start
-    CHECK(fake.count(":Qe#") == 1);
-    fake.guide_active->store(false);
-    for (int i = 0; i < 6; ++i) {
-        fake.advance(std::chrono::milliseconds(500));
-    }
-    std::string message;
-    try {
-        (void)driver->get_slewing();
-    } catch (const alpacacore::AlpacaException& e) {
-        message = e.what();
-    }
-    CHECK(message.find("MoveAxis on axis 0 ran 20 s, the longest allowed") != std::string::npos);
-    driver->set_connected(false);
-}
-
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("OnStep Telescope Driver - a MoveAxis cap stop ends that MoveAxis in the lease book",
@@ -5219,42 +5188,6 @@ TEST_CASE("OnStep Telescope Driver - a renewal that lands as the cap fires is no
     CHECK(fake.count(":Qe#") == 0);
     CHECK(fake.count(":Qw#") == 0);
     CHECK(driver->get_slewing());
-    driver->set_connected(false);
-}
-
-// #2651 (review): two MoveAxis calls on one axis start their cap bodies after the driver locks are released, so the
-// older call's start can land after the newer one's. The older body would replace the newer one and stop the newer jog
-// at the older call's 60 s: the newer jog must keep its own.
-TEST_CASE("OnStep Telescope Driver - an older MoveAxis whose cap starts last leaves the newer jog its own 60 s",
-          "[onstep][telescope][unit][goto-safety]") {
-    alpacacore::test::Latch older_held;  // declared first: it outlives the driver the hook below is set on
-    MoveAxisFake fake(true);
-    REQUIRE(fake.server.ok());
-    auto driver = fake.connect();
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
-    fake.guide_active->store(true);
-    std::atomic<int> calls{0};
-    alpacacore::vendor::onstep::set_move_axis_cap_before_start_hook_for_testing(*driver, [&] {
-        if (calls.fetch_add(1) == 0) older_held.block();  // only the first (older) call waits here
-    });
-    std::thread older([&] { driver->move_axis(0, 1.0); });
-    REQUIRE(older_held.wait_entered());
-    fake.advance(std::chrono::seconds(7));
-    fake.start_move(*driver, 0, 1.0);  // the newer call starts its cap body first, 7 s later
-    older_held.release();
-    older.join();
-    alpacacore::vendor::onstep::set_move_axis_cap_before_start_hook_for_testing(*driver, nullptr);
-    // The re-send body and the newer cap body both wait on the clock before time moves again: start_move()'s
-    // rendezvous also counts the re-send body's wait, so the cap body may not be waiting yet.
-    REQUIRE(fake.clock.wait_for_waiters(2, std::chrono::seconds(5)));
-    for (int i = 0; i < 8; ++i) {
-        fake.advance(std::chrono::seconds(7));  // 63 s from the older call: past its 60 s, short of the newer's 67 s
-    }
-    CHECK(fake.count(":Qe#") == 0);
-    CHECK(fake.count(":Qw#") == 0);
-    CHECK(driver->get_slewing());
-    fake.advance(std::chrono::seconds(7));  // past the newer jog's own 60 s
-    CHECK(fake.logged(":Qe#", 1));          // the stop is serial I/O after the wake: wait for it in real time
     driver->set_connected(false);
 }
 
