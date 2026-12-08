@@ -4686,7 +4686,7 @@ public:
     }
     bool motion_bound_watchdog_running_for_testing() const { return motion_bound_watchdog_.running(); }
     void set_jog_floor_check_hook_for_testing(std::function<void()> hook) { jog_floor_check_hook_ = std::move(hook); }
-    void set_move_axis_cap_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+    void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
         move_axis_cap_.set_spawn_for_testing(spawn);
     }
     // Forward the module's seams (util::PolledState::pause_for_testing / poll_now_for_testing). A paused poll waits its

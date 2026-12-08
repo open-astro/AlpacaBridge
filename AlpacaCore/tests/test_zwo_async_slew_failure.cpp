@@ -2140,9 +2140,10 @@ TEST_CASE("ZWO goto-safety - a MoveAxis whose cap cannot start stops the axis an
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
     rig.connect();
-    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(
+        *rig.driver, [](const std::function<void()>&) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     std::string message;
     try {
         rig.driver->move_axis(0, 1.0);
@@ -2165,9 +2166,10 @@ TEST_CASE("ZWO goto-safety - a Dec MoveAxis whose cap cannot start stops north a
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
     rig.connect();
-    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(
+        *rig.driver, [](const std::function<void()>&) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
     std::string message;
     try {
         rig.driver->move_axis(1, -1.0);

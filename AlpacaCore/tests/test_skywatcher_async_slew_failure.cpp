@@ -923,7 +923,7 @@ TEST_CASE("SkyWatcher async - a refused cap start sends no stop once a newer sto
     bool newer_holds_lock = false;
     std::future<void> newer;
     std::vector<std::future<void>> probes;  // a blocked probe's future must not join inside the hook
-    sw::set_move_axis_cap_spawn_for_testing(*driver, [&](std::function<void()>) -> std::thread {
+    sw::set_move_axis_cap_spawn_for_testing(*driver, [&](const std::function<void()>&) -> std::thread {
         stops_at_refusal = mount.frames_seen('L');
         newer = std::async(std::launch::async, [&] { driver->move_axis(1, 0.0); });  // the newer command
         // The newer stop holds the state lock once a state read can no longer get it.
