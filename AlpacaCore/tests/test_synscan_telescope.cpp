@@ -1584,12 +1584,16 @@ TEST_CASE("SynScan Telescope Driver - DestinationSideOfPier follows the hour ang
     const auto wrap = [](double hours) { return hours - 24.0 * std::floor(hours / 24.0); };
     CHECK(rig.driver->get_destination_side_of_pier(wrap(lst - 3.0), 10.0) == 0);  // hour angle +3 h: east
     CHECK(rig.driver->get_destination_side_of_pier(wrap(lst + 3.0), 10.0) == 1);  // hour angle -3 h: west
+    // An hour either side: an LST off by more than an hour flips one of them.
+    CHECK(rig.driver->get_destination_side_of_pier(wrap(lst - 1.0), 10.0) == 0);
+    CHECK(rig.driver->get_destination_side_of_pier(wrap(lst + 1.0), 10.0) == 1);
 }
 
 TEST_CASE("SynScan Telescope Driver - the name carries the model the handset reports", "[synscan][telescope][unit]") {
     const std::vector<std::pair<int, std::string>> models = {
-        {0, "EQ6 Pro"}, {1, "HEQ5 Pro"},  {2, "EQ5"},        {3, "EQ3"},        {4, "EQ8"},       {5, "AZ-EQ6"},
-        {6, "AZ-EQ5"},  {56, "HEQ5 Pro"}, {144, "DOB GOTO"}, {159, "DOB GOTO"}, {160, "AllView"}, {200, ""}};
+        {0, "EQ6 Pro"},   {1, "HEQ5 Pro"},   {2, "EQ5"},        {3, "EQ3"},       {4, "EQ8"},
+        {5, "AZ-EQ6"},    {6, "AZ-EQ5"},     {56, "HEQ5 Pro"},  {127, ""},        {128, "AZ GOTO"},
+        {143, "AZ GOTO"}, {144, "DOB GOTO"}, {159, "DOB GOTO"}, {160, "AllView"}, {200, ""}};
     for (const auto& [model, name] : models) {
         INFO(model);
         HandsetRig rig(rig_options([&](HandsetRigOptions& o) { o.model = model; }));
@@ -1620,6 +1624,46 @@ TEST_CASE("SynScan Telescope Driver - a longitude with no latitude is not writte
     }));
     REQUIRE_NOTHROW(rig.driver->set_connected(true));
     CHECK(rig.handset.command_count('W') == 0);
+}
+
+TEST_CASE("SynScan Telescope Driver - a latitude with no longitude is not written to the handset at connect",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) {
+        o.connect = false;
+        o.latitude = 40.0;
+    }));
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.handset.command_count('W') == 0);
+}
+
+TEST_CASE(
+    "SynScan Telescope Driver - a configured site written at connect is served when the handset's site read fails",
+    "[synscan][telescope][unit]") {
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) {
+        o.connect = false;
+        o.latitude = -33.5;
+        o.longitude = 151.25;
+    }));
+    rig.handset.no_location.store(true);  // the `w` after the `W` goes unanswered
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    REQUIRE(rig.handset.command_count('W') == 1);
+    CHECK(rig.driver->get_site_latitude() == -33.5);
+    CHECK(rig.driver->get_site_longitude() == 151.25);
+}
+
+// #2858: only a read goes out as an exchange; a motion command a handset leaves unanswered is sent blind and does not
+// wait out the response timeout.
+TEST_CASE("SynScan Telescope Driver - CommandBlind of a motion command does not wait for a reply",
+          "[synscan][telescope][unit]") {
+    auto stops = std::make_shared<std::atomic<int>>(0);
+    HandsetRig rig(rig_options([stops](HandsetRigOptions& o) {
+        o.unanswered = [stops](const std::string& c) { return c == "M" && (stops->fetch_add(1), true); };
+    }));
+    auto& d = *rig.driver;
+    d.set_allow_raw_motion_commands(true);
+    CHECK_NOTHROW(d.command_blind("M", true));
+    CHECK(stops->load() == 1);
 }
 
 TEST_CASE("SynScan Telescope Driver - a reconnect keeps a client site elevation or restores the configured one",
