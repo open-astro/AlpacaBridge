@@ -565,6 +565,7 @@ TEST_CASE("Remote Alpaca FilterWheel Driver - a Connect on a live link leaves th
     REQUIRE(held.wait_entered());
     // Recorded against the queued connect: the link stays up for now.
     w.disconnect();
+    CHECK(w.get_connected());
     // Nothing to connect: the recorded Disconnect is not this call's to consume.
     w.set_connected(true);
     const bool connected_on_return = w.get_connected();
