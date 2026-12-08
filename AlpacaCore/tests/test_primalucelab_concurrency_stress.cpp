@@ -16,7 +16,8 @@
 // storm while the other device keeps using the same session, which is where a session closed under a live holder, or an
 // acquire that opens the port twice, would show. Run under TSan (sanitizers-tsan, RUN_TSAN=1 pre-flight). The
 // explicit-port factories: the by-index ones scan real /dev/ttyUSB* adapters at connect and never find a pty. The ALTO
-// cover motor has its own port and its own fake (FakePrimaLuceAlto), and its own storm.
+// cover motor and the GIOTTO flat panel each have their own port, their own fake (FakePrimaLuceAlto,
+// FakePrimaLuceGiotto) and their own storm.
 
 #ifndef _WIN32
 
@@ -27,6 +28,7 @@
 #include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_giotto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 
 #include <initializer_list>
@@ -37,6 +39,7 @@
 #include "fake_primalucelab.h"
 #include "fake_primalucelab_alto.h"
 #include "fake_primalucelab_ecco.h"
+#include "fake_primalucelab_giotto.h"
 #include "rotator_sync_offset_test_dir.h"
 
 using alpacacore::AlpacaDriver;
@@ -82,6 +85,17 @@ void alto_operate(alpacacore::test::StressCallGuard& guard, alpacacore::CoverCal
     guard([&] { alto.open_cover(); });
     guard([&] { alto.halt_cover(); });
     guard([&] { alto.close_cover(); });
+}
+
+// The cover members are left out: they answer MethodNotImplemented once connected.
+void giotto_operate(alpacacore::test::StressCallGuard& guard, alpacacore::CoverCalibratorDriver& giotto) {
+    guard([&] { static_cast<void>(giotto.get_calibrator_state()); });
+    guard([&] { static_cast<void>(giotto.get_brightness()); });
+    guard([&] { static_cast<void>(giotto.get_max_brightness()); });
+    guard([&] { static_cast<void>(giotto.get_cover_state()); });
+    guard([&] { static_cast<void>(giotto.get_device_state()); });
+    guard([&] { giotto.calibrator_on(100); });
+    guard([&] { giotto.calibrator_off(); });
 }
 
 }  // namespace
@@ -284,6 +298,41 @@ TEST_CASE("PrimaLuceLab ALTO - destruction races an in-flight connect", "[primal
         []() { return std::make_unique<alpacacore::test::FakePrimaLuceAlto>(); },
         [](alpacacore::test::FakePrimaLuceAlto& fake) -> std::unique_ptr<AlpacaDriver> {
             return alpacacore::vendor::primalucelab::create_primalucelab_alto(0, fake.slave_path());
+        },
+        25);
+}
+
+TEST_CASE("PrimaLuceLab GIOTTO - concurrent connect/disconnect/operate stress",
+          "[primalucelab][covercalibrator][stress]") {
+    alpacacore::test::FakePrimaLuceGiotto fake;
+    auto driver = alpacacore::vendor::primalucelab::create_primalucelab_giotto(0, fake.slave_path());
+    REQUIRE(alpacacore::test::settle_connected(*driver, true));
+
+    // Every level is inside the fake's 0..255, so only a racing disconnect is expected.
+    alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
+    alpacacore::test::run_lifecycle_stress(*driver, [&guard](AlpacaDriver& d) {
+        giotto_operate(guard, static_cast<alpacacore::CoverCalibratorDriver&>(d));
+    });
+    CHECK(alpacacore::test::settle_connected(*driver, false));
+
+    INFO(guard.report());
+    CHECK(guard.unexpected_count() == 0);
+    CHECK(guard.total_calls() > 0);
+}
+
+TEST_CASE("PrimaLuceLab GIOTTO - a racing disconnect is never dropped", "[primalucelab][covercalibrator][stress]") {
+    alpacacore::test::FakePrimaLuceGiotto fake;
+    auto driver = alpacacore::vendor::primalucelab::create_primalucelab_giotto(0, fake.slave_path());
+    CHECK_FALSE(alpacacore::test::connect_then_disconnect_settles_disconnected(*driver));
+    CHECK_FALSE(alpacacore::test::connected_then_connect_disconnect_settles_disconnected(*driver, false));
+    CHECK_FALSE(alpacacore::test::connected_then_connect_disconnect_settles_disconnected(*driver, true));
+}
+
+TEST_CASE("PrimaLuceLab GIOTTO - destruction races an in-flight connect", "[primalucelab][covercalibrator][stress]") {
+    alpacacore::test::run_destruction_during_connect_stress_fresh_fake(
+        []() { return std::make_unique<alpacacore::test::FakePrimaLuceGiotto>(); },
+        [](alpacacore::test::FakePrimaLuceGiotto& fake) -> std::unique_ptr<AlpacaDriver> {
+            return alpacacore::vendor::primalucelab::create_primalucelab_giotto(0, fake.slave_path());
         },
         25);
 }

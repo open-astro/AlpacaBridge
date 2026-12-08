@@ -17,6 +17,7 @@
 #include <alpacacore/vendor/primalucelab/primalucelab_alto_link.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_giotto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 
@@ -75,16 +76,23 @@ void register_primalucelab_factory(DeviceCatalog& catalog) {
     };
     catalog.add(std::move(ecco));
 
-    // The ALTO is its own unit on its own port: primaluceIndex counts ALTO units, not focusers.
-    Factory alto;
-    alto.key = DeviceKey{"primalucelab", DeviceType::CoverCalibrator};
-    alto.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
+    // The ALTO and the GIOTTO are each their own unit on their own port: primaluceIndex counts units of the model
+    // primaluceCoverModel names, not focusers. An unknown model is refused by the schema's allowed values.
+    Factory cover;
+    cover.key = DeviceKey{"primalucelab", DeviceType::CoverCalibrator};
+    cover.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
+        if (config.get(kPrimaLuceCoverModel) == "giotto") {
+            if (explicit_port(config)) {
+                return vendor::primalucelab::create_primalucelab_giotto(device_number, config.get(kPrimaLucePortPath));
+            }
+            return vendor::primalucelab::create_primalucelab_giotto_by_index(device_number, unit_index(config));
+        }
         if (explicit_port(config)) {
             return vendor::primalucelab::create_primalucelab_alto(device_number, config.get(kPrimaLucePortPath));
         }
         return vendor::primalucelab::create_primalucelab_alto_by_index(device_number, unit_index(config));
     };
-    catalog.add(std::move(alto));
+    catalog.add(std::move(cover));
 
     catalog.add_usb_serial_identity(
         {DeviceKey{"primalucelab", DeviceType::Focuser}, vendor::primalucelab::primalucelab_usb_tokens(), {}});
@@ -92,6 +100,8 @@ void register_primalucelab_factory(DeviceCatalog& catalog) {
         {DeviceKey{"primalucelab", DeviceType::Rotator}, vendor::primalucelab::primalucelab_usb_tokens(), {}});
     catalog.add_usb_serial_identity(
         {DeviceKey{"primalucelab", DeviceType::ObservingConditions}, vendor::primalucelab::ecco_usb_tokens(), {}});
+    // One identity per entry: the ALTO's tokens, which the GIOTTO scan filters on too (the same Silicon Labs
+    // CP2102N bridge), so the listing and both scans read one list.
     catalog.add_usb_serial_identity({DeviceKey{"primalucelab", DeviceType::CoverCalibrator},
                                      vendor::primalucelab::primalucelab_alto_usb_tokens(),
                                      {}});

@@ -146,6 +146,7 @@
 #include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_giotto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 #endif
 #ifdef ALPACACORE_ENABLE_ASTROASIS
@@ -1093,6 +1094,17 @@ inline ContractEntry contract_entry_primalucelab_covercalibrator() {
         },
         kSrcAgents);
 }
+
+// Second backend behind the same (primalucelab, covercalibrator) catalog pair: the GIOTTO flat panel
+// (primaluceCoverModel "giotto"). The entry above is the ALTO.
+inline ContractEntry contract_entry_primalucelab_covercalibrator_giotto() {
+    return make_entry(
+        "primalucelab_covercalibrator_giotto", "primalucelab", "covercalibrator", DeviceType::CoverCalibrator,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            return vendor::primalucelab::create_primalucelab_giotto(n, "/dev/ttyUSB0");
+        },
+        kSrcAgents);
+}
 #endif
 
 #ifdef ALPACACORE_ENABLE_ASTROASIS
@@ -1246,8 +1258,15 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #define CS_WANDERERASTRO(X)
 #endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+// The formatter does not reach a fixed point on this continuation list.
+// clang-format off
 #define CS_PRIMALUCELAB(X) \
-    X(primalucelab_focuser) X(primalucelab_rotator) X(primalucelab_observingconditions) X(primalucelab_covercalibrator)
+    X(primalucelab_focuser) \
+    X(primalucelab_rotator) \
+    X(primalucelab_observingconditions) \
+    X(primalucelab_covercalibrator) \
+    X(primalucelab_covercalibrator_giotto)
+// clang-format on
 #else
 #define CS_PRIMALUCELAB(X)
 #endif
@@ -1359,6 +1378,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"primalucelab", "rotator", "fake_primalucelab.h"},
     {"primalucelab", "observingconditions", "fake_primalucelab_ecco.h"},
     {"primalucelab", "covercalibrator", "fake_primalucelab_alto.h"},
+    {"primalucelab", "covercalibrator", "fake_primalucelab_giotto.h"},  // primalucelab_covercalibrator_giotto
     {"remotealpaca", "observingconditions", "fake_http_client.h"},  // a scripted upstream (alpaca_upstream_script.h)
     {"remotealpaca", "safetymonitor", "fake_http_client.h"},        // the same, as a SafetyMonitor
     {"remotealpaca", "rotator", "fake_http_client.h"},              // the same, as a Rotator
@@ -1450,6 +1470,8 @@ inline constexpr SnapshotAdopterRow kSnapshotAdopterRoster[] = {
      "AlpacaCore/src/vendors/deepskydad/deepskydad_covercalibrator_driver.cpp"},
     {"primalucelab_covercalibrator", "primalucelab",
      "AlpacaCore/src/vendors/primalucelab/primalucelab_alto_driver.cpp"},
+    {"primalucelab_covercalibrator_giotto", "primalucelab",
+     "AlpacaCore/src/vendors/primalucelab/primalucelab_giotto_driver.cpp"},
 };
 
 }  // namespace alpacacore::test::contract

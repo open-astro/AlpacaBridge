@@ -113,8 +113,9 @@ public:
     /// silence throws DriverException; a lost link NotConnected.
     json::Value get(std::string_view node, std::string_view key, int timeout_ms = kReplyTimeoutMs);
 
-    /// Two values of one node under one hold of the I/O lock: one request with both keys where the unit answers
-    /// it, else one request a key. The first frame of each node finds out which, and the answer holds.
+    /// Two values of one node (unit-wide keys when @p node is empty) under one hold of the I/O lock: one request
+    /// with both keys where the unit answers it, else one request a key. The first frame of each node finds out
+    /// which, and the answer holds.
     std::pair<json::Value, json::Value> get_pair(std::string_view node, std::string_view a, std::string_view b);
 
     /// A set or cmd: "done" anywhere under res.<verb>.<node> is Accepted, an ERROR or "Error:" is Refused, no reply
