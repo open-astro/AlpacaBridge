@@ -877,7 +877,7 @@ TEST_CASE("SkyWatcher async - a MoveAxis cap stop the board ignores is sent 3 ti
     CHECK(mount.frames_seen('L') == stops_before + 3);
     std::string message;
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
-    CHECK(message.find("ran for 60 s with no new MoveAxis call") != std::string::npos);
+    CHECK(message.find("ran 60 s, the longest allowed; the stop failed: ") != std::string::npos);
     CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
     step(40, std::chrono::milliseconds(250), kPollerWaiter);
     CHECK(mount.frames_seen('L') == stops_before + 3);  // no retry from the cap
@@ -900,7 +900,8 @@ TEST_CASE("SkyWatcher async - a MoveAxis whose cap cannot start stops the axis a
         FAIL("Expected the MoveAxis to fail");
     } catch (const alpacacore::AlpacaException& ex) {
         CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-        CHECK(std::string(ex.what()).find("could not start its time limit") != std::string::npos);
+        CHECK(std::string(ex.what()).find("MoveAxis on axis 1: the cap could not start (") == 0);
+        CHECK(std::string(ex.what()).find("; the axis was stopped") != std::string::npos);
     }
     CHECK_FALSE(mount.axis_running(2));
     CHECK(read_slewing(*driver) == SlewingRead::False);

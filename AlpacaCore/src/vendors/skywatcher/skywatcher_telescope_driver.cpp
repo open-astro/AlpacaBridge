@@ -26,6 +26,7 @@
 #include <alpacacore/util/motion_owner.h>
 #include <alpacacore/util/motion_policy.h>
 #include <alpacacore/util/motion_safety.h>
+#include <alpacacore/util/move_axis_cap.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/state_snapshot.h>
@@ -2955,7 +2956,7 @@ public:
         }
         bool need_stop_task = false;
         bool started = false;
-        util::HoldWindow cap_window;
+        util::MoveAxisCap::Ticket cap;
         std::uint64_t cap_owner = 0;
         util::MotionClaim stop_task_claim;
         int channel = kAxisRa;
@@ -2974,7 +2975,7 @@ public:
             // The cap of the move this call replaces or ends sends no stop from here on (decision 0006 rules 3 and 6;
             // #2651): its stop checks this generation under the operation lock, so a body that woke at its deadline
             // while the locks were released below finds itself superseded.
-            move_axis_cap_[axis].cancel();
+            move_axis_cap_.cancel(axis);
             const bool moving = !is_stop;
             if (moving) {
                 supersede_pulse_locked(axis);
@@ -3001,7 +3002,7 @@ public:
                 // open-astro#2407, #2651: the dead-man. This call owns the axis until move_axis_time_limit()
                 // passes; its cap body starts below, once the locks are released.
                 cap_owner = stop_generation_[axis].current();
-                cap_window.arm(clock_.now(), move_axis_time_limit());
+                cap = move_axis_cap_.arm(axis, move_axis_time_limit());
             } else if (manual_axis_slewing_[axis]) {
                 // MoveAxis(axis, 0) on a moving axis is an asynchronous
                 // initiator: issue the stop and return inside the STANDARD
@@ -3036,7 +3037,8 @@ public:
         if (started) {
             start_limit_guard();
             run_move_axis_cap_before_start_hook();
-            start_move_axis_cap(axis, cap_owner, cap_window);
+            // With no driver lock held (decision 0006 rule 4). A refused start stops the axis and throws.
+            move_axis_cap_.start(cap, move_axis_cap_body(axis, cap_owner));
         }
         if (!need_stop_task) {
             return;
@@ -3177,8 +3179,7 @@ public:
         // reason under mutex_ before its tail and returns without restoring.
         stop_ops_[0].cancel();
         stop_ops_[1].cancel();
-        move_axis_cap_[0].cancel();  // #2651: AbortSlew owns both axes; no cap stop follows its own
-        move_axis_cap_[1].cancel();
+        move_axis_cap_.cancel_all();  // #2651: AbortSlew owns both axes; no cap stop follows its own
         // ITelescopeV4: aborting a MoveAxis returns Tracking to the state it
         // had before the move. A jog leaves tracking_ as it found it, so that
         // state is still tracking_ here.
@@ -4360,7 +4361,7 @@ private:
         }
     }
 
-    // Test seam: runs in move_axis()'s unlocked gap, before start_move_axis_cap().
+    // Test seam: runs in move_axis()'s unlocked gap, before the cap starts.
     void run_move_axis_cap_before_start_hook() {
         std::function<void()> hook;
         {
@@ -6601,53 +6602,40 @@ private:
         }
     }
 
-    // ── The MoveAxis cap (open-astro#2407, #2651) ────────────────────────────────────────────────────────────────
-    // A non-zero MoveAxis starts a body in its own axis's slot (move_axis_cap_[axis]) that waits through its context
-    // until the 60 s window the move armed has passed, then runs util::run_motion_deadline()'s verified stop of that
-    // axis and keeps the outcome for Slewing. The body owns the move only while stop_generation_[axis] is the value
-    // the move left: a renewal, MoveAxis(axis, 0) and a stop-completion body supersede it, and a disconnect joins it.
-
-    // Starts the cap body of `axis`. Call with no driver lock held (decision 0006 rule 4). A start the slot refuses
-    // fails closed: the axis just started is stopped and MoveAxis throws. Two MoveAxis calls on one axis reach here
-    // after their locks are released, in either order: under the axis's start lock, a call whose move a newer command
-    // has already superseded starts nothing, so an older body can never replace the newer move's cap (#2651 review).
-    void start_move_axis_cap(int axis, std::uint64_t owner, util::HoldWindow window) {
-        const std::lock_guard<std::mutex> start_lock(move_axis_cap_start_mutex_[axis]);
-        if (stop_generation_[axis].current() != owner) {
-            return;  // a newer MoveAxis, a stop or AbortSlew owns the axis, and starts its own cap if it needs one
-        }
-        try {
-            move_axis_cap_[axis].start([this, axis, owner, window](util::OperationContext& ctx) {
-                run_move_axis_cap(axis, owner, window, ctx);
-            });
-        } catch (const std::exception& ex) {
-            const std::string why = ex.what();
-            std::string stop_error;
-            {
-                StateLock lock(lock_gate_);
-                if (connected_ && manual_axis_slewing_[axis] && stop_generation_[axis].current() == owner) {
-                    try {
-                        wire().instant_stop(axis == 0 ? kAxisRa : kAxisDec);
-                        advance_model_anchor_locked();
-                        cmd_axis_rate_deg_s_[axis] = 0.0;
-                        manual_axis_slewing_[axis] = false;
-                    } catch (const std::exception& stop_ex) {
-                        stop_error = stop_ex.what();
-                        driver_stop_unverified_ = true;
-                    }
-                }
-            }
-            throw AlpacaException(
-                "MoveAxis could not start its time limit (" + why + ")" +
-                    (stop_error.empty() ? "; the axis was stopped" : "; stopping the axis failed: " + stop_error),
-                AlpacaError::DriverException);
-        }
+    // ── The MoveAxis cap (open-astro#2407, #2651, #3304) ─────────────────────────────────────────────────────────
+    // util::MoveAxisCap owns the per-axis slots, the start guard and the deadline run. The driver supplies one start's
+    // body, which carries the stop generation the move left: the body owns the move only while stop_generation_[axis]
+    // still has it. A renewal, MoveAxis(axis, 0) and a stop-completion body supersede it, and a disconnect joins it.
+    util::MoveAxisCap::Body move_axis_cap_body(int axis, std::uint64_t owner) {
+        return {
+            .hooks = [this, axis, owner](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, owner, ctx); },
+            .outcome =
+                [this, axis, owner](const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
+                                    const std::string& text) {
+                    run_move_axis_cap_stop_hook(true);
+                    keep_move_axis_cap_outcome(axis, owner, ctx, outcome, text);
+                },
+            .emergency_stop = [this, axis, owner] { return stop_refused_cap(axis, owner); },
+        };
     }
 
-    std::string move_axis_cap_text(int axis) {
-        return "Axis " + std::to_string(axis) + " stopped: MoveAxis ran for " +
-               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count()) +
-               " s with no new MoveAxis call";
+    // The stop of a move whose cap the slot refused (fail closed), only while the move still owns the axis, so it never
+    // follows a newer command. A stop that throws is owed to the next connect (driver_stop_unverified_) and throws.
+    bool stop_refused_cap(int axis, std::uint64_t owner) {
+        StateLock lock(lock_gate_);
+        if (!connected_ || !manual_axis_slewing_[axis] || stop_generation_[axis].current() != owner) {
+            return false;
+        }
+        try {
+            wire().instant_stop(axis == 0 ? kAxisRa : kAxisDec);
+        } catch (...) {
+            driver_stop_unverified_ = true;
+            throw;
+        }
+        advance_model_anchor_locked();
+        cmd_axis_rate_deg_s_[axis] = 0.0;
+        manual_axis_slewing_[axis] = false;
+        return true;
     }
 
     // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, the axis still
@@ -6661,7 +6649,7 @@ private:
     // them (decision 0016). The verification reads that axis alone: its motor controller's running bit, and its own
     // axis angle with the other field pinned (the board's axis frame), so the other axis jogging on never reads as
     // this axis moving.
-    void run_move_axis_cap(int axis, std::uint64_t owner, util::HoldWindow window, util::OperationContext& ctx) {
+    util::StopVerifyHooks move_axis_cap_hooks(int axis, std::uint64_t owner, const util::OperationContext& ctx) {
         const int channel = axis == 0 ? kAxisRa : kAxisDec;
         const auto send_stop = [this, axis, channel, owner, &ctx] {
             run_move_axis_cap_stop_hook(false);
@@ -6691,30 +6679,23 @@ private:
             const util::MountPosition position{axis == 0 ? degrees / 15.0 : 0.0, axis == 0 ? 0.0 : degrees};
             return util::PositionReading{position, clock_.now()};
         };
-        // The runner uses these callbacks synchronously. References keep the captures on this body's stack.
-        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
-        const std::string expired = move_axis_cap_text(axis);
-        try {
-            util::run_motion_deadline(ctx, clock_, window, hooks, expired);
-        } catch (const AlpacaException& ex) {
-            run_move_axis_cap_stop_hook(true);
-            keep_move_axis_cap_outcome(axis, owner, ctx, expired, ex);
-        }
+        return {send_stop, read_status, read_position};
     }
 
     // What the cap kept, only while the body still owns its move. The stop verified: the axis is at rest, with no
     // tracking restore (the client that owned the jog is gone, so the drive stays off), and the next Slewing read
     // raises why (INFO, decision 0007 rule 9: any client jog of 60 s reaches it). The stop did not verify: the flag
     // stays, the axis may still move, and a stop owed to the next connect is recorded (driver_stop_unverified_).
+    // Lease book (#2856): note_axis_stopped() stays here, under the state lock beside the flag write.
     void keep_move_axis_cap_outcome(int axis, std::uint64_t owner, const util::OperationContext& ctx,
-                                    const std::string& expired, const AlpacaException& ex) {
+                                    util::MoveAxisCap::Outcome outcome, const std::string& text) {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (!move_axis_cap_owns_locked(axis, owner, ctx)) {
             return;
         }
-        if (ex.what() != expired) {
+        last_slew_error_ = text;
+        if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             driver_stop_unverified_ = true;  // unverified: the next connect still owes a stop
-            last_slew_error_ = expired + "; the stop failed (" + ex.what() + "), the mount may still be moving";
             ALPACA_LOG_WARN("SkyWatcher", last_slew_error_);
             return;
         }
@@ -6729,7 +6710,6 @@ private:
             tracking_ = false;  // the RA drive is stopped with the jog
         }
         invalidate_position_cache_locked(false);
-        last_slew_error_ = expired;
         ALPACA_LOG_INFO("SkyWatcher", last_slew_error_);
     }
 
@@ -6854,8 +6834,7 @@ private:
         // Cancel every slot body before joining any, so they unwind in
         // parallel; the slots join below with no driver mutex held.
         slew_.cancel();
-        move_axis_cap_[0].cancel();
-        move_axis_cap_[1].cancel();
+        move_axis_cap_.cancel_all();
         stop_ops_[0].cancel();
         stop_ops_[1].cancel();
         pulse_ops_[0].cancel();
@@ -6864,8 +6843,7 @@ private:
         duty_.cancel();
         run_slots_cancelled_hook();
         slew_.cancel_all_and_join();
-        move_axis_cap_[0].cancel_all_and_join();
-        move_axis_cap_[1].cancel_all_and_join();
+        move_axis_cap_.join();
         pulse_ops_[0].cancel_all_and_join();
         pulse_ops_[1].cancel_all_and_join();
         stop_ops_[0].cancel_all_and_join();
@@ -6975,8 +6953,7 @@ private:
         claim = {motion_owner_.claim(util::MotionCommand::Slew), session_generation_};
         supersede_pulse_locked(0);
         supersede_pulse_locked(1);
-        move_axis_cap_[0].cancel();  // #2651: the slew took both axes; no cap has a jog left to stop
-        move_axis_cap_[1].cancel();
+        move_axis_cap_.cancel_all();  // #2651: the slew took both axes; no cap has a jog left to stop
         // The replaced body is Superseded and leaves the axes to this
         // operation; abandon_slew_body_locked() skips a stop once the flag
         // is down, so only a canceller that stopped the axes may clear it.
@@ -7385,9 +7362,8 @@ public:
         abort_verify_.set_spawn_for_testing(std::move(spawn));
     }
 
-    void set_move_axis_cap_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        move_axis_cap_[0].set_spawn_for_testing(spawn);
-        move_axis_cap_[1].set_spawn_for_testing(std::move(spawn));
+    void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
+        move_axis_cap_.set_spawn_for_testing(spawn);
     }
 
     void set_move_axis_stop_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
@@ -7861,14 +7837,8 @@ private:
     util::OperationGeneration stop_generation_[2];
     util::AsyncOperation stop_ops_[2] = {{"SkyWatcher MoveAxis stop (RA)", stop_generation_[0], clock_},
                                          {"SkyWatcher MoveAxis stop (Dec)", stop_generation_[1], clock_}};
-    // open-astro#2407, #2651: the 60 s MoveAxis cap of each axis (run_move_axis_cap()); a generation of its own per
-    // axis, so a renewal on one axis never supersedes the other's body.
-    util::OperationGeneration move_axis_cap_generation_[2];
-    // Held across start_move_axis_cap()'s ownership check and start(); taken with no driver lock held, and no
-    // driver lock is taken under it except the refused-start stop's.
-    std::mutex move_axis_cap_start_mutex_[2];
-    util::AsyncOperation move_axis_cap_[2] = {{"SkyWatcher MoveAxis cap (RA)", move_axis_cap_generation_[0], clock_},
-                                              {"SkyWatcher MoveAxis cap (Dec)", move_axis_cap_generation_[1], clock_}};
+    // open-astro#2407, #2651, #3304: the MoveAxis cap of each axis.
+    util::MoveAxisCap move_axis_cap_{"SkyWatcher", clock_, "the driver stopped it"};
     // open-astro#2407: the AbortSlew stop check (run_abort_verify()).
     util::OperationGeneration abort_verify_generation_;
     util::AsyncOperation abort_verify_{"SkyWatcher AbortSlew stop check", abort_verify_generation_, clock_};
