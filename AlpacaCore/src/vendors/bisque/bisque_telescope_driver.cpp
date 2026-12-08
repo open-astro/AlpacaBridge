@@ -1929,9 +1929,9 @@ private:
         }
     }
 
-    // Called with initiator_mutex_ held and mutex_ free, once `sent` Abort() calls went out: reads IsSlewComplete
-    // and sends Abort() again while it reads false, kAbortRounds in all. "" once it reads true. A failed read or
-    // send ends the rounds.
+    // Called with initiator_mutex_ held (or from the connect, before any initiator can run) and mutex_ free, once
+    // `sent` Abort() calls went out: reads IsSlewComplete and sends Abort() again while it reads false, kAbortRounds in
+    // all. "" once it reads true. A failed read or send ends the rounds.
     std::string verify_abort(int sent) {
         auto& protocol = BisqueProtocolWrapper::instance();
         for (;;) {

@@ -441,7 +441,7 @@ public:
         // Issue #2396 (AB-9): a GOTO or a MoveAxis that was running when the link dropped is stopped as the first
         // command of the next Connect that opens the port, never forgotten. The record is taken here, before the reap
         // below ends the slew body, on a Connect or a Disconnect over the lost link, and it is kept in
-        // relink_stop_pending_ until the :Q# is sent: a Connect that fails (at the open, or on the :Q# itself) leaves
+        // relink_stop_pending_ until the Connect that sent the :Q# completes: one that fails at any point leaves
         // it for the next one, although the session reset or the teardown has cleared the motion flags. A Disconnect
         // over a live link records nothing (the client left the motion running on a link it could still command).
         if (connected_ && link_lost()) {
@@ -544,7 +544,6 @@ public:
             if (relink_stop_pending_) {
                 try {
                     protocol.stop_slewing();
-                    relink_stop_pending_ = false;
                     ALPACA_LOG_WARN("iOptron", "Reconnected over a lost link with motion running; sent :Q#");
                 } catch (const std::exception& e) {
                     protocol.disconnect();
@@ -626,6 +625,7 @@ public:
                 throw AlpacaException("Failed to connect to iOptron mount: " + reason, AlpacaError::NotConnected);
             }
             connected_ = true;
+            relink_stop_pending_ = false;  // the check below follows the stop from here
             unverified_stop_generation_.reset();
             fast_cache_until_ = clock_.now() + kFastCacheGrace;
             if (relink_stop_sent) {
