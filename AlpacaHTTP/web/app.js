@@ -3413,6 +3413,9 @@ document.getElementById('vendor').addEventListener('change', function() {
     } else if (vendor === 'ifr') {
         document.getElementById('ifr-config').style.display = 'block';
         updateIfrConfigFields();
+    } else if (vendor === 'jackery') {
+        document.getElementById('jackery-config').style.display = 'block';
+        updateJackeryConfigFields();
     } else if (vendor === 'primalucelab') {
         document.getElementById('primalucelab-config').style.display = 'block';
         updatePrimaLuceConfigFields();
@@ -3595,6 +3598,26 @@ function updateRemoteAlpacaConfigFields() {
         const shown = kind === deviceType;
         section.style.display = shown ? 'block' : 'none';
         setFieldGroupEnabled(section, shown);
+    });
+}
+
+// Jackery offers a Safety Monitor and the read-only Power Gauges (a Switch) from one vendor block, as the iFR
+// does: show the one the Device Type names, and disable the other's inputs so its serial cannot leak into this
+// device's config. The serial is upper-cased by the catalog's normalize, not here.
+function updateJackeryConfigFields() {
+    const sections = {
+        safetymonitor: document.getElementById('jackery-safetymonitor-config'),
+        switch: document.getElementById('jackery-switch-config'),
+    };
+    if (!sections.safetymonitor || !sections.switch) {
+        return;
+    }
+    const deviceTypeSelect = document.getElementById('device-type');
+    const type = deviceTypeSelect ? normalizeDeviceType(deviceTypeSelect.value) : 'safetymonitor';
+    const shown = sections[type] ? type : 'safetymonitor';
+    Object.keys(sections).forEach(kind => {
+        sections[kind].style.display = kind === shown ? 'block' : 'none';
+        setFieldGroupEnabled(sections[kind], kind === shown);
     });
 }
 

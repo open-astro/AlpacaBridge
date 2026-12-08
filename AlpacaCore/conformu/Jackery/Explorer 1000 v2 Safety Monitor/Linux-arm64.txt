@@ -1,0 +1,64 @@
+18:57:42.650 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+18:57:42.652                                              
+18:57:42.652 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+18:57:42.652                                              
+18:57:42.653 Alpaca device:  (localhost:6800 SafetyMonitor/0)          
+18:57:42.653                                              
+18:57:42.653 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 0
+18:57:42.768 CreateDevice                        INFO     Alpaca device created OK
+18:57:42.769 CreateDevice                        INFO     Successfully created driver
+18:57:44.109 CreateDevice                        OK       Found a valid interface version: 3
+18:57:44.109 CreateDevice                        OK       Driver instance created successfully
+18:57:44.109                                              
+18:57:44.109 Pre-connect checks                           
+18:57:44.109                                              
+18:57:44.109 Connect to device                            
+18:57:44.248 Connected                           OK       Connected to device successfully using Connected = True
+18:57:44.754 Connected                           OK       Disconnected from device successfully using Connected = False
+18:57:44.763 Connect                             OK       Connected to device successfully using Connect()
+18:57:44.763                                              
+18:57:44.765 Common Driver Methods                        
+18:57:44.766 InterfaceVersion                    OK       3
+18:57:44.768 Connected                           OK       True
+18:57:44.776 Description                         OK       Jackery Explorer power station over Bluetooth LE, serial <redacted: serial>; unsafe below 20%, safe again at 25%
+18:57:44.778 DriverInfo                          OK       AlpacaCore Jackery SafetyMonitor driver (Bluetooth LE through BlueZ)
+18:57:44.781 DriverVersion                       OK       5.0.2
+18:57:44.783 Name                                OK       Jackery Explorer 1000 v2
+18:57:44.783                                              
+18:57:44.794 SupportedActions                    OK       Driver returned an empty action list
+18:57:44.794 Action                              INFO     Conform cannot test the Action method
+18:57:44.794                                              
+18:57:44.809 DeviceState                         OK       Received 2 operational state properties.
+18:57:44.810 DeviceState                         OK         IsSafe = True
+18:57:44.810 DeviceState                         OK         TimeStamp = 08/12/2026 18:57:44
+18:57:44.823 DeviceState                         OK       Found all expected operational properties
+18:57:44.823                                              
+18:57:44.823 Properties                                   
+18:57:44.825 IsSafe                              OK       True
+18:57:44.826                                              
+18:57:44.826 Disconnect from device                       
+18:57:44.835 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+18:57:44.835                                              
+18:57:44.835 Conformance test has finished                
+18:57:44.836                                              
+18:57:44.836 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+18:57:44.836                                     
+18:57:44.836 Timing Summary                               See Help for further information.
+18:57:44.836 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+18:57:44.836 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+18:57:44.836 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+18:57:44.836 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+18:57:44.836                                              
+18:57:44.836 Connect                                      At 18:57:44.757 Connect                  0.002 seconds. ✓ (STANDARD)
+18:57:44.837 InterfaceVersion                             At 18:57:44.766 InterfaceVersion         0.000 seconds. ✓ (FAST)
+18:57:44.837 Connected                                    At 18:57:44.768 Connected                0.002 seconds. ✓ (FAST)
+18:57:44.837 Description                                  At 18:57:44.776 Description              0.006 seconds. ✓ (FAST)
+18:57:44.837 DriverInfo                                   At 18:57:44.778 DriverInfo               0.002 seconds. ✓ (FAST)
+18:57:44.851 DriverVersion                                At 18:57:44.780 DriverVersion            0.002 seconds. ✓ (FAST)
+18:57:44.852 Name                                         At 18:57:44.783 Name                     0.002 seconds. ✓ (FAST)
+18:57:44.852 SupportedActions                             At 18:57:44.794 SupportedActions         0.011 seconds. ✓ (FAST)
+18:57:44.852 DeviceState                                  At 18:57:44.809 DeviceState              0.014 seconds. ✓ (FAST)
+18:57:44.852 IsSafe                                       At 18:57:44.825 IsSafe                   0.002 seconds. ✓ (FAST)
+18:57:44.852 Disconnect                                   At 18:57:44.830 Disconnect               0.002 seconds. ✓ (STANDARD)
+18:57:44.852                                              
+18:57:44.852 Congratulations, all members returned within their target response times!!          

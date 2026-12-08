@@ -1873,6 +1873,7 @@ HELPER_FAKES = {
     "fake_task_clock.h": "virtual-time TaskClock for driver wait tests",
     "fake_timed_completion.h": "TaskClock deadlines for camera SDK fakes (#2693) and scripted Remote Alpaca operations, including asynchronous switch writes (#2078)",
     "fake_gpio_line_backend.h": "in-memory util::GpioLineBackend recording each write with the shared FakeTaskClock time, for the soft-PWM engine cases (#1757) and the iMate and StellaVita switches, which fake_ioptron_gpio.h and fake_touptek_powerbox_sdk.h bundle with a clock; the ASIAIR drivers connect through their real backends over the libgpiod and ioctl stubs",
+    "fake_jackery_bluez_bus.h": "fake libsystemd sd-bus modelling org.bluez that alpacacore_jackery_c_api_tests links in place of libsystemd to test the BlueZ adapter (decision 0028 rule 12, #3345); no driver connects through it",
     "fake_playerone_camera_c_api.h": "fake Player One camera C API for alpacacore_playerone_c_api_tests (#2901)",
     "fake_playerone_pw_c_api.h": "fake Player One Phoenix wheel C API for alpacacore_playerone_c_api_tests (#2901)",
     "fake_qhy_c_api.h": "fake QHY C API (qhyccd.h) that alpacacore_qhy_c_api_tests links in place of libqhyccd to test the SDK wrapper (#2899); no driver connects through it",
@@ -2098,6 +2099,7 @@ SUPPORTED_HEADING_TO_README_BRAND = {
     "Gemini": "Gemini",
     "GPhoto": "Canon and Nikon DSLRs",  # no library name in user-facing text since 4.1.0 (issue #691)
     "iOptron": "iOptron",
+    "Jackery": "Jackery",
     "OnStep": "OnStep",
     "OpenWeather": "OpenWeather",
     "Player One": "Player One Astronomy",

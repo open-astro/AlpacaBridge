@@ -4108,6 +4108,87 @@ int main() {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_JACKERY
+    {
+        // case: jackery safetymonitor config round-trips
+        // Every field of the Safety Monitor survives the sanitizer. configureddevices shows the serial as posted (the
+        // raw config is sanitized, the normalized one registered: device_catalog.h); normalize and the link both
+        // upper-case it, so either case meets the Switch of the same unit at Connect.
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "jackery"},
+                                           {"deviceType", "safetymonitor"},
+                                           {"deviceNumber", 9890},
+                                           {"serialNumber", "testjackery0001"},
+                                           {"unsafeBelowPercent", 30},
+                                           {"hysteresisPercent", 10}},
+                                          "SafetyMonitor", 9890);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("vendor", "") == "jackery");
+        EXPECT(cfg.value("serialNumber", "") == "testjackery0001");
+        EXPECT(cfg.value("unsafeBelowPercent", -1) == 30);
+        EXPECT(cfg.value("hysteresisPercent", -1) == 10);
+        remove_device(router, "jackery", "safetymonitor", 9890);
+    }
+    {
+        // case: jackery switch config round-trips
+        // The Power Gauges read no threshold, so the serial is their one field; a threshold posted for the Switch is
+        // not one of its declared fields and is dropped.
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "jackery"},
+                                           {"deviceType", "switch"},
+                                           {"deviceNumber", 9891},
+                                           {"serialNumber", "TestJackery0001"},
+                                           {"unsafeBelowPercent", 30}},
+                                          "Switch", 9891);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("vendor", "") == "jackery");
+        EXPECT(cfg.value("serialNumber", "") == "TestJackery0001");
+        EXPECT(!cfg.contains("unsafeBelowPercent"));
+        EXPECT(!cfg.contains("hysteresisPercent"));
+        remove_device(router, "jackery", "switch", 9891);
+    }
+    {
+        // case: jackery refuses a short serial and thresholds over 100
+        // The shared refusal (jackery_serial.h) runs in normalize: a serial that is not 15 letters and digits, or an
+        // unsafe threshold plus hysteresis over 100, is refused by name with InvalidValue and nothing is registered.
+        const auto short_serial = api_attempt(router,
+                                              {{"vendor", "jackery"},
+                                               {"deviceType", "safetymonitor"},
+                                               {"deviceNumber", 9892},
+                                               {"serialNumber", "TESTJACKERY01"}},
+                                              "SafetyMonitor");
+        EXPECT(!short_serial.ok);
+        EXPECT(short_serial.error_number == 0x401);
+        EXPECT(short_serial.message.find("serialNumber must be the 15 letters and digits") != std::string::npos);
+        EXPECT(listed_entry(router, "SafetyMonitor", 9892).is_null());
+
+        const auto switch_serial = api_attempt(router,
+                                               {{"vendor", "jackery"},
+                                                {"deviceType", "switch"},
+                                                {"deviceNumber", 9893},
+                                                {"serialNumber", "TESTJACKERY-001"}},
+                                               "Switch");
+        EXPECT(!switch_serial.ok);
+        EXPECT(switch_serial.error_number == 0x401);
+        EXPECT(switch_serial.message.find("serialNumber must be the 15 letters and digits") != std::string::npos);
+        EXPECT(listed_entry(router, "Switch", 9893).is_null());
+
+        const auto over_100 = api_attempt(router,
+                                          {{"vendor", "jackery"},
+                                           {"deviceType", "safetymonitor"},
+                                           {"deviceNumber", 9894},
+                                           {"serialNumber", "TESTJACKERY0001"},
+                                           {"unsafeBelowPercent", 90},
+                                           {"hysteresisPercent", 15}},
+                                          "SafetyMonitor");
+        EXPECT(!over_100.ok);
+        EXPECT(over_100.error_number == 0x401);
+        EXPECT(over_100.message.find("unsafeBelowPercent + hysteresisPercent must not exceed 100") !=
+               std::string::npos);
+        EXPECT(listed_entry(router, "SafetyMonitor", 9894).is_null());
+    }
+#endif
+
 #ifdef ALPACACORE_ENABLE_QHY
     {
         // qhy / camera — cameraId is a STRING for QHY (char[32] ids).
@@ -10010,9 +10091,9 @@ int main() {
     // catalog in the management envelope. The shape is pinned by the committed
     // fixture tests/fixtures/devicecatalog.json (a fixture change is a
     // deliberate commit). The catalog under test holds the built-in Altair, Astroasis
-    // and the Bisque, Celestron, Gemini, gphoto, OnStep, Player One, SkyWatcher (open-astro#744), QHY, SVBONY, SynScan,
-    // ToupTek, WandererAstro, WeeWX, OpenWeather, remotealpaca and ZWO descriptors plus the "zzz" test descriptor,
-    // schema only, so its `available` is false.
+    // and the Bisque, Celestron, Gemini, gphoto, Jackery, OnStep, Player One, SkyWatcher (open-astro#744), QHY, SVBONY,
+    // SynScan, ToupTek, WandererAstro, WeeWX, OpenWeather, remotealpaca and ZWO descriptors plus the "zzz" test
+    // descriptor, schema only, so its `available` is false.
     {
         alpacahttp::Router router;
         alpacahttp::test_catalog::add_schema(router.catalog());
@@ -10022,7 +10103,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 63);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 65);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
@@ -10198,6 +10279,13 @@ int main() {
             }
             if (entry.value("vendor", "") == "primalucelab") {
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+                entry["available"] = true;
+#else
+                entry["available"] = false;
+#endif
+            }
+            if (entry.value("vendor", "") == "jackery") {
+#ifdef ALPACACORE_ENABLE_JACKERY
                 entry["available"] = true;
 #else
                 entry["available"] = false;

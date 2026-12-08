@@ -11,7 +11,8 @@
 # wheels since slice 4, two cameras since slice 5, three rotators, the Gemini
 # Cover Lite, v2 and Pro flat panels, the OnStepX, iOptron iMate, Gemini PDH, ToupTek StellaVita
 # and Player One thermal switches, the ZWO, ToupTek, Altair, QHY, Player One, iOptron iCAM and SVBONY cameras, the iOptron
-# iEFW and QHY integrated filter wheels and the remotealpaca and WeeWX ObservingConditions since slice 6, and the ZWO dew heater,
+# iEFW and QHY integrated filter wheels and the remotealpaca and WeeWX ObservingConditions since slice 6, the Jackery
+# SafetyMonitor and gauge Switch, and the ZWO dew heater,
 # ASIAIR Pro and ASIAIR Plus switches and the ToupTek thermal switch, AFW filter
 # wheel and AAF focuser since #2697; a row runs
 # only when its fake can pass ConformU on merit, and every other roster row is
@@ -70,6 +71,8 @@ on:
       - "AlpacaCore/include/alpacacore/vendor/weewx/**"
       - "AlpacaCore/src/vendors/openweather/**"
       - "AlpacaCore/include/alpacacore/vendor/openweather/**"
+      - "AlpacaCore/src/vendors/jackery/**"
+      - "AlpacaCore/include/alpacacore/vendor/jackery/**"
       # The fakes, clocks and ConformU factories that fake_conformu_server
       # includes.
       - "AlpacaCore/tests/fake_skywatcher_*.h"
@@ -137,6 +140,8 @@ on:
       - "AlpacaCore/tests/conformu_observingconditions_factories.h"
       - "AlpacaCore/tests/fake_http_client.h"
       - "AlpacaCore/tests/alpaca_upstream_script.h"
+      - "AlpacaCore/tests/fake_jackery_ble.h"
+      - "AlpacaCore/tests/locked_jackery_ble.h"
       - "AlpacaCore/tests/fake_pty_write.h"
       - "AlpacaCore/tests/connect_hold_gate.h"
       - "AlpacaCore/tests/fake_task_clock.h"
@@ -153,6 +158,7 @@ on:
       - "AlpacaCore/include/alpacacore/covercalibrator_driver.h"
       - "AlpacaCore/include/alpacacore/switch_driver.h"
       - "AlpacaCore/include/alpacacore/observingconditions_driver.h"
+      - "AlpacaCore/include/alpacacore/safetymonitor_driver.h"
       - "AlpacaCore/include/alpacacore/alpaca_defs.h"
       - "AlpacaCore/include/alpacacore/alpaca_errors.h"
       - "AlpacaCore/include/alpacacore/alpacadriver.h"
@@ -255,7 +261,7 @@ jobs:
                          "iguider": "iOptron", "gphoto": "GPhoto", "gemini": "Gemini", "touptek": "ToupTek",
                          "altair": "Altair", "remotealpaca": "Remote Alpaca", "deepskydad": "DeepSkyDad",
                          "wandererastro": "WandererAstro", "weewx": "WeeWX", "openweather": "OpenWeather", "bisque": "Bisque",
-                         "primalucelab": "PrimaLuceLab"}
+                         "primalucelab": "PrimaLuceLab", "jackery": "Jackery"}
           # Test files that serve one vendor's rows only, beside its fake_<vendor>_*.h headers, or a few vendors' (a
           # tuple). A fake_*.h that is not named for a vendor counts as the vendor of the run row that names it:
           # fake_mount_server.h serves the ZWO, Celestron, SynScan and OnStep rows, so a change to it selects those
@@ -276,7 +282,9 @@ jobs:
                           "AlpacaCore/tests/fake_timed_completion.h": ("qhy", "playerone", "svbony", "remotealpaca"),
                           "AlpacaCore/tests/fake_gpio_line_backend.h": ("ioptron", "touptek"),
                           "scripts/build_bundled_gphoto.sh": "gphoto",
-                          "AlpacaCore/tests/conformu_observingconditions_factories.h": ("remotealpaca", "weewx", "openweather"),
+                          "AlpacaCore/tests/conformu_observingconditions_factories.h": ("remotealpaca", "weewx", "openweather",
+                                                                                        "jackery"),
+                          "AlpacaCore/tests/locked_jackery_ble.h": "jackery",
                           "AlpacaCore/tests/conformu_dome_factories.h": "remotealpaca",
                           "AlpacaCore/tests/alpaca_upstream_script.h": "remotealpaca",
                           "AlpacaCore/tests/zwo_asiair_stubs.cpp": "zwo"}

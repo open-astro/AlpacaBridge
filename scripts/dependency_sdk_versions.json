@@ -73,6 +73,7 @@
     "gemini": {"tracked": ["gemini-pdh-adv3-ascom-driver"]},
     "gphoto": {"tracked": ["libgphoto2", "libraw", "gphoto2-cli"]},
     "ioptron": {"tracked": ["ioptron-mount-rs232-protocol", "indi-ieaf-focuser", "indi-ioptron-wheel"]},
+    "jackery": {"no_upstream": "Bluetooth LE protocol worked out from the Jackery Android app and checked against a unit; BlueZ over D-Bus through libsystemd, already a build dependency; no SDK or upstream source is vendored or referenced"},
     "onstep": {"tracked": ["indi-onstep", "onstepx-command-reference"]},
     "playerone": {"tracked": ["playerone-camera-sdk", "playerone-filterwheel-sdk"]},
     "primalucelab": {"tracked": ["indi-primaluca-commandset", "indi-esatto-arco", "indi-alto", "indi-giotto"]},

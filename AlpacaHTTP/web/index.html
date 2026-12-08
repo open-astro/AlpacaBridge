@@ -100,6 +100,7 @@
                         <option value="ioptron">iOptron</option>
                         <option value="iguider">iOptron iGuider</option>
                         <option value="ifr">iOptron iFR</option>
+                        <option value="jackery">Jackery</option>
                         <option value="playerone">Player One</option>
                         <option value="primalucelab">PrimaLuceLab</option>
                         <option value="onstep">OnStep</option>
@@ -1717,6 +1718,45 @@
                         </div>
                     </div>
                   </div>
+                </div>
+
+                <!-- Jackery Explorer power station over Bluetooth LE (decision 0028): a Safety Monitor on the battery
+                     charge and read-only Power Gauges, one sub-section per device type (same pattern as the iFR block).
+                     Both halves of one unit name the same serial and share one Bluetooth link. -->
+                <div id="jackery-config" data-vendor="jackery" class="vendor-config" style="display: none;">
+                  <div id="jackery-safetymonitor-config" data-device-type="safetymonitor" style="display: none;">
+                    <h3>Jackery Explorer Safety Monitor</h3>
+                    <small style="color: var(--form-note-text);">Reads unsafe when the battery charge falls below the threshold, and safe again once it climbs back above the threshold plus the hysteresis. It also reads unsafe when the Bluetooth link is lost. AlpacaBridge only reads the unit: it never switches its outputs.</small>
+
+                    <div class="form-group">
+                        <label for="jackery-safetymonitor-serial">Serial Number:</label>
+                        <input type="text" id="jackery-safetymonitor-serial" name="jackerySafetyMonitorSerialNumber" data-config-key="serialNumber" placeholder="15 letters and digits" autocomplete="off" spellcheck="false" data-config-save="trim" data-config-blank="omit">
+                        <small>The 15-character serial on the unit's label or in the Jackery app. Use the same serial on the Safety Monitor and the Power Gauges so they share one Bluetooth link.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="jackery-unsafe-below">Unsafe Below (% charge):</label>
+                        <input type="number" id="jackery-unsafe-below" name="jackeryUnsafeBelowPercent" data-config-key="unsafeBelowPercent" value="20" min="1" max="99" step="1" data-config-blank="omit">
+                        <small>The monitor reads unsafe below this battery charge, 1 to 99%.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="jackery-hysteresis">Hysteresis (% charge):</label>
+                        <input type="number" id="jackery-hysteresis" name="jackeryHysteresisPercent" data-config-key="hysteresisPercent" value="5" min="0" max="20" step="1" data-config-blank="omit">
+                        <small>How far the charge must climb back above the threshold before the monitor reads safe again, 0 to 20%. The threshold plus the hysteresis must not exceed 100%.</small>
+                    </div>
+                  </div>
+
+                  <div id="jackery-switch-config" data-device-type="switch" style="display: none;">
+                    <h3>Jackery Explorer Power Gauges</h3>
+                    <small style="color: var(--form-note-text);">Six read-only gauges: battery charge, input and output power, battery temperature, and the hours to empty and to full. AlpacaBridge only reads the unit: it never switches its outputs.</small>
+
+                    <div class="form-group">
+                        <label for="jackery-switch-serial">Serial Number:</label>
+                        <input type="text" id="jackery-switch-serial" name="jackerySwitchSerialNumber" data-config-key="serialNumber" placeholder="15 letters and digits" autocomplete="off" spellcheck="false" data-config-save="trim" data-config-blank="omit">
+                        <small>The 15-character serial on the unit's label or in the Jackery app. Use the same serial as this unit's Safety Monitor.</small>
+                    </div>
+                  </div>
+
+                  <p><small>Bluetooth must be unblocked once as root (sudo rfkill unblock bluetooth). The first connect can take up to a minute while the link is set up. On a Raspberry Pi 4 running the Wi-Fi hotspot, connects may fail; a USB Bluetooth adapter helps.</small></p>
                 </div>
 
                 <!-- PrimaLuceLab Configuration: an ESATTO or SESTO SENSO 3 focuser and the ARCO plugged into it (one USB link); the ECCO2, the ALTO cover motor and the GIOTTO flat panel each on its own -->

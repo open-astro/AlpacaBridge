@@ -28,5 +28,6 @@ Scan: `AlpacaCore/tests/locked_*.h`
 | WeeWX observing conditions (HTTP) | `HttpClient` | `AlpacaCore/tests/locked_http_client.h` | adopted | #1753 | the first HTTP seam; real client `util::make_curl_http_client()`, fake `FakeHttpClient` ([decision 0023](../decisions/0023-outbound-clients-in-vendor-wrappers.md)) |
 | OpenWeather observing conditions (HTTP) | `HttpClient` | `AlpacaCore/tests/locked_http_client.h` | adopted | #3195 | the WeeWX recipe; fake `FakeHttpClient` answering with a scripted Current Weather reply |
 | remotealpaca (HTTP) | `HttpClient` | `AlpacaCore/tests/locked_http_client.h` | adopted | #1753 | built on the seam ([decision 0023](../decisions/0023-outbound-clients-in-vendor-wrappers.md)); fake `FakeHttpClient` answering from the scripted upstream `AlpacaUpstreamScript` |
+| Jackery power station (Bluetooth LE) | `JackeryBle` | `AlpacaCore/tests/locked_jackery_ble.h` | adopted | #3345 | one per unit session, owned through `unique_ptr`; the real `BluezJackeryBle` is tested over a link-time fake libsystemd ([decision 0028](../decisions/0028-bluetooth-le-through-bluez.md) rule 12); fake `FakeJackeryBle` over `FakeJackeryUnit` |
 
 Serial and socket drivers have no SDK and are tested through pty fakes and fake servers instead ([decision 0013](../decisions/0013-designs-to-avoid.md), section 7).

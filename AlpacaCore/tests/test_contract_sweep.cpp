@@ -213,6 +213,13 @@
 #if defined(ALPACACORE_ENABLE_IOPTRON) && defined(ALPACACORE_IOPTRON_POWERBOX)
 #include "fake_ioptron_gpio.h"
 #endif
+#ifdef ALPACACORE_ENABLE_JACKERY
+#include <alpacacore/vendor/jackery/jackery_config.h>
+#include <alpacacore/vendor/jackery/jackery_safetymonitor_driver.h>
+#include <alpacacore/vendor/jackery/jackery_switch_driver.h>
+
+#include "fake_jackery_ble.h"
+#endif
 #if defined(ALPACACORE_ENABLE_TOUPTEK) && defined(ALPACACORE_TOUPTEK_STELLAVITA)
 #include <alpacacore/vendor/touptek/touptek_switch_driver.h>
 
@@ -4468,6 +4475,68 @@ Tier2Host tier2_host_wandererastro_rotator() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_JACKERY
+// The Jackery power station over FakeJackeryUnit (fake_jackery_ble.h), one fresh synthetic unit per driver at the
+// unit's default status (battery 75 %). Its teardown checks the unit's ledger as the vendor's own rigs do: nothing but
+// the status query was written, and every private bus opened was closed.
+struct JackeryHostUnit {
+    std::shared_ptr<alpacacore::test::FakeJackeryUnit> unit = std::make_shared<alpacacore::test::FakeJackeryUnit>();
+
+    JackeryHostUnit() = default;
+    JackeryHostUnit(const JackeryHostUnit&) = delete;
+    JackeryHostUnit& operator=(const JackeryHostUnit&) = delete;
+    ~JackeryHostUnit() {
+        if (std::uncaught_exceptions() > 0) return;
+        CHECK(unit->violations().empty());
+        CHECK(unit->opens() == unit->closes());
+        CHECK(unit->in_flight() == 0);
+    }
+};
+
+// The driver of `type` over the unit. `bare` drops the LockedJackeryBle decorator, so no decorator mutex is held across
+// a held connect (the vendor's own hold cases do the same).
+std::unique_ptr<AlpacaDriver> jackery_driver_over(DeviceType type, const std::shared_ptr<JackeryHostUnit>& host,
+                                                  bool bare, alpacacore::util::TaskClock& clock) {
+    namespace jackery = alpacacore::vendor::jackery;
+    const jackery::JackeryConfig config{std::string(alpacacore::test::FakeJackeryUnit::kSerial)};
+    auto make_ble = bare ? alpacacore::test::bare_fake_jackery_ble_factory(host->unit)
+                         : alpacacore::test::fake_jackery_ble_factory(host->unit);
+    if (type == DeviceType::SafetyMonitor) {
+        return jackery::create_jackery_safetymonitor(0, config, std::move(make_ble), clock);
+    }
+    return jackery::create_jackery_switch(0, config, std::move(make_ble), clock);
+}
+
+// The hold is the unit's hold_next_connect(), a connect_hold() site: kHold with no gate alive, until the case's
+// release() under a ConnectHoldGate (connect_hold_gate.h). The failing leg is a unit no scan sees (off or out of
+// range), which the link refuses with NotConnected.
+Tier2Host tier2_host_jackery(const char* id, const char* device_type, DeviceType type) {
+    Tier2Host h{id, "jackery", device_type, "fake_jackery_ble.h", type, id, {}, true, {}, ""};
+    h.connectable = [type](bool hold) {
+        auto host = std::make_shared<JackeryHostUnit>();
+        if (hold) host->unit->hold_next_connect(kHold);
+        Hosted hosted;
+        hosted.fake = host;
+        hosted.driver = jackery_driver_over(type, host, hold, alpacacore::util::default_task_clock());
+        return hosted;
+    };
+    h.failing = [type]() {
+        auto host = std::make_shared<JackeryHostUnit>();
+        host->unit->absent();
+        Hosted hosted;
+        hosted.fake = host;
+        hosted.driver = jackery_driver_over(type, host, false, alpacacore::util::default_task_clock());
+        return hosted;
+    };
+    return h;
+}
+
+Tier2Host tier2_host_jackery_safetymonitor() {
+    return tier2_host_jackery("jackery_safetymonitor", "safetymonitor", DeviceType::SafetyMonitor);
+}
+Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switch", "switch", DeviceType::Switch); }
+#endif
+
 // One X(id, kind) per hosted roster row, under the vendor's guard. kind decides which cases the row is
 // registered for, so no case is registered where it would assert nothing: TEL = telescope (target flags and
 // InvalidValue apply), PRB = other type with static out-of-range probes (InvalidValue applies), NPR = a type
@@ -4525,6 +4594,11 @@ Tier2Host tier2_host_wandererastro_rotator() {
 #define CS2_PRIMALUCELAB(X) X(primalucelab_focuser, NPR) X(primalucelab_rotator, PRB) X(primalucelab_observingconditions, PRB) X(primalucelab_covercalibrator, PRB) X(primalucelab_covercalibrator_giotto, PRB)
 #else
 #define CS2_PRIMALUCELAB(X)
+#endif
+#ifdef ALPACACORE_ENABLE_JACKERY
+#define CS2_JACKERY(X) X(jackery_safetymonitor, NPR) X(jackery_switch, PRB)
+#else
+#define CS2_JACKERY(X)
 #endif
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 #define CS2_ASTROASIS(X) X(astroasis_focuser, NPR)
@@ -4599,6 +4673,7 @@ Tier2Host tier2_host_wandererastro_rotator() {
     CS2_ONSTEP(X) \
     CS2_SKYWATCHER(X) \
     CS2_IOPTRON(X) \
+    CS2_JACKERY(X) \
     CS2_ASTROASIS(X) \
     CS2_PRIMALUCELAB(X) \
     CS2_REMOTEALPACA(X) \
@@ -6131,6 +6206,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"ifr", {"iOptron"}},
         {"iguider", {"iOptron"}},
         {"ioptron", {"iOptron", "Player One"}},  // the ioptron/camera (iCAM) entry is the Player One camera driver
+        {"jackery", {"Jackery"}},
         {"onstep", {"OnStep", "On-Step"}},
         {"openweather", {"OpenWeather"}},
         {"playerone", {"Player One"}},
@@ -6436,6 +6512,9 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
     CS2_ENABLED("iguider")  // the iGuider camera's own catalog vendor, built by the iOptron option
     CS2_ENABLED("ifr")      // the iFR focuser-rotator's own catalog vendor, built by the iOptron option
 #endif
+#ifdef ALPACACORE_ENABLE_JACKERY
+    CS2_ENABLED("jackery")
+#endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
     CS2_ENABLED("primalucelab")
 #endif
@@ -6719,6 +6798,9 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 #ifdef ALPACACORE_ENABLE_IOPTRON
     CS_EXPECT_VENDOR("IOPTRON", "ioptron");
 #endif
+#ifdef ALPACACORE_ENABLE_JACKERY
+    CS_EXPECT_VENDOR("JACKERY", "jackery");
+#endif
 #ifdef ALPACACORE_ENABLE_SYNSCAN
     CS_EXPECT_VENDOR("SYNSCAN", "synscan");
 #endif
@@ -6780,7 +6862,7 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 // Snapshot adopters (decision 0010 rule 6, issue #1443): "stale alone never refuses". For every driver whose
 // Adoption row is `adopted`, the cases below connect over the driver's fake on a FakeTaskClock, let the
 // connect's frame publish, hold the device so no newer frame comes, and move the task clock.
-//  - Past the snapshot max_age (largest is 3 s, Celestron telescope) and under util::kLinkStalenessBound (30 s)
+//  - Past the snapshot max_age (largest is 8 s, the Jackery drivers) and under util::kLinkStalenessBound (30 s)
 //    with no fault latched: Connected stays true, no link fault is reported, every snapshot-served getter
 //    still returns the value it returned before (within kSnapshotValueMargin), and DeviceState still lists
 //    the frame.
@@ -6799,7 +6881,7 @@ namespace {
 using alpacacore::test::FakeTaskClock;
 namespace snap_chrono = std::chrono;
 
-constexpr snap_chrono::seconds kSnapshotStaleStep{10};  // above every max_age (<= 3 s), far under the 30 s bound
+constexpr snap_chrono::seconds kSnapshotStaleStep{10};  // above every max_age (<= 8 s), far under the 30 s bound
 // Loss (decision 0009) is a latched fault that has stood for util::kLinkStalenessBound, or (Sky-Watcher, QHY,
 // Astroasis) a frame that old: the poll fails on each of kSnapshotLatchPolls one-second steps (the adopters with
 // a latch threshold use three), then the clock passes the bound.
@@ -6954,6 +7036,13 @@ constexpr double kSnapshotValueMargin = 0.01;
     SNAP_SW("GetSwitch1", get_switch(1))
 #undef SNAP_SW
     return g;
+}
+
+// IsSafe, the one SafetyMonitor member (the remotealpaca and Jackery rigs).
+[[maybe_unused]] std::vector<SnapshotGetter> snapshot_safetymonitor_getters() {
+    return {{"IsSafe", [](AlpacaDriver& d) {
+                 return snap_text(static_cast<alpacacore::SafetyMonitorDriver&>(d).get_is_safe());
+             }}};
 }
 
 bool snapshot_has_time_stamp(const AlpacaDriver& driver) {
@@ -7706,12 +7795,6 @@ std::unique_ptr<SnapshotRig> snapshot_rig_remotealpaca_covercalibrator() {
     return rig_owner;
 }
 
-[[maybe_unused]] std::vector<SnapshotGetter> snapshot_safetymonitor_getters() {
-    return {{"IsSafe", [](AlpacaDriver& d) {
-                 return snap_text(static_cast<alpacacore::SafetyMonitorDriver&>(d).get_is_safe());
-             }}};
-}
-
 [[maybe_unused]] std::vector<SnapshotGetter> snapshot_observingconditions_getters() {
     using alpacacore::ObservingConditionsDriver;
     std::vector<SnapshotGetter> g;
@@ -7756,6 +7839,42 @@ std::unique_ptr<SnapshotRig> snapshot_rig_zwo_telescope() {
     rig->await_poll();
     rig->hold_frame = [muted] { muted->store(true); };
     return rig;
+}
+#endif
+
+#ifdef ALPACACORE_ENABLE_JACKERY
+// The Jackery drivers over the tier-2 unit on the rig's clock: the paused poll holds the frame (5 s period, frame
+// max_age 8 s); the loss case silences the unit and resumes the poll, so the frame ages past the bound with every
+// status query unanswered.
+template <class Driver>
+std::unique_ptr<SnapshotRig> snapshot_rig_jackery(DeviceType type) {
+    namespace jackery = alpacacore::vendor::jackery;
+    auto rig_owner = std::make_unique<SnapshotRig>();
+    SnapshotRig& rig = *rig_owner;
+    auto host = std::make_shared<JackeryHostUnit>();
+    rig.fake = host;
+    rig.driver = jackery_driver_over(type, host, false, *rig.clock);
+    rig.driver->set_connected(true);
+    rig.await_poll();
+    auto* driver = static_cast<Driver*>(rig.driver.get());
+    rig.hold_frame = [driver] { jackery::set_poll_paused_for_testing(*driver, true); };
+    rig.lose_link = [driver, host] {
+        host->unit->silence(true);
+        jackery::set_poll_paused_for_testing(*driver, false);
+    };
+    return rig_owner;
+}
+
+std::unique_ptr<SnapshotRig> snapshot_rig_jackery_safetymonitor() {
+    auto rig = snapshot_rig_jackery<alpacacore::SafetyMonitorDriver>(DeviceType::SafetyMonitor);
+    // Decision 0009 rule 3: a lost link never reads safe, and IsSafe does not throw. The unit's battery (75 %) is above
+    // the safe mark (25 %), so the baseline reads safe.
+    rig->lost_answer = {{"IsSafe", 0.0}};
+    return rig;
+}
+
+std::unique_ptr<SnapshotRig> snapshot_rig_jackery_switch() {
+    return snapshot_rig_jackery<alpacacore::SwitchDriver>(DeviceType::Switch);
 }
 #endif
 
@@ -7816,6 +7935,11 @@ std::unique_ptr<SnapshotRig> snapshot_rig_zwo_telescope() {
 #else
 #define CS3_REMOTEALPACA(X)
 #endif
+#ifdef ALPACACORE_ENABLE_JACKERY
+#define CS3_JACKERY(X) X(jackery_safetymonitor, snapshot_safetymonitor_getters()) X(jackery_switch, snapshot_switch_getters())
+#else
+#define CS3_JACKERY(X)
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #define CS3_DEEPSKYDAD(X) X(deepskydad_covercalibrator, snapshot_covercalibrator_getters())
 #else
@@ -7828,7 +7952,7 @@ std::unique_ptr<SnapshotRig> snapshot_rig_zwo_telescope() {
 #endif
 #define CONTRACT_SWEEP_SNAPSHOT_ADOPTERS(X) \
     CS3_ZWO(X) CS3_SKYWATCHER(X) CS3_CELESTRON(X) CS3_BISQUE(X) CS3_SYNSCAN(X) CS3_IOPTRON(X) CS3_ONSTEP(X) CS3_GEMINI(X) CS3_QHY(X) \
-        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X) CS3_PRIMALUCELAB(X)
+        CS3_ASTROASIS(X) CS3_REMOTEALPACA(X) CS3_DEEPSKYDAD(X) CS3_PRIMALUCELAB(X) CS3_JACKERY(X)
 // clang-format on
 
 // Every getter must answer on the live link first: a getter that throws here is a setup defect of the hook,

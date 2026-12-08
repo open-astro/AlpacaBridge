@@ -53,6 +53,7 @@ option(ALPACACORE_ENABLE_ASTROASIS "Enable Astroasis Oasis Focuser vendor suppor
 option(ALPACACORE_ENABLE_DEEPSKYDAD "Enable Deep Sky Dad flat panel (CoverCalibrator) vendor support" OFF)
 option(ALPACACORE_ENABLE_PRIMALUCELAB "Enable PrimaLuceLab ESATTO / SESTO SENSO 3 focuser and ARCO rotator support" OFF)
 option(ALPACACORE_ENABLE_GPHOTO "Enable libgphoto2 DSLR/mirrorless camera vendor support" OFF)
+option(ALPACACORE_ENABLE_JACKERY "Jackery Explorer power stations over Bluetooth LE (links libsystemd)" OFF)
 # The gphoto driver links the bundled libgphoto2 built by
 # scripts/build_bundled_gphoto.sh from AlpacaCore/external/libgphoto2/. PREFIX is
 # where the library lives (and is loaded from) at run time; STAGE is a DESTDIR
@@ -86,6 +87,7 @@ if(ALPACACORE_ENABLE_ALL_VENDORS)
     set(ALPACACORE_ENABLE_DEEPSKYDAD ON)
     set(ALPACACORE_ENABLE_PRIMALUCELAB ON)
     set(ALPACACORE_ENABLE_GPHOTO ON)
+    set(ALPACACORE_ENABLE_JACKERY ON)
 endif()
 
 # Compiler warnings (Linux)
@@ -174,6 +176,7 @@ add_library(alpacacore_builtins STATIC
     src/vendors/wandererastro/wandererastro_schema.cpp
     src/vendors/zwo/zwo_schema.cpp
     src/vendors/ioptron/ioptron_schema.cpp
+    src/vendors/jackery/jackery_schema.cpp
 )
 target_link_libraries(alpacacore_builtins PUBLIC alpacacore)
 add_library(AlpacaCore::alpacacore_builtins ALIAS alpacacore_builtins)
@@ -275,6 +278,16 @@ if(ALPACACORE_ENABLE_GEMINI)
     if(TARGET alpacacore_gemini)
         target_link_libraries(alpacacore_builtins PRIVATE alpacacore_gemini)
         target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_GEMINI)
+    endif()
+endif()
+
+# Jackery Explorer power stations over Bluetooth LE through BlueZ (decision 0028); links libsystemd PRIVATE.
+if(ALPACACORE_ENABLE_JACKERY)
+    add_subdirectory(src/vendors/jackery)
+    if(TARGET alpacacore_jackery)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_jackery)
+        # register_builtin_factories() guards its Jackery factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_JACKERY)
     endif()
 endif()
 
@@ -524,6 +537,15 @@ endif()
 
 if(ALPACACORE_ENABLE_GEMINI AND TARGET alpacacore_gemini)
     install(TARGETS alpacacore_gemini
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
+if(ALPACACORE_ENABLE_JACKERY AND TARGET alpacacore_jackery)
+    install(TARGETS alpacacore_jackery
         EXPORT AlpacaCoreTargets
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib

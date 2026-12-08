@@ -148,6 +148,7 @@ cmake --build AlpacaHTTP/build --parallel
 | `ALPACACORE_ENABLE_ASTROASIS` | `OFF` | Astroasis Oasis Focuser |
 | `ALPACACORE_ENABLE_DEEPSKYDAD` | `OFF` | Deep Sky Dad FP1/FP2 flat panel (CoverCalibrator) |
 | `ALPACACORE_ENABLE_PRIMALUCELAB` | `OFF` | PrimaLuceLab ESATTO / SESTO SENSO 3 focuser, ARCO rotator, ALTO cover motor and GIOTTO flat panel |
+| `ALPACACORE_ENABLE_JACKERY` | `OFF` | Jackery Explorer power stations over Bluetooth LE (SafetyMonitor, read-only Switch); links libsystemd (decision 0028) |
 | `ALPACACORE_ENABLE_GPHOTO` | `OFF` | libgphoto2 DSLR/mirrorless cameras (Canon, Nikon, Sony) |
 
 ## Running tests

@@ -271,6 +271,28 @@
     ]
   },
   {
+    "vendor": "jackery",
+    "deviceType": "safetymonitor",
+    "displayName": "Jackery Explorer Safety Monitor",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_JACKERY",
+    "fields": [
+      {"key": "serialNumber", "type": "string", "default": "", "required": false, "secret": false, "role": "DeviceId"},
+      {"key": "unsafeBelowPercent", "type": "int", "default": 20, "required": false, "secret": false, "role": "Plain", "range": {"min": 1, "max": 99}},
+      {"key": "hysteresisPercent", "type": "int", "default": 5, "required": false, "secret": false, "role": "Plain", "range": {"min": 0, "max": 20}}
+    ]
+  },
+  {
+    "vendor": "jackery",
+    "deviceType": "switch",
+    "displayName": "Jackery Explorer Power Gauges",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_JACKERY",
+    "fields": [
+      {"key": "serialNumber", "type": "string", "default": "", "required": false, "secret": false, "role": "DeviceId"}
+    ]
+  },
+  {
     "vendor": "onstep",
     "deviceType": "focuser",
     "displayName": "OnStep",

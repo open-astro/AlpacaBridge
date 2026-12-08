@@ -13,7 +13,8 @@
 #pragma once
 
 // Test-only: each ObservingConditions driver over its roster fake, for the fake ConformU server
-// (fake_conformu_server.cpp, #2078 slice 6). One factory per kFakeConnectableRoster ObservingConditions row, each
+// (fake_conformu_server.cpp, #2078 slice 6), and the SafetyMonitors beside them (the remotealpaca and Jackery rows).
+// One factory per kFakeConnectableRoster ObservingConditions or SafetyMonitor row, each
 // guarded by the FAKE_CONFORMU_<VENDOR> macro the server's CMake sets when that vendor is built. Each fake is a
 // function-local static, built when its row is served, so it outlives every driver the server builds. It lives here,
 // not in AlpacaHTTP, so the vendor headers stay out of AlpacaHTTP (scripts/check_layering.py).
@@ -47,6 +48,17 @@
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 
 #include "fake_primalucelab_ecco.h"
+#endif
+
+#ifdef FAKE_CONFORMU_JACKERY
+#include <alpacacore/safetymonitor_driver.h>
+#include <alpacacore/util/task_clock.h>
+#include <alpacacore/vendor/jackery/jackery_config.h>
+#include <alpacacore/vendor/jackery/jackery_safetymonitor_driver.h>
+
+#include <string>
+
+#include "fake_jackery_ble.h"
 #endif
 
 #ifdef FAKE_CONFORMU_OPENWEATHER
@@ -191,6 +203,24 @@ inline FakePrimaLuceLabEcco& primalucelab_ecco() {
 }
 inline std::unique_ptr<ObservingConditionsDriver> make_primalucelab_ecco_observingconditions(int device_number) {
     return vendor::primalucelab::create_primalucelab_ecco(device_number, primalucelab_ecco().slave_path());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_JACKERY
+// The scripted Explorer 1000 v2 of the Jackery tests (fake_jackery_ble.h): the synthetic unit TESTJACKERY0001 at its
+// default status (battery 75 %, so the SafetyMonitor reads safe), answered in process with real RC4, CRC and two-page
+// replies. No Bluetooth call leaves the process. One unit for the SafetyMonitor and the Switch
+// (conformu_switch_factories.h), as one power station serves both; the poll runs on the real task clock every 5 s.
+inline const std::shared_ptr<FakeJackeryUnit>& jackery_unit() {
+    static const auto unit = std::make_shared<FakeJackeryUnit>();
+    return unit;
+}
+inline vendor::jackery::JackeryConfig jackery_config() {
+    return vendor::jackery::JackeryConfig{std::string(FakeJackeryUnit::kSerial)};
+}
+inline std::unique_ptr<SafetyMonitorDriver> make_jackery_safetymonitor(int device_number) {
+    return vendor::jackery::create_jackery_safetymonitor(
+        device_number, jackery_config(), fake_jackery_ble_factory(jackery_unit()), util::default_task_clock());
 }
 #endif
 

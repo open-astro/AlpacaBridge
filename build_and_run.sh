@@ -154,6 +154,7 @@ run_system_setup() {
 ensure_gpio_group() {
   host_setup_ensure_plugdev "${ADD_PLUGDEV}"
   host_setup_ensure_gpio "${ADD_GPIO}"
+  host_setup_bluetooth_hint
 }
 
 if [[ "${INSTALL_UDEV_RULES}" == "ON" && "${OSTYPE:-}" == "linux"* ]]; then

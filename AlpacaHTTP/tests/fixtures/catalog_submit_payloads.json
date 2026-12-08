@@ -89,6 +89,14 @@
     "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "serial", "portPath": "  Example  ", "baudRate": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "acceptLowAltitudeLimit": true},
     "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "network", "host": "Example", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "acceptLowAltitudeLimit": true}
   },
+  "jackery/safetymonitor": {
+    "defaults": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "jackery", "connectionType": null, "unsafeBelowPercent": 20, "hysteresisPercent": 5},
+    "filled": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "jackery", "connectionType": null, "serialNumber": "Example", "unsafeBelowPercent": 27.5, "hysteresisPercent": 27.5}
+  },
+  "jackery/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "jackery", "connectionType": null},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "jackery", "connectionType": null, "serialNumber": "Example"}
+  },
   "onstep/focuser": {
     "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "onstep", "connectionType": "auto", "focuserNumber": 1},
     "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "onstep", "connectionType": "auto", "focuserNumber": 27.5},
