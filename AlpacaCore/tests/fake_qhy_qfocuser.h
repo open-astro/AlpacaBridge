@@ -29,12 +29,16 @@
 // test can watch IsMoving flip without real time passing.
 
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -145,11 +149,69 @@ public:
     /// shape of a connect whose first state frame is lost.
     void set_state_muted(bool on) { state_muted_.store(on); }
 
+    /// Model the real firmware's corrupt duplicate telemetry frame (#3244; Q-Focuser firmware 20231207, rig
+    /// 2026-12-05): once a telemetry reply (cmd_id 4) has gone out, the firmware reads nothing for @p quiet, then
+    /// sends a second idx-4 frame that does not parse. Bytes written meanwhile are handled after that frame, and in
+    /// one-behind mode they clock nothing out (the firmware was busy when their OUT arrived), so a command's reply
+    /// then waits for the next OUT. Zero, the default, turns it off.
+    void set_duplicate_telemetry_frame(std::chrono::milliseconds quiet) {
+        quiet_ms_.store(static_cast<int>(quiet.count()));
+    }
+    /// Corrupt duplicate frames sent so far, and when the last one went out (steady clock; the epoch before any).
+    int duplicate_frames() const { return duplicate_frames_.load(); }
+    std::chrono::steady_clock::time_point last_duplicate_frame_at() const {
+        return std::chrono::steady_clock::time_point(std::chrono::nanoseconds(duplicate_frame_at_ns_.load()));
+    }
+
 private:
+    // The rig's frame: the reading fields carry INT_MIN/INT_MAX and an unquoted key of raw bytes ends it, so it does
+    // not parse and carries no idx the wrapper can read.
+    static constexpr const char* kDuplicateTelemetryFrame =
+        "{\"idx\":4,\"temp\":2147483648,\"c_t\":-2147483648,\"c_r\":-2147483648,\"o_t\":-2147483648,Q\x01\x02\x03"
+        ":0}";
+
+    // Reader thread only. The quiet window after a telemetry reply went out (set_duplicate_telemetry_frame()).
+    void start_quiet_window() {
+        const int quiet = quiet_ms_.load();
+        if (quiet > 0) quiet_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(quiet);
+    }
+
+    // Reader thread only. The held reply goes out on an OUT (one-behind mode); a fresh telemetry reply going out
+    // the first time opens the quiet window.
+    void transmit_held() {
+        pty_write_bounded(pty_.master_fd(), held_reply_, stop_);
+        if (held_is_fresh_telemetry_) {
+            held_is_fresh_telemetry_ = false;
+            start_quiet_window();
+        }
+    }
+
+    // Reader thread only. True while the firmware is in its quiet window: the caller reads nothing. At its end the
+    // corrupt frame goes out, and the bytes already waiting are handled as having arrived while it was busy.
+    bool in_quiet_window() {
+        if (!quiet_until_.has_value()) return false;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < *quiet_until_) {
+            std::this_thread::sleep_for(
+                std::min<std::chrono::steady_clock::duration>(std::chrono::milliseconds(1), *quiet_until_ - now));
+            return true;
+        }
+        quiet_until_.reset();
+        pty_write_bounded(pty_.master_fd(), kDuplicateTelemetryFrame, stop_);
+        duplicate_frame_at_ns_.store(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+                .count());
+        duplicate_frames_.fetch_add(1);
+        int unread = 0;
+        swallow_outs_ = ioctl(pty_.master_fd(), FIONREAD, &unread) == 0 && unread > 0;
+        return false;
+    }
+
     void run() {
         std::string pending;
         char buf[128];
         while (!stop_.load()) {
+            if (in_quiet_window()) continue;
             struct pollfd pfd {};
             pfd.fd = pty_.master_fd();
             pfd.events = POLLIN;
@@ -170,8 +232,8 @@ private:
                     // held reply, exactly as the real GD32 firmware does on the
                     // next OUT packet. Outside that mode it is ignored, as
                     // before.
-                    if (one_behind_.load() && buf[i] == '\n' && !held_reply_.empty()) {
-                        pty_write_bounded(pty_.master_fd(), held_reply_, stop_);
+                    if (one_behind_.load() && buf[i] == '\n' && !held_reply_.empty() && !swallow_outs_) {
+                        transmit_held();
                     }
                     continue;
                 }
@@ -181,6 +243,7 @@ private:
                     pending.clear();
                 }
             }
+            swallow_outs_ = false;  // only the bytes that arrived during a quiet window
         }
     }
 
@@ -264,11 +327,13 @@ private:
             // only the stale reply and never this one -- which is the failure
             // the driver's tcdrain+kick sequence exists to fix, so a test in
             // this mode fails if that sequence is removed.
-            if (!held_reply_.empty()) pty_write_bounded(pty_.master_fd(), held_reply_, stop_);
+            if (!held_reply_.empty() && !swallow_outs_) transmit_held();
             held_reply_ = reply;
+            held_is_fresh_telemetry_ = id == 4;
             return;
         }
         pty_write_bounded(pty_.master_fd(), reply, stop_);
+        if (id == 4) start_quiet_window();
     }
 
     PtyPair pty_;
@@ -298,6 +363,15 @@ private:
     std::atomic<bool> muted_{false};
     std::atomic<bool> state_muted_{false};
     std::atomic<int> kicks_{0};
+
+    // set_duplicate_telemetry_frame(). quiet_until_, held_is_fresh_telemetry_ and swallow_outs_ are reader-thread
+    // only, like held_reply_.
+    std::atomic<int> quiet_ms_{0};
+    std::atomic<int> duplicate_frames_{0};
+    std::atomic<std::int64_t> duplicate_frame_at_ns_{0};
+    std::optional<std::chrono::steady_clock::time_point> quiet_until_;
+    bool held_is_fresh_telemetry_ = false;
+    bool swallow_outs_ = false;
 };
 
 }  // namespace alpacacore::test

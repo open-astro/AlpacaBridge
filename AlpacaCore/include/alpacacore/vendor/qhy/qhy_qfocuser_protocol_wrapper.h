@@ -107,6 +107,12 @@ bool probe_qfocuser_port(const std::string& port_path, QFocuserDeviceInfo& info)
  * reply is a JSON object {"idx":N,...} echoing the command id. There is no
  * "moving" flag in the protocol: callers observe motion by polling
  * get_position() against the last commanded target.
+ *
+ * The two reads (get_position(), get_telemetry()) are the state poll's, and they
+ * give way to the commands (move_to(), halt() and the settings, #3244): a read
+ * does not start while a command is waiting for the port, and one already
+ * waiting for its reply stops within about 10 ms and is asked again once the
+ * command is done. A Halt never queues behind a poll exchange.
  */
 class QFocuserProtocolWrapper {
 public:
