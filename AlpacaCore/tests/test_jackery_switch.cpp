@@ -253,7 +253,7 @@ TEST_CASE("Jackery Switch Driver - the gauges read the unit's status in their un
     CHECK(sw.get_switch(4));
     CHECK(sw.get_switch(5));
 
-    const char* names[] = {"Battery",       "Input Power", "Output Power", "Battery Temperature",
+    const char* names[] = {"Battery",        "Input Power",  "Output Power", "Battery Temperature",
                            "Hours To Empty", "Hours To Full"};
     const double mins[] = {0.0, 0.0, 0.0, -40.0, 0.0, 0.0};
     const double maxes[] = {100.0, 5000.0, 5000.0, 100.0, 99.9, 99.9};
