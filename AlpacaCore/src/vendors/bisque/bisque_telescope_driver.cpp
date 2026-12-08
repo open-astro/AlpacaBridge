@@ -1154,7 +1154,7 @@ public:
         // The initiator lock is released: the cap body's stop takes it (decision 0006 rule 4).
         if (cap) {
             run_move_axis_cap_before_start_hook();
-            move_axis_cap_.start(*cap, move_axis_cap_body(axis));
+            start_move_axis_cap(axis, *cap);
         }
     }
 
@@ -2631,7 +2631,7 @@ private:
     // util::MoveAxisCap owns the per-axis slots, the start guard and the deadline run. The driver supplies one start's
     // body: the verified stop's hooks, the outcome it keeps for Slewing and the stop of a refused start (fail closed),
     // which is MoveAxis(axis, 0)'s own.
-    util::MoveAxisCap::Body move_axis_cap_body(int axis) {
+    void start_move_axis_cap(int axis, const util::MoveAxisCap::Ticket& ticket) {
         util::MoveAxisCap::Body body;
         body.hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); };
         body.outcome = std::bind_front(&BisqueTelescopeDriver::keep_move_axis_cap_outcome, this, axis);
@@ -2639,7 +2639,7 @@ private:
             static_cast<void>(move_axis_under_initiator(axis, 0.0));
             return true;
         };
-        return body;
+        move_axis_cap_.start(ticket, body);
     }
 
     // True while the cap body of `axis` still owns its move: connected, not cancelled or superseded, the axis still

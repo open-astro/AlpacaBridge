@@ -2294,7 +2294,7 @@ public:
             stop_move_without_resend_locked(axis, generation, ex);  // throws
         }
         run_move_axis_cap_before_start_hook();
-        move_axis_cap_.start(cap, move_axis_cap_body(axis, cap));  // a refused start stops the axis and throws
+        start_move_axis_cap(axis, cap);  // a refused start stops the axis and throws
     }
 
     // Stops `axis` as MoveAxis(axis, 0) does and drops its re-send first: a
@@ -2985,12 +2985,12 @@ private:
     // axis alone. The re-send body never sees the cap, so a firmware that sends no 'g', a lapsed move or a re-send that
     // ended does not lift it. A renewal supersedes the body, MoveAxis(axis, 0), AbortSlew and every motion command
     // that clears the manual motion cancel it, and a disconnect joins it.
-    util::MoveAxisCap::Body move_axis_cap_body(int axis, const util::MoveAxisCap::Ticket& ticket) {
+    void start_move_axis_cap(int axis, const util::MoveAxisCap::Ticket& ticket) {
         util::MoveAxisCap::Body body;
         body.hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); };
         body.outcome = std::bind_front(&OnStepTelescopeDriver::keep_move_axis_cap_outcome, this, axis);
         body.emergency_stop = [this, axis, ticket] { return stop_refused_cap(axis, ticket); };
-        return body;
+        move_axis_cap_.start(ticket, body);
     }
 
     // The stop of a move whose cap the slot refused (fail closed): false when a newer command owns the axis (nothing
