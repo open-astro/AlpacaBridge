@@ -436,6 +436,21 @@
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_qfocuser_protocol_wrapper.cpp",
+    "at": 333,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({resolved, name, true});",
+    "classification": "misreport",
+    "reason": "The exact omission fails the existing Q-Focuser scan cases 'lists a port a connected Q-Focuser holds unprobed' (ports.size() 0 instead of 1) and 'probes the available port after 42 held siblings' on every run: replayed by hand on x86_64 clang Debug, 3 of 3 runs killed, and 20 of 20 with four copies of the binary at once (#3259 run 4). Mull reported it Killed in run 47952468791 and Survived in run 48009800159, which this replay does not reproduce, so the entry stays and is not pruned when a run kills it.",
+    "identity": [
+      1,
+      17,
+      0,
+      61,
+      "((void)(candidates), (void)(resolved), (void)(name), (void)(true))"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_qfocuser_protocol_wrapper.cpp",
     "at": 478,
     "mutator": "cxx_init_const",
     "line": "std::int32_t pos = 0;",
@@ -1739,6 +1754,21 @@
     ],
     "classification": "equivalent",
     "reason": "The next served_frame call checks Connected before reading state or taking the wire lock. Only the clamp of the local target against immutable settings separates the two checks. A call concurrent with Connect can observe either connection state before touching the wire. The exact ARM64 lost-link and connection replays passed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",
+    "at": 69,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "The exact omission of shutdown_connection leaves the connection thread joinable at destruction, so std::terminate aborts the existing 'concurrent connect/disconnect/operate stress' case and 'destruction joins a completed Connect' on every run: replayed by hand on x86_64 clang Debug, 6 of 6 runs killed unloaded and 10 of 10 under 8 busy loops on 2 CPUs (#3259 run 4). Mull reported it Killed in run 47952468791 and Survived in run 48009800159, which this replay does not reproduce, so the entry stays and is not pruned when a run kills it.",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      ""
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",

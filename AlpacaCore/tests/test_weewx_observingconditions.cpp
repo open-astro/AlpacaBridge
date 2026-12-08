@@ -816,6 +816,23 @@ TEST_CASE("WeeWX ObservingConditions Driver - a lost feed drops Connected and it
     CHECK_FALSE(driver->get_connected());
 }
 
+// Mull run 48009800159 (#3259): a Disconnect that lands while Refresh's fetch is in flight leaves nothing to serve, so
+// Refresh answers NotConnected from the re-check under data_mutex_ instead of storing the reading it just fetched.
+// Falsified by: weewx_observingconditions_driver.cpp require_connected_locked() never throwing (the Refresh that
+// outlived a Disconnect returns normally).
+TEST_CASE("WeeWX ObservingConditions Driver - a Refresh that outlives a Disconnect throws NotConnected", "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+    fake.set_body_source([&driver] {
+        driver->set_connected(false);  // the Disconnect arrives while the fetch is in flight
+        return canned_feed();
+    });
+    CHECK(error_code_of([&] { driver->refresh(); }) == alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+}
+
 // Decision 0009 rule 4 (#1984): nothing reopens a lost feed but the client's Connect, which re-runs the connect fetch:
 // it fails with DriverException while the feed is down and reconnects with a fresh value once it answers. A
 // Disconnect over a lost feed completes, through either entry point.

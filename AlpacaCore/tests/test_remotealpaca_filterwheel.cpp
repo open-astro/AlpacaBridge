@@ -549,6 +549,33 @@ TEST_CASE("Remote Alpaca FilterWheel Driver - a Connect consumes the Disconnect 
     }
 }
 
+// Falsified by: remotealpaca_filterwheel_driver.cpp:107 the connected flag read as false (a Connect on a live link eats
+// the Disconnect recorded against the queued connect task, and the link stays up).
+TEST_CASE("Remote Alpaca FilterWheel Driver - a Connect on a live link leaves the queued Disconnect for the task",
+          "[remotealpaca][filterwheel][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& w = *rig.driver;
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    w.connect();
+    REQUIRE(held.wait_entered());
+    // Recorded against the queued connect: the link stays up for now.
+    w.disconnect();
+    CHECK(w.get_connected());
+    // Nothing to connect: the recorded Disconnect is not this call's to consume.
+    w.set_connected(true);
+    const bool connected_on_return = w.get_connected();
+    held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !w.get_connecting(); }, kRendezvous));
+    CHECK(connected_on_return);
+    CHECK_FALSE(w.get_connected());  // the task's tail ran the Disconnect
+    CHECK(rig.upstream.calls("disconnect") == 1);
+}
+
 // Falsified by: remotealpaca_filterwheel_driver.cpp:178 set_poll_paused() and :270 set_poll_paused_for_testing() with
 // the pause removed (the poll keeps sampling while paused).
 TEST_CASE("Remote Alpaca FilterWheel Driver - a paused poll samples nothing", "[remotealpaca][filterwheel][unit]") {
