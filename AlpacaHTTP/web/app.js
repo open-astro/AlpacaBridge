@@ -3609,16 +3609,17 @@ function updateRemoteAlpacaConfigFields() {
     }
 });
 
-// PrimaLuceLab offers a Focuser, the ARCO Rotator and the ECCO2 ObservingConditions from one vendor block, as the
-// iFR does: show the one the Device Type names, and disable the others' inputs so their values cannot leak into this
-// device's config.
+// PrimaLuceLab offers a Focuser, the ARCO Rotator, the ECCO2 ObservingConditions and the ALTO CoverCalibrator
+// from one vendor block, as the iFR does: show the one the Device Type names, and disable the others' inputs so
+// their values cannot leak into this device's config.
 function updatePrimaLuceConfigFields() {
     const sections = {
         focuser: document.getElementById('primalucelab-focuser-config'),
         rotator: document.getElementById('primalucelab-rotator-config'),
         observingconditions: document.getElementById('primalucelab-ecco-config'),
+        covercalibrator: document.getElementById('primalucelab-alto-config'),
     };
-    if (!sections.focuser || !sections.rotator || !sections.observingconditions) {
+    if (!sections.focuser || !sections.rotator || !sections.observingconditions || !sections.covercalibrator) {
         return;
     }
     const deviceTypeSelect = document.getElementById('device-type');
@@ -3630,7 +3631,7 @@ function updatePrimaLuceConfigFields() {
     });
 }
 
-['focuser', 'rotator', 'ecco'].forEach(kind => {
+['focuser', 'rotator', 'ecco', 'alto'].forEach(kind => {
     const select = document.getElementById(`primalucelab-${kind}-connection-type`);
     if (select) {
         select.addEventListener('change', function() {
@@ -4910,7 +4911,11 @@ document.getElementById('device-form').addEventListener('submit', async function
         }
     } else if (deviceData.vendor === 'primalucelab') {
         // Both halves carry the same fields under their own prefixed names (the FormData collision rule).
-        const prefixes = { rotator: 'primaluceRotator', observingconditions: 'primaluceEcco' };
+        const prefixes = {
+            rotator: 'primaluceRotator',
+            observingconditions: 'primaluceEcco',
+            covercalibrator: 'primaluceAlto',
+        };
         const prefix = prefixes[normalizedType] || 'primaluceFocuser';
         if (deviceData.connectionType !== 'serial') {
             const primaluceIndex = readOptionalNumber(formData, `${prefix}Index`);

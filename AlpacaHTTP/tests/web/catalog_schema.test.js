@@ -98,7 +98,7 @@ test('catalogLoader surfaces a failed load and fetches again on the next call', 
 // with the Gemini switch kept (see the next case).
 const OFFERED = {
     camera: ['altair', 'gphoto', 'iguider', 'ioptron', 'playerone', 'qhy', 'remotealpaca', 'svbony', 'touptek', 'zwo'],
-    covercalibrator: ['deepskydad', 'gemini', 'remotealpaca', 'wandererastro'],
+    covercalibrator: ['deepskydad', 'gemini', 'primalucelab', 'remotealpaca', 'wandererastro'],
     dome: ['remotealpaca'],
     filterwheel: ['ioptron', 'playerone', 'qhy', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
     focuser: ['astroasis', 'celestron', 'gemini', 'ifr', 'ioptron', 'onstep', 'primalucelab', 'qhy', 'remotealpaca', 'touptek', 'zwo'],
@@ -236,6 +236,7 @@ const INDEX_FIELDS_AT_BASE = [
     { fieldId: 'primalucelab-focuser-index', vendor: 'primalucelab', deviceType: 'focuser', configKey: 'primaluceIndex' },
     { fieldId: 'primalucelab-rotator-index', vendor: 'primalucelab', deviceType: 'rotator', configKey: 'primaluceIndex' },
     { fieldId: 'primalucelab-ecco-index', vendor: 'primalucelab', deviceType: 'observingconditions', configKey: 'primaluceIndex' },
+    { fieldId: 'primalucelab-alto-index', vendor: 'primalucelab', deviceType: 'covercalibrator', configKey: 'primaluceIndex' },
 ];
 
 test('the index fields derived from index.html and the catalog are the ones app.js kept by hand', () => {

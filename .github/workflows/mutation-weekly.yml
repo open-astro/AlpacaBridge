@@ -369,6 +369,7 @@ jobs:
             option: REMOTEALPACA
             packages: ""
             ranges: "remotealpaca_camera_driver.cpp remotealpaca_covercalibrator_driver.cpp"
+            libstdcxx_assertions: true
             mutant_timeout_ms: 240000
             minutes: 360
           # Run 47633472569: 828 of 858 mutants in 353 minutes, 2.3 per minute; two shards of about 425, estimated at 3 hours.
@@ -446,6 +447,7 @@ jobs:
             shard: camera-4b
             scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
             option: QHY
+            libstdcxx_assertions: true
             packages: ""
             ranges: "qhy_camera_driver.cpp:2164-999999"
             mutant_timeout_ms: 600000

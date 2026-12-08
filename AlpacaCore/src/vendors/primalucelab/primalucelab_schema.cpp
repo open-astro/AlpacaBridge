@@ -19,14 +19,15 @@
 namespace alpacacore::catalog {
 
 void register_primalucelab_schema(DeviceCatalog& catalog) {
-    // One vendor entry ("PrimaLuceLab") offering the two devices one focuser unit carries (the focuser, and the
-    // ARCO rotator plugged into it) and the ECCO2 environmental module on its own USB port.
+    // One vendor entry ("PrimaLuceLab"): the two devices one focuser unit carries (the focuser, and the ARCO rotator
+    // plugged into it), and the ECCO2 environmental module and the ALTO cover motor, each on its own USB port.
     struct Device {
         DeviceType type;
         const char* display_name;
     } devices[] = {{DeviceType::Focuser, "PrimaLuceLab Focuser (ESATTO, SESTO SENSO 3)"},
                    {DeviceType::Rotator, "PrimaLuceLab ARCO Rotator"},
-                   {DeviceType::ObservingConditions, "PrimaLuceLab ECCO2 Environmental Sensor"}};
+                   {DeviceType::ObservingConditions, "PrimaLuceLab ECCO2 Environmental Sensor"},
+                   {DeviceType::CoverCalibrator, "PrimaLuceLab ALTO Cover Motor"}};
     for (const auto& device : devices) {
         Schema schema;
         schema.key = DeviceKey{"primalucelab", device.type};

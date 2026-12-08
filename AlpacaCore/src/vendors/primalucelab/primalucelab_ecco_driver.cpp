@@ -101,6 +101,26 @@ std::optional<int> integer(const std::string& text) {
     return static_cast<int>(std::strtol(text.c_str(), nullptr, 10));
 }
 
+// The values a real reading can have (#3323). Not the module's ratings: the ECCO2 manual (v1.2) gives only
+// "-20 to +60 degC" for exposure and no sensor ranges, so these limits keep any real reading and drop only line
+// noise that fits in kMaxFieldDigits. Pa is station pressure: 300 hPa is above the highest observatory. Ha goes to
+// 105 %: a capacitive humidity sensor reads a little over 100 % near saturation, just when dew matters, and that
+// reading is served as kHumidityMax.
+struct ReadingRange {
+    double min;
+    double max;
+};
+constexpr ReadingRange kTemperatureRangeC{-50.0, 85.0};   // Ta and the probes
+constexpr ReadingRange kHumidityRange{0.0, 105.0};        // Ha, %
+constexpr ReadingRange kPressureRangeHpa{300.0, 1100.0};  // Pa
+constexpr double kHumidityMax = 100.0;                    // ASCOM Humidity is 0 to 100
+
+// A value outside @p range is no reading, the same as N.A.
+std::optional<double> in_range(std::optional<double> value, const ReadingRange& range) {
+    if (value && (*value < range.min || *value > range.max)) return std::nullopt;
+    return value;
+}
+
 // The St bits of one probe port (the vendor driver's SharedResources): "missing", then "uncalibrated".
 struct ProbeBits {
     int port;
@@ -196,9 +216,10 @@ std::optional<EccoReading> parse_ecco_reply(std::string_view line) {
     };
     reading.firmware = value_of("FW");
     reading.serial = value_of("Sn");
-    reading.temperature_c = hundredths(value_of("Ta"));
-    reading.humidity = hundredths(value_of("Ha"));
-    reading.pressure_hpa = hundredths(value_of("Pa"));
+    reading.temperature_c = in_range(hundredths(value_of("Ta")), kTemperatureRangeC);
+    reading.humidity = in_range(hundredths(value_of("Ha")), kHumidityRange);
+    if (reading.humidity) reading.humidity = std::min(*reading.humidity, kHumidityMax);  // a saturation overshoot
+    reading.pressure_hpa = in_range(hundredths(value_of("Pa")), kPressureRangeHpa);
     reading.status = integer(value_of("St"));
     // Firmware 2.0 sends T1..T3 with T1 on port 7 and T3 on port 5 (rig, 2026-12-07; the vendor driver reads them
     // the other way round). Firmware 1.0 sends T5..T7, which the vendor driver reads as ports 5..7. The keys the packet
@@ -214,7 +235,7 @@ std::optional<EccoReading> parse_ecco_reply(std::string_view line) {
         EccoProbe& probe = reading.probes[static_cast<std::size_t>(i)];
         probe.port = kProbeBits[i].port;
         probe.state = probe_state(reading.status, kProbeBits[i]);
-        probe.temperature_c = hundredths(value_of(v2 ? keys_v2[i] : keys_v1[i]));
+        probe.temperature_c = in_range(hundredths(value_of(v2 ? keys_v2[i] : keys_v1[i])), kTemperatureRangeC);
     }
     return reading;
 }
