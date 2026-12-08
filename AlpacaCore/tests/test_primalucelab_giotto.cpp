@@ -451,6 +451,27 @@ TEST_CASE("PrimaLuceLab GIOTTO link - LIGHT_STATUS reads the fade; one that stop
     }
 }
 
+// Falsified by: primalucelab_giotto_link.cpp read_fading() latching "not reported" on a first LIGHT_STATUS get that
+// is only unanswered (primalucelab_transport.cpp exchange_locked() not throwing NoReply on silence).
+TEST_CASE("PrimaLuceLab GIOTTO link - an unanswered first LIGHT_STATUS is asked again, not taken as not reported",
+          "[primalucelab][covercalibrator][unit]") {
+    FakePrimaLuceGiotto giotto;
+    pll::GiottoLink link;
+    (void)link.connect(port_config(giotto.slave_path()));
+    giotto.set_ignored("\"LIGHT_STATUS\"");
+    const auto first = link.status();  // LIGHT and BRIGHTNESS answer; LIGHT_STATUS does not
+    CHECK_FALSE(first.fading);
+    CHECK_FALSE(link.reports_fading());
+    const auto asked = giotto.count("\"LIGHT_STATUS\"");
+    CHECK(asked >= 1);
+    giotto.set_ignored("");
+    REQUIRE(link.set_light(true) == pll::PrimaLuceAck::Accepted);
+    CHECK(link.status().fading);  // asked again, and the fade is read
+    CHECK(link.reports_fading());
+    CHECK(giotto.count("\"LIGHT_STATUS\"") > asked);
+    link.disconnect();
+}
+
 // Falsified by: primalucelab_giotto_driver.cpp get_calibrator_state() throwing DriverException on a faulted frame
 // instead of Unknown.
 TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A silent GIOTTO faults, then recovers",
