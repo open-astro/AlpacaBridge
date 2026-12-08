@@ -46,6 +46,7 @@
 #include "concurrency_stress.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "fake_usb_serial_tree.h"
 #include "mount_serial_ownership_cases.h"
 #include "pty_responder.h"
@@ -117,11 +118,19 @@ struct SynScanScanRoots {
     SynScanScanRoots& operator=(const SynScanScanRoots&) = delete;
 };
 
-// A pty handset for the auto-detect probe: the echo, then @p version as the whole reply to V.
+// A pty handset for the auto-detect probe: the echo, then @p version as the whole reply to V. A connect after the probe
+// also reads the model, clock, site, GOTO state, position, pier side and tracking mode, which it answers at once.
 std::unique_ptr<alpacacore::test::PtyResponder> probe_handset(std::string version) {
     return std::make_unique<alpacacore::test::PtyResponder>(
         [version = std::move(version)](const std::string& chunk) {
             if (chunk == "V") return version;
+            if (chunk == "m") return std::string("\x32#");  // an EQ mount
+            if (chunk == "h") return alpacacore::test::synscan_time_reply();
+            if (chunk == "w") return alpacacore::test::synscan_site_reply();
+            if (chunk == "L") return std::string("0#");  // no GOTO in progress
+            if (chunk == "e" || chunk == "z") return std::string("12AB0500,20000500#");
+            if (chunk == "p") return std::string("E#");     // pointing east
+            if (chunk == "t") return std::string("\x01#");  // tracking mode 1
             return alpacacore::test::answer_handset_echo(chunk);
         },
         "SynScan handset");

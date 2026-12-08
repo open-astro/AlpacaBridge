@@ -32,6 +32,7 @@
 #include "deferred_connect_cases.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "pty_responder.h"
 
 namespace {
@@ -54,6 +55,10 @@ std::string synscan_responder(const std::string& chunk) {
         case 'z':
         case 'Z':
             return "12AB0500,20000500#";
+        case 'h':
+            return alpacacore::test::synscan_time_reply();
+        case 'w':
+            return alpacacore::test::synscan_site_reply();
         default:
             return "0#";
     }

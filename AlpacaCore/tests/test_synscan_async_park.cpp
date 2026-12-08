@@ -309,6 +309,53 @@ TEST_CASE("SynScan - a stale reply queued ahead of the echo does not fail the co
     driver->set_connected(false);
 }
 
+TEST_CASE("SynScan - an echo that comes well after a stale reply is waited for within the response timeout",
+          "[synscan][telescope][async]") {
+    // The read past a stale token waits for the rest of the response timeout, not a fixed short read: here the
+    // handset's echo comes 150 ms after the stale token, and the connect must accept it without spending its retry.
+    auto echo_attempts = std::make_shared<std::atomic<int>>(0);
+    auto stale_sent = std::make_shared<std::atomic<bool>>(false);
+    alpacacore::test::FakeMountServer server([echo_attempts, stale_sent](const std::string& chunk) -> std::string {
+        if (chunk.empty()) return "0#";
+        switch (chunk[0]) {
+            case 'K':
+                if (echo_attempts->fetch_add(1) == 0) {
+                    stale_sent->store(true);
+                    return "12AB0500,20000500#";  // the stale token; the echo is pushed later
+                }
+                return std::string(1, chunk.size() > 1 ? chunk[1] : 'K') + "#";
+            case 'V':
+                return "042A00#";
+            case 'h':  // the binary replies, so no handshake read waits out the long timeout below
+                return alpacacore::test::synscan_time_reply();
+            case 'w':
+                return alpacacore::test::synscan_site_reply();
+            case 'e':
+            case 'E':
+            case 'z':
+            case 'Z':
+                return "12AB0500,20000500#";
+            default:
+                return "0#";
+        }
+    });
+    REQUIRE(server.ok());
+    auto info = endpoint(server.port());
+    info.response_timeout_ms = 3000;  // far longer than the 150 ms the echo is late
+    auto driver =
+        alpacacore::vendor::synscan::create_synscan_telescope(0, info, alpacacore::vendor::synscan::SynScanVersion::V4);
+
+    driver->connect();
+    REQUIRE(wait_until([&] { return stale_sent->load(); }, 5s));
+    // Real time: the late echo is the fake handset's, read by the wrapper's steady_clock deadline (decision 0005
+    // rule 6), not a driver timer.
+    std::this_thread::sleep_for(150ms);
+    server.push("B#");
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    CHECK(echo_attempts->load() == 1);  // the late echo was read, not retried around
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan - a persistently garbled echo fails the connect rather than proceeding",
           "[synscan][telescope][async]") {
     // Two wrong-but-framed replies in a row must fail the connect, not be
@@ -409,6 +456,38 @@ TEST_CASE("SynScan async - Park returns immediately, AtPark flips when the slew 
 
     driver->unpark();
     REQUIRE_FALSE(driver->get_at_park());
+    driver->set_connected(false);
+}
+
+// The settle time runs after the park GOTO ends, before AtPark: a 5 s settle parks 5 s of virtual time later than none.
+// Virtual time moves only while the Park body waits on the clock, so both parks take the same steps but the settle.
+TEST_CASE("SynScan async - Park waits the slew settle time before AtPark", "[synscan][telescope][async][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
+        std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    park_body.install(*driver);
+    const auto park_time = [&](int settle_seconds) {
+        driver->set_slew_settle_time(settle_seconds);
+        const auto start = clock.now();
+        driver->park();
+        REQUIRE(park_body.finish(clock));
+        REQUIRE(driver->get_at_park());
+        const auto took = clock.now() - start;
+        driver->unpark();
+        return took;
+    };
+    const auto without_settle = park_time(0);
+    const auto with_settle = park_time(5);
+    INFO("park without settle " << std::chrono::duration<double>(without_settle).count() << " s, with a 5 s settle "
+                                << std::chrono::duration<double>(with_settle).count() << " s");
+    CHECK(with_settle - without_settle >= std::chrono::seconds(5));
+    CHECK(with_settle - without_settle <= std::chrono::seconds(5) + std::chrono::milliseconds(300));
     driver->set_connected(false);
 }
 

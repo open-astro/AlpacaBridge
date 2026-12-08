@@ -34,6 +34,7 @@
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
 #include "telescope_settle_time_stress.h"
 
@@ -59,6 +60,8 @@ alpacacore::test::FakeMountServer::Responder tracking_on_responder() {
         if (!chunk.empty() && chunk[0] == 't') {
             return std::string("\x01#");
         }
+        if (!chunk.empty() && chunk[0] == 'h') return alpacacore::test::synscan_time_reply();
+        if (!chunk.empty() && chunk[0] == 'w') return alpacacore::test::synscan_site_reply();
         return base(chunk);
     };
 }

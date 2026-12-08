@@ -1584,12 +1584,16 @@ TEST_CASE("SynScan Telescope Driver - DestinationSideOfPier follows the hour ang
     const auto wrap = [](double hours) { return hours - 24.0 * std::floor(hours / 24.0); };
     CHECK(rig.driver->get_destination_side_of_pier(wrap(lst - 3.0), 10.0) == 0);  // hour angle +3 h: east
     CHECK(rig.driver->get_destination_side_of_pier(wrap(lst + 3.0), 10.0) == 1);  // hour angle -3 h: west
+    // An hour either side: an LST off by more than an hour flips one of them.
+    CHECK(rig.driver->get_destination_side_of_pier(wrap(lst - 1.0), 10.0) == 0);
+    CHECK(rig.driver->get_destination_side_of_pier(wrap(lst + 1.0), 10.0) == 1);
 }
 
 TEST_CASE("SynScan Telescope Driver - the name carries the model the handset reports", "[synscan][telescope][unit]") {
     const std::vector<std::pair<int, std::string>> models = {
-        {0, "EQ6 Pro"}, {1, "HEQ5 Pro"},  {2, "EQ5"},        {3, "EQ3"},        {4, "EQ8"},       {5, "AZ-EQ6"},
-        {6, "AZ-EQ5"},  {56, "HEQ5 Pro"}, {144, "DOB GOTO"}, {159, "DOB GOTO"}, {160, "AllView"}, {200, ""}};
+        {0, "EQ6 Pro"},   {1, "HEQ5 Pro"},   {2, "EQ5"},        {3, "EQ3"},       {4, "EQ8"},
+        {5, "AZ-EQ6"},    {6, "AZ-EQ5"},     {56, "HEQ5 Pro"},  {127, ""},        {128, "AZ GOTO"},
+        {143, "AZ GOTO"}, {144, "DOB GOTO"}, {159, "DOB GOTO"}, {160, "AllView"}, {200, ""}};
     for (const auto& [model, name] : models) {
         INFO(model);
         HandsetRig rig(rig_options([&](HandsetRigOptions& o) { o.model = model; }));
@@ -1620,6 +1624,46 @@ TEST_CASE("SynScan Telescope Driver - a longitude with no latitude is not writte
     }));
     REQUIRE_NOTHROW(rig.driver->set_connected(true));
     CHECK(rig.handset.command_count('W') == 0);
+}
+
+TEST_CASE("SynScan Telescope Driver - a latitude with no longitude is not written to the handset at connect",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) {
+        o.connect = false;
+        o.latitude = 40.0;
+    }));
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.handset.command_count('W') == 0);
+}
+
+TEST_CASE(
+    "SynScan Telescope Driver - a configured site written at connect is served when the handset's site read fails",
+    "[synscan][telescope][unit]") {
+    HandsetRig rig(rig_options([](HandsetRigOptions& o) {
+        o.connect = false;
+        o.latitude = -33.5;
+        o.longitude = 151.25;
+    }));
+    rig.handset.no_location.store(true);  // the `w` after the `W` goes unanswered
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    REQUIRE(rig.handset.command_count('W') == 1);
+    CHECK(rig.driver->get_site_latitude() == -33.5);
+    CHECK(rig.driver->get_site_longitude() == 151.25);
+}
+
+// #2858: only a read goes out as an exchange; a motion command a handset leaves unanswered is sent blind and does not
+// wait out the response timeout.
+TEST_CASE("SynScan Telescope Driver - CommandBlind of a motion command does not wait for a reply",
+          "[synscan][telescope][unit]") {
+    auto stops = std::make_shared<std::atomic<int>>(0);
+    HandsetRig rig(rig_options([stops](HandsetRigOptions& o) {
+        o.unanswered = [stops](const std::string& c) { return c == "M" && (stops->fetch_add(1), true); };
+    }));
+    auto& d = *rig.driver;
+    d.set_allow_raw_motion_commands(true);
+    CHECK_NOTHROW(d.command_blind("M", true));
+    CHECK(stops->load() == 1);
 }
 
 TEST_CASE("SynScan Telescope Driver - a reconnect keeps a client site elevation or restores the configured one",
@@ -2157,7 +2201,10 @@ TEST_CASE("SynScan Telescope Driver - a relink whose stops cannot be sent fails 
     std::string message;
     {
         SendFault fault([](const std::string& c) { return c == "M"; });
-        CHECK(alpacacore::test::error_code_of([&] { d.set_connected(true); }, &message) != 0);
+        // Stepped: a relink whose stop is sent waits on the task clock, so a missed fault fails here instead of
+        // hanging.
+        CHECK(alpacacore::test::error_code_of(
+                  [&] { alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); }); }, &message) != 0);
     }
     CHECK(message.find("the stop for the motion running when the link dropped did not take: Failed to send command "
                        "to mount") != std::string::npos);
@@ -2176,7 +2223,8 @@ TEST_CASE("SynScan Telescope Driver - a relink with two failed stops reports the
     {
         // The cancel's send fails first; the axis stops after it meet the closed link and fail with another reason.
         SendFault fault([](const std::string& c) { return c == "M"; }, EPIPE);
-        CHECK(alpacacore::test::error_code_of([&] { d.set_connected(true); }, &message) != 0);
+        CHECK(alpacacore::test::error_code_of(
+                  [&] { alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); }); }, &message) != 0);
     }
     CHECK(message.find("did not take: SynScan network link lost (write)") != std::string::npos);
     CHECK_FALSE(d.get_connected());
@@ -2206,7 +2254,7 @@ TEST_CASE("SynScan Telescope Driver - a relink whose stop failed sends no tracki
     rig.drop_link_during_goto();
     {
         SendFault fault([](const std::string& c) { return c == "M"; });
-        CHECK_THROWS(d.set_connected(true));
+        CHECK_THROWS(alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); }));
     }
     CHECK(rig.handset.command_count('T') == 0);
 }

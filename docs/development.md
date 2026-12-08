@@ -246,13 +246,16 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   range past its current last line (`2001-999999`) so added lines stay covered.
 - A shard that reports no mutants fails the comparison.
 - Each run of the test binary starts through `.github/scripts/mull-test-scope.sh` (Mull's `--test-program`) in its own
-  3 GB systemd scope, so a mutant that allocates without end (gphoto's zero-length bulb poll passes 20 GB) is killed
-  alone, counts as killed, and cannot take Mull or the 16 GB runner down (#3259). Mull itself runs with no limit.
+  systemd scope (3 GB, or the row's `memory_max`), so a mutant that allocates without end (gphoto's zero-length bulb
+  poll passes 20 GB) is killed alone, counts as killed, and cannot take Mull or the 16 GB runner down (#3259). Mull
+  itself runs with no limit. A row with more than the runner's 4 workers (`workers`) lowers `memory_max` so that
+  workers times the cap stays under 16 GB: SynScan's 16 workers at 3 GB each starved the runner, which lost contact
+  after 4.6 h; at 768M each its runaway mutants were killed alone at about 784 MB (#3274).
 - Split by where the slow mutants are, not by mutant count: a mutant that hangs holds a worker for Mull's
   timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so it
   shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if
   it nears 360 minutes.
-- OnStep, Celestron, Sky-Watcher and ZWO have no weekly rows and no baseline (#3166, #3255). Mull runs the whole
+- OnStep, Celestron, Sky-Watcher and ZWO have no weekly rows and no baseline yet (#3166, #3255, #3274). Mull runs the whole
   single-vendor test binary once per mutant, and those binaries take 13 to 20 minutes each (803 s OnStep, 935 s
   Celestron, 1205 s Sky-Watcher on a 12-core x86_64 host with the clang 18 Mull flags; OnStep did 2091 mutants in
   28.8 h on 20 workers). About 350 mutants per shard on 4 workers need about 19 h, far past the 360-minute hosted
@@ -319,8 +322,9 @@ survivor on the same line.
 4. Add a matrix row (or, past one job's 360 minutes, several rows; see "Sharding a driver") to
    `mutation-weekly.yml`: `vendor` (the directory under `AlpacaCore/src/vendors/`
    and the baseline name), `option` (the `ALPACACORE_ENABLE_` suffix), `packages` (its extra `-dev`
-   libraries from the Ubuntu archive), `mutant_timeout_ms` (Mull's bound for one mutant; above the
-   binary's own run time, which Mull prints as its warm-up run) and `minutes` (the job bound).
+   libraries from the Ubuntu archive), `mutant_timeout_ms` (Mull's `--timeout`, which bounds only the warm-up
+   and the clean baseline run: above the binary's own run time; each mutant gets ten times the baseline run),
+   `minutes` (the job bound) and, when the binary waits more than it computes, `workers` and `memory_max`.
 5. Check that the compare passes:
    `python3 scripts/mutation_survivors.py --report mull-report/<vendor>.json --baseline scripts/mutation_baselines/<vendor>.json`
    (repeat `--report` for each shard's report).
@@ -403,11 +407,13 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   test binary. Mull's `cxx_remove_void_call` on a call that takes a by-value `std::function` or
   `std::string` drops that temporary's destructor, so those mutants survive in Mull while the same edit by
   hand fails a case; the baseline lists them as `misreport`.
-- SynScan has 2232 mutants and its `[synscan]` cases take over 10 minutes run serially. The triage run
-  (issue #3214) took 27 h 05 min on 20 shared x86_64 workers, the same size as the drivers above with no
-  weekly row, so SynScan has none either; check its baseline by hand. The tests from that triage were each
-  proved against their mutant applied by hand; the baseline was built from the triage, not from a second
-  Mull run. Its entries are classified `equivalent` (unreachable lines included, with an "Unreachable:"
+- SynScan has 2286 mutants. The triage run (issue #3214) took 27 h 05 min on 20 shared x86_64 workers, when its
+  `[synscan]` cases took over 15 minutes run serially. #3274 made the fakes answer the connect's clock and site
+  reads and cut the binary to about 385 s, so it has ten weekly rows (the wire files and nine driver line spans) at
+  16 workers: the binary waits on its fakes' virtual time rather than computing, and the runner stays idle at 16.
+  32 workers made more false kills (equivalent mutants killed by a case flaking under load). The tests from both
+  triages were each proved against their mutant applied by hand. A full run on two arm64 boards then compared
+  against the baseline with no new survivor once the last cases it found were fixed or triaged. Its entries are classified `equivalent` (unreachable lines included, with an "Unreachable:"
   reason), `misreport` or `skipped-gap`; count them in the JSON.
 - iOptron's iGuider V4L2 wrapper runs in `alpacacore_iguider_v4l2_tests`, which replaces Linux video
   syscalls with a fake that tracks descriptor, stream, and buffer ownership. Its weekly shard builds

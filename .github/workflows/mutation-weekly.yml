@@ -14,9 +14,13 @@
 # A matrix row is one driver, or one shard of it: `vendor` is the source
 # directory under AlpacaCore/src/vendors/ and the baseline's file name, `option`
 # the CMake ALPACACORE_ENABLE_ suffix, `packages` its extra build libraries,
-# `mutant_timeout_ms` Mull's bound for one mutant's run of the whole binary
-# (above the binary's own run time, or every mutant reads as a timeout) and
-# `minutes` the job bound. A driver whose run does not fit one 360-minute job
+# `mutant_timeout_ms` Mull's `--timeout`, which bounds only the warm-up and the
+# clean baseline run of the whole binary (above the binary's own run time, or
+# the row fails before any mutant runs; Mull 0.39.1 gives each mutant ten times
+# the baseline's run time), `minutes` the job bound, the optional `workers`
+# how many mutants run at once (default: `nproc`, 4 on this runner) and the
+# optional `memory_max` each test run's memory cap (default 3G; workers times
+# the cap stays under the runner's 16 GB). A driver whose run does not fit one 360-minute job
 # (#3166) has several rows with the same `vendor`, each with a distinct `shard` value and
 # `ranges`: space-separated `<file>:<first>-<last>` (or a bare `<file>`) under
 # vendors/<vendor>/, written to a Mull `mutationRanges` file. The ranges of a
@@ -542,6 +546,100 @@ jobs:
             test_target: alpacacore_iguider_v4l2_tests
             mutant_timeout_ms: 30000
             minutes: 30
+          # SynScan (#3274): 2286 mutants; its binary runs about 385 s, so 16 workers with a 768M cap per test run
+          # (16 x 3G starved the 16 GB runner, which lost contact). Fork run at 16 workers: wire 394 mutants in
+          # 238 minutes; six driver shards of about 315 in 230 to 291 minutes. Nine driver shards of about 210,
+          # split on the measured cost (a timed-out mutant costs ten runs), estimated at 2.5 to 3.5 hours.
+          - vendor: synscan
+            shard: wire
+            option: SYNSCAN
+            packages: ""
+            ranges: "synscan_catalog.cpp synscan_schema.cpp synscan_fields.h synscan_protocol_wrapper.cpp"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: synscan
+            shard: driver-1
+            option: SYNSCAN
+            packages: ""
+            ranges: "synscan_telescope_driver.cpp:1-1121"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: synscan
+            shard: driver-2
+            option: SYNSCAN
+            packages: ""
+            ranges: "synscan_telescope_driver.cpp:1122-1615"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: synscan
+            shard: driver-3
+            option: SYNSCAN
+            packages: ""
+            ranges: "synscan_telescope_driver.cpp:1616-2159"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: synscan
+            shard: driver-4
+            option: SYNSCAN
+            packages: ""
+            ranges: "synscan_telescope_driver.cpp:2160-2743"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: synscan
+            shard: driver-5
+            option: SYNSCAN
+            packages: ""
+            ranges: "synscan_telescope_driver.cpp:2744-3350"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: synscan
+            shard: driver-6
+            option: SYNSCAN
+            packages: ""
+            ranges: "synscan_telescope_driver.cpp:3351-3974"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: synscan
+            shard: driver-7
+            option: SYNSCAN
+            packages: ""
+            ranges: "synscan_telescope_driver.cpp:3975-4487"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: synscan
+            shard: driver-8
+            option: SYNSCAN
+            packages: ""
+            ranges: "synscan_telescope_driver.cpp:4488-4948"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: synscan
+            shard: driver-9
+            option: SYNSCAN
+            packages: ""
+            ranges: "synscan_telescope_driver.cpp:4949-999999"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
@@ -663,6 +761,8 @@ jobs:
           REPORT_NAME: ${{ matrix.vendor }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
           TEST_TARGET: ${{ matrix.test_target }}
           MUTANT_TIMEOUT_MS: ${{ matrix.mutant_timeout_ms }}
+          WORKERS: ${{ matrix.workers }}
+          MULL_TEST_MEMORY_MAX: ${{ matrix.memory_max }}
         # The whole binary, not the vendor's tag: catalog and stress cases kill
         # its mutants too. --allow-surviving: the compare step decides.
         # --timeout: the build step's MULL_CONFIG export does not reach this
@@ -670,8 +770,9 @@ jobs:
         # The memory scope (#3259): a mutant that allocates without end (gphoto's
         # zero-length bulb poll passed 20 GB before Mull's timeout) took the 16 GB
         # runner down and lost every report. Each run of the test binary goes
-        # through --test-program, a wrapper that starts it in its own 3 GB
-        # systemd scope (4 workers, 12 GB at most). The runaway mutant dies alone
+        # through --test-program, a wrapper that starts it in its own systemd scope,
+        # capped at the row's `memory_max` (3 GB by default: 4 workers, 12 GB at
+        # most; a 16-worker row sets 768M, #3274). The runaway mutant dies alone
         # with 137, which Mull counts as killed, and Mull runs outside any limit
         # (it is small). One scope around Mull and the mutants took Mull down
         # with them on Ubuntu 24.04's systemd 255. Not `ulimit -d`: it counts
@@ -680,7 +781,7 @@ jobs:
         working-directory: AlpacaCore/build-mull/tests
         run: |
           export MULL_TEST_BINARY="${PWD}/${TEST_TARGET:-alpacacore_tests}"
-          mull-runner-18 --workers "$(nproc)" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
+          mull-runner-18 --workers "${WORKERS:-$(nproc)}" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
             --test-program "${GITHUB_WORKSPACE}/.github/scripts/mull-test-scope.sh" \
             --reporters IDE --reporters Elements \
             --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${REPORT_NAME}" \

@@ -2831,6 +2831,19 @@ TEST_CASE("Builtin catalog - SynScan synscanVersion defaults to auto and the fac
 }
 
 #ifdef ALPACACORE_ENABLE_SYNSCAN
+// The schema gives siteElevation no range, so the factory's SiteElevation write is what refuses a saved value outside
+// -300..10000 m; without it the driver would serve that elevation to clients.
+TEST_CASE("Builtin catalog - the SynScan factory refuses a configured siteElevation out of range",
+          "[catalog][synscan][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("connectionType", std::string{"auto"});
+    config.set("siteElevation", 20000.0);
+    require_alpaca_error([&] { (void)catalog.create(kSynScanKey, config, 0); }, AlpacaError::InvalidValue);
+    config.set("siteElevation", 1200.0);
+    CHECK(catalog.create(kSynScanKey, config, 0) != nullptr);
+}
+
 TEST_CASE("Builtin catalog - SynScan lists its USB serial identity", "[catalog][synscan][unit]") {
     const DeviceCatalog catalog = builtin_catalog();
     const auto& identities = catalog.usb_serial_identities();

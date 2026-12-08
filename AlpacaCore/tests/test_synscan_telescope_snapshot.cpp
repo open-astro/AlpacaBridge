@@ -53,6 +53,7 @@
 #include "concurrency_stress.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
 #include "pty_responder.h"
 
@@ -100,6 +101,8 @@ struct Handset {
     std::atomic<uint32_t> ra_drift{0};
     std::atomic<int> m_count{0};  // cancels ('M') received
     std::atomic<int> l_count{0};  // GOTO status reads ('L') received
+    std::mutex site_mutex;
+    std::string written_site;  // the eight site bytes of the last `W`, which a plain `w` answers
 };
 
 std::string position_reply(const Handset& st) {
@@ -139,6 +142,8 @@ std::string reply(Handset& st, const std::string& chunk) {
             return "#";
         case 'm':  // mount model: an EQ mount
             return std::string(1, '\x32') + "#";
+        case 'h':
+            return alpacacore::test::synscan_time_reply();
         case 'p':
             return st.pier.load() == 0 ? std::string("#") : std::string(1, st.pier.load()) + "#";
         case 't':
@@ -157,6 +162,18 @@ std::string reply(Handset& st, const std::string& chunk) {
             if (st.w_latency_ms.load() > 0) {
                 st.w_entered.store(true);
                 std::this_thread::sleep_for(milliseconds(st.w_latency_ms.load()));
+                return "#";
+            }
+            {
+                // A handset reads back the site it was given; with none written, `w` is unparseable.
+                const std::lock_guard<std::mutex> lock(st.site_mutex);
+                if (!st.written_site.empty()) return st.written_site + "#";
+            }
+            return "#";
+        case 'W':
+            if (chunk.size() == 9) {
+                const std::lock_guard<std::mutex> lock(st.site_mutex);
+                st.written_site = chunk.substr(1);
             }
             return "#";
         default:
@@ -1040,6 +1057,26 @@ TEST_CASE("SynScan snapshot - DestinationSideOfPier with no site refuses a fault
         CHECK(e.error_code() == alpacacore::AlpacaError::DriverException);
     }
     st->mute = false;
+    driver->set_connected(false);
+}
+
+// Without a site, DestinationSideOfPier reads `w` with mutex_ released. A reset met there is a lost link (decision 0009
+// rule 2a), so the frame read after it answers NotConnected, not the pier side of the last frame.
+TEST_CASE("SynScan snapshot - DestinationSideOfPier with no site answers NotConnected when its site read meets a reset",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    auto* const driver = &rig.driver();
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    rig.pause(true);
+    CHECK(driver->get_destination_side_of_pier(6.0, 10.0) == 1);  // the frame's handset E: pierWest
+    rig.clock().advance(seconds(3));                              // past the site retry delay: the next call reads `w`
+    REQUIRE(rig.fake().server.drop_connections());
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_destination_side_of_pier(6.0, 10.0); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::NotConnected));
+    INFO(message);
     driver->set_connected(false);
 }
 

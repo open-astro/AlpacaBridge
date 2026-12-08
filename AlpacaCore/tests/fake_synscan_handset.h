@@ -73,6 +73,12 @@
 
 namespace alpacacore::test {
 
+// The handset clock and site as a connect reads them, eight binary bytes and "#" each: 12:00:00 on 1 Jan 2026 (UTC, no
+// DST) and 0/0. A fake that answers `h` or `w` with anything shorter makes the read wait out the whole response
+// timeout, which is most of a slow test binary's time (#3274).
+inline std::string synscan_time_reply() { return std::string("\x0c\x00\x00\x01\x01\x1a\x00\x00", 8) + "#"; }
+inline std::string synscan_site_reply() { return std::string(8, '\0') + "#"; }
+
 /// Whether a GOTO moves the position the handset reports. No default: each test file states the scenario it runs.
 enum class SynScanGotoLanding : std::uint8_t {
     OnTarget,  ///< a GOTO lands on its aim, so the driver's landing check (#1105) sees an arrival
@@ -447,13 +453,13 @@ private:
                 hold_for(gate_s_ms, &gate_s_entered, nullptr);
                 return "#";
             case 'h':  // time: eight binary bytes & "#": 12:00:00 on 1 Jan 2026, UTC, no DST
-                return std::string("\x0c\x00\x00\x01\x01\x1a\x00\x00", 8) + "#";
+                return synscan_time_reply();
             case 'H':  // set time: "#"
                 hold_for(gate_h_ms, &gate_h_entered, nullptr);
                 return "#";
             case 'w':  // site: eight binary bytes & "#" (0/0)
                 if (no_location.load()) return "";
-                return std::string(8, '\0') + "#";
+                return synscan_site_reply();
             case 'W':  // set site: "#"
                 hold_for(gate_w_ms, &gate_w_entered, nullptr);
                 return "#";
