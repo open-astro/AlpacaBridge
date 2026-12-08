@@ -19,6 +19,7 @@
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -26,6 +27,7 @@
 #include <exception>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -75,6 +77,12 @@ public:
         /// the axis and returns true, or returns false having sent nothing when a newer command owns the axis (the
         /// driver checks latest() under its own lock); throws when the stop failed.
         std::function<bool()> emergency_stop;
+        /// Optional: checked every `early_stop_interval` while the window runs, on the body's thread with no lock of
+        /// the module held. A text means the move must stop now, before its limit (iOptron's altitude floor, #2770):
+        /// the verified stop runs at once, and the outcome is Stopped with that text, or StopFailed with
+        /// "<text>; the stop failed: <why>". Empty, or with no positive interval, the body waits out the window alone.
+        std::function<std::optional<std::string>(OperationContext&)> early_stop = {};
+        std::chrono::nanoseconds early_stop_interval{};
     };
 
     /// `vendor` names the slots and the log component; `stopped_phrase` ends the kept text ("the driver stopped it").
@@ -142,14 +150,31 @@ private:
         const std::string ran = "MoveAxis on axis " + std::to_string(ticket.axis) + " ran " +
                                 std::to_string(std::chrono::duration_cast<std::chrono::seconds>(ticket.limit).count()) +
                                 " s, the longest allowed";
-        const std::string stopped = ran + "; " + stopped_phrase_;
+        std::string stopped = ran + "; " + stopped_phrase_;
+        std::string prefix = ran;
         try {
-            run_motion_deadline(ctx, clock_, ticket.window, body.hooks(ctx), stopped);
+            const StopVerifyHooks hooks = body.hooks(ctx);
+            const bool checks = body.early_stop && body.early_stop_interval > std::chrono::nanoseconds::zero();
+            for (auto now = clock_.now(); ticket.window.active(now); now = clock_.now()) {
+                std::chrono::nanoseconds wait = ticket.window.until() - now;
+                if (checks) wait = std::min(wait, body.early_stop_interval);
+                if (!ctx.wait_for(wait)) {
+                    return;  // cancelled or superseded: a newer command owns the axis
+                }
+                if (!checks) continue;
+                if (std::optional<std::string> text = body.early_stop(ctx)) {
+                    stopped = *text;
+                    prefix = std::move(*text);
+                    if (!run_verified_stop(ctx, clock_, hooks)) return;
+                    throw AlpacaException(stopped, AlpacaError::DriverException);
+                }
+            }
+            static_cast<void>(enforce_motion_deadline(ctx, clock_, ticket.window, hooks, stopped));
         } catch (const AlpacaException& ex) {
             if (ex.what() == stopped) {
                 body.outcome(ctx, Outcome::Stopped, stopped);
             } else {
-                body.outcome(ctx, Outcome::StopFailed, ran + "; the stop failed: " + ex.what());
+                body.outcome(ctx, Outcome::StopFailed, prefix + "; the stop failed: " + ex.what());
             }
         }
     }
