@@ -86,9 +86,9 @@ constexpr std::array<GaugeInfo, kGaugeCount> kGauges{{
     {"Input Power", "Total input power (W, read-only)", 0.0, 5000.0, 1.0, Source::InputWatts},
     {"Output Power", "Total output power (W, read-only)", 0.0, 5000.0, 1.0, Source::OutputWatts},
     {"Battery Temperature", "Battery temperature (deg C, read-only)", -40.0, 100.0, 0.1, Source::BatteryTemp},
-    {"Time To Empty", "Hours left at the present load (h; 99.9 = not discharging; read-only)", 0.0, 99.9, 0.1,
+    {"Hours To Empty", "Hours left at the present load (h; 99.9 = not discharging; read-only)", 0.0, 99.9, 0.1,
      Source::TimeToEmpty},
-    {"Time To Full", "Hours to full at the present input (h; 99.9 = not charging; read-only)", 0.0, 99.9, 0.1,
+    {"Hours To Full", "Hours to full at the present input (h; 99.9 = not charging; read-only)", 0.0, 99.9, 0.1,
      Source::TimeToFull},
 }};
 

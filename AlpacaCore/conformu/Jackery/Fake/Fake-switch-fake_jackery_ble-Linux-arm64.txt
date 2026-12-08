@@ -157,7 +157,7 @@ FAKE REPORT: ConformU against FakeJackeryUnit over FakeJackeryBle (scripted Expl
 09:21:05.115 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
 09:21:05.115                                              
 09:21:05.116 GetSwitchName                       OK       Found switch 4
-09:21:05.116 GetSwitchName                       OK         Name: Time To Empty
+09:21:05.116 GetSwitchName                       OK         Name: Hours To Empty
 09:21:05.117 GetSwitchDescription                OK         Description: Hours left at the present load (h; 99.9 = not discharging; read-only)
 09:21:05.117 MinSwitchValue                      OK         Minimum: 0
 09:21:05.118 MaxSwitchValue                      OK         Maximum: 99.9
@@ -175,7 +175,7 @@ FAKE REPORT: ConformU against FakeJackeryUnit over FakeJackeryBle (scripted Expl
 09:21:06.130 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
 09:21:06.130                                              
 09:21:06.131 GetSwitchName                       OK       Found switch 5
-09:21:06.131 GetSwitchName                       OK         Name: Time To Full
+09:21:06.131 GetSwitchName                       OK         Name: Hours To Full
 09:21:06.131 GetSwitchDescription                OK         Description: Hours to full at the present input (h; 99.9 = not charging; read-only)
 09:21:06.132 MinSwitchValue                      OK         Minimum: 0
 09:21:06.133 MaxSwitchValue                      OK         Maximum: 99.9

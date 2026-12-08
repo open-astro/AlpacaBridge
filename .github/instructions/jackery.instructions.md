@@ -91,8 +91,8 @@ loss bound `util::kLinkStalenessBound`). Getters read only the frame and atomics
   `unsafeBelowPercent + hysteresisPercent` (default 25). The first frame after Connect needs the higher mark, so it
   fails closed. A stale frame is served as the last verdict up to the loss bound. A latched fault throws
   `DriverException`; a lost link reads `false` with no throw; after an explicit Disconnect it throws `NotConnected`.
-- **Switch gauges** (ids 0-5): Battery %, Input Power W, Output Power W, Battery Temperature (0.1 deg C), Time To
-  Empty and Time To Full (0.1 h; 99.9 means not discharging or not charging). All read-only. A stale frame is served
+- **Switch gauges** (ids 0-5): Battery %, Input Power W, Output Power W, Battery Temperature (0.1 deg C), Hours To
+  Empty and Hours To Full (0.1 h; 99.9 means not discharging or not charging). All read-only. A stale frame is served
   as the last value up to the loss bound. A gauge the unit never sent throws `DriverException`, never a made-up 0.
   Writes answer `NotImplemented` (read-only); async writes and renames answer `MethodNotImplemented`.
 - **Loss evidence** (rule 9): Device1 `Connected` false, the device, a characteristic or the adapter removed (an
