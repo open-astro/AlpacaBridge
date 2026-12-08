@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 
 # PrimaLuceLab ESATTO / SESTO SENSO 3 focusers and the ARCO rotator plugged into them, over the focuser's USB port,
-# and the ALTO cover motor on its own port: one JSON serial protocol (115200 8N1). No vendor SDK. Sources:
-# PrimaLuceLab's ASCOM driver 3.7 and INDI (AlpacaCore/external/PrimaLuceLab/ESATTO-ARCO-protocol.md and
-# ALTO-protocol.md). The ECCO2 environmental module on its own USB port (9600 8N1,
-# AlpacaCore/external/PrimaLuceLab/ECCO-protocol.md).
+# and the ALTO cover motor and the GIOTTO flat panel, each on its own port: one JSON serial protocol (115200 8N1).
+# No vendor SDK. Sources: PrimaLuceLab's ASCOM driver 3.7 and INDI (AlpacaCore/external/PrimaLuceLab/
+# ESATTO-ARCO-protocol.md, ALTO-protocol.md and GIOTTO-protocol.md). The ECCO2 environmental module on its own USB
+# port (9600 8N1, AlpacaCore/external/PrimaLuceLab/ECCO-protocol.md).
 set(PRIMALUCELAB_SOURCES
     primalucelab_json.cpp
     primalucelab_transport.cpp
@@ -15,6 +15,8 @@ set(PRIMALUCELAB_SOURCES
     primalucelab_ecco_driver.cpp
     primalucelab_alto_link.cpp
     primalucelab_alto_driver.cpp
+    primalucelab_giotto_link.cpp
+    primalucelab_giotto_driver.cpp
     primalucelab_catalog.cpp
 )
 

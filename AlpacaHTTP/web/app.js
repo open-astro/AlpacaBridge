@@ -3632,9 +3632,9 @@ function updateJackeryConfigFields() {
     }
 });
 
-// PrimaLuceLab offers a Focuser, the ARCO Rotator, the ECCO2 ObservingConditions and the ALTO CoverCalibrator
-// from one vendor block, as the iFR does: show the one the Device Type names, and disable the others' inputs so
-// their values cannot leak into this device's config.
+// PrimaLuceLab offers a Focuser, the ARCO Rotator, the ECCO2 ObservingConditions and the ALTO or GIOTTO
+// CoverCalibrator from one vendor block, as the iFR does: show the one the Device Type names, and disable the others'
+// inputs so their values cannot leak into this device's config.
 function updatePrimaLuceConfigFields() {
     const sections = {
         focuser: document.getElementById('primalucelab-focuser-config'),

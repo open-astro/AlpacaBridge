@@ -1759,7 +1759,7 @@
                   <p><small>Bluetooth must be unblocked once as root (sudo rfkill unblock bluetooth). The first connect can take up to a minute while the link is set up. On a Raspberry Pi 4 running the Wi-Fi hotspot, connects may fail; a USB Bluetooth adapter helps.</small></p>
                 </div>
 
-                <!-- PrimaLuceLab Configuration: an ESATTO or SESTO SENSO 3 focuser and the ARCO plugged into it (one USB link); the ECCO2 and the ALTO cover motor each on its own -->
+                <!-- PrimaLuceLab Configuration: an ESATTO or SESTO SENSO 3 focuser and the ARCO plugged into it (one USB link); the ECCO2, the ALTO cover motor and the GIOTTO flat panel each on its own -->
                 <div id="primalucelab-config" data-vendor="primalucelab" class="vendor-config" style="display: none;">
                   <div id="primalucelab-focuser-config" data-device-type="focuser" style="display: none;">
                     <h3>PrimaLuceLab Focuser Configuration</h3>
@@ -1849,8 +1849,16 @@
                   </div>
 
                   <div id="primalucelab-alto-config" data-device-type="covercalibrator" style="display: none;">
-                    <h3>PrimaLuceLab ALTO Cover Motor Configuration</h3>
-                    <small style="color: var(--form-note-text);">An ALTO on its own USB port (12 V power connected). A GIOTTO panel plugged through the ALTO shows up as a separate USB device and is not driven here. Calibrate the ALTO's closed and open positions in PrimaLuceLab's software first.</small>
+                    <h3>PrimaLuceLab ALTO Cover Motor / GIOTTO Flat Panel Configuration</h3>
+                    <small style="color: var(--form-note-text);">An ALTO or a GIOTTO, each on its own USB port (12 V power connected). A GIOTTO plugged through an ALTO shows up as a separate USB device: add it as a second CoverCalibrator. Calibrate the ALTO's closed and open positions in PrimaLuceLab's software first.</small>
+
+                    <div class="form-group">
+                        <label for="primalucelab-alto-model">Model:</label>
+                        <select id="primalucelab-alto-model" name="primaluceAltoCoverModel" data-config-key="primaluceCoverModel" data-config-blank="default">
+                            <option value="alto">ALTO cover motor</option>
+                            <option value="giotto">GIOTTO flat panel</option>
+                        </select>
+                    </div>
 
                     <div class="form-group">
                         <label for="primalucelab-alto-connection-type">Connection Type:</label>
@@ -1862,9 +1870,9 @@
 
                     <div id="primalucelab-alto-auto-config" class="connection-config">
                         <div class="form-group">
-                            <label for="primalucelab-alto-index">ALTO Index:</label>
+                            <label for="primalucelab-alto-index">Unit Index:</label>
                             <input type="number" id="primalucelab-alto-index" name="primaluceAltoIndex" data-config-key="primaluceIndex" value="0" min="0" data-config-save="manual">
-                            <small>0-based index when more than one ALTO is plugged in. Focusers are counted separately.</small>
+                            <small>0-based index among the units of the chosen model when more than one is plugged in. Other models and focusers are counted separately.</small>
                         </div>
                     </div>
 
@@ -1872,7 +1880,7 @@
                         <div class="form-group">
                             <label for="primalucelab-alto-port-path">Serial Port:</label>
                             <input type="text" id="primalucelab-alto-port-path" name="primaluceAltoPortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
-                            <small>The ALTO's own USB port, not the GIOTTO's.</small>
+                            <small>The chosen unit's own USB port: an ALTO's and a GIOTTO's are different ports.</small>
                         </div>
                     </div>
                   </div>

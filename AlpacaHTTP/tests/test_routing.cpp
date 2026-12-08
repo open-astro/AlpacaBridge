@@ -4054,6 +4054,58 @@ int main() {
         EXPECT(by_index.value("primaluceIndex", -1) == 1);
         remove_device(router, "primalucelab", "covercalibrator", 9874);
     }
+    {
+        // case: primalucelab GIOTTO flat panel config round-trips
+        // The GIOTTO shares the ALTO's (primalucelab, covercalibrator) entry; primaluceCoverModel picks it. An entry
+        // with no model is an ALTO, and a model the catalog does not offer is refused.
+        const auto giotto = roundtrip_config(router,
+                                             {{"vendor", "primalucelab"},
+                                              {"deviceType", "covercalibrator"},
+                                              {"deviceNumber", 9875},
+                                              {"primaluceCoverModel", "giotto"},
+                                              {"connectionType", "serial"},
+                                              {"portPath", "/dev/serial/by-id/usb-Silicon_Labs_CP2102N-if00-port0"}},
+                                             "CoverCalibrator", 9875);
+        EXPECT(giotto.is_object() && !giotto.empty());
+        EXPECT(giotto.value("primaluceCoverModel", "") == "giotto");
+        EXPECT(giotto.value("connectionType", "") == "serial");
+        EXPECT(giotto.value("portPath", "") == "/dev/serial/by-id/usb-Silicon_Labs_CP2102N-if00-port0");
+        remove_device(router, "primalucelab", "covercalibrator", 9875);
+
+        const auto giotto_by_index = roundtrip_config(router,
+                                                      {{"vendor", "primalucelab"},
+                                                       {"deviceType", "covercalibrator"},
+                                                       {"deviceNumber", 9878},
+                                                       {"primaluceCoverModel", "giotto"},
+                                                       {"connectionType", "auto"},
+                                                       {"primaluceIndex", 1}},
+                                                      "CoverCalibrator", 9878);
+        EXPECT(giotto_by_index.is_object() && !giotto_by_index.empty());
+        EXPECT(giotto_by_index.value("primaluceCoverModel", "") == "giotto");
+        EXPECT(giotto_by_index.value("connectionType", "") == "auto");
+        EXPECT(giotto_by_index.value("primaluceIndex", -1) == 1);
+        remove_device(router, "primalucelab", "covercalibrator", 9878);
+
+        const auto unnamed = roundtrip_config(router,
+                                              {{"vendor", "primalucelab"},
+                                               {"deviceType", "covercalibrator"},
+                                               {"deviceNumber", 9876},
+                                               {"connectionType", "auto"},
+                                               {"primaluceIndex", 0}},
+                                              "CoverCalibrator", 9876);
+        EXPECT(unnamed.is_object() && !unnamed.empty());
+        EXPECT(unnamed.value("primaluceCoverModel", "alto") == "alto");  // absent or the default: an ALTO
+        remove_device(router, "primalucelab", "covercalibrator", 9876);
+
+        const nlohmann::json arco = {{"vendor", "primalucelab"},
+                                     {"deviceType", "covercalibrator"},
+                                     {"deviceNumber", 9877},
+                                     {"primaluceCoverModel", "arco"},
+                                     {"connectionType", "auto"}};
+        const auto refused = nlohmann::json::parse(
+            route_request(router, "POST", "/management/v1/configuredevice", arco.dump()).body(), nullptr, false);
+        EXPECT(!refused.is_discarded() && refused.value("ErrorNumber", 0) != 0);
+    }
 #endif
 
 #ifdef ALPACACORE_ENABLE_JACKERY

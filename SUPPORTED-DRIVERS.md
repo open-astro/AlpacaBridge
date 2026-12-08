@@ -320,6 +320,10 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrato
 | ALTO-1 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ALTO-1/) |
 | ALTO-2 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ALTO-2/) |
 | ALTO-3, ALTO-3L | USB |  | untested (same driver) |
+| GIOTTO 120 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/GIOTTO%20120/) |
+| GIOTTO 150 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/GIOTTO%20150/) |
+| GIOTTO 255 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/GIOTTO%20255/) |
+| GIOTTO 220, 320 | USB |  | untested (same driver) |
 
 <details>
 <summary><strong>PrimaLuceLab CoverCalibrator Driver Notes</strong></summary>
@@ -330,6 +334,8 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrato
 - **Calibrator**: not present (`CalibratorState` `NotPresent`; the brightness members are not implemented). Add the GIOTTO as its own device.
 - **Tested models**: ALTO-1 (`MODNAME` `ALTO1`) and ALTO-2 (`ALTO2`), firmware 1.03.11, each with a GIOTTO behind its USB hub. A full travel takes about 35 s and 36 s.
 - **ConformU**: 4.6.0 (build 56430) on a Raspberry Pi (Debian 13, arm64) over localhost, 2026-12-07: 0 errors, 0 issues, 0 timing issues on both units (OpenCover 35.0 s and CloseCover 34.6 s on the ALTO-1; 36.5 s and 36.1 s on the ALTO-2).
+- **GIOTTO flat field panel**: `primaluceCoverModel` `giotto`, on the panel's own USB port; commands from INDI's `giotto.cpp`, summary in `AlpacaCore/external/PrimaLuceLab/GIOTTO-protocol.md`. `CalibratorOn(b)` sets the level, then the light; `CalibratorState` is `NotReady` while the panel fades (about 0.5 s). `MaxBrightness` is the unit's own (114 on a GIOTTO 150). The cover is not present.
+- **GIOTTO ConformU**: 4.6.0 (build 56430) on the same Raspberry Pi, 2026-12-08, GIOTTO 120, 150 and 255 (all firmware 1.03.09, `MaxBrightness` 114): 0 errors, 0 warnings, 0 issues, 0 timing issues on each (`CalibratorOn` 0.6 s or 1.1 s per level, the fade; `CalibratorOff` at once). The 220 and 320 are untested.
 
 </details>
 

@@ -148,11 +148,13 @@
 #include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
+#include <alpacacore/vendor/primalucelab/primalucelab_giotto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_rotator_driver.h>
 
 #include "fake_primalucelab.h"
 #include "fake_primalucelab_alto.h"
 #include "fake_primalucelab_ecco.h"
+#include "fake_primalucelab_giotto.h"
 #endif
 #ifdef ALPACACORE_ENABLE_ASTROASIS
 #include <alpacacore/vendor/astroasis/astroasis_focuser_driver.h>
@@ -3248,6 +3250,33 @@ Tier2Host tier2_host_primalucelab_covercalibrator() {
     };
     return h;
 }
+
+// The GIOTTO flat panel: its own port and its own fake, behind the ALTO's catalog pair.
+Tier2Host tier2_host_primalucelab_covercalibrator_giotto() {
+    Tier2Host h{"primalucelab_covercalibrator_giotto",
+                "primalucelab",
+                "covercalibrator",
+                "fake_primalucelab_giotto.h",
+                DeviceType::CoverCalibrator,
+                "primalucelab_covercalibrator_giotto",
+                {},
+                true,
+                {},
+                ""};
+    h.connectable = [](bool hold) {
+        auto fake = std::make_shared<alpacacore::test::FakePrimaLuceGiotto>();
+        if (hold) fake->hold_next_reply(kHold);  // the MODNAME handshake read waits
+        return host_over(fake, [](const alpacacore::test::FakePrimaLuceGiotto& f) -> std::unique_ptr<AlpacaDriver> {
+            return alpacacore::vendor::primalucelab::create_primalucelab_giotto(0, f.slave_path());
+        });
+    };
+    h.failing = []() {
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::primalucelab::create_primalucelab_giotto(0, kAbsentPort);
+        return hosted;
+    };
+    return h;
+}
 #endif
 
 #ifdef ALPACACORE_ENABLE_ASTROASIS
@@ -4562,7 +4591,7 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
 #define CS2_GEMINI(X)
 #endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
-#define CS2_PRIMALUCELAB(X) X(primalucelab_focuser, NPR) X(primalucelab_rotator, PRB) X(primalucelab_observingconditions, PRB) X(primalucelab_covercalibrator, PRB)
+#define CS2_PRIMALUCELAB(X) X(primalucelab_focuser, NPR) X(primalucelab_rotator, PRB) X(primalucelab_observingconditions, PRB) X(primalucelab_covercalibrator, PRB) X(primalucelab_covercalibrator_giotto, PRB)
 #else
 #define CS2_PRIMALUCELAB(X)
 #endif
@@ -7472,6 +7501,21 @@ std::unique_ptr<SnapshotRig> snapshot_rig_primalucelab_covercalibrator() {
     rig.left_out = {"Brightness"};
     return rig_owner;
 }
+
+// Recipe of test_primalucelab_giotto.cpp: a silent GIOTTO holds the frame, as the ALTO above. Brightness and
+// CalibratorState come from the frame; the cover is NotPresent behind the connection check.
+std::unique_ptr<SnapshotRig> snapshot_rig_primalucelab_covercalibrator_giotto() {
+    auto rig_owner = std::make_unique<SnapshotRig>();
+    SnapshotRig& rig = *rig_owner;
+    auto fake = std::make_shared<alpacacore::test::FakePrimaLuceGiotto>();
+    rig.fake = fake;
+    rig.driver = alpacacore::vendor::primalucelab::create_primalucelab_giotto(0, fake->slave_path(), *rig.clock);
+    rig.driver->set_connected(true);
+    // The GIOTTO's MODNAME/MAX_BRIGHTNESS/SWVERS/SN handshake runs before the poll parks: the same 5 s bound.
+    (void)rig.clock->wait_for_waiters(1, snap_chrono::milliseconds(5000));
+    rig.hold_frame = [fake] { fake->set_silent(true); };
+    return rig_owner;
+}
 #endif
 
 #ifdef ALPACACORE_ENABLE_ASTROASIS
@@ -7902,7 +7946,7 @@ std::unique_ptr<SnapshotRig> snapshot_rig_jackery_switch() {
 #define CS3_DEEPSKYDAD(X)
 #endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
-#define CS3_PRIMALUCELAB(X) X(primalucelab_covercalibrator, snapshot_covercalibrator_getters())
+#define CS3_PRIMALUCELAB(X) X(primalucelab_covercalibrator, snapshot_covercalibrator_getters()) X(primalucelab_covercalibrator_giotto, snapshot_covercalibrator_getters())
 #else
 #define CS3_PRIMALUCELAB(X)
 #endif
