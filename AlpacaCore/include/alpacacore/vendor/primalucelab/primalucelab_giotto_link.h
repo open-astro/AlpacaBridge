@@ -15,6 +15,7 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -45,10 +46,13 @@ struct GiottoInfo {
     int max_brightness = 0;  // MAX_BRIGHTNESS, always above 0 on a connected link
 };
 
-/// One status frame: LIGHT and BRIGHTNESS.
+/// One status frame: LIGHT, BRIGHTNESS and LIGHT_STATUS.
 struct GiottoStatus {
     bool light = false;  // LIGHT == 1
-    int brightness = 0;  // the level the panel holds, lit or not
+    int brightness = 0;  // the level the panel holds, lit or not (the new level at once, during a fade too)
+    bool fading = false;  // LIGHT_STATUS "fading"; false on a unit that does not report LIGHT_STATUS
+    // Set by the driver, not the link: when the current fade was first seen (a command's write or a poll).
+    std::chrono::steady_clock::time_point fading_since{};
 };
 
 /**
@@ -76,7 +80,12 @@ public:
     bool link_alive() const noexcept;
     std::string link_fault() const;
 
+    /// LIGHT and BRIGHTNESS in one request where the unit answers it (the rig's GIOTTO does), then LIGHT_STATUS.
+    /// A unit that refuses or ignores LIGHT_STATUS at its first frame is read without it from then on (fading
+    /// false); one that stops answering it later faults the frame.
     GiottoStatus status();
+    /// True once a frame has read LIGHT_STATUS on this link: a command can expect a fade.
+    bool reports_fading() const noexcept;
     /// set BRIGHTNESS. The caller checks the range against GiottoInfo::max_brightness.
     PrimaLuceAck set_brightness(int brightness);
     /// set LIGHT 1 or 0.

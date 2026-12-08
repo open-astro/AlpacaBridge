@@ -36,8 +36,11 @@ namespace alpacacore::vendor::primalucelab {
 
 namespace {
 
-// Two exchanges a poll (LIGHT and BRIGHTNESS are unit-wide keys, one request each, ~30 ms each).
+// Two exchanges a poll (LIGHT with BRIGHTNESS in one request, then LIGHT_STATUS; ~30 ms each on the rig).
 constexpr auto kStatePollPeriod = std::chrono::milliseconds(500);
+// The longest fade reported as NotReady. The rig's GIOTTO 150 fades for about 0.5 s (a level change from 10 to 60,
+// LIGHT_FADING_TIME 10); a unit still reading "fading" past this is served Ready, so no client waits forever on it.
+constexpr auto kFadeLimit = std::chrono::seconds(5);
 constexpr int kFaultThreshold = 3;
 constexpr const char* kLog = "PrimaLuceLab";
 
@@ -213,13 +216,21 @@ public:
             ensure_connected();               // a fault that became a loss is NotConnected
             return CalibratorState::Unknown;  // faulted: ASCOM's word for "cannot tell" (issue #237)
         }
-        return reading->value.light ? CalibratorState::Ready : CalibratorState::Off;
+        if (!reading->value.light) return CalibratorState::Off;
+        return in_fade(reading->value) ? CalibratorState::NotReady : CalibratorState::Ready;
     }
 
-    // The panel takes a level at once: no NotReady phase is reported (INDI's LightBox reads none either).
+    // ICoverCalibratorV2: true while CalibratorState is NotReady, i.e. while the panel fades to a new level. A
+    // faulted frame is not a fade (CalibratorState Unknown).
     bool get_calibrator_changing() const override {
-        ensure_connected();
-        return false;
+        try {
+            const auto reading = served();
+            return reading.value.light && in_fade(reading.value);
+        } catch (const AlpacaException& e) {
+            if (e.error_code() != AlpacaError::DriverException) throw;
+            ensure_connected();
+            return false;
+        }
     }
 
     // Brightness 0 is "on at zero", not off: ICoverCalibratorV2 wants CalibratorState Ready after CalibratorOn(0).
@@ -247,9 +258,15 @@ public:
         if (link_.set_light(true) == PrimaLuceAck::Refused) {
             throw AlpacaException("PrimaLuceLab GIOTTO refused to turn its light on", AlpacaError::DriverException);
         }
-        state_.write([brightness](GiottoStatus& s) {
+        // NotReady from here, before a poll has read the fade: the poll that reads "lighting" ends it. A unit that does
+        // not report LIGHT_STATUS is Ready at once, as INDI serves it.
+        const bool fades = link_.reports_fading();
+        const auto now = clock_.now();
+        state_.write([brightness, fades, now](GiottoStatus& s) {
             s.light = true;
             s.brightness = brightness;
+            s.fading = fades;
+            s.fading_since = now;
         });
         ALPACA_LOG_INFO(kLog, "GIOTTO light on at " + std::to_string(brightness) + " of " + std::to_string(max));
     }
@@ -260,7 +277,10 @@ public:
         if (link_.set_light(false) == PrimaLuceAck::Refused) {
             throw AlpacaException("PrimaLuceLab GIOTTO refused to turn its light off", AlpacaError::DriverException);
         }
-        state_.write([](GiottoStatus& s) { s.light = false; });
+        state_.write([](GiottoStatus& s) {
+            s.light = false;
+            s.fading = false;  // the rig's GIOTTO goes dark at once: LIGHT_STATUS reads "off", no fade
+        });
         ALPACA_LOG_INFO(kLog, "GIOTTO light off");
     }
 
@@ -322,7 +342,15 @@ private:
     GiottoStatus probe() {
         // An exchange that saw the port gone throws NotConnected and leaves the link's loss verdict set.
         try {
-            return link_.status();
+            GiottoStatus s = link_.status();
+            if (s.fading) {
+                // A fade the held frame already shows (a command's write or an earlier poll) keeps its start, so the
+                // limit counts from the first sight of it.
+                const auto held = state_.read();
+                const bool continues = held && held->value.fading;
+                s.fading_since = continues ? held->value.fading_since : clock_.now();
+            }
+            return s;
         } catch (...) {
             if (!link_.link_alive()) {
                 link_lost_at_.note(clock_.now());
@@ -333,6 +361,8 @@ private:
     }
 
     bool link_up() const { return link_.link_alive() && !state_.link_lost(); }
+
+    bool in_fade(const GiottoStatus& s) const { return s.fading && clock_.now() - s.fading_since < kFadeLimit; }
 
     void ensure_connected() const {
         if (!connected_.load()) {

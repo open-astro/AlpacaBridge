@@ -337,13 +337,13 @@ public:
                 const auto doc = json::parse(*reply);
                 const json::Value* res = doc ? doc->find("res") : nullptr;
                 const json::Value* get = res ? res->find("get") : nullptr;
-                const json::Value* scope = get ? get->find(node) : nullptr;
+                const json::Value* scope = get && !node.empty() ? get->find(node) : get;  // as get_locked()
                 const json::Value* va = scope ? scope->find(a) : nullptr;
                 const json::Value* vb = scope ? scope->find(b) : nullptr;
                 if (va && vb) {
                     if (mode != 1) {
                         mode = 1;
-                        ALPACA_LOG_INFO(kLog, std::string(node) + " status reads one request a frame");
+                        ALPACA_LOG_INFO(kLog, scope_name(node) + " status reads one request a frame");
                     }
                     return {*va, *vb};
                 }
@@ -354,7 +354,7 @@ public:
                 }
             }
             mode = 0;
-            ALPACA_LOG_INFO(kLog, std::string(node) + " status reads one request a key");
+            ALPACA_LOG_INFO(kLog, scope_name(node) + " status reads one request a key");
         }
         json::Value first = get_locked(node, a, kReplyTimeoutMs);
         json::Value second = get_locked(node, b, kReplyTimeoutMs);
@@ -496,6 +496,9 @@ private:
         return std::nullopt;
 #endif
     }
+
+    // A node's name, or the device's noun for unit-wide keys (the GIOTTO's).
+    std::string scope_name(std::string_view node) const { return node.empty() ? names_.noun : std::string(node); }
 
     // A get answered with a line that is not JSON is asked once more: an ESATTO 2 answered a status get with the
     // line's first 65 bytes missing (fork rig, 2026-12-06), and the same get 3 ms later came back whole. A get

@@ -31,21 +31,27 @@ Every GIOTTO key is unit-wide, under no node.
 | --- | --- |
 | get `MODNAME` | model: `GIOTTO` on the rig. INDI does not read it at its handshake; this driver refuses a unit whose `MODNAME` does not contain `GIOTTO` (case, spaces, `-` and `_` ignored) |
 | get `SWVERS` | object; `SWAPP` is the firmware (`1.03.09` on the rig), read for the web UI. No firmware floor is known, so none is applied |
-| get `SN` | serial number, read for the description |
-| get `MAX_BRIGHTNESS` | the top of the brightness range, ASCOM's `MaxBrightness`. INDI's handshake fails without it, and so does this driver's connect (a value below 1 too). The value is **unconfirmed**: the fake uses 255 until the rig run |
-| get `BRIGHTNESS` | the level the panel holds, 0..`MAX_BRIGHTNESS`, lit or not |
-| set `BRIGHTNESS` n | set the level. INDI checks for `"done"` |
+| get `SN` | serial number, read for the description: `GIOTTO`, the size, then the unit's serial (`GIOTTO15000362`, a GIOTTO 150, on the rig) |
+| get `MAX_BRIGHTNESS` | the top of the brightness range, ASCOM's `MaxBrightness`. INDI's handshake fails without it, and so does this driver's connect (a value below 1 too). 114 on the rig's GIOTTO 150; the other sizes are **unconfirmed** |
+| get `BRIGHTNESS` | the level the panel holds, 0..`MAX_BRIGHTNESS`, lit or not. During a fade it already reads the new level |
+| set `BRIGHTNESS` n | set the level; answers `"done"` (INDI checks for it) |
 | get `LIGHT` | 1 lit, 0 dark (INDI: `value == 1`) |
-| set `LIGHT` 1 / 0 | light on or off. INDI writes it and reads no reply, so whether the unit answers `"done"` is **unconfirmed**; this driver takes no answer as no error and lets the next poll read the panel |
+| set `LIGHT` 1 / 0 | light on or off; answers `"done"` on the rig. INDI reads no reply, so this driver still takes no answer as no error and lets the next poll read the panel |
+| get `LIGHT_STATUS` | `off`, `fading` or `lighting` (rig). Not read by INDI |
+| get with several keys | one reply with every key asked: `{"LIGHT":"","BRIGHTNESS":""}` answers both (rig) |
 
 ## The driver's use
 
 - Connect reads `MODNAME`, `MAX_BRIGHTNESS`, `SWVERS` and `SN`, and writes nothing.
-- The poll reads `LIGHT`, then `BRIGHTNESS`, every 500 ms (one request each: the two-key get the ALTO uses is for a
-  node's keys).
+- The poll reads `LIGHT` and `BRIGHTNESS` in one get (one request a key on a unit that does not answer it), then
+  `LIGHT_STATUS`, every 500 ms. A unit that refuses or ignores `LIGHT_STATUS` at its first frame is read without it
+  from then on, and no fade is reported for it.
 - `CalibratorOn(b)`: set `BRIGHTNESS` b, then set `LIGHT` 1, so the panel never lights at the previous level.
   `CalibratorOff`: set `LIGHT` 0; the level is left as it is. Disconnect writes nothing (INDI's turns the light off).
-- Whether a level change is instant or fades is **unconfirmed**: the driver reports no `NotReady` phase.
+- A fade is `CalibratorState` `NotReady` and `CalibratorChanging` true: from `CalibratorOn` (before a poll has read
+  it) until a poll reads `LIGHT_STATUS` other than `fading`, or for 5 s at most (a unit still fading past that is
+  served `Ready`). A fade started outside the driver (PLAY, the HandPad) counts from the poll that first reads it.
+  `CalibratorOff` is `Off` at once.
 
 ## Not used
 
@@ -58,3 +64,19 @@ Every GIOTTO key is unit-wide, under no node.
   2 the GIOTTO (`MODNAME` `GIOTTO`, firmware 1.03.09). Both ports exist without either 12 V cable plugged in.
 - The GIOTTO answers a request it does not take with a bare `Error: ...` line, where the ALTO writes an `ERROR`
   member.
+
+## Observed on the GIOTTO 150 behind the ALTO-1 (fork rig, 2026-12-08)
+
+Raw serial from the Pi, AlpacaBridge not holding the port; each light change approved by the owner.
+
+- `SN` `GIOTTO15000362` (`MODNAME` stays `GIOTTO`; the size is in the serial number only). `MAX_BRIGHTNESS` 114,
+  `SWVERS` `{"SWAPP":"1.03.09","SWWEB":"1.1"}`. USB: `10c4:ea60`, "Silicon Labs" / "CP2102N USB to UART Bridge
+  Controller", no PrimaLuceLab string.
+- An empty get (`{"req":{"get":""}}`) returns every key, among them `LIGHT_FADING` 1, `LIGHT_FADING_TIME` 10,
+  `LIGHT_STATUS`, `VIN_12V`, `NTC_T`, `CUTOFF_TEMP`, `STRIPLIGHT_1`/`_2` calibration and the Wi-Fi access point's
+  settings. This driver reads none of the others.
+- Off to on at 10 (set `BRIGHTNESS` 10, then set `LIGHT` 1): both answer `"done"` in about 40 ms. The first read
+  after it is `LIGHT` 1, `BRIGHTNESS` 10, `LIGHT_STATUS` `fading`; 0.5 s later `lighting`.
+- 10 to 60 while lit, read every 0.1 s: `BRIGHTNESS` reads 60 at once, `LIGHT_STATUS` `fading` for about 0.55 s,
+  then `lighting`. The owner saw the panel brighten smoothly.
+- `LIGHT` 0: `"done"`, `LIGHT_STATUS` `off` at the first read (no fade), and `BRIGHTNESS` keeps 60.

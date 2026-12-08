@@ -16,9 +16,12 @@
 // opens the GIOTTO's USB port; this fake answers the JSON protocol of
 // AlpacaCore/external/PrimaLuceLab/GIOTTO-protocol.md, one CRLF-terminated line per request. Every key is unit-wide:
 //
-//   get MODNAME / SN / SWVERS{SWAPP} / MAX_BRIGHTNESS / LIGHT / BRIGHTNESS
+//   get MODNAME / SN / SWVERS{SWAPP} / MAX_BRIGHTNESS / LIGHT / BRIGHTNESS / LIGHT_STATUS, several keys in one get
+//     answered in one reply (as the rig's GIOTTO answers {"LIGHT":"","BRIGHTNESS":""})
 //   set {"BRIGHTNESS":n} -> {"res":{"set":{"BRIGHTNESS":"done"}}}, ERROR outside 0..MAX_BRIGHTNESS
 //   set {"LIGHT":1|0}    -> {"res":{"set":{"LIGHT":"done"}}}, or no reply with set_light_replies(false)
+// LIGHT_STATUS is "off", "lighting", or "fading" for the next set_fade_reads() reads of it after a LIGHT 1 set or a
+// BRIGHTNESS set while lit (the rig's GIOTTO 150 fades for about half a second, one poll); LIGHT 0 is "off" at once.
 //   anything else        -> "Error: ..." (the rig's GIOTTO), or {"res":{"<verb>":{"ERROR":"..."}}}
 
 #include <poll.h>
@@ -88,6 +91,11 @@ public:
     }
     /// False: a LIGHT set is applied and left unanswered (INDI's GIOTTO reads no reply to it).
     void set_light_replies(bool on) { light_replies_.store(on); }
+    /// Reads of LIGHT_STATUS a fade lasts (default 1); -1: the panel reads "fading" until set_panel() or LIGHT 0.
+    void set_fade_reads(int reads) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        fade_reads_ = reads;
+    }
     /// One shot: the reply to the next request handled is held (makes Connecting observable).
     void hold_next_reply(std::chrono::milliseconds delay) { hold_ms_.store(static_cast<int>(delay.count())); }
     /// While true every request is recorded and left unanswered, as a hung firmware with the port open.
@@ -122,11 +130,13 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return level_;
     }
-    /// A change the driver did not command (PLAY, the Wi-Fi Virtual HandPad).
-    void set_panel(bool light, int level) {
+    /// A change the driver did not command (PLAY, the Wi-Fi Virtual HandPad); @p fading starts a fade of
+    /// set_fade_reads() reads.
+    void set_panel(bool light, int level, bool fading = false) {
         std::lock_guard<std::mutex> lock(mutex_);
         light_ = light;
         level_ = level;
+        fade_left_ = light && fading ? fade_reads_ : 0;
     }
 
 private:
@@ -208,31 +218,58 @@ private:
             if (has(req, needle)) return error("refused");
         }
         if (verb == "get") {
-            for (const auto& [key, raw] : overrides_) {
-                if (has(req, "\"" + key + "\"")) return value(key, raw);
+            // Every key the request names, in one reply; one unknown key refuses the whole request.
+            std::string members;
+            for (const auto& key : asked_keys(req)) {
+                const std::string v = value_locked(key);
+                if (v.empty()) return error("unknown key");
+                members += (members.empty() ? "" : ",") + quoted(key) + ":" + v;
             }
-            if (has(req, "\"MODNAME\"")) return value("MODNAME", quoted(modname_));
-            if (has(req, "\"SWVERS\""))
-                return value("SWVERS", "{\"SWAPP\":" + quoted(firmware_) + ",\"SWWEB\":\"1.0\"}");
-            if (has(req, "\"SN\"")) return value("SN", "\"GIOTTO0042\"");
-            if (has(req, "\"MAX_BRIGHTNESS\"")) return value("MAX_BRIGHTNESS", std::to_string(max_));
-            if (has(req, "\"LIGHT\"")) return value("LIGHT", light_ ? "1" : "0");
-            if (has(req, "\"BRIGHTNESS\"")) return value("BRIGHTNESS", std::to_string(level_));
-            return error("unknown key");
+            if (members.empty()) return error("unknown key");
+            return res(verb, "{" + members + "}");
         }
         if (verb == "set" && has(req, "\"BRIGHTNESS\"")) {
             const double b = number_after(req, "BRIGHTNESS");
             if (!std::isfinite(b) || b < 0 || b > max_) return error("brightness out of range");
             level_ = static_cast<int>(b);
+            if (light_) fade_left_ = fade_reads_;
             return value("BRIGHTNESS", "\"done\"");
         }
         if (verb == "set" && has(req, "\"LIGHT\"")) {
             const double l = number_after(req, "LIGHT");
             if (l != 0.0 && l != 1.0) return error("light out of range");
             light_ = l == 1.0;
+            fade_left_ = light_ ? fade_reads_ : 0;
             return light_replies_.load() ? value("LIGHT", "\"done\"") : std::string();
         }
         return error("unknown command");
+    }
+
+    // The keys a get names: the quoted name before each ':""' (the request's empty values).
+    static std::vector<std::string> asked_keys(const std::string& req) {
+        std::vector<std::string> keys;
+        for (std::size_t at = req.find(":\"\""); at != std::string::npos; at = req.find(":\"\"", at + 1)) {
+            const std::size_t open = at > 1 ? req.rfind('"', at - 2) : std::string::npos;
+            if (open != std::string::npos) keys.push_back(req.substr(open + 1, at - open - 2));
+        }
+        return keys;
+    }
+
+    std::string value_locked(const std::string& key) {
+        for (const auto& [k, raw] : overrides_) {
+            if (k == key) return raw;
+        }
+        if (key == "MODNAME") return quoted(modname_);
+        if (key == "SWVERS") return "{\"SWAPP\":" + quoted(firmware_) + ",\"SWWEB\":\"1.1\"}";
+        if (key == "SN") return "\"GIOTTO15000042\"";  // the rig's form: GIOTTO, the size (150), the serial
+        if (key == "MAX_BRIGHTNESS") return std::to_string(max_);
+        if (key == "LIGHT") return light_ ? "1" : "0";
+        if (key == "BRIGHTNESS") return std::to_string(level_);
+        if (key != "LIGHT_STATUS") return {};  // unknown
+        if (!light_) return "\"off\"";
+        if (fade_left_ == 0) return "\"lighting\"";
+        if (fade_left_ > 0) --fade_left_;
+        return "\"fading\"";
     }
 
     PtyPair pty_;
@@ -250,9 +287,11 @@ private:
     std::vector<std::pair<std::string, std::string>> overrides_;
     std::string modname_ = "GIOTTO";    // as the rig's unit behind the ALTO-1 answers
     std::string firmware_ = "1.03.09";  // the rig's GIOTTO behind the ALTO-1
-    int max_ = 255;                     // not yet read from a unit: the rig run replaces it
+    int max_ = 114;                     // the rig's GIOTTO 150 (2026-12-08)
     bool light_ = false;
     int level_ = 0;
+    int fade_reads_ = 1;  // the rig's fade lasts about one 500 ms poll
+    int fade_left_ = 0;   // -1: fading until the panel changes
 };
 
 }  // namespace alpacacore::test

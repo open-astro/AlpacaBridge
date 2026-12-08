@@ -140,7 +140,7 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - Device specifics once co
     CHECK(*rig.driver->get_device_firmware() == "1.03.09");
     const auto description = rig.driver->get_description();
     CHECK(contains(description, " on " + rig.giotto.slave_path()));
-    CHECK(contains(description, ", SN GIOTTO0042"));
+    CHECK(contains(description, ", SN GIOTTO15000042"));
     CHECK(rig.driver->get_max_brightness() == 4095);
     CHECK(rig.giotto.count("\"set\"") == 0);  // nothing is written to the unit at connect
 
@@ -149,8 +149,8 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - Device specifics once co
     CHECK(rig.driver->get_name() == "PrimaLuceLab GIOTTO");  // the model stays known after a disconnect
 }
 
-// Falsified by: primalucelab_giotto_link.cpp status() reading LIGHT as on for a value other than 1, or level_of()
-// taking a level outside 0..65535.
+// Falsified by: primalucelab_giotto_link.cpp status() reading LIGHT as on for a value other than 1, level_of()
+// taking a level outside 0..65535, or LIGHT and BRIGHTNESS not read in one request.
 TEST_CASE("PrimaLuceLab GIOTTO link - status reads LIGHT and BRIGHTNESS and refuses a level out of range",
           "[primalucelab][covercalibrator][unit]") {
     FakePrimaLuceGiotto giotto;
@@ -159,12 +159,14 @@ TEST_CASE("PrimaLuceLab GIOTTO link - status reads LIGHT and BRIGHTNESS and refu
     require_alpaca_error([&] { (void)link.set_light(true); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)link.set_brightness(1); }, AlpacaError::NotConnected);
     const auto info = link.connect(port_config(giotto.slave_path()));
-    CHECK(info.max_brightness == 255);
+    CHECK(info.max_brightness == 114);  // the rig's GIOTTO 150
 
-    giotto.set_panel(true, 120);
+    giotto.set_panel(true, 100);
+    giotto.clear_requests();
     auto s = link.status();
     CHECK(s.light);
-    CHECK(s.brightness == 120);
+    CHECK(s.brightness == 100);
+    CHECK(giotto.count("{\"LIGHT\":\"\",\"BRIGHTNESS\":\"\"}") == 1);  // one request, as the rig answers it
     giotto.set_panel(false, 120);
     s = link.status();
     CHECK_FALSE(s.light);
@@ -232,8 +234,8 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - Calibrator members while
     require_alpaca_error([&]() { driver->calibrator_on(-1); }, AlpacaError::InvalidValue);  // range first
 }
 
-// Falsified by: primalucelab_giotto_driver.cpp calibrator_on() sending LIGHT before BRIGHTNESS, or not writing the
-// lit frame (state_.write) after the commands.
+// Falsified by: primalucelab_giotto_driver.cpp calibrator_on() sending LIGHT before BRIGHTNESS, not writing the lit
+// frame (state_.write) after the commands, or not marking it fading.
 TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - CalibratorOn sets the level, then lights the panel",
           "[primalucelab][covercalibrator][fake]") {
     Rig rig;
@@ -242,21 +244,27 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - CalibratorOn sets the le
     CHECK(rig.driver->get_brightness() == 0);
     CHECK_FALSE(rig.driver->get_calibrator_changing());
 
-    rig.driver->calibrator_on(200);
-    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);  // at once, before a poll
-    CHECK(rig.driver->get_brightness() == 200);
-    CHECK_FALSE(rig.driver->get_calibrator_changing());
+    rig.driver->calibrator_on(100);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::NotReady);  // at once, before a poll: the fade
+    CHECK(rig.driver->get_calibrator_changing());
+    CHECK(rig.driver->get_brightness() == 100);  // the new level, as the panel reports it during the fade
     CHECK(rig.giotto.light());
-    CHECK(rig.giotto.brightness() == 200);
-    CHECK(first_request(rig.giotto, "\"BRIGHTNESS\":200") < first_request(rig.giotto, "\"LIGHT\":1"));
+    CHECK(rig.giotto.brightness() == 100);
+    CHECK(first_request(rig.giotto, "\"BRIGHTNESS\":100") < first_request(rig.giotto, "\"LIGHT\":1"));
 
-    rig.tick();
+    rig.tick();  // the poll reads LIGHT_STATUS "fading"
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::NotReady);
+    rig.tick();  // and then "lighting"
     CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
-    CHECK(rig.driver->get_brightness() == 200);
+    CHECK_FALSE(rig.driver->get_calibrator_changing());
+    CHECK(rig.driver->get_brightness() == 100);
 
-    rig.driver->set_brightness(10);  // the base's setter is CalibratorOn
+    rig.driver->set_brightness(10);  // the base's setter is CalibratorOn: a level change fades too
     CHECK(rig.giotto.brightness() == 10);
     CHECK(rig.driver->get_brightness() == 10);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::NotReady);
+    rig.tick(2);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
 }
 
 // Falsified by: primalucelab_giotto_driver.cpp get_brightness() reporting the dark panel's kept level instead of 0,
@@ -265,13 +273,13 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - CalibratorOff darkens th
           "[primalucelab][covercalibrator][fake]") {
     Rig rig;
     REQUIRE(rig.connect());
-    rig.driver->calibrator_on(150);
+    rig.driver->calibrator_on(110);
     rig.driver->calibrator_off();
     CHECK(rig.driver->get_calibrator_state() == CalibratorState::Off);
     CHECK(rig.driver->get_brightness() == 0);
     CHECK_FALSE(rig.giotto.light());
     CHECK(rig.giotto.sets("LIGHT", 0) == 1);
-    CHECK(rig.giotto.brightness() == 150);  // the panel keeps its level; the driver sends no BRIGHTNESS 0
+    CHECK(rig.giotto.brightness() == 110);  // the panel keeps its level; the driver sends no BRIGHTNESS 0
     rig.tick();
     CHECK(rig.driver->get_brightness() == 0);
 }
@@ -282,6 +290,7 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - CalibratorOn(0) is on at
     Rig rig;
     REQUIRE(rig.connect());
     rig.driver->calibrator_on(0);
+    rig.tick(2);  // past the fade
     CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
     CHECK(rig.driver->get_brightness() == 0);
     CHECK(rig.giotto.light());
@@ -334,8 +343,8 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - An unanswered LIGHT set 
     rig.giotto.set_light_replies(false);
     REQUIRE(rig.connect());
     rig.driver->calibrator_on(90);
-    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
-    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::NotReady);
+    rig.tick(2);
     CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);  // the poll reads the lit panel
     CHECK(rig.driver->get_brightness() == 90);
     rig.driver->calibrator_off();
@@ -357,6 +366,91 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A change made outside th
     CHECK(rig.driver->get_calibrator_state() == CalibratorState::Off);
 }
 
+// Falsified by: primalucelab_giotto_driver.cpp probe() restarting fading_since on every poll of one fade, or in_fade()
+// ignoring kFadeLimit.
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A fade that does not end is served Ready after 5 s",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.giotto.set_fade_reads(-1);  // the panel reads "fading" from here on
+    rig.driver->calibrator_on(50);
+    rig.tick(9);  // 4.5 s
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::NotReady);
+    CHECK(rig.driver->get_calibrator_changing());
+    rig.tick();  // 5 s
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK_FALSE(rig.driver->get_calibrator_changing());
+    CHECK(rig.driver->get_brightness() == 50);
+}
+
+// Falsified by: primalucelab_giotto_driver.cpp probe() not stamping fading_since for a fade it reads first.
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - An outside fade is NotReady; CalibratorOff ends a fade at once",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.tick(12);  // past kFadeLimit from the fake clock's start, so an unstamped fade would read as over
+    rig.giotto.set_panel(true, 40, true);  // the Wi-Fi Virtual HandPad, fading to 40
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::NotReady);
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+
+    rig.giotto.set_fade_reads(-1);
+    rig.driver->calibrator_on(70);
+    REQUIRE(rig.driver->get_calibrator_state() == CalibratorState::NotReady);
+    rig.driver->calibrator_off();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Off);  // the rig's GIOTTO goes dark at once
+    CHECK_FALSE(rig.driver->get_calibrator_changing());
+    rig.tick();
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Off);
+}
+
+// Falsified by: primalucelab_giotto_link.cpp read_fading() faulting a unit that refuses LIGHT_STATUS at its first
+// frame, or asking it again; primalucelab_giotto_driver.cpp calibrator_on() marking a fade the unit cannot report.
+TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A unit without LIGHT_STATUS is Ready at once",
+          "[primalucelab][covercalibrator][fake]") {
+    Rig rig;
+    rig.giotto.refuse("\"LIGHT_STATUS\"");
+    REQUIRE(rig.connect());
+    CHECK(rig.giotto.count("\"LIGHT_STATUS\"") == 1);  // the first frame asked once
+    rig.driver->calibrator_on(30);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);  // as INDI serves it
+    CHECK_FALSE(rig.driver->get_calibrator_changing());
+    rig.tick(2);
+    CHECK(rig.driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK(rig.driver->get_brightness() == 30);
+    CHECK(rig.giotto.count("\"LIGHT_STATUS\"") == 1);  // and never again
+}
+
+// Falsified by: primalucelab_giotto_link.cpp read_fading() taking a LIGHT_STATUS that stops answering, or one that is
+// no text, as "not fading" once the unit reported it.
+TEST_CASE("PrimaLuceLab GIOTTO link - LIGHT_STATUS reads the fade; one that stops answering faults the frame",
+          "[primalucelab][covercalibrator][unit]") {
+    {
+        FakePrimaLuceGiotto giotto;
+        pll::GiottoLink link;
+        (void)link.connect(port_config(giotto.slave_path()));
+        CHECK_FALSE(link.reports_fading());  // no frame read yet
+        CHECK_FALSE(link.status().fading);
+        CHECK(link.reports_fading());
+        REQUIRE(link.set_light(true) == pll::PrimaLuceAck::Accepted);
+        CHECK(link.status().fading);
+        CHECK_FALSE(link.status().fading);  // one read of it, as the fake's default
+        giotto.refuse("\"LIGHT_STATUS\"");
+        require_alpaca_error([&] { (void)link.status(); }, AlpacaError::DriverException);
+        link.disconnect();
+    }
+    {
+        FakePrimaLuceGiotto giotto;
+        giotto.override_value("LIGHT_STATUS", "{}");  // no text at the first frame: not reported
+        pll::GiottoLink link;
+        (void)link.connect(port_config(giotto.slave_path()));
+        CHECK_FALSE(link.status().fading);
+        CHECK_FALSE(link.reports_fading());
+        link.disconnect();
+    }
+}
+
 // Falsified by: primalucelab_giotto_driver.cpp get_calibrator_state() throwing DriverException on a faulted frame
 // instead of Unknown.
 TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A silent GIOTTO faults, then recovers",
@@ -367,6 +461,7 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A silent GIOTTO faults, 
     rig.tick(3, kSilentBound);
     CHECK(rig.driver->get_connected());  // a young fault keeps Connected
     CHECK(rig.driver->get_calibrator_state() == CalibratorState::Unknown);
+    CHECK_FALSE(rig.driver->get_calibrator_changing());  // a faulted frame is no fade
     require_alpaca_error([&]() { (void)rig.driver->get_brightness(); }, AlpacaError::DriverException);
     require_alpaca_error([&]() { rig.driver->calibrator_on(1); }, AlpacaError::DriverException);
     CHECK_FALSE(rig.driver->get_link_fault().empty());
@@ -530,7 +625,7 @@ TEST_CASE("PrimaLuceLab GIOTTO CoverCalibrator Driver - A Disconnect leaves the 
           "[primalucelab][covercalibrator][fake]") {
     Rig rig;
     REQUIRE(rig.connect());
-    rig.driver->calibrator_on(120);
+    rig.driver->calibrator_on(112);
     rig.driver->set_connected(false);
     CHECK(rig.giotto.light());
     CHECK(rig.giotto.sets("LIGHT", 0) == 0);

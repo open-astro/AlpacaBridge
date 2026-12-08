@@ -124,7 +124,9 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   `MethodNotImplemented`, and `CoverState` is `NotPresent` (the Gemini Flat Panel's shape). Every key is unit-wide.
   Connect reads `MODNAME`, `MAX_BRIGHTNESS`, `SWVERS` and `SN` and writes nothing; a `MODNAME` without `GIOTTO`, or
   no `MAX_BRIGHTNESS` of 1 or more, is refused. `CalibratorOn(b)` sets `BRIGHTNESS` b, then `LIGHT` 1;
-  `CalibratorOff` sets `LIGHT` 0 and leaves the level; `CalibratorOn(0)` is on at zero (`Ready`). A negative level is
+  `CalibratorOff` sets `LIGHT` 0 and leaves the level; `CalibratorOn(0)` is on at zero (`NotReady`, then `Ready`).
+  The panel fades about 0.5 s after a light-on or a level change (rig, GIOTTO 150): `NotReady` from `CalibratorOn`
+  until a poll reads `LIGHT_STATUS` other than `fading`, 5 s at most (`kFadeLimit`). A negative level is
   `InvalidValue` before the connection check, one above `MaxBrightness` after it. A refused set throws
   `DriverException`; an unanswered one is no error (INDI's `LIGHT` set reads no reply), and the next poll reads the
   panel. Disconnect leaves the light as it is. The GIOTTO link claims its port under its own owner name `PrimaLuceLab
@@ -132,15 +134,18 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   counts it without a probe. Fake: `tests/fake_primalucelab_giotto.h` (errors as `Error:` lines, as the rig's GIOTTO
   writes); cases in `test_primalucelab_giotto.cpp`, in `alpacacore_primalucelab_tests`.
   - Served state per getter ([decision 0010](../../docs/decisions/0010-snapshot-served-state.md) rule 6). The poll
-    reads `LIGHT` and `BRIGHTNESS` every 500 ms, and a frame is stale once it is older than 1 s (two poll periods);
+    reads `LIGHT` with `BRIGHTNESS` (one get), then `LIGHT_STATUS`, every 500 ms, and a frame is stale once it is older than 1 s (two poll periods);
     stale alone never refuses. A `CalibratorOn` or `CalibratorOff` the unit took writes its result into the frame at
     once and drops a poll already in flight. Three failed polls in a row latch a fault; the next good poll clears it.
     A fault that stands for `util::kLinkStalenessBound`, or a port gone at once, loses the link, and its loss time is
     stamped once and consumed by the next Connect
     ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md) rule 3).
-  - `CalibratorState`: `Ready` while the frame's `LIGHT` is 1, else `Off`; a stale frame is served as the last
-    reading. A latched fault reads `Unknown`; a lost link throws `NotConnected`.
+  - `CalibratorState`: `Off` while the frame's `LIGHT` is 0; while lit, `NotReady` while the frame is fading (a
+    `CalibratorOn` writes a fading frame when the unit reports `LIGHT_STATUS`; the fade's start is kept across polls
+    and ends at `kFadeLimit`), else `Ready`. A stale frame is served as the last reading. A latched fault reads
+    `Unknown`; a lost link throws `NotConnected`.
+  - `CalibratorChanging`: true exactly while `CalibratorState` is `NotReady`; false on a latched fault.
   - `Brightness`: the frame's `BRIGHTNESS` while lit, 0 while dark (ICoverCalibratorV2); a stale frame is served as
     the last reading. A latched fault throws `DriverException`; a lost link `NotConnected`.
-  - `MaxBrightness` is read once at connect, and `CalibratorChanging`, `CoverState` (`NotPresent`) and `CoverMoving`
-    are static; none reads a frame.
+  - `MaxBrightness` is read once at connect, and `CoverState` (`NotPresent`) and `CoverMoving` are static; none reads
+    a frame.

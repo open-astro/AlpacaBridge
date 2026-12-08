@@ -106,6 +106,7 @@ public:
                 AlpacaError::NotConnected);
         }
         auto t = std::make_shared<detail::Transport>(kGiottoNames);
+        light_status_.store(-1);  // a new unit: its first frame finds out whether it reports LIGHT_STATUS
         const std::string& port = config.serial_port;
         t->open(port);
         GiottoInfo info;
@@ -167,9 +168,9 @@ public:
 
     GiottoStatus status() {
         const auto t = require(transport_.load());
-        // Unit-wide keys: get_pair() reads a node's keys, so one request a key.
-        const auto light = t->get("", "LIGHT").as_number();
-        const auto level = level_of(t->get("", "BRIGHTNESS"));
+        const auto [light_value, level_value] = t->get_pair("", "LIGHT", "BRIGHTNESS");
+        const auto light = light_value.as_number();
+        const auto level = level_of(level_value);
         if (!light || !level) {
             throw AlpacaException("PrimaLuceLab GIOTTO reported no usable LIGHT or BRIGHTNESS",
                                   AlpacaError::DriverException);
@@ -177,8 +178,11 @@ public:
         GiottoStatus s;
         s.light = *light == 1.0;  // INDI: LIGHT == 1 is on
         s.brightness = *level;
+        s.fading = read_fading(*t);
         return s;
     }
+
+    bool reports_fading() const noexcept { return light_status_.load() == 1; }
 
     PrimaLuceAck set_brightness(int brightness) {
         const auto t = require(transport_.load());
@@ -191,6 +195,32 @@ public:
     }
 
 private:
+    // LIGHT_STATUS reads "off", "fading" or "lighting" on the rig's GIOTTO (firmware 1.03.09): "fading" for about
+    // half a second after a light-on or a level change, never after a light-off. INDI reads no LIGHT_STATUS, so a
+    // unit without it is driven as before, with no fade reported.
+    bool read_fading(detail::Transport& t) {
+        const int mode = light_status_.load();  // -1 untried, 0 not reported, 1 reported
+        if (mode == 0) return false;
+        try {
+            const auto text = t.get("", "LIGHT_STATUS").as_text();
+            if (!text) {
+                throw AlpacaException("PrimaLuceLab GIOTTO reported no usable LIGHT_STATUS",
+                                      AlpacaError::DriverException);
+            }
+            if (mode != 1) {
+                light_status_.store(1);
+                ALPACA_LOG_INFO(kLog, "GIOTTO reports LIGHT_STATUS: fades are reported");
+            }
+            return *text == "fading";
+        } catch (const AlpacaException& e) {
+            if (e.error_code() == AlpacaError::NotConnected || mode == 1) throw;
+            light_status_.store(0);
+            ALPACA_LOG_INFO(kLog, std::string("GIOTTO does not report LIGHT_STATUS (") + e.what() +
+                                      "): fades are not reported");
+            return false;
+        }
+    }
+
     // MAX_BRIGHTNESS is the range ASCOM's MaxBrightness reports: a unit without one is not driven (INDI's handshake
     // fails on it too).
     static int read_max_brightness(detail::Transport& t, const std::string& port) {
@@ -223,6 +253,7 @@ private:
     }
 
     std::atomic<std::shared_ptr<detail::Transport>> transport_;
+    std::atomic<int> light_status_{-1};  // read_fading(): -1 untried, 0 not reported, 1 reported
 };
 
 GiottoLink::GiottoLink() : impl_(std::make_unique<Impl>()) {}
@@ -238,6 +269,8 @@ bool GiottoLink::link_alive() const noexcept { return impl_->link_alive(); }
 std::string GiottoLink::link_fault() const { return impl_->link_fault(); }
 
 GiottoStatus GiottoLink::status() { return impl_->status(); }
+
+bool GiottoLink::reports_fading() const noexcept { return impl_->reports_fading(); }
 
 PrimaLuceAck GiottoLink::set_brightness(int brightness) { return impl_->set_brightness(brightness); }
 
