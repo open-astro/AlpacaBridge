@@ -2357,6 +2357,32 @@ TEST_CASE("Bisque link loss - a slew the lost link left running gets Abort() fir
     CHECK(since[1] == "IsParked");
 }
 
+// An Abort() TheSkyX acknowledges but the mount ignores: the reconnect must not read as a stopped mount.
+TEST_CASE("Bisque link loss - an Abort the mount ignores on the reconnect is sent again, three times at most",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    lose_link(rig);
+    SECTION("never obeyed: the connect fails and the next one sends the stop again") {
+        rig.mount.ignore_aborts = 10;
+        require_alpaca_error([&] { rig.driver->set_connected(true); }, alpacacore::AlpacaError::DriverException);
+        CHECK_FALSE(rig.driver->get_connected());
+        CHECK(rig.mount.abort_commands.load() == 3);
+        rig.mount.ignore_aborts = 0;
+        REQUIRE_NOTHROW(rig.driver->set_connected(true));
+        CHECK(rig.mount.abort_commands.load() == 4);
+    }
+    SECTION("the second is obeyed: the connect succeeds") {
+        rig.mount.ignore_aborts = 1;
+        REQUIRE_NOTHROW(rig.driver->set_connected(true));
+        CHECK(rig.mount.abort_commands.load() == 2);
+    }
+    pause_poll(*rig.driver);
+    CHECK_FALSE(rig.mount.slewing.load());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 TEST_CASE("Bisque AbortSlew - a running MoveAxis is stopped too", "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;
     REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.5));
