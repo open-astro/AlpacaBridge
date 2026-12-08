@@ -1258,10 +1258,15 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #define CS_WANDERERASTRO(X)
 #endif
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
-#define CS_PRIMALUCELAB(X)                                                                      \
-    X(primalucelab_focuser)                                                                     \
-    X(primalucelab_rotator) X(primalucelab_observingconditions) X(primalucelab_covercalibrator) \
-        X(primalucelab_covercalibrator_giotto)
+// The formatter does not reach a fixed point on this continuation list.
+// clang-format off
+#define CS_PRIMALUCELAB(X) \
+    X(primalucelab_focuser) \
+    X(primalucelab_rotator) \
+    X(primalucelab_observingconditions) \
+    X(primalucelab_covercalibrator) \
+    X(primalucelab_covercalibrator_giotto)
+// clang-format on
 #else
 #define CS_PRIMALUCELAB(X)
 #endif
