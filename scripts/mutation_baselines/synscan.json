@@ -322,30 +322,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
-    "at": 873,
-    "mutator": "cxx_ge_to_lt",
-    "line": "if (socket_fd_ >= 0) {",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan wrapper - a network disconnect closes the socket so the peer sees the end of the stream. Already killed by the batch 01 case (added in 1c6f36a2c); RED line shows it fails with the mutant."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
-    "at": 874,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "close(socket_fd_);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan wrapper - a network disconnect closes the socket so the peer sees the end of the stream. Already killed by the batch 01 case (added in 1c6f36a2c); RED line shows it fails with the mutant."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
-    "at": 874,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "close(socket_fd_);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan wrapper - a network disconnect closes the socket so the peer sees the end of the stream. Already killed by the batch 01 case (added in 1c6f36a2c); RED line shows it fails with the mutant."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
     "at": 875,
     "mutator": "cxx_assign_const",
     "line": "socket_fd_ = -1;",
@@ -400,14 +376,6 @@
     "reason": "Same as mutant 30: the SO_RCVTIMEO setsockopt call has no reader."
   },
   {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
-    "at": 1110,
-    "mutator": "cxx_remove_void_call",
-    "line": "pimpl_->set_send_fault(std::move(hook));",
-    "classification": "misreport",
-    "reason": "set_send_fault_for_testing() forwards the hook to pimpl_->set_send_fault(); Mull misreports the removal (the std::function is passed by value). 'SynScan async - Unpark reports stops it could not send' (test_synscan_async_park.cpp:878) arms SendFaultGuard(EHOSTUNREACH) and CHECKs fault.failed() >= 1 plus Unpark throwing 'Unpark could not stop the park slew'; with no hook installed neither holds. Many other SendFaultGuard cases fail the same way."
-  },
-  {
     "file": "AlpacaCore/src/vendors/synscan/synscan_schema.cpp",
     "at": 44,
     "mutator": "cxx_replace_scalar_call_nz",
@@ -438,54 +406,6 @@
     "line": "catalog.add(std::move(schema));",
     "classification": "misreport",
     "reason": "catalog.add(std::move(schema)) removed: the SynScan key is no longer registered. 'Builtin catalog - SynScan normalize ...' cases (test_catalog_builtins.cpp:2619, 2707) normalize kSynScanKey and require specific rejections/warnings; with no schema they fail. Mull misreports the std::move argument call."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 235,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "double offset_seconds = std::difftime(local_time, utc_as_local);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a UTCDate write sends the host zone and DST flag. Killed by the existing case (added in batch 02, commit 177878ab4); no new test."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 235,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "double offset_seconds = std::difftime(local_time, utc_as_local);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a UTCDate write sends the host zone and DST flag. Killed by the existing case (added in batch 02, commit 177878ab4); no new test."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 236,
-    "mutator": "cxx_assign_const",
-    "line": "info.offset_minutes = static_cast<int>(std::round(offset_seconds / 60.0));",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a UTCDate write sends the host zone and DST flag. Killed by the existing case (added in batch 02, commit 177878ab4); no new test. The text form of 236:25 and 237:14 does not compile (-Werror), RED line is from patches/b03-236-cxx_assign_const.diff."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 236,
-    "mutator": "cxx_div_to_mul",
-    "line": "info.offset_minutes = static_cast<int>(std::round(offset_seconds / 60.0));",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a UTCDate write sends the host zone and DST flag. Killed by the existing case (added in batch 02, commit 177878ab4); no new test."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 237,
-    "mutator": "cxx_assign_const",
-    "line": "info.dst = local_tm.tm_isdst > 0;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a UTCDate write sends the host zone and DST flag. Killed by the existing case (added in batch 02, commit 177878ab4); no new test. The text form of 236:25 and 237:14 does not compile (-Werror), RED line is from patches/b03-237-cxx_assign_const.diff."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 237,
-    "mutator": "cxx_gt_to_ge",
-    "line": "info.dst = local_tm.tm_isdst > 0;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a UTCDate write sends the host zone and DST flag. Killed by the existing case (added in batch 02, commit 177878ab4); no new test."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -528,36 +448,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 580,
-    "mutator": "cxx_remove_void_call",
-    "line": "check_connected();",
-    "classification": "misreport",
-    "reason": "Contract sweep - synscan_telescope - operations throw NotConnected (test_contract_sweep.cpp, CS_T1_NOTCONN via case_operations_throw_not_connected; tags [contract][tier1][synscan_telescope], so the [synscan],[catalog] filter dropped it). The probe list for telescopes includes get_aperture_diameter (test_contract_sweep.cpp:845); the case does CHECK(error_code_of(fn)==NotConnected) on a never-connected driver. Without check_connected() at :580 the getter returns aperture_diameter_m_ and the CHECK fails. Same probe on main (:845).",
-    "identity": [
-      3,
-      9,
-      0,
-      26,
-      ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 592,
-    "mutator": "cxx_remove_void_call",
-    "line": "check_connected();",
-    "classification": "misreport",
-    "reason": "Contract sweep - synscan_telescope - operations throw NotConnected (test_contract_sweep.cpp, CS_T1_NOTCONN via case_operations_throw_not_connected; tags [contract][tier1][synscan_telescope], so the [synscan],[catalog] filter dropped it). Probe get_aperture_area (test_contract_sweep.cpp:846): with check_connected() removed at :592 the getter returns 0.0 instead of throwing NotConnected, so the CHECK fails.",
-    "identity": [
-      4,
-      9,
-      0,
-      26,
-      ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 595,
     "mutator": "cxx_gt_to_ge",
     "line": "return d > 0.0 ? std::numbers::pi * (d / 2.0) * (d / 2.0) : 0.0;",
@@ -581,21 +471,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 781,
-    "mutator": "cxx_remove_void_call",
-    "line": "check_connected();",
-    "classification": "misreport",
-    "reason": "Contract sweep - synscan_telescope - operations throw NotConnected (test_contract_sweep.cpp, CS_T1_NOTCONN via case_operations_throw_not_connected; tags [contract][tier1][synscan_telescope], so the [synscan],[catalog] filter dropped it). Probe get_focal_length (test_contract_sweep.cpp:847): without check_connected() at :781 the getter returns focal_length_m_ and the NotConnected CHECK fails. (The deferred-connect case only reads it connected.)",
-    "identity": [
-      13,
-      9,
-      0,
-      26,
-      ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 828,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (polled_.fault().empty() && guide_position_valid_ && clock_.now() < position_override_until_ &&",
@@ -608,38 +483,6 @@
       36,
       "((void)(polled_.fault()), true)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 903,
-    "mutator": "cxx_remove_void_call",
-    "line": "check_connected();  // an ASCOM member: InvalidValue first, then NotConnected",
-    "classification": "misreport",
-    "reason": "Contract sweep - synscan_telescope - operations throw NotConnected (test_contract_sweep.cpp, CS_T1_NOTCONN via case_operations_throw_not_connected; tags [contract][tier1][synscan_telescope], so the [synscan],[catalog] filter dropped it). The telescope probe list has set_slew_settle_time(1) (test_contract_sweep.cpp:849); on a disconnected driver the case requires NotConnected. Without check_connected() at :903 the setter stores 1 and returns, so the CHECK fails. (The InvalidValue-first order stays pinned by test_synscan_telescope.cpp:1518 and the sweep's set_slew_settle_time(-1) probe.)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1109,
-    "mutator": "cxx_add_to_sub",
-    "line": "info.year = (local_tm.tm_year + 1900) % 100;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a UTCDate write sends the client's date and time as local fields. killed by the batch 04 case (b04 :1097/:1107 coverage); no new test"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1109,
-    "mutator": "cxx_rem_to_div",
-    "line": "info.year = (local_tm.tm_year + 1900) % 100;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a UTCDate write sends the client's date and time as local fields. killed by the batch 04 case; no new test"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1110,
-    "mutator": "cxx_assign_const",
-    "line": "info.timezone_offset_minutes = tz_info.offset_minutes;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a UTCDate write sends the client's date and time as local fields. killed by the batch 04 case (zone byte 251 vs 0 under EST); text form BUILD-FAIL, patches/b05-1110-cxx_assign_const.diff"
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -773,21 +616,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1205,
-    "mutator": "cxx_assign_const",
-    "line": "park_poll_failures_ = 0;",
-    "classification": "misreport",
-    "reason": "The claim sets park_poll_failures_ = 0; the mutant starts every Park at 1, so the threshold of 3 (kParkPollFailureThreshold, :96; check at :4384) is reached after two dropped replies. Case \"SynScan async - Park survives dropped status replies below the threshold\" (test_synscan_async_park.cpp:437, tags [synscan][telescope][async]) drops exactly two replies after goto_seen, before the body's first status read, and asserts CHECK(driver->get_at_park()): with the mutant the second drop is failure 3 and the Park fails, so the CHECK fails. \"SynScan async - Park failure count resets on a good status reply\" (:458) also fails (replies 1 and 2 dropped). Same code and cases on main.",
-    "identity": [
-      1,
-      33,
-      0,
-      34,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 1208,
     "mutator": "cxx_assign_const",
     "line": "guide_position_valid_ = false;",
@@ -799,21 +627,6 @@
       0,
       36,
       "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1223,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_slew_body(",
-    "classification": "misreport",
-    "reason": "With start_slew_body() removed Park never spawns its body: no GOTO is sent and Slewing/parking_ stay true forever. \"SynScan async - Park returns immediately, AtPark flips when the slew ends\" (test_synscan_async_park.cpp:365, tags [synscan][telescope][async]) does REQUIRE(wait_until(goto_seen)), CHECK(goto_count==1) and REQUIRE(advance_until(... get_at_park())), all of which fail. So do the other park cases (\"Park survives dropped...\" :437, case B :1187). This is Mull's std::function-by-value remove_void_call misreport (addendum). Same on main.",
-    "identity": [
-      1,
-      9,
-      131,
-      15,
-      "((void)([this, park_altaz, park_target_first, park_target_second](util::OperationContext& ctx) {\n                std::unique_lock<std::mutex> lock(mutex_);\n                util::ParkSlewHooks hooks;\n                // Every wire exchange below runs with mutex_ released (the hooks take `lock` back before they\n                // return), and a hook never touches a flag once a newer initiator has superseded this body.\n                const auto superseded = [&ctx] { return ctx.stop_reason() == util::StopReason::Superseded; };\n                hooks.still_parking = [this] { return connected_ && parking_; };\n                hooks.superseded = superseded;\n                hooks.abandon = [this, superseded] {\n                    if (!superseded()) {\n                        parking_ = false;\n                    }\n                };\n                const auto dispatch = [&] {\n                    if (park_altaz) {\n                        do_slew_to_altaz_locked(park_target_second, park_target_first, lock,\n                                                [&ctx] { return !slot_stopped(&ctx); });\n                    } else {\n                        do_slew_to_coordinates_locked(\n                            park_target_first, park_target_second, lock, [&ctx] { return !slot_stopped(&ctx); }, false);\n                    }\n                };\n                const auto poll_slewing = [&] {\n                    return poll_hardware_slewing_locked(lock, true, std::nullopt,\n                                                        [&ctx] { return slot_stopped(&ctx); });\n                };\n                const auto stop_tracking = [&] {\n                    if (!send_in_turn(\n                            lock, [&] { return !superseded(); },\n                            [] { SynScanProtocolWrapper::instance().set_tracking_mode(0); }) ||\n                        superseded()) {\n                        return;\n                    }\n                    set_tracking_mode_cached_locked(0);\n                    tracking_mode_valid_ = true;\n                    invalidate_readback_tick_locked();\n                };\n                hooks.fail = [&](const std::string& message) { fail_park_locked(message, ctx, lock); };\n                // The park GOTO runs no landing refinement, so a miss gets the one repeat GOTO a slew gets (#1105).\n                // Only for the #1105 miss (goto_repeat_allowed_locked(), #2763); a refused or limit-stopped GOTO fails.\n                hooks.repeat_on_miss = true;\n                double landed_miss_arcsec = 0.0;\n                double landed_first_arcsec = 0.0;   // RA or azimuth, unprojected\n                double landed_second_arcsec = 0.0;  // Dec or altitude\n                const auto repeat_allowed = [&] {\n                    return goto_repeat_allowed_locked(\n                        landed_miss_arcsec, landed_first_arcsec, landed_second_arcsec, [&](double a, double b) {\n                            return park_altaz\n                                       ? util::angular_separation_arcsec(a, b, park_target_first, park_target_second)\n                                       : util::angular_separation_arcsec(a * kHoursToDegrees, b,\n                                                                         park_target_first * kHoursToDegrees,\n                                                                         park_target_second);\n                        });\n                };\n                const auto verify_at_target = [&]() -> std::string {\n                    const RawSample raw =\n                        without_lock(lock, [this] { return sample_raw(use_precise_commands_, true); });\n                    if (superseded()) {\n                        return {};  // a newer operation owns the state; the flow abandons\n                    }\n                    const PolledFrame landed = decode_sample_locked(raw, use_precise_commands_, PolledFrame{});\n                    if (park_altaz && !landed.altaz_known) {\n                        return \"Park: the mount did not report its altitude and azimuth\";\n                    }\n                    const double miss_arcsec =\n                        park_altaz\n                            ? util::angular_separation_arcsec(landed.az_degrees, landed.alt_degrees, park_target_first,\n                                                              park_target_second)\n                            : util::angular_separation_arcsec(landed.ra_hours * kHoursToDegrees, landed.dec_degrees,\n                                                              park_target_first * kHoursToDegrees, park_target_second);\n                    if (miss_arcsec <= kLandingRefineLimitArcsec) {\n                        return {};\n                    }\n                    landed_miss_arcsec = miss_arcsec;\n                    if (park_altaz) {\n                        double az = std::fmod(std::abs(landed.az_degrees - park_target_first), 360.0);\n                        landed_first_arcsec = std::min(az, 360.0 - az) * 3600.0;\n                        landed_second_arcsec = std::abs(landed.alt_degrees - park_target_second) * 3600.0;\n                    } else {\n                        landed_first_arcsec =\n                            std::abs(util::shortest_ra_delta_hours(park_target_first, landed.ra_hours)) *\n                            kHoursToDegrees * 3600.0;\n                        landed_second_arcsec = std::abs(landed.dec_degrees - park_target_second) * 3600.0;\n                    }\n                    const std::string message = \"Park ended \" + std::to_string(static_cast<long>(miss_arcsec)) +\n                                                \" arcsec from the park position (limit \" +\n                                                std::to_string(static_cast<long>(kLandingRefineLimitArcsec)) +\n                                                \" arcsec): the mount did not reach it\";\n                    ALPACA_LOG_WARN(\"SynScan\", message);\n                    return message;\n                };\n                const auto complete = [&] {\n                    if (superseded()) {\n                        return;\n                    }\n                    // The measurement is read with mutex_ released and published together with AtPark and\n                    // Slewing, in one locked step.\n                    publish_measurement_released(lock, superseded);\n                    if (superseded()) {\n                        return;\n                    }\n                    set_slewing_locked(false);\n                    slew_hold_.clear();\n                    guide_position_valid_ = false;\n                    parked_ = true;\n                    parking_ = false;\n                };\n                // Held by reference: each lambda lives to the end of this body, past run_park_slew(), and a\n                // reference fits std::function's own storage, so the assignment allocates nothing.\n                hooks.dispatch = std::ref(dispatch);\n                hooks.poll_slewing = std::ref(poll_slewing);\n                hooks.stop_tracking = std::ref(stop_tracking);\n                hooks.repeat_allowed = std::ref(repeat_allowed);\n                hooks.verify_at_target = std::ref(verify_at_target);\n                hooks.complete = std::ref(complete);\n                util::run_park_slew(ctx, lock, clock_, slew_settle_time_seconds_, hooks);\n            }), (void)(displaced), (void)([&] {\n                parking_ = false;\n                set_slewing_locked(prev_slewing);\n                at_home_ = prev_at_home;\n                // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set): the cap bodies\n                // were cancelled when the flags were taken over, so a restored jog has no 60 s limit until it is\n                // renewed.\n                manual_axis_slewing_[0] = prev_manual[0];\n                manual_axis_slewing_[1] = prev_manual[1];\n                position_override_until_ = prev_override;\n                slew_hold_.clear();\n                guide_position_valid_ = prev_guide_valid;\n            }))"
     ]
   },
   {
@@ -888,68 +701,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1299,
-    "mutator": "cxx_init_const",
-    "line": "double az = std::fmod(std::abs(landed.az_degrees - park_target_first), 360.0);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan - an alt-az park GOTO the handset ends 49 arcmin off in azimuth is repeated once and parks. killed by the batch 05 case (existing): the 49 arcmin alt-az repeat is refused under this mutant"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1299,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "double az = std::fmod(std::abs(landed.az_degrees - park_target_first), 360.0);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan - an alt-az park GOTO the handset ends 49 arcmin off in azimuth is repeated once and parks. killed by the batch 05 case (existing): the 49 arcmin alt-az repeat is refused under this mutant",
-    "identity": [
-      1,
-      37,
-      0,
-      102,
-      "((void)(std::abs(landed.az_degrees - park_target_first)), (void)(360.0), 42)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1299,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "double az = std::fmod(std::abs(landed.az_degrees - park_target_first), 360.0);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan - an alt-az park GOTO the handset ends 49 arcmin off in azimuth is repeated once and parks. killed by the batch 05 case (existing): the 49 arcmin alt-az repeat is refused under this mutant",
-    "identity": [
-      1,
-      47,
-      0,
-      94,
-      "((void)(landed.az_degrees - park_target_first), 42)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1299,
-    "mutator": "cxx_sub_to_add",
-    "line": "double az = std::fmod(std::abs(landed.az_degrees - park_target_first), 360.0);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan - an alt-az park GOTO the handset ends 49 arcmin off in azimuth is repeated once and parks. killed by the batch 05 case (existing): the 49 arcmin alt-az repeat is refused under this mutant"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1301,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "landed_second_arcsec = std::abs(landed.alt_degrees - park_target_second) * 3600.0;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan - an alt-az park GOTO the handset ends 49 arcmin off in azimuth is repeated once and parks. killed by the batch 05 case (existing): the 49 arcmin alt-az repeat is refused under this mutant"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1301,
-    "mutator": "cxx_sub_to_add",
-    "line": "landed_second_arcsec = std::abs(landed.alt_degrees - park_target_second) * 3600.0;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan - an alt-az park GOTO the handset ends 49 arcmin off in azimuth is repeated once and parks. killed by the batch 05 case (existing): the 49 arcmin alt-az repeat is refused under this mutant"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 1325,
     "mutator": "cxx_remove_void_call",
     "line": "set_slewing_locked(false);",
@@ -991,21 +742,6 @@
       0,
       44,
       "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1345,
-    "mutator": "cxx_assign_const",
-    "line": "at_home_ = prev_at_home;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan slot - a refused goto start on an idle mount cancels nothing. Killed by the existing case (extended in batch 05 with CHECK_FALSE(get_at_home())); the patch applies at_home_ = prev_at_home || true at the Park restore.",
-    "identity": [
-      1,
-      26,
-      0,
-      27,
-      "= true;"
     ]
   },
   {
@@ -1178,21 +914,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1721,
-    "mutator": "cxx_remove_void_call",
-    "line": "invalidate_readback_top_locked();",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan PulseGuide - an intervening keypad slew invalidates the old readback reference. Killed by the existing case (RED-RUN exit=42 b08: 8try existing); the text form compiled.",
-    "identity": [
-      2,
-      29,
-      0,
-      61,
-      ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 1749,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (connected_) {",
@@ -1322,21 +1043,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1833,
-    "mutator": "cxx_assign_const",
-    "line": "prev_at_home = at_home_;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan slot - a refused goto start on an idle mount cancels nothing. Killed by the existing case via its Park rollback (patch b08-1829; RED-RUN exit=42 b08: 10p existing).",
-    "identity": [
-      2,
-      26,
-      0,
-      27,
-      "= true;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 1845,
     "mutator": "cxx_assign_const",
     "line": "guide_position_valid_ = false;",
@@ -1378,21 +1084,6 @@
       0,
       32,
       "((void)(connected_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1907,
-    "mutator": "cxx_assign_const",
-    "line": "at_home_ = prev_at_home;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan slot - a refused goto start on an idle mount cancels nothing. Killed by the existing case (patch b08-1903 with '|| true'; RED-RUN exit=42 b08: 16p2 existing).",
-    "identity": [
-      2,
-      26,
-      0,
-      27,
-      "= true;"
     ]
   },
   {
@@ -1440,14 +1131,6 @@
       76,
       "((void)(connected_), true)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2058,
-    "mutator": "cxx_lt_to_le",
-    "line": "if (axis < 0 || axis > 2) {",
-    "classification": "misreport",
-    "reason": "Contract sweep case 'Contract sweep - synscan_telescope - Can getters' (test_contract_sweep.cpp:1345) calls t.get_can_move_axis(0); the mutant (axis <= 0 throws) raises InvalidValue there and the CHECK at :1361 fails. It lacks the [synscan] tag, so Mull's filter skipped it."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -1909,29 +1592,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2885,
-    "mutator": "cxx_eq_to_ne",
-    "line": "restore = CapStopRestore{axis == 0 && tracking_mode_valid_ ? tracking_mode_cached_ : 0, false};",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan MoveAxis - a Tracking write made during an RA jog is what the cap stop restores. already killed by the existing case (batch 04 :775) at the RED line; its RA restore check fails when the cap stop's restore is skipped or sent for the wrong axis"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2891,
-    "mutator": "cxx_gt_to_le",
-    "line": "if (restore.mode > 0) {",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan MoveAxis - a Tracking write made during an RA jog is what the cap stop restores. already killed by the existing case (batch 04 :775) at the RED line; its RA restore check fails when the cap stop's restore is skipped or sent for the wrong axis",
-    "identity": [
-      1,
-      38,
-      0,
-      39,
-      "<="
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 2916,
     "mutator": "cxx_init_const",
     "line": "double first = 0.0;",
@@ -1945,51 +1605,6 @@
     "line": "double second = 0.0;",
     "classification": "equivalent",
     "reason": "double second = 0.0 -> 1: assigned in both branches before its single read."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2923,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "second = decode_angle(raw.second, bits);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan MoveAxis - an alt-az cap stop whose axis keeps moving is resent and fails after 3 stops. killed by the existing case (RED-RUN exit=42 with that case as the filter)",
-    "identity": [
-      1,
-      26,
-      0,
-      56,
-      "((void)(raw.second), (void)(bits), 42)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2923,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "second = decode_angle(raw.second, bits);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan MoveAxis - an alt-az cap stop whose axis keeps moving is resent and fails after 3 stops. killed by the existing case (RED-RUN exit=42 with that case as the filter)",
-    "identity": [
-      1,
-      26,
-      0,
-      56,
-      "((void)(raw.second), (void)(bits), 0)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2954,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (restore.mode > 0) {",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan MoveAxis - a cap stop restores the RA tracking mode and a Dec cap stop writes none. killed by the existing case (RED-RUN exit=42 with that case as the filter)",
-    "identity": [
-      2,
-      26,
-      0,
-      27,
-      ">="
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -2476,81 +2091,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3902,
-    "mutator": "cxx_eq_to_ne",
-    "line": "if (axis == 1) {",
-    "classification": "misreport",
-    "reason": "Case 'SynScan GOTO landing - Dec scatter of the GOTO is removed by a timed move, never another GOTO (#1027), SECTION 'handset reports west'' (AlpacaCore/tests/test_synscan_goto_landing.cpp:837): with the pier read dropped or never flipped (pier never 'W') the Dec timed move runs the wrong way on the west pier, the miss doubles each round, and CHECK(dec_error_arcsec(...) < 3.0) / CHECK(counter.warns == 0) fail. Also the async twin at :862 for the east default is unaffected.",
-    "identity": [
-      2,
-      18,
-      0,
-      20,
-      "!="
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3903,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "const char pier = without_lock(lock, [&protocol] { return protocol.get_pointing_state(); });",
-    "classification": "misreport",
-    "reason": "Case 'SynScan GOTO landing - Dec scatter of the GOTO is removed by a timed move, never another GOTO (#1027), SECTION 'handset reports west'' (AlpacaCore/tests/test_synscan_goto_landing.cpp:837): with the pier read dropped or never flipped (pier never 'W') the Dec timed move runs the wrong way on the west pier, the miss doubles each round, and CHECK(dec_error_arcsec(...) < 3.0) / CHECK(counter.warns == 0) fail. Also the async twin at :862 for the east default is unaffected.",
-    "identity": [
-      1,
-      31,
-      0,
-      104,
-      "((void)(lock), (void)([&protocol] { return protocol.get_pointing_state(); }), 42)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3903,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "const char pier = without_lock(lock, [&protocol] { return protocol.get_pointing_state(); });",
-    "classification": "misreport",
-    "reason": "Case 'SynScan GOTO landing - Dec scatter of the GOTO is removed by a timed move, never another GOTO (#1027), SECTION 'handset reports west'' (AlpacaCore/tests/test_synscan_goto_landing.cpp:837): with the pier read dropped or never flipped (pier never 'W') the Dec timed move runs the wrong way on the west pier, the miss doubles each round, and CHECK(dec_error_arcsec(...) < 3.0) / CHECK(counter.warns == 0) fail. Also the async twin at :862 for the east default is unaffected.",
-    "identity": [
-      1,
-      71,
-      0,
-      100,
-      "((void)(protocol), 42)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3903,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "const char pier = without_lock(lock, [&protocol] { return protocol.get_pointing_state(); });",
-    "classification": "misreport",
-    "reason": "Case 'SynScan GOTO landing - Dec scatter of the GOTO is removed by a timed move, never another GOTO (#1027), SECTION 'handset reports west'' (AlpacaCore/tests/test_synscan_goto_landing.cpp:837): with the pier read dropped or never flipped (pier never 'W') the Dec timed move runs the wrong way on the west pier, the miss doubles each round, and CHECK(dec_error_arcsec(...) < 3.0) / CHECK(counter.warns == 0) fail. Also the async twin at :862 for the east default is unaffected.",
-    "identity": [
-      1,
-      31,
-      0,
-      104,
-      "((void)(lock), (void)([&protocol] { return protocol.get_pointing_state(); }), 0)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3903,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "const char pier = without_lock(lock, [&protocol] { return protocol.get_pointing_state(); });",
-    "classification": "misreport",
-    "reason": "Case 'SynScan GOTO landing - Dec scatter of the GOTO is removed by a timed move, never another GOTO (#1027), SECTION 'handset reports west'' (AlpacaCore/tests/test_synscan_goto_landing.cpp:837): with the pier read dropped or never flipped (pier never 'W') the Dec timed move runs the wrong way on the west pier, the miss doubles each round, and CHECK(dec_error_arcsec(...) < 3.0) / CHECK(counter.warns == 0) fail. Also the async twin at :862 for the east default is unaffected.",
-    "identity": [
-      1,
-      71,
-      0,
-      100,
-      "((void)(protocol), 0)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 3904,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (lost_ownership_locked(claim, ctx)) {",
@@ -2563,22 +2103,6 @@
       50,
       "((void)(claim), (void)(ctx), false)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3908,
-    "mutator": "cxx_assign_const",
-    "line": "signed_rate = -signed_rate;",
-    "classification": "misreport",
-    "reason": "Case 'SynScan GOTO landing - Dec scatter of the GOTO is removed by a timed move, never another GOTO (#1027), SECTION 'handset reports west'' (AlpacaCore/tests/test_synscan_goto_landing.cpp:837) fails: on the west pier the Dec rate is not reversed (or becomes 42 deg/s), so the move goes the wrong way and CHECK(dec_error_arcsec < 3.0) fails."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3908,
-    "mutator": "cxx_minus_to_noop",
-    "line": "signed_rate = -signed_rate;",
-    "classification": "misreport",
-    "reason": "Case 'SynScan GOTO landing - Dec scatter of the GOTO is removed by a timed move, never another GOTO (#1027), SECTION 'handset reports west'' (AlpacaCore/tests/test_synscan_goto_landing.cpp:837) fails: on the west pier the Dec rate is not reversed (or becomes 42 deg/s), so the move goes the wrong way and CHECK(dec_error_arcsec < 3.0) fails."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -2692,29 +2216,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4377,
-    "mutator": "cxx_assign_const",
-    "line": "park_poll_failures_ = 0;",
-    "classification": "misreport",
-    "reason": "test_synscan_async_park.cpp:458 (cc26 :441) 'Park failure count resets on a good status reply': L reads 1,2 dropped, 3 good, 4,5 dropped, 6 lands. With the reset replaced by 1 the good read leaves the count at 1, reads 4 and 5 reach 3 (kParkPollFailureThreshold, :4385) and the Park fails, so CHECK(driver->get_at_park()) fails.",
-    "identity": [
-      3,
-      37,
-      0,
-      38,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4386,
-    "mutator": "cxx_ge_to_lt",
-    "line": "if (failures >= kParkPollFailureThreshold) {",
-    "classification": "misreport",
-    "reason": "`failures >= kParkPollFailureThreshold` -> `<`: the first dropped reply (1 < 3) throws and fails the Park. test_synscan_async_park.cpp:437 (cc26 :424) 'Park survives dropped status replies below the threshold' drops 2 replies and does CHECK(driver->get_at_park()), and :518 (cc26 :510) 'Park fails after three consecutive dropped status replies' expects CHECK(st->drop_slew_status.load()==0) after exactly three; both fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 4435,
     "mutator": "cxx_init_const",
     "line": "int mode = 0;",
@@ -2746,56 +2247,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4553,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "const auto equatorial = slew_.running() ? served_equatorial_or_measure(lock) : measure_equatorial(lock);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan equatorial mount without a site - Park slews to the saved RA and Dec. killed by the existing batch 05 case: it moves the handset to RA 6 h before SetPark with the poll frame still at 0 h, so a polled read parks at the wrong RA",
-    "identity": [
-      1,
-      33,
-      0,
-      48,
-      "((void)(slew_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 4554,
     "mutator": "cxx_assign_const",
     "line": "park_alignment_mode_ = AlignmentMode::GermanPolar;",
     "classification": "equivalent",
     "reason": "park_alignment_mode_ is read only as `== AlignmentMode::AltAz` (:1169, :4570). `= AlignmentMode::GermanPolar` and the mutant's non-AltAz integer both give false there, so the value is indistinguishable."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4555,
-    "mutator": "cxx_assign_const",
-    "line": "park_ra_uses_hour_angle_ = false;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan equatorial mount without a site - Park slews to the saved RA and Dec. killed by the existing batch 05 case: the hour-angle branch parks at the sidereal time, not RA 6 h (patch b16-4555)",
-    "identity": [
-      1,
-      34,
-      0,
-      35,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4557,
-    "mutator": "cxx_assign_const",
-    "line": "park_dec_degrees_ = equatorial.second;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan equatorial mount without a site - Park slews to the saved RA and Dec. killed by the existing batch 05 case: it decodes the park GOTO Dec (,10000000) so 42 degrees fails (patch b16-4557)",
-    "identity": [
-      1,
-      27,
-      0,
-      28,
-      "= 42;"
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -2826,14 +2282,6 @@
       29,
       "= 42;"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4600,
-    "mutator": "cxx_assign_const",
-    "line": "info.longitude_degrees = site_longitude_cached_;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan Telescope Driver - a site write sends the written coordinate and keeps the other. killed by the existing batch 04 case: a latitude write decodes the W payload, whose longitude must stay the handset's (patch b16-4600)"
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -2894,14 +2342,6 @@
       20,
       "((void)(owns), true)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4679,
-    "mutator": "cxx_remove_void_call",
-    "line": "record_goto_origin_locked(true);",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan - an alt-az park GOTO the handset ends 49 arcmin off in azimuth is repeated once and parks (batch 05 case). killed by the batch 05 case; the alt-az 49 arcmin repeat needs the GOTO origin, so removing record_goto_origin_locked(true) leaves one GOTO instead of two."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -3307,14 +2747,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5217,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "int clock_resync_starts_for_testing() const { return clock_resync_starts_.load(); }",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a re-sync after a client UTCDate write still writes the host clock. killed by existing case (batch 18 asserts starts == 1 then 2)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 5487,
     "mutator": "cxx_remove_void_call",
     "line": "synscan->set_slew_spawn_for_testing(std::move(spawn));",
@@ -3368,22 +2800,6 @@
     "line": "synscan->set_clock_resync_done_hook_for_testing(std::move(hook));",
     "classification": "misreport",
     "reason": "test_synscan_clock_trust.cpp (Rig constructor :270) e.g. 'SynScan host clock - a host clock step while connected re-syncs the mount clock' :351: rig.done never records, so REQUIRE(rig.done.wait(1, kBound) == optional<bool>(true)) fails; the case at :868 'a done hook that throws does not escape the re-sync body' also depends on the hook. This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5536,
-    "mutator": "cxx_ne_to_eq",
-    "line": "return synscan != nullptr ? synscan->clock_resync_starts_for_testing() : 0;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a re-sync after a client UTCDate write still writes the host clock. killed by existing case (batch 18)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5536,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "return synscan != nullptr ? synscan->clock_resync_starts_for_testing() : 0;",
-    "classification": "misreport",
-    "reason": "Killed by hand by SynScan host clock - a re-sync after a client UTCDate write still writes the host clock. killed by existing case (batch 18)"
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
