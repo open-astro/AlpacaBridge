@@ -2932,6 +2932,22 @@ TEST_CASE("SynScan MoveAxis - a MoveAxis not renewed for 60 s is stopped and Sle
     CHECK(read_slewing(*rig.driver) == SlewingRead::False);
 }
 
+// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
+TEST_CASE("SynScan MoveAxis - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
+          "[synscan][telescope][goto-safety][motion-limits]") {
+    MoveAxisBoundRig rig;
+    rig.driver->set_move_axis_time_limit(std::chrono::seconds(20));
+    rig.start_move(0);
+    rig.advance(std::chrono::seconds(19));
+    CHECK(rig.stops(kRaMotor) == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    rig.advance(std::chrono::seconds(2));
+    CHECK(rig.stops(kRaMotor) == kStopCommands);
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("ran 20 s, the longest allowed; the driver stopped it") != std::string::npos);
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("SynScan MoveAxis - a 60 s bound stop ends that MoveAxis in the lease book",

@@ -5255,6 +5255,32 @@ TEST_CASE("iOptron motion bound - a MoveAxis left running past its dead-man is s
     driver->set_connected(false);
 }
 
+// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
+TEST_CASE("iOptron motion bound - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
+          "[ioptron][telescope][unit][fake][goto-safety][motion-limits]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    driver->set_move_axis_time_limit(std::chrono::seconds(20));
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    driver->move_axis(0, driver->get_axis_rate_range(0).second);
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(19));
+    CHECK(mount.count(":qR#") == 0);
+    CHECK(driver->get_slewing());
+    advance_polling(clock, std::chrono::seconds(2));
+    CHECK(wait_until([&] { return mount.count(":qR#") == 1; }));
+    poll_ticks(clock, 4);
+    CHECK(contains(slewing_failure(*driver), "ran 20 s, the longest allowed"));
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("iOptron motion bound - a dead-man stop ends that MoveAxis in the lease book",

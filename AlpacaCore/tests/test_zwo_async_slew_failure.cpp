@@ -1972,6 +1972,23 @@ TEST_CASE("ZWO goto-safety - a MoveAxis that is not renewed is stopped after 60 
     CHECK(message.find("ran 60 s, the longest allowed; the driver stopped it") != std::string::npos);
 }
 
+// #2642: a configured cap stops a MoveAxis at its own time, not at the 60 s default.
+TEST_CASE("ZWO goto-safety - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s",
+          "[zwo][telescope][async][goto-safety][motion-limits]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_move_axis_time_limit(std::chrono::seconds(20));
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
+    run_polls(rig, std::chrono::seconds(16));
+    CHECK(rig.mount.count(":Qe") == 0);
+    CHECK(read_slewing(*rig.driver) == SlewingRead::True);
+    run_polls(rig, std::chrono::seconds(8), std::chrono::milliseconds(250));
+    REQUIRE(wait_until([&] { return rig.mount.count(":Qe") == 1 && rig.mount.count(":Qw") == 1; }, 5s));
+    std::string message;
+    CHECK(read_slewing(*rig.driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("ran 20 s, the longest allowed") != std::string::npos);
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("ZWO goto-safety - a MoveAxis cap stop ends that MoveAxis in the lease book",

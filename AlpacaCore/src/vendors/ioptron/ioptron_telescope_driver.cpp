@@ -3836,6 +3836,8 @@ private:
             .outcome = [this, axis](const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
                                     const std::string& text) { keep_move_axis_cap_outcome(axis, ctx, outcome, text); },
             // A start the slot refuses leaves the move with no cap: MoveAxis(axis, 0)'s own stop (fail closed).
+            // Unlike Body's contract, it does not check that the move still owns the axis and always reports a stop:
+            // as before #3304 (and as Bisque does), a stop that lands on a newer move errs on the safe side.
             .emergency_stop =
                 [this, axis] {
                     static_cast<void>(move_axis_under_lock(axis, 0.0));
