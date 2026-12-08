@@ -1463,6 +1463,21 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
+    "at": 321,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (std::size_t i = 0; i < kSensorCount; ++i) {",
+    "classification": "equivalent",
+    "reason": "With 'i <= kSensorCount' sample() reads supported[13], one past the std::array<bool, 13> copy it was given. The byte is uninitialised stack, so the extra upstream request happens only when it is nonzero. That is undefined behaviour, and only a sanitizer or a bounds-checked build sees it deterministically. Replayed by hand on x86_64 clang Debug (#3259 run 4): it survives 2 of 5 plain runs and 4 of 8 runs under 8 busy loops on 2 CPUs, and the other runs die in test_remotealpaca_observingconditions.cpp:634 ('a write sent during a Refresh's measurement waits for all of it') on the extra request. Mull reported it Survived in run 48009800159, like the same edit at :92 and, in other runs, :344 (that one segfaults on 10 of 10 replays).",
+    "identity": [
+      2,
+      35,
+      0,
+      36,
+      "<="
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_observingconditions_driver.cpp",
     "at": 344,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "supported[i] = probe[i].value.has_value() || probe[i].error_number != AlpacaError::NotImplemented;",
