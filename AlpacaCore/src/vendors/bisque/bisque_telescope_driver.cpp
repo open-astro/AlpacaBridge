@@ -1881,7 +1881,8 @@ private:
     }
 
     // Call with `lock` (mutex_) released, right after the handshake: the stop goes out before any other command.
-    // A stop that fails fails the connect, and the record stays for the next one.
+    // A stop that fails, or an Abort() the mount does not obey (verify_abort()), fails the connect, and the record
+    // stays for the next one. IsSlewComplete says nothing about a MoveAxis, so DoCommand(10) is not verified.
     void send_relink_stop_if_pending(std::unique_lock<std::mutex>& lock) {
         lock.lock();
         const bool abort_pending = relink_abort_pending_;
@@ -1897,6 +1898,9 @@ private:
             }
             if (move_stop_pending) {
                 protocol.stop_open_loop_motion();
+            }
+            if (const std::string failure = abort_pending ? verify_abort(1) : ""; !failure.empty()) {
+                throw AlpacaException(failure, AlpacaError::DriverException);
             }
         } catch (const std::exception& e) {
             protocol.disconnect();

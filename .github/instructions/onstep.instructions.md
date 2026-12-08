@@ -326,7 +326,7 @@ it is never reachable through `router.cpp` or the web UI.
   2.5 degrees at 0.25 deg/s in #1241; it moves from the home position too, HM-17 2026-10-19), so the reconnect after a recorded loss sends AbortSlew's stops (`:Q#`, `:Qn/s/e/w#`) before
   anything else, whatever the outage length (#2406, #2396 AB-9; the #521 window,
   `util::kRelinkMotionPreserveWindow`, no longer keeps motion alive here); a connect with no
-  recorded loss stops nothing (#521). A park still running is left to finish (#1289 item 5): the reconnect reads `:GU#` first and sends no stops while it shows `I` (parking), since `:Q#` would abort the park and leave the mount unparked where it stopped (OnStepX `Park::requestAborted()`); a status it cannot read stops anyway, after waiting out that read's reply timeout.
+  recorded loss stops nothing (#521). The status poll checks those stops and sends them again as after an AbortSlew (`relink_stop_check_`, #3348); meanwhile Slewing also reads true for a guide move (`g`), the MoveAxis the lost link left running. A park still running is left to finish (#1289 item 5): the reconnect reads `:GU#` first and sends no stops while it shows `I` (parking), since `:Q#` would abort the park and leave the mount unparked where it stopped (OnStepX `Park::requestAborted()`); a status it cannot read stops anyway, after waiting out that read's reply timeout.
   They leave tracking as it was: `:Q#` stops a GOTO through `goTo.abort()` and the guide stop and
   never calls `mount.tracking(false)` (HM-17 2026-10-24: `:GU#` `pEW160` before, `NpEW160` after a
   `:Q#` sent mid-GOTO), so nothing has to restore tracking after them.

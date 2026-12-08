@@ -625,7 +625,7 @@ public:
                     "OnStep");
             });
             connected_ = true;
-            stop_motion_after_link_loss_locked();
+            const bool relink_stops_sent = stop_motion_after_link_loss_locked();
             snapshot_.reset();
             site_latitude_known_ = false;
             site_longitude_known_ = false;
@@ -643,6 +643,11 @@ public:
             tracking_before_slew_ = false;
             status_read_since_move_ = false;
             begin_motion_command_locked();  // no stored motion failure or stop check outlives a session (#2406)
+            if (relink_stops_sent) {  // checked by the status poll and sent again, as AbortSlew's
+                relink_stop_check_ = true;
+                abort_stop_rounds_ = 1;
+                abort_next_round_ = clock_.now() + kAbortStopRound;
+            }
             synced_this_session_ = false;   // the first sync of a session is not bounded (#2406)
             last_site_info_attempt_ = std::chrono::steady_clock::time_point::min();
             site_read_warned_ = false;
@@ -1205,6 +1210,7 @@ public:
     void begin_motion_command_locked(bool keep_goto_bound = false) const {
         motion_error_.clear();
         abort_stop_rounds_ = 0;
+        relink_stop_check_ = false;
         if (!keep_goto_bound) {
             goto_deadline_.reset();
             goto_target_.reset();
@@ -2579,13 +2585,13 @@ private:
     // the firmware ends it by itself (#1098). Nobody was in control of that motion, however short the outage, so the
     // connect that follows a loss stops it with the same commands AbortSlew sends, before anything else. No recorded
     // loss (e.g. a fresh start) stops nothing: no stamp is not evidence that anything ran unattended. The outage,
-    // from the last time the link was seen alive, is only logged. Tracking is kept.
-    void stop_motion_after_link_loss_locked() {
+    // from the last time the link was seen alive, is only logged. Tracking is kept. Returns whether the stops were sent.
+    bool stop_motion_after_link_loss_locked() {
         auto& link = OnStepProtocolWrapper::instance();  // the loss stamps: no I/O
         const auto lost_at = link.consume_link_lost_at();
         const auto alive_at = link.consume_last_alive_before_loss();
         if (!lost_at) {
-            return;
+            return false;
         }
         // The wrapper stamped both times on clock_ (set at connect).
         const auto outage = clock_.now() - (alive_at ? *alive_at : *lost_at);
@@ -2598,7 +2604,7 @@ private:
             if (wire().get_status().is_parking) {
                 ALPACA_LOG_INFO("OnStep", std::string("Serial link was last seen alive ") + seconds +
                                               " s ago; the mount is parking, so the park is left to finish");
-                return;
+                return false;
             }
         } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
             // unknown state: stop, as before
@@ -2610,6 +2616,7 @@ private:
         (void)send_stops_locked(true, {0, 1, 2, 3}, [](const char* what, const std::string& error) {
             ALPACA_LOG_ERROR("OnStep", std::string("Stop after a link loss failed (") + what + "): " + error);
         });
+        return true;
     }
 
     // ITelescopeV4: an equatorial slew with Tracking false is InvalidOperation
@@ -2841,7 +2848,9 @@ private:
         // Past the window the frame decides. Landing (a reading after the :MS# answer that shows no GOTO) has
         // cleared the window and written the status; a reading from before the answer is never published over
         // the dispatch's write-through (decision 0010 token).
-        return served_status_locked().is_slewing;
+        const MountStatus status = served_status_locked();
+        // A MoveAxis the lost link left running is a guide move, which is_slewing does not show.
+        return status.is_slewing || (relink_stop_check_ && abort_stop_rounds_ > 0 && shows_motion(status));
     }
 
     // Uses and clears the restore flag that start_slew_locked() set: restore
@@ -3422,15 +3431,17 @@ private:
         stop_goto_locked(text);
     }
 
+    static bool shows_motion(const MountStatus& status) {
+        return status.is_slewing || status.is_homing || (status.is_guide_active && !status.is_pulse_guide_active);
+    }
+
     // #2406 (#2396 AB-4): `status` from a :GU# after the AbortSlew. No motion ends the check. Motion when a round is
     // due sends the stops again, up to kAbortStopRounds in all; motion after the last round is a stored failure.
     void check_abort_stop_locked(const MountStatus& status) const {
         if (abort_stop_rounds_ == 0) {
             return;
         }
-        const bool moving =
-            status.is_slewing || status.is_homing || (status.is_guide_active && !status.is_pulse_guide_active);
-        if (!moving) {
+        if (!shows_motion(status)) {
             abort_stop_rounds_ = 0;
             return;
         }
@@ -3941,6 +3952,7 @@ private:
     mutable std::string motion_error_;
     // #2406: the AbortSlew stop rounds sent while :GU# still shows motion; 0 when no stop is being checked.
     mutable int abort_stop_rounds_ = 0;
+    mutable bool relink_stop_check_ = false;  // the check above follows a reconnect's stops, not an AbortSlew
     mutable std::chrono::steady_clock::time_point abort_next_round_{};
 
     bool does_refraction_ = false;

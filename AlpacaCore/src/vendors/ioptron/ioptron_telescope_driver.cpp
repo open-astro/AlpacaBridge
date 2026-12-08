@@ -446,7 +446,9 @@ public:
         // over a live link records nothing (the client left the motion running on a link it could still command).
         if (connected_ && link_lost()) {
             StateLock state(lock_gate_, StateLock::Mode::State);
-            if (slew_in_progress_ || axis_move_active_primary_ || axis_move_active_secondary_) {
+            // A stop that was not verified counts: the mount may not have obeyed it.
+            if (slew_in_progress_ || axis_move_active_primary_ || axis_move_active_secondary_ ||
+                unverified_stop_generation_ == slew_operation_generation_) {
                 relink_stop_pending_ = true;
             }
         }
@@ -538,6 +540,7 @@ public:
                     "iOptron");
             });
             ALPACA_LOG_INFO("iOptron", "protocol.connect() returned true");
+            const bool relink_stop_sent = relink_stop_pending_;
             if (relink_stop_pending_) {
                 try {
                     protocol.stop_slewing();
@@ -623,7 +626,12 @@ public:
                 throw AlpacaException("Failed to connect to iOptron mount: " + reason, AlpacaError::NotConnected);
             }
             connected_ = true;
+            unverified_stop_generation_.reset();
             fast_cache_until_ = clock_.now() + kFastCacheGrace;
+            if (relink_stop_sent) {
+                request_stop_verify_locked();      // checked and sent again, as AbortSlew's (#2760)
+                fast_cache_until_ = clock_.now();  // the caches above were read while the mount may still move
+            }
             std::string mount_desc = mount_info_.model_name.empty()
                                          ? "unknown model"
                                          : mount_info_.model_name + " (" + mount_info_.model_code + ")";
@@ -637,6 +645,7 @@ public:
             resync_pending_.store(false);
             // After the locks are released: the body takes both.
             start_clock_sync();
+            start_pending_stop_verify();
             return;
         }
 
@@ -3478,6 +3487,7 @@ private:
     // operation generation current now: a newer initiator moves it and the check ends.
     void request_stop_verify_locked(std::optional<bool> restore_tracking = std::nullopt) const {
         stop_verify_for_generation_ = slew_operation_generation_;
+        unverified_stop_generation_ = slew_operation_generation_;
         stop_verify_restore_tracking_ = restore_tracking;
         stop_verify_pending_.store(true);
     }
@@ -3579,6 +3589,10 @@ private:
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
                 ALPACA_LOG_DEBUG("iOptron", "The stop is verified");
+                {
+                    StateLock lock(lock_gate_, StateLock::Mode::State);
+                    if (unverified_stop_generation_ == generation) unverified_stop_generation_.reset();
+                }
                 restore_tracking_after_stop(ctx, generation);
             }
         } catch (const AlpacaException& e) {
@@ -4602,6 +4616,8 @@ private:
     // lock, the generation under mutex_.
     mutable std::atomic<bool> stop_verify_pending_{false};
     mutable std::uint64_t stop_verify_for_generation_ = 0;
+    // The operation generation of a stop not yet verified; a link lost meanwhile owes the mount a stop. Under mutex_.
+    mutable std::optional<std::uint64_t> unverified_stop_generation_{};
     // Motion initiators waiting for the operation lock (InitiatorWaiting); the stop check holds a resend while any is.
     mutable std::atomic<int> motion_initiators_waiting_{0};
     std::uint64_t slew_operation_generation_ = 0;
