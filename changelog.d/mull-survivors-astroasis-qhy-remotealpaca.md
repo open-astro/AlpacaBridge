@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **Weekly Mull compare for Astroasis, QHY and remotealpaca**, issue #3259. Two Astroasis cases now pin where a link loss is stamped on the task clock (a loss by silence at the staleness bound, a loss a failed Move latched at the next poll), which kills the three survivors #3251 added. The QHY camera shard 4b and the remotealpaca shard 2 build with libstdc++ assertions, so the mutants that only dereference an empty optional abort instead of reading garbage. The two `height`/`planes` `>=` mutants in `image_fetch_bounds` are triaged as equivalent on arm64, and seven stale baseline entries are pruned.
