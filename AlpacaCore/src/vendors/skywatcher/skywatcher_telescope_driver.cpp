@@ -3038,7 +3038,7 @@ public:
             start_limit_guard();
             run_move_axis_cap_before_start_hook();
             // With no driver lock held (decision 0006 rule 4). A refused start stops the axis and throws.
-            move_axis_cap_.start(cap, move_axis_cap_body(axis, cap_owner));
+            start_move_axis_cap(cap, cap_owner);
         }
         if (!need_stop_task) {
             return;
@@ -6606,17 +6606,14 @@ private:
     // util::MoveAxisCap owns the per-axis slots, the start guard and the deadline run. The driver supplies one start's
     // body, which carries the stop generation the move left: the body owns the move only while stop_generation_[axis]
     // still has it. A renewal, MoveAxis(axis, 0) and a stop-completion body supersede it, and a disconnect joins it.
-    util::MoveAxisCap::Body move_axis_cap_body(int axis, std::uint64_t owner) {
-        return {
-            .hooks = [this, axis, owner](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, owner, ctx); },
-            .outcome =
-                [this, axis, owner](const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
-                                    const std::string& text) {
-                    run_move_axis_cap_stop_hook(true);
-                    keep_move_axis_cap_outcome(axis, owner, ctx, outcome, text);
-                },
-            .emergency_stop = [this, axis, owner] { return stop_refused_cap(axis, owner); },
-        };
+    // Starts the cap body of `ticket`. With no driver lock held (decision 0006 rule 4).
+    void start_move_axis_cap(const util::MoveAxisCap::Ticket& ticket, std::uint64_t owner) {
+        const int axis = ticket.axis;
+        util::MoveAxisCap::Body body;
+        body.hooks = [this, axis, owner](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, owner, ctx); };
+        body.outcome = std::bind_front(&SkyWatcherTelescopeDriver::keep_move_axis_cap_outcome, this, axis, owner);
+        body.emergency_stop = [this, axis, owner] { return stop_refused_cap(axis, owner); };
+        move_axis_cap_.start(ticket, body);
     }
 
     // The stop of a move whose cap the slot refused (fail closed), only while the move still owns the axis, so it never
@@ -6689,6 +6686,7 @@ private:
     // Lease book (#2856): note_axis_stopped() stays here, under the state lock beside the flag write.
     void keep_move_axis_cap_outcome(int axis, std::uint64_t owner, const util::OperationContext& ctx,
                                     util::MoveAxisCap::Outcome outcome, const std::string& text) {
+        run_move_axis_cap_stop_hook(true);
         StateLock lock(lock_gate_, StateLock::Mode::State);
         if (!move_axis_cap_owns_locked(axis, owner, ctx)) {
             return;

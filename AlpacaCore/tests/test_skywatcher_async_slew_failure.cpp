@@ -908,6 +908,31 @@ TEST_CASE("SkyWatcher async - a MoveAxis whose cap cannot start stops the axis a
     driver->set_connected(false);
 }
 
+// #3304: the cap starts with no driver lock held, so a stop can take the axis between the move and a refused start.
+// The refused start's own stop then sends nothing: the newer command owns the axis (stop_refused_cap()'s owner check).
+TEST_CASE("SkyWatcher async - a refused cap start sends no stop once a newer stop owns the axis",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    int stops_at_refusal = -1;
+    sw::set_move_axis_cap_spawn_for_testing(*driver, [&](std::function<void()>) -> std::thread {
+        driver->move_axis(1, 0.0);  // the newer command: it stops the axis and takes it
+        stops_at_refusal = mount.frames_seen('L');
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.rfind("MoveAxis on axis 1: the cap could not start (", 0) == 0);
+    CHECK(message.find("stopped") == std::string::npos);  // the refused start sent no stop of its own
+    REQUIRE(stops_at_refusal >= 0);
+    CHECK(mount.frames_seen('L') == stops_at_refusal);
+    CHECK_FALSE(mount.axis_running(2));
+    driver->set_connected(false);
+}
+
 // #2651 (review): two MoveAxis calls on one axis start their cap bodies after the locks are released, so the older
 // call's start can land after the newer one's. The older body owns a superseded move and sends no stop: the newer
 // jog must still be stopped at its own 60 s.

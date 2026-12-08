@@ -2208,7 +2208,7 @@ public:
             // and throws.
             cut_short.reset();
             lock.unlock();
-            move_axis_cap_.start(cap, move_axis_cap_body(axis, move_id));
+            start_move_axis_cap(CapStart{cap, move_id});
         }
     }
 
@@ -2847,19 +2847,18 @@ private:
         bool restored = false;
     };
 
-    util::MoveAxisCap::Body move_axis_cap_body(int axis, std::uint64_t move_id) {
+    // Starts the cap body of `cap`. With no driver mutex; the MoveAxis still holds initiator_mutex_.
+    void start_move_axis_cap(const CapStart& cap) {
+        const int axis = cap.ticket.axis;
+        const std::uint64_t move_id = cap.move_id;
         // One per start, shared by its stop hook and its outcome.
         const auto restore = std::make_shared<CapStopRestore>();
-        return {
-            .hooks = [this, axis, move_id, restore](
-                         util::OperationContext& ctx) { return move_axis_cap_hooks(axis, move_id, ctx, *restore); },
-            .outcome =
-                [this, axis, move_id, restore](const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
-                                               const std::string& text) {
-                    keep_move_axis_cap_outcome(axis, move_id, ctx, *restore, outcome, text);
-                },
-            .emergency_stop = [this, axis, move_id] { return stop_refused_cap(axis, move_id); },
-        };
+        util::MoveAxisCap::Body body;
+        body.hooks = std::bind_front(&SynScanTelescopeDriver::move_axis_cap_hooks, this, axis, move_id, restore);
+        body.outcome =
+            std::bind_front(&SynScanTelescopeDriver::keep_move_axis_cap_outcome, this, axis, move_id, restore);
+        body.emergency_stop = [this, axis, move_id] { return stop_refused_cap(axis, move_id); };
+        move_axis_cap_.start(cap.ticket, body);
     }
 
     // The stop of a move whose cap the slot refused (fail closed), as MoveAxis(axis, 0): the axis's rate 0, then RA's
@@ -2916,7 +2915,7 @@ private:
     // thrown (the refusal already stopped the axis or tried).
     void start_cap_after_failed_rate(const CapStart& cap) {
         try {
-            move_axis_cap_.start(cap.ticket, move_axis_cap_body(cap.ticket.axis, cap.move_id));
+            start_move_axis_cap(cap);
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("SynScan", std::string("MoveAxis after a failed rate command: ") + e.what());
         }
@@ -2936,10 +2935,11 @@ private:
     // position is the axis's own coordinate (azimuth and altitude on an alt-az mount, RA and Dec otherwise) with the
     // other field pinned, so the other axis jogging on never reads as this axis moving.
     // The stop writes what it did to RA's tracking mode into `restore`, the body's own, for the outcome to settle.
-    util::StopVerifyHooks move_axis_cap_hooks(int axis, std::uint64_t move_id, const util::OperationContext& ctx,
-                                              CapStopRestore& restore) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, move_id, &ctx, &restore] {
+    util::StopVerifyHooks move_axis_cap_hooks(int axis, std::uint64_t move_id,
+                                              const std::shared_ptr<CapStopRestore>& restore_ptr,
+                                              const util::OperationContext& ctx) {
+        const auto send_stop = [this, axis, move_id, &ctx, restore_ptr] {
+            CapStopRestore& restore = *restore_ptr;
             std::unique_lock<std::mutex> lock(mutex_);
             const auto owns = [&] { return move_axis_cap_owns_locked(axis, move_id, ctx); };
             if (!owns()) return;
@@ -2961,12 +2961,12 @@ private:
                     }
                 });
         };
-        hooks.read_status = [this]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [this]() -> std::optional<util::MotionStatusReading> {
             if (closing_.load()) return std::nullopt;  // a disconnect: no exchange
             const bool moving = SynScanProtocolWrapper::instance().is_goto_in_progress();
             return util::MotionStatusReading{moving, clock_.now()};
         };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
+        const auto read_position = [this, axis]() -> std::optional<util::PositionReading> {
             if (closing_.load()) return std::nullopt;
             const bool precise = use_precise_commands_;  // fixed at construction
             const int bits = precise ? 24 : 16;
@@ -2993,7 +2993,7 @@ private:
             const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
             return util::PositionReading{position, clock_.now()};
         };
-        return hooks;
+        return {send_stop, read_status, read_position};
     }
 
     // What the cap kept, only while the body still owns its move: the stop verified, so the axis stands still and
@@ -3001,9 +3001,10 @@ private:
     // stop did not verify, so the flag stays and Slewing raises the failure while the axis may still move (WARN; a lost
     // link keeps the flag for the relink stop, relink_stop_).
     // Lease book (#2856): note_axis_stopped() stays here, under mutex_ beside the flag write.
-    void keep_move_axis_cap_outcome(int axis, std::uint64_t move_id, const util::OperationContext& ctx,
-                                    const CapStopRestore& restore, util::MoveAxisCap::Outcome outcome,
+    void keep_move_axis_cap_outcome(int axis, std::uint64_t move_id, const std::shared_ptr<CapStopRestore>& restore_ptr,
+                                    const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
                                     const std::string& text) {
+        const CapStopRestore& restore = *restore_ptr;
         std::lock_guard<std::mutex> lock(mutex_);
         if (!move_axis_cap_owns_locked(axis, move_id, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis

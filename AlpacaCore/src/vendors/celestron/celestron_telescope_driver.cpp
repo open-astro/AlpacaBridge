@@ -1633,17 +1633,14 @@ public:
     // a slew, Park, FindHome or AbortSlew takes the axis), and its stop goes through the send gate
     // (send_motion_locked()), so a command that landed first is never followed by it. The stop takes no
     // initiator_mutex_: set_connected() joins the bodies while it holds that lock.
-    util::MoveAxisCap::Body move_axis_cap_body(int axis, const util::MotionClaim& claim) {
-        return {
-            .hooks = [this, axis, claim](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, claim, ctx); },
-            .outcome =
-                [this, axis, claim](const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
-                                    const std::string& text) {
-                    run_failure_stop_hook(FailureStopStep::AxisCapPublish);
-                    keep_move_axis_cap_outcome(axis, claim, ctx, outcome, text);
-                },
-            .emergency_stop = [this, axis, claim] { return stop_refused_cap(axis, claim); },
-        };
+    // Starts the cap body of `ticket`. Call with mutex_ released; the MoveAxis still holds initiator_mutex_.
+    void start_move_axis_cap(const util::MoveAxisCap::Ticket& ticket, const util::MotionClaim& claim) {
+        const int axis = ticket.axis;
+        util::MoveAxisCap::Body body;
+        body.hooks = [this, axis, claim](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, claim, ctx); };
+        body.outcome = std::bind_front(&CelestronTelescopeDriver::keep_move_axis_cap_outcome, this, axis, claim);
+        body.emergency_stop = [this, axis, claim] { return stop_refused_cap(axis, claim); };
+        move_axis_cap_.start(ticket, body);
     }
 
     // The stop of a move whose cap the slot refused (fail closed): the axis's rate 0 through the send gate, only while
@@ -1676,15 +1673,14 @@ public:
     // and altitude on an alt-az mount, RA and Dec otherwise) with the other field pinned.
     util::StopVerifyHooks move_axis_cap_hooks(int axis, const util::MotionClaim& claim,
                                               const util::OperationContext& ctx) {
-        util::StopVerifyHooks hooks;
-        hooks.send_stop = [this, axis, claim, &ctx] {
+        const auto send_stop = [this, axis, claim, &ctx] {
             std::unique_lock<std::mutex> lock(mutex_);
             const auto owns = [&] { return move_axis_cap_owns_locked(axis, claim, ctx); };
             if (!owns()) return;
             send_motion_locked(lock, owns,
                                [&] { CelestronProtocolWrapper::instance().move_axis_variable_rate(axis, 0.0); });
         };
-        hooks.read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
+        const auto read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
             bool hc = false;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -1699,7 +1695,7 @@ public:
             const bool moving = hc ? protocol.is_goto_in_progress() : !protocol.is_slew_done(axis);
             return util::MotionStatusReading{moving, clock_.now()};
         };
-        hooks.read_position = [this, axis]() -> std::optional<util::PositionReading> {
+        const auto read_position = [this, axis]() -> std::optional<util::PositionReading> {
             bool hc = false;
             bool precise = false;
             bool alt_az = false;
@@ -1735,7 +1731,7 @@ public:
             const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
             return util::PositionReading{position, clock_.now()};
         };
-        return hooks;
+        return {send_stop, read_status, read_position};
     }
 
     // What the cap kept, only while the body still owns its move: the stop verified, so the axis stands still and
@@ -1744,6 +1740,7 @@ public:
     // Lease book (#2856): note_axis_stopped() stays here, under mutex_ beside the flag write.
     void keep_move_axis_cap_outcome(int axis, const util::MotionClaim& claim, const util::OperationContext& ctx,
                                     util::MoveAxisCap::Outcome outcome, const std::string& text) {
+        run_failure_stop_hook(FailureStopStep::AxisCapPublish);
         std::lock_guard<std::mutex> lock(mutex_);
         if (!move_axis_cap_owns_locked(axis, claim, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
@@ -2685,7 +2682,7 @@ public:
                 if (moving) {
                     lock.unlock();  // the start runs with no driver mutex (decision 0006 rule 4)
                     try {
-                        move_axis_cap_.start(cap, move_axis_cap_body(axis, mine));
+                        start_move_axis_cap(cap, mine);
                     } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the send's error is thrown
                     }
                 }
@@ -2701,7 +2698,7 @@ public:
             // cap only after this one, and a refused start's stop goes out before any newer command. It stops the axis
             // and throws.
             lock.unlock();
-            move_axis_cap_.start(cap, move_axis_cap_body(axis, mine));
+            start_move_axis_cap(cap, mine);
         }
     }
 

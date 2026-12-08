@@ -2117,6 +2117,32 @@ TEST_CASE("ZWO goto-safety - a MoveAxis cap stop the mount ignores is sent 3 tim
     rig.driver->abort_slew();
 }
 
+// #2651: a cap the slot cannot start fails closed: the RA axis just started is stopped east and west (":Qe", ":Qw",
+// then ":Q" with Dec idle) and the MoveAxis throws.
+TEST_CASE("ZWO goto-safety - a MoveAxis whose cap cannot start stops the axis and throws",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    std::string message;
+    try {
+        rig.driver->move_axis(0, 1.0);
+        FAIL("Expected the MoveAxis to fail");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
+        message = ex.what();
+    }
+    CHECK(message.rfind("MoveAxis on axis 0: the cap could not start (", 0) == 0);
+    CHECK(message.find("; the axis was stopped") != std::string::npos);
+    CHECK(rig.mount.count(":Qe") == 1);
+    CHECK(rig.mount.count(":Qw") == 1);
+    CHECK_FALSE(rig.mount.jogging());
+    run_polls(rig, std::chrono::seconds(1), std::chrono::milliseconds(250));  // a poll reads the stopped mount
+    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
+}
+
 // #2895: the Dec axis has the same cap refusal as the RA axis: its stops are ":Qn" and ":Qs".
 TEST_CASE("ZWO goto-safety - a Dec MoveAxis whose cap cannot start stops north and south and throws",
           "[zwo][telescope][async][goto-safety]") {
