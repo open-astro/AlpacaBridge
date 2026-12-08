@@ -4072,6 +4072,20 @@ int main() {
         EXPECT(giotto.value("portPath", "") == "/dev/serial/by-id/usb-Silicon_Labs_CP2102N-if00-port0");
         remove_device(router, "primalucelab", "covercalibrator", 9875);
 
+        const auto giotto_by_index = roundtrip_config(router,
+                                                      {{"vendor", "primalucelab"},
+                                                       {"deviceType", "covercalibrator"},
+                                                       {"deviceNumber", 9878},
+                                                       {"primaluceCoverModel", "giotto"},
+                                                       {"connectionType", "auto"},
+                                                       {"primaluceIndex", 1}},
+                                                      "CoverCalibrator", 9878);
+        EXPECT(giotto_by_index.is_object() && !giotto_by_index.empty());
+        EXPECT(giotto_by_index.value("primaluceCoverModel", "") == "giotto");
+        EXPECT(giotto_by_index.value("connectionType", "") == "auto");
+        EXPECT(giotto_by_index.value("primaluceIndex", -1) == 1);
+        remove_device(router, "primalucelab", "covercalibrator", 9878);
+
         const auto unnamed = roundtrip_config(router,
                                               {{"vendor", "primalucelab"},
                                                {"deviceType", "covercalibrator"},
