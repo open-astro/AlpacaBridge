@@ -25,6 +25,7 @@
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_owner.h>
 #include <alpacacore/util/motion_safety.h>
+#include <alpacacore/util/move_axis_cap.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/state_snapshot.h>
@@ -266,8 +267,7 @@ public:
         std::lock_guard<std::mutex> lifecycle_lock(transition_mutex_);
         fence_goto();
         goto_slot_.cancel_all_and_join();
-        move_axis_cap_[0].cancel_all_and_join();
-        move_axis_cap_[1].cancel_all_and_join();
+        move_axis_cap_.join();
         clock_resync_slot_.cancel_all_and_join();
         teardown_slot_.cancel_all_and_join();
         stop_pulse_drain();
@@ -378,8 +378,7 @@ public:
             fence_goto();
             goto_slot_.cancel_all_and_join();
             // A cap body sends nothing once connected_ is false (its gate checks it); join it before the link closes.
-            move_axis_cap_[0].cancel_all_and_join();
-            move_axis_cap_[1].cancel_all_and_join();
+            move_axis_cap_.join();
             // A host clock re-sync sends nothing once connected_ is false; join it before the link closes.
             clock_resync_slot_.cancel_all_and_join();
             stop_verify_slot_.cancel_all_and_join();  // the stop check sends nothing once connected_ is false (#2966)
@@ -696,8 +695,7 @@ public:
             stop_pulse_drain();
             fence_goto();
             goto_slot_.cancel_all_and_join();
-            move_axis_cap_[0].cancel_all_and_join();
-            move_axis_cap_[1].cancel_all_and_join();
+            move_axis_cap_.join();
             clock_resync_slot_.cancel_all_and_join();  // a re-sync of the lost session never reaches this one
             stop_verify_slot_.cancel_all_and_join();   // nor a stop check of it (#2966); the poll is stopped above
             reset_session_state_for_connect();
@@ -1579,12 +1577,12 @@ public:
         poll_pause_.store(false);
         if (initiator_hook_) initiator_hook_("MoveAxis sent");
 
-        util::HoldWindow cap_window;
+        util::MoveAxisCap::Ticket cap;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             manual_axis_slewing_[axis] = true;
             // #2408, #2651: each non-zero MoveAxis restarts the dead-man, from the command's return.
-            cap_window.arm(clock_.now(), move_axis_time_limit());
+            cap = move_axis_cap_.arm(axis, move_axis_time_limit());
             if (tracking_before_move.has_value()) {
                 manual_axis_tracking_restore_[axis] = tracking_before_move;
             }
@@ -1598,64 +1596,51 @@ public:
             // goto failed.
             clear_last_slew_error_locked();
         }
-        // With initiator_mutex_ still held (no mutex_): a newer MoveAxis starts its cap only after this one, so the
-        // slot never ends up holding the older window.
-        start_move_axis_cap(axis, cap_window);
+        // With initiator_mutex_ still held (no mutex_, decision 0006 rule 4): a newer MoveAxis starts its cap only
+        // after this one. A start the slot refuses stops the axis and throws.
+        move_axis_cap_.start(cap, move_axis_cap_body(axis));
     }
 
-    // ── The MoveAxis cap (#2408, #2651) ──────────────────────────────────────────────────────────────────────────
-    // A non-zero MoveAxis starts a body in its own axis's slot (move_axis_cap_[axis]) that waits through its context
-    // until the 60 s window the move armed has passed, then runs util::run_motion_deadline()'s verified stop of that
-    // axis and keeps the outcome for Slewing until the next motion command or a reconnect. The body owns the move only
-    // while it is neither cancelled nor superseded (a renewal, a stop, a slew, Park, FindHome, AbortSlew or a
-    // disconnect ends it, in end_pulses()), and it takes no initiator_mutex_ (decision 0006).
-
-    std::string move_axis_cap_ran_text(int axis) {
-        return "MoveAxis on axis " + std::to_string(axis) + " ran " +
-               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(move_axis_time_limit()).count()) +
-               " s with no new MoveAxis";
+    // ── The MoveAxis cap (#2408, #2651, #3304) ───────────────────────────────────────────────────────────────────
+    // util::MoveAxisCap owns the per-axis slots, the start guard and the deadline run. The driver supplies one start's
+    // body: the verified stop's hooks of that axis, the outcome it keeps for Slewing until the next motion command or a
+    // reconnect, and the stop of a refused start (fail closed). The body owns the move only while it is neither
+    // cancelled nor superseded (a renewal, a stop, a slew, Park, FindHome, AbortSlew or a disconnect ends it, in
+    // end_pulses()), and it takes no initiator_mutex_ (decision 0006).
+    util::MoveAxisCap::Body move_axis_cap_body(int axis) {
+        return {
+            .hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); },
+            .outcome = [this, axis](const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
+                                    const std::string& text) { keep_move_axis_cap_outcome(axis, ctx, outcome, text); },
+            .emergency_stop = [this, axis] { return stop_refused_cap(axis); },
+        };
     }
 
-    // Starts the cap body of `axis`, with no driver mutex held (decision 0006 rule 4). A start the slot refuses fails
-    // closed: the axis just started is stopped and MoveAxis throws.
-    void start_move_axis_cap(int axis, util::HoldWindow window) {
-        try {
-            move_axis_cap_[axis].start(
-                [this, axis, window](util::OperationContext& ctx) { run_move_axis_cap(axis, window, ctx); });
-        } catch (const std::exception& ex) {
-            const std::string why = ex.what();
-            std::string stop_error;
-            bool other_axis_jogging = false;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                other_axis_jogging = manual_axis_slewing_[1 - axis];
-            }
-            try {
-                if (axis == 0) {
-                    protocol_.stop_move_east();
-                    protocol_.stop_move_west();
-                } else {
-                    protocol_.stop_move_north();
-                    protocol_.stop_move_south();
-                }
-                if (!other_axis_jogging) protocol_.abort_motion();
-            } catch (const std::exception& stop_ex) {
-                stop_error = stop_ex.what();
-            }
-            if (stop_error.empty()) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                manual_axis_slewing_[axis] = false;
-                manual_axis_tracking_restore_[axis] = std::nullopt;
-                // As MoveAxis(axis, 0) ends the window (decision 0022 rule 2): with the other axis still jogging no
-                // ":Q" went out and that jog keeps it.
-                if (!other_axis_jogging) slew_hold_.clear();
-                write_frame_locked();
-            }
-            throw AlpacaException(
-                "MoveAxis could not start its time limit (" + why + ")" +
-                    (stop_error.empty() ? "; the axis was stopped" : "; stopping the axis failed: " + stop_error),
-                AlpacaError::DriverException);
+    // The stop of a move whose cap the slot refused, sent as MoveAxis(axis, 0) sends it. The caller holds
+    // initiator_mutex_, so no newer command took the axis. A stop that fails leaves the axis reading as moving and
+    // throws.
+    bool stop_refused_cap(int axis) {
+        bool other_axis_jogging = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            other_axis_jogging = manual_axis_slewing_[1 - axis];
         }
+        if (axis == 0) {
+            protocol_.stop_move_east();
+            protocol_.stop_move_west();
+        } else {
+            protocol_.stop_move_north();
+            protocol_.stop_move_south();
+        }
+        if (!other_axis_jogging) protocol_.abort_motion();
+        std::lock_guard<std::mutex> lock(mutex_);
+        manual_axis_slewing_[axis] = false;
+        manual_axis_tracking_restore_[axis] = std::nullopt;
+        // As MoveAxis(axis, 0) ends the window (decision 0022 rule 2): with the other axis still jogging no ":Q" went
+        // out and that jog keeps it.
+        if (!other_axis_jogging) slew_hold_.clear();
+        write_frame_locked();
+        return true;
     }
 
     // True while the cap body of `axis` still owns its move: not cancelled or superseded, connected and the axis still
@@ -1701,7 +1686,7 @@ public:
     // status is the mount's (":GU" reports the whole mount), so it reads stopped while the other axis jogs or has a
     // MoveAxis pending and the axis's own position decides; the position is the axis's own coordinate with the other
     // field pinned (RA and Dec, or azimuth and altitude on an alt-az mount).
-    void run_move_axis_cap(int axis, util::HoldWindow window, util::OperationContext& ctx) {
+    util::StopVerifyHooks move_axis_cap_hooks(int axis, const util::OperationContext& ctx) {
         const auto send_stop = [this, axis, &ctx] { send_move_axis_cap_stop(axis, ctx); };
         const auto read_status = [this, axis]() -> std::optional<util::MotionStatusReading> {
             {
@@ -1738,25 +1723,19 @@ public:
             const util::MountPosition position{axis == 0 ? first : 0.0, axis == 0 ? 0.0 : second};
             return util::PositionReading{position, clock_.now()};
         };
-        // The synchronous verifier uses these captures for the lifetime of this worker only.
-        const util::StopVerifyHooks hooks{std::cref(send_stop), std::cref(read_status), std::cref(read_position)};
-        const std::string expired = move_axis_cap_ran_text(axis) + "; the driver stopped it";
-        try {
-            util::run_motion_deadline(ctx, clock_, window, hooks, expired);
-        } catch (const AlpacaException& ex) {
-            keep_move_axis_cap_outcome(axis, ctx, expired, ex);
-        }
+        return {send_stop, read_status, read_position};
     }
 
     // What the cap kept, only while the body still owns its move. The stop verified: the axis is at rest and Slewing
     // raises the text (INFO, decision 0007 rule 9: a client causes it). The stop did not verify: the flag stays, so the
     // axis may still move and Slewing raises the failure (WARN).
-    void keep_move_axis_cap_outcome(int axis, const util::OperationContext& ctx, const std::string& expired,
-                                    const AlpacaException& ex) {
+    // Lease book (#2856): note_axis_stopped() stays here, under mutex_ beside the flag write.
+    void keep_move_axis_cap_outcome(int axis, const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
+                                    const std::string& text) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!move_axis_cap_owns_locked(axis, ctx)) return;  // a newer command, a stop or a disconnect owns the axis
-        if (ex.what() != expired) {
-            last_slew_error_ = move_axis_cap_ran_text(axis) + "; " + ex.what();
+        last_slew_error_ = text;
+        if (outcome == util::MoveAxisCap::Outcome::StopFailed) {
             write_frame_locked();
             ALPACA_LOG_WARN("ZWO", last_slew_error_);
             return;
@@ -1764,7 +1743,6 @@ public:
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         manual_axis_slewing_[axis] = false;
         manual_axis_tracking_restore_[axis] = std::nullopt;
-        last_slew_error_ = expired;
         write_frame_locked();
         ALPACA_LOG_INFO("ZWO", last_slew_error_);
     }
@@ -2951,7 +2929,7 @@ private:
             pulse_slot_[axis].cancel();
             // #2651 (decision 0006 rules 3 and 6): the claim or stop took this axis, so the cap of the jog it ends
             // sends no stop from here on; a cap stop already past its gate is waited for below.
-            move_axis_cap_[axis].cancel();
+            move_axis_cap_.cancel(axis);
             (axis == 0 ? ra_offset_hours_ : dec_offset_deg_) = 0.0;
             // until = now, not clear(): the no-sample deadline counts from this reset (update_link_state()).
             pulse.hold.arm(now, std::chrono::nanoseconds::zero());
@@ -3181,8 +3159,7 @@ private:
         pulse_slot_[0].cancel();
         pulse_slot_[1].cancel();
         goto_slot_.cancel();
-        move_axis_cap_[0].cancel();
-        move_axis_cap_[1].cancel();
+        move_axis_cap_.cancel_all();
         clock_resync_slot_.cancel();
         stop_verify_slot_.cancel();  // #2966: it sends nothing once connected_ is false; end its rounds now
         protocol_.cancel_pending_io();
@@ -4166,9 +4143,8 @@ public:
     void set_goto_send_hook_for_testing(std::function<void(std::string_view)> hook) {
         goto_send_hook_ = std::move(hook);
     }
-    void set_move_axis_cap_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
-        move_axis_cap_[0].set_spawn_for_testing(spawn);
-        move_axis_cap_[1].set_spawn_for_testing(std::move(spawn));
+    void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
+        move_axis_cap_.set_spawn_for_testing(spawn);
     }
     void set_initiator_hook_for_testing(std::function<void(std::string_view)> hook) {
         initiator_hook_ = std::move(hook);
@@ -4367,8 +4343,6 @@ private:
     util::OperationGeneration pulse_generation_[2];  // #2263: one per axis, shared with neither the other axis nor GOTO
     util::OperationGeneration teardown_generation_;
     util::OperationGeneration clock_resync_generation_;
-    util::OperationGeneration
-        move_axis_cap_generation_[2];  // #2651: one per axis, so a renewal never supersedes the other
     // open-astro#2419: a host clock change on_host_clock_changed() saw while transition_mutex_ was held (owed), and
     // the connect's untrusted-clock warning (#2480).
     util::HostClockWriteGate host_clock_gate_{"ZWO"};
@@ -4385,9 +4359,8 @@ private:
     mutable util::AsyncOperation pulse_slot_[2] = {{"ZWO PulseGuide (RA)", pulse_generation_[0], clock_},
                                                    {"ZWO PulseGuide (Dec)", pulse_generation_[1], clock_}};
     util::AsyncOperation teardown_slot_{"ZWO disconnect", teardown_generation_, clock_};
-    // #2651: the 60 s MoveAxis cap of each axis (run_move_axis_cap()).
-    mutable util::AsyncOperation move_axis_cap_[2] = {{"ZWO MoveAxis cap (RA)", move_axis_cap_generation_[0], clock_},
-                                                      {"ZWO MoveAxis cap (Dec)", move_axis_cap_generation_[1], clock_}};
+    // #2651, #3304: the MoveAxis cap of each axis; cancelled when the link drops (a const path).
+    mutable util::MoveAxisCap move_axis_cap_{"ZWO", clock_, "the driver stopped it"};
     // open-astro#2419: the host clock re-sync (run_clock_resync()); started and joined under transition_mutex_.
     mutable util::AsyncOperation clock_resync_slot_{"ZWO clock re-sync", clock_resync_generation_, clock_};
     // #2966: the stop check (run_stop_verify()); the poll body may start it, so it is joined after the poll.
