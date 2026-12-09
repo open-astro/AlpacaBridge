@@ -5799,6 +5799,27 @@ TEST_CASE("iOptron hold window - a Park lands on the mount's parked status befor
     driver->set_connected(false);
 }
 
+// A GOTO that landed after the last poll: the PulseGuide gate reads the mount inside the window once a status showed
+// motion, so the pulse sees the stopped status and is accepted instead of being refused until the window ends.
+TEST_CASE("iOptron hold window - a PulseGuide after an unpolled landing inside the hold reads the mount",
+          "[ioptron][telescope][unit][fake][hold-window]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);  // HEM27: no GOTO trim
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);
+    poll_ticks(clock, 1);
+    mount.set_system_status(1);  // landed after the last poll, 250 ms after the GOTO
+    REQUIRE_NOTHROW(driver->pulse_guide(0, 500));
+    CHECK(driver->get_is_pulse_guiding());
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 // An early landing still goes through the landing gate: a mount that stopped far from its target is a failure, not a
 // landing, and it is raised before the 5 s window would have ended.
 TEST_CASE("iOptron hold window - a GOTO that stops far from its target inside the hold is a failure",
