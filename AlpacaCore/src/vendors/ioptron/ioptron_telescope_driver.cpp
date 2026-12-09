@@ -1638,8 +1638,9 @@ public:
             return true;
         }
         const MountStatus status = status_of_locked(frame);
-        // Decision 0022: a status sampled inside a hold never ends it. The mount, not the window, says when the slew
-        // ended, so Slewing stays true until a frame sampled after the hold closed is published (at most one poll).
+        // Decision 0022: a no-motion status sampled inside a hold, before any status showed motion, never ends it
+        // (the landing clears the window, #3328), so Slewing stays true until a frame sampled after the hold closed is
+        // published (at most one poll).
         if (slew_hold_.active(frame.status_sampled_at)) {
             return true;
         }
@@ -2099,7 +2100,7 @@ public:
         const auto own_motion_running = [&] {
             return (slew_in_progress_ && !goto_seen_stopped_) || driver_motion_ != DriverMotion::None;
         };
-        if (own_motion_running() && !slew_hold_.active(clock_.now())) {
+        if (own_motion_running() && (!slew_hold_.active(clock_.now()) || slew_hold_motion_seen_)) {
             read_status_direct_locked();
             ensure_not_parked_fast_locked("PulseGuide");  // a Park that landed unpolled: the gate read the old frame
         }
@@ -2385,7 +2386,7 @@ public:
             // Same reason as prepare_slew_state_locked(): Slewing must read
             // true from the moment this initiator returns, not from when the
             // dispatch body gets the mutex.
-            slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
+            arm_slew_hold_locked(std::chrono::seconds(5));
             slew_budget_ = goto_time_budget_locked(phys_ra, phys_dec);
             arm_slew_bound_locked(claim);
         }
@@ -3010,7 +3011,7 @@ private:
         // the settle refinement against the pre-slew position and report the
         // slew complete before it started (caught by the loopback fake-mount
         // test). Every dispatch-failure path clears it again.
-        slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
+        arm_slew_hold_locked(std::chrono::seconds(5));
     }
 
     // Issue #2769: the deadline of a GOTO to the physical @p phys_ra / @p phys_dec from the held position. A German
@@ -3079,16 +3080,23 @@ private:
 
     void clear_slew_hold_locked() const { slew_hold_.clear(); }
 
+    void arm_slew_hold_locked(std::chrono::milliseconds hold) const {
+        slew_hold_.arm(clock_.now(), hold);
+        slew_hold_motion_seen_ = false;
+    }
+
     // Decision 0022 rule 2: arms the slew window for `hold` before `send` puts the command on the wire. A send that
     // throws takes its window back (the one before it is restored), so a command that failed leaves Slewing as it was.
     template <typename Send>
     void send_with_slew_hold_locked(std::chrono::milliseconds hold, Send&& send) const {
         const util::HoldWindow before = slew_hold_;
-        slew_hold_.arm(clock_.now(), hold);
+        const bool motion_seen_before = slew_hold_motion_seen_;
+        arm_slew_hold_locked(hold);
         try {
             send();
         } catch (...) {
             slew_hold_ = before;
+            slew_hold_motion_seen_ = motion_seen_before;
             throw;
         }
     }
@@ -3123,7 +3131,7 @@ private:
             protocol.set_target_dec(dec);
             // Decision 0022 rule 2: re-armed before the :MS1# goes out, so the window runs from the GOTO itself
             // and not from an initiator whose body waited for mutex_.
-            slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
+            arm_slew_hold_locked(std::chrono::seconds(5));
             goto_seen_stopped_ = false;  // a stop seen while the body waited predates this GOTO
             goto_attempted = true;
             reply = protocol.slew_to_ra_dec();
@@ -3381,14 +3389,22 @@ private:
         if (!status.is_at_home) {
             home_search_unconfirmed_ = false;  // the mount left the 7 a failed search stopped at
         }
+        // Decision 0022 rules 2 and 3 (#3328): the mount, not the window, ends the motion. Once a status showed it
+        // moving (2, or a meridian flip 4), the first status with no motion is the landing and clears the window. A
+        // no-motion status before that may be the firmware's old one, so the window still covers it.
+        if (status.is_slewing || status.system_status == 4) {
+            slew_hold_motion_seen_ = true;
+        } else if (slew_hold_motion_seen_) {
+            clear_slew_hold_locked();
+        }
         // A fresh status ends a driver-started Park or FindHome: at home after a FindHome at once, any other no-motion
-        // status only past the initiator's override (the firmware can still report its old status just after the
-        // command). A Park needs no early end: a parked mount refuses PulseGuide and Unpark ends the window.
-        // Runs after the finalizer, which may have re-read the status.
-        // A zero search (issue #2420) ends only on status 7 past its hold, and only once a status 2 showed it
-        // moving: the false zero it starts from reads 7 too, so a 7 the mount never left is not a landing (a
-        // :MSH# ignored at a false zero would otherwise read as home). A running search reads 2 until it lands, so
-        // another no-motion status does not end it either.
+        // status once a status showed motion (which cleared the window above) or past the initiator's window (the
+        // firmware can still report its old status just after the command). Runs after the finalizer, which may have
+        // re-read the status.
+        // A zero search (issue #2420) ends only on status 7, and only once a status 2 showed it moving (that status
+        // also ends its window above): the false zero it starts from reads 7 too, so a 7 the mount never left is not
+        // a landing (a :MSH# ignored at a false zero would otherwise read as home). A running search reads 2 until it
+        // lands, so another no-motion status does not end it either.
         const bool reached_home = driver_motion_ == DriverMotion::Home && status.is_at_home;
         const bool search_running = driver_motion_ == DriverMotion::HomeSearch &&
                                     (!status.is_at_home || slew_hold_.active(now) || !home_search_seen_moving_);
@@ -5069,6 +5085,9 @@ private:
     // Decision 0022: Slewing reads true while it is active, from a GOTO, Park, FindHome, Unpark or GOTO trim
     // dispatch for that initiator's hold. Under mutex_.
     mutable util::HoldWindow slew_hold_;
+    // Decision 0022 rule 3 (#3328): a status since slew_hold_ was armed showed the mount moving, so the next stopped
+    // status is the landing, not the firmware's old status. Reset by arm_slew_hold_locked(); under mutex_.
+    mutable bool slew_hold_motion_seen_ = false;
     // Serializes clock-sync reapers across the join; see stop_clock_sync().
     std::mutex clock_sync_reap_mutex_;
     // Test seam, set before connect: runs on the clock-sync body after its start delay.
