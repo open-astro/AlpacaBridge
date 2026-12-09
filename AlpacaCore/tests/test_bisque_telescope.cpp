@@ -3565,6 +3565,40 @@ TEST_CASE("Bisque MoveAxis - a cap stop on one axis clears both, since DoCommand
     CHECK(rig.mount.move_stops.load() == 1);
 }
 
+// #3350: a cap stop clears only the jogs that ran when it went out. A MoveAxis on the other axis that starts while the
+// stop is being verified keeps its flag, its lease and its own cap.
+TEST_CASE("Bisque MoveAxis - a jog the other axis starts after a cap stop went out keeps running and its cap",
+          "[bisque][telescope][goto-safety][taskclock][move-axis-lease]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    ClockedBisque rig;
+    const int axis = GENERATE(0, 1);
+    const int other = 1 - axis;
+    const int other_pulse = other == 1 ? 0 : 2;  // North on Dec; East on RA
+    CAPTURE(axis);
+    auto& book = rig.driver->move_axis_leases();
+    rig.move(axis, 0.5);
+    book.note_move_axis("client-1", axis, 0.5, std::chrono::steady_clock::now(), book.generation());
+    rig.clock.advance(std::chrono::seconds(61));  // the cap's stop goes out; its verify rounds wait on the clock
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(rig.mount.move_stops.load() == 1);
+
+    rig.move(other, 0.5);  // after the stop: DoCommand(10) did not stop this jog
+    book.note_move_axis("client-1", other, 0.5, std::chrono::steady_clock::now(), book.generation());
+    rig.advance_caps(std::chrono::seconds(0));  // the stop verifies
+    REQUIRE(contains(slewing_failure(*rig.driver), "MoveAxis on axis " + std::to_string(axis) + " ran 60 s"));
+
+    CHECK(book.move_axis_running());  // the other axis's MoveAxis is still in the book
+    std::string message;
+    CHECK(error_code_of([&] { rig.driver->pulse_guide(other_pulse, 100); }, &message) == AlpacaError::InvalidOperation);
+    CHECK(message == "PulseGuide is not allowed on an axis MoveAxis is moving");
+    CHECK(rig.mount.guide_commands.load() == 0);
+
+    rig.advance_caps(std::chrono::seconds(60));  // the other axis's own 60 s
+    CHECK(rig.mount.move_stops.load() == 2);
+    CHECK(contains(slewing_failure(*rig.driver), "MoveAxis on axis " + std::to_string(other) + " ran 60 s"));
+    CHECK_FALSE(book.move_axis_running());
+}
+
 // #2651: the cap body is joined by a disconnect, so a cap whose verified stop is still running when the session ends
 // writes nothing into the next one.
 TEST_CASE("Bisque MoveAxis - a disconnect during the cap's verified stop writes nothing into the new session",
