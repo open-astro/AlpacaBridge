@@ -421,7 +421,7 @@ public:
           decoder_(decoder),
           clock_(clock),
           options_(options),
-          session_(kLogTag, clock_, kWatchdogMargin) {
+          session_(kLogTag, clock_, kWatchdogMargin, kBodyStopWait) {
         preload_camera_info_locked();
     }
 
@@ -494,8 +494,8 @@ public:
         // is gone before the close and a StartExposure in the gap raises NotConnected from the closed session. A
         // connect from disconnected does too: a camera that left the USB bus keeps its failed body and its message
         // until this reconnect clears them. libgphoto2 has no capture cancel, so the join waits for a native
-        // capture to return (at most the longest native shutter). transition_mutex_ keeps it apart from the
-        // connect's session_.open().
+        // capture to return, and for a stopped bulb or mirror lock-up body's brief wait for its discarded frame
+        // (decision 0020 rule 5). transition_mutex_ keeps it apart from the connect's session_.open().
         if (!connected || !connected_.load()) {
             session_.disconnect_and_join();
         }
@@ -759,8 +759,10 @@ public:
         // The connection check is with_handle's, under mutex_. The ISO write is an SDK call on the handle the exposure
         // body uses, and libgphoto2 serves one caller per handle (review PR #485 round 3). The session's settings lock
         // covers a start being reserved, Exposing, and a body that a stop or the watchdog ended but that is still
-        // inside the SDK (libgphoto2 has no capture cancel), so the write is refused, never queued behind the body.
-        // Checked under mutex_, the lock start_exposure reserves its start under (decision 0020 rule 9).
+        // inside the SDK (libgphoto2 has no capture cancel), so the write never runs beside the body: it first waits
+        // up to kBodyStopWait for such a body (decision 0020 rule 5), without mutex_, and is refused if the body
+        // outlasts that. Checked under mutex_, the lock start_exposure reserves its start under (rule 9).
+        (void)session_.wait_until_idle();
         with_handle([&](int handle) {
             require_iso_supported_locked();
             if (gain < 0 || gain >= static_cast<int>(iso_choices_.size())) {
@@ -962,13 +964,14 @@ public:
         // Decision 0020 rule 9: reserved under mutex_ with the settings snapshot, so an ISO or ROI write cannot slip
         // in before session_.start() publishes Exposing. A refused or throwing start releases it.
         util::CaptureReservation reservation;
+        (void)session_.wait_until_idle();  // an aborted body still in libgphoto2 (rule 5), without mutex_ (rule 6)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             validate_exposure_locked(duration);
             // The mirror lock-up read below is an SDK call, and libgphoto2 serves one caller per handle: a body that
-            // the watchdog failed, or that an abort is still joining, can still be inside it (there is no capture
-            // cancel). The settings lock covers both, so the start is refused rather than read beside it. Before
-            // reserve(), which locks the settings itself.
+            // the watchdog failed, or that an abort cancelled, can still be inside it (there is no capture cancel).
+            // wait_until_idle() above waited up to kBodyStopWait for it (rules 2 and 5); a body still there is
+            // refused here rather than read beside. Before reserve(), which locks the settings itself.
             if (session_.settings_locked()) {
                 throw AlpacaException("GPhoto: an exposure is in progress or still finishing; try again",
                                       AlpacaError::InvalidOperation);
@@ -1044,12 +1047,13 @@ public:
     }
 
     // AbortExposure and StopExposure are one call. libgphoto2 has no capture-cancel primitive, so there is no SDK
-    // stop: abort() cancels the body and joins it. A bulb or mirror lock-up body sees the stop between its event
-    // pump slices, closes the shutter early (a mirror lock-up stop cuts the settle short and still fires the second
-    // press/release pair, the mirror being up), then waits briefly for the frame and discards it. A native
-    // gp_camera_capture() is one blocking call, so the join waits for it to return (bounded by the longest native
-    // shutter choice, typically <=30s). With nothing exposing it stops nothing: a Ready frame, LastExposure* and a
-    // kept failure stay (decision 0020 rule 3).
+    // stop, and the body's own stop can outlast one poll step: cancel() ends the exposure and returns without joining
+    // the body (decision 0020 rule 5, the ZWO pattern). The body ends on its own thread. A bulb or mirror lock-up body
+    // sees the stop at its next event pump slice, closes the shutter early (a mirror lock-up stop cuts the settle
+    // short and still fires the second press/release pair, the mirror being up), then waits up to
+    // kAbortedBulbFileWait for the frame and discards it. A native gp_camera_capture() returns after its shutter and
+    // download. StartExposure and a refused setting wait up to kBodyStopWait for that body; a disconnect joins it.
+    // With nothing exposing it stops nothing: a Ready frame, LastExposure* and a kept failure stay (rule 3).
     void stop_exposure() override {
         ensure_connected();
         // A StartExposure between its reservation and Exposing: the session records the abort and that start applies
@@ -1057,7 +1061,7 @@ public:
         if (session_.record_abort()) {
             return;
         }
-        session_.abort();
+        session_.cancel();
     }
 
 private:
@@ -1136,6 +1140,12 @@ private:
     // The watchdog margin over the requested duration; a bulb or mirror lock-up exposure adds its file wait and
     // settle per start (start_exposure).
     static constexpr std::chrono::seconds kWatchdogMargin{60};
+    // The session's start bound (decision 0020 rules 2 and 5): how long StartExposure and a setting refused while the
+    // session is busy wait for a body an abort cancelled. A native gp_camera_capture runs to the end of its shutter
+    // (30 s, the longest native speed of every body tested) plus the RAW download; a stopped bulb or mirror lock-up
+    // body sends its close and waits up to kAbortedBulbFileWait (15 s) for the discarded frame. Not measured on a
+    // rig (#3331); a body that outlasts it is refused with InvalidOperation.
+    static constexpr std::chrono::milliseconds kBodyStopWait{40000};
     // The exposure: state, frame, LastExposure*, watchdog and kept failure (decision 0020). Its mutex is a leaf under
     // mutex_. Declared last, so it is destroyed first; the destructor has already joined its body.
     util::CaptureSession session_;
@@ -1181,6 +1191,7 @@ private:
     void set_bin(int value) {
         util::check_bin(value, kRequestTexts);
         util::check_bin_supported(value, kDslrBins, kRequestTexts);
+        (void)session_.wait_until_idle();  // an aborted body (rule 5); refused below if it outlasts kBodyStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         session_.ensure_settings_unlocked();
     }
@@ -1222,6 +1233,7 @@ private:
     void set_roi_dimension_locked(int* field, int value, void (*check)(int, const util::CameraRequestTexts&)) {
         check(value, kRequestTexts);
         ensure_connected();
+        (void)session_.wait_until_idle();  // an aborted body (rule 5); refused below if it outlasts kBodyStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         session_.ensure_settings_unlocked();
         *field = value;
@@ -1441,10 +1453,11 @@ private:
 
     // The exposure body, on the session's thread (decision 0020). It keeps the SDK sequence: the shutter choice write,
     // the native, bulb or mirror lock-up capture, the decode. A stop (AbortExposure, a disconnect, the watchdog) shows
-    // as c.stop_reason(): the bulb pumps see it between slices, and a native capture_and_download, which libgphoto2
-    // cannot cancel, returns first (decision 0020 rule 4 is not met; the row is partial). A stopped body publishes
-    // nothing and its failure is not a failure. LastExposureDuration is the actual length (rule 7): the native shutter
-    // speed set, or the held open-to-close time on the task clock for a bulb or mirror lock-up hold.
+    // as c.stop_reason(): the bulb pumps see it at their CaptureControl::wait_for on every pass (decision 0020 rule
+    // 4), and a native capture_and_download, which libgphoto2 cannot cancel, returns first (rule 5: AbortExposure
+    // cancels without joining). A stopped body publishes nothing and its failure is not a failure. LastExposureDuration
+    // is the actual length (rule 7): the native shutter speed set, or the held open-to-close time on the task clock for
+    // a bulb or mirror lock-up hold.
     void run_exposure(util::CaptureControl& c, int handle, const std::string& shutter_choice,
                       const std::string& shutter_widget_name, bool use_bulb, bool use_mlu, double duration,
                       double actual_duration) {
@@ -1518,18 +1531,20 @@ private:
     // Pumps the camera's event queue in short slices for `duration_s` on the TaskClock, or until the body is stopped.
     // The slices (instead of a sleep) keep a Nikon body seeing the host poll for the whole bulb exposure the way the
     // gphoto2 CLI's --wait-event does between bulb=1 and bulb=0 (issue #569), and let a stop (AbortExposure,
-    // StopExposure, a disconnect, the watchdog) end the hold well before the requested time. The hold calls into the
+    // StopExposure, a disconnect, the watchdog) end the hold well before the requested time. Each slice is the poll
+    // step, and every pass goes through a zero CaptureControl::wait_for, which applies the watchdog deadline
+    // (decision 0020 rule 4, as the SVBONY camera's read loop). The hold calls into the
     // SDK, so unlike the sleep it replaced it can throw. A throw that skipped the close would leave the shutter open,
     // the exact wedge issue #569 is about, so `close` runs on every way out of the hold and the original failure is
     // rethrown afterwards.
-    void hold_with_events(const util::CaptureControl& c, int handle, std::chrono::steady_clock::duration duration,
+    void hold_with_events(util::CaptureControl& c, int handle, std::chrono::steady_clock::duration duration,
                           const std::function<void()>& close) {
         constexpr auto kHoldSlice = std::chrono::milliseconds(100);
         const auto hold_deadline = clock_.now() + duration;
         try {
-            while (!stopped(c)) {
+            while (true) {
                 const auto now = clock_.now();
-                if (now >= hold_deadline) break;
+                if (now >= hold_deadline || !c.wait_for(std::chrono::nanoseconds::zero())) break;
                 const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(hold_deadline - now);
                 sdk_.drain_events(handle, std::min(remaining, std::chrono::milliseconds(kHoldSlice)));
             }
@@ -1544,21 +1559,22 @@ private:
         close();
     }
 
-    // After the shutter closes, polls for the frame in slices up to bulb_file_wait_for(duration_s), checking the
-    // stop between slices.
-    GPhotoCaptureResult wait_for_bulb_file(const util::CaptureControl& c, int handle, double duration_s,
+    // After the shutter closes, polls for the frame in slices up to bulb_file_wait_for(duration_s). Every pass goes
+    // through a zero CaptureControl::wait_for (decision 0020 rule 4): once it is false (a stop, or the watchdog
+    // deadline) only the short aborted window is left, to consume the discarded frame.
+    GPhotoCaptureResult wait_for_bulb_file(util::CaptureControl& c, int handle, double duration_s,
                                            const char* what = "Bulb capture") {
         auto& sdk = sdk_;
         using clock = util::TaskClock::clock;
         constexpr auto kFilePollSlice = std::chrono::seconds(1);
 
-        bool aborted = stopped(c);
+        bool aborted = !c.wait_for(std::chrono::nanoseconds::zero());
         auto file_deadline =
             clock_.now() + (aborted ? clock::duration(kAbortedBulbFileWait) : bulb_file_wait_for(duration_s));
         while (true) {
             const auto now = clock_.now();
             if (now >= file_deadline) break;
-            if (!aborted && stopped(c)) {
+            if (!aborted && !c.wait_for(std::chrono::nanoseconds::zero())) {
                 aborted = true;
                 file_deadline = std::min(file_deadline, now + clock::duration(kAbortedBulbFileWait));
             }

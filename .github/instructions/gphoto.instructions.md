@@ -99,7 +99,7 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   `mutex_` for the whole validate-then-call sequence; `handle_value()` no longer exists; if a
   future property setter needs the SDK handle, go through `with_handle()`, not a bare handle copy.
 - **The exposure runs in a `util::CaptureSession`** ([decision 0020](../../docs/decisions/0020-capture-session.md),
-  issue #1982; row `partial`). The body (`run_exposure()`) makes its libgphoto2 calls
+  issues #1982 and #3331; row `adopted`). The body (`run_exposure()`) makes its libgphoto2 calls
   (`gp_camera_capture()`, the bulb and mirror lock-up pumps) *without* holding `mutex_`, and libgphoto2
   serves one caller per handle, so `with_handle()`/`mutex_` alone does not keep a setter off the handle
   the body is using (review PR #485 round 3). The session's settings lock does: `set_gain()` refuses with
@@ -108,11 +108,15 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   `start_exposure()` reserves its start under; the ROI and bin setters call
   `session_.ensure_settings_unlocked()` there too. `start_exposure()` refuses the same way before its
   mirror lock-up read, so that SDK call never runs beside a body still inside libgphoto2. libgphoto2 has
-  no capture-cancel primitive: a body the watchdog failed inside a native `gp_camera_capture()` stays
-  there until the call returns, AbortExposure and a disconnect join it (at most the longest native
-  shutter), and the pumps wait inside bounded SDK calls, not `CaptureControl::wait_for` (rule 4, the
-  reason the row is `partial`). Any future SDK-touching setter checks the settings lock the same way, not
-  just `with_handle()`. LastExposureDuration is the actual length (rule 7): the native shutter speed
+  no capture-cancel primitive: a body the watchdog failed or an abort cancelled inside a native
+  `gp_camera_capture()` stays there until the call returns. So AbortExposure and StopExposure call
+  `session_.cancel()` and return (rule 5, the ZWO pattern); StartExposure and each of those setters first
+  wait for that body with `session_.wait_until_idle()`, without `mutex_`, up to `kBodyStopWait` (40 s:
+  the 30 s longest native shutter plus the download, which also covers the 15 s aborted bulb frame wait;
+  not measured on a rig), and refuse only if it outlasts that; a disconnect joins it. Each bulb and mirror
+  lock-up pump slice is the poll step, and every pass goes through a zero `CaptureControl::wait_for`, so
+  the watchdog deadline ends the exposure with no getter (rule 4). Any future SDK-touching setter checks
+  the settings lock the same way, after the same wait, not just `with_handle()`. LastExposureDuration is the actual length (rule 7): the native shutter speed
   set, or the held open-to-close time, passed to `CaptureControl::image_ready()`.
 - **`fallback_unique_id()` keys on `device_number_`, not the libgphoto2 USB port string** (review PR
   #485 round 4). Since [decision 0018](../../docs/decisions/0018-persisted-unique-id.md) the
