@@ -136,9 +136,10 @@ Sv241Boot finish_reset(util::SerialLink& link) {
     return boot;
 }
 
-std::string hex(const std::string& bytes) {
+// The result is a by-value parameter its callers leave at its default: a local returned by NRVO leaves its exception
+// cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
+std::string hex(const std::string& bytes, std::string out = {}) {
     static const char* digits = "0123456789ABCDEF";
-    std::string out;
     const std::size_t n = std::min<std::size_t>(bytes.size(), 32);
     for (std::size_t i = 0; i < n; ++i) {
         const auto c = static_cast<unsigned char>(bytes[i]);
@@ -154,6 +155,26 @@ bool write_request(util::SerialLink& link, const std::array<std::uint8_t, kSv241
     if (link.write_all(request.data(), request.size())) return true;
     *err = errno;
     return false;
+}
+
+// open_sv241_link()'s second half, on the link by value for the same reason as hex(). @p saved_b0 is a reference: the
+// open that sets it is the argument beside it, and arguments are evaluated in no fixed order.
+util::SerialLink settle_sv241_open(util::SerialLink link, const bool& saved_b0, const std::string& port_path,
+                                   Sv241Boot* boot, std::string* error) {
+    if (!link) return link;
+    if (saved_b0) {
+        tcflush(link.fd(), TCIOFLUSH);
+        return link;
+    }
+    *boot = finish_reset(link);
+    if (boot->dead || boot->err != 0) {
+        if (error != nullptr) {
+            *error =
+                "The SV241's port " + port_path + " failed while the box restarted: " + util::errno_string(boot->err);
+        }
+        link.close();
+    }
+    return link;
 }
 #endif
 
@@ -308,21 +329,8 @@ util::SerialLink open_sv241_link(const std::string& port_path, util::SerialClaim
         saved_b0 = cfgetospeed(&tty) == B0;
         configure_line(tty, saved_b0 ? B0 : B115200);
     };
-    util::SerialLink link = util::SerialLink::open(port_path, kind, kSv241SerialOwner, configure, error);
-    if (!link) return link;
-    if (saved_b0) {
-        tcflush(link.fd(), TCIOFLUSH);
-        return link;
-    }
-    *boot = finish_reset(link);
-    if (boot->dead || boot->err != 0) {
-        if (error != nullptr) {
-            *error =
-                "The SV241's port " + port_path + " failed while the box restarted: " + util::errno_string(boot->err);
-        }
-        link.close();
-    }
-    return link;
+    return settle_sv241_open(util::SerialLink::open(port_path, kind, kSv241SerialOwner, configure, error), saved_b0,
+                             port_path, boot, error);
 }
 
 Sv241Boot sv241_reset(util::SerialLink& link) {
@@ -362,15 +370,15 @@ Sv241Exchange sv241_exchange(util::SerialLink& link, Sv241Command command, std::
     return out;
 }
 
+// Each exit returns a temporary, for the same reason as hex().
 Sv241Exchange sv241_send_set(util::SerialLink& link, std::uint8_t channel, std::uint8_t value) {
-    Sv241Exchange out;
     tcflush(link.fd(), TCIFLUSH);
-    if (!write_request(link, sv241_request(Sv241Command::Set, channel, value), &out.err)) {
-        out.dead = link.lost();
-        return out;
+    int err = 0;
+    if (!write_request(link, sv241_request(Sv241Command::Set, channel, value), &err)) {
+        return Sv241Exchange{std::nullopt, link.lost(), err, false, {}};
     }
     std::this_thread::sleep_for(kSetSettle);
-    return out;
+    return Sv241Exchange{};
 }
 
 Sv241Exchange sv241_read_status(util::SerialLink& link) {
