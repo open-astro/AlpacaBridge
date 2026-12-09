@@ -1,0 +1,102 @@
+00:30:34.200 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+00:30:34.200                                              
+00:30:34.201 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+00:30:34.201                                              
+00:30:34.202 Alpaca device:  (localhost:6801 CoverCalibrator/0)          
+00:30:34.202                                              
+00:30:34.203 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6801, Alpaca device number: 0
+00:30:34.263 CreateDevice                        INFO     Alpaca device created OK
+00:30:34.263 CreateDevice                        INFO     Successfully created driver
+00:30:35.592 CreateDevice                        OK       Found a valid interface version: 2
+00:30:35.592 CreateDevice                        OK       Driver instance created successfully
+00:30:35.593                                              
+00:30:35.593 Pre-connect checks                           
+00:30:35.593                                              
+00:30:35.593 Connect to device                            
+00:30:36.088 Connected                           OK       Connected to device successfully using Connected = True
+00:30:36.646 Connected                           OK       Disconnected from device successfully using Connected = False
+00:30:37.160 Connect                             OK       Connected to device successfully using Connect()
+00:30:37.160                                              
+00:30:37.164 Common Driver Methods                        
+00:30:37.164 InterfaceVersion                    OK       2
+00:30:37.167 Connected                           OK       True
+00:30:37.182 Description                         OK       PrimaLuceLab GIOTTO flat field panel over USB serial on /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_4447e5ce678bee11937005028acbdcd8-if00-port0, SN GIOTTO32000112
+00:30:37.185 DriverInfo                          OK       AlpacaCore PrimaLuceLab GIOTTO CoverCalibrator Driver
+00:30:37.188 DriverVersion                       OK       5.0.2
+00:30:37.191 Name                                OK       PrimaLuceLab GIOTTO
+00:30:37.191                                              
+00:30:37.203 SupportedActions                    OK       Driver returned an empty action list
+00:30:37.203 Action                              INFO     Conform cannot test the Action method
+00:30:37.203                                              
+00:30:37.223 DeviceState                         OK       Received 6 operational state properties.
+00:30:37.225 DeviceState                         OK         Brightness = 0
+00:30:37.225 DeviceState                         OK         CalibratorState = Off
+00:30:37.225 DeviceState                         OK         CoverState = NotPresent
+00:30:37.225 DeviceState                         OK         CalibratorChanging = False
+00:30:37.225 DeviceState                         OK         CoverMoving = False
+00:30:37.226 DeviceState                         OK         TimeStamp = 12/09/2026 00:30:37
+00:30:37.237 DeviceState                         OK       Found all expected operational properties
+00:30:37.237                                              
+00:30:37.238 Properties                                   
+00:30:37.246 CalibratorState                     OK       Off
+00:30:37.249 CoverState                          OK       NotPresent
+00:30:37.255 MaxBrightness                       OK       114
+00:30:37.260 Brightness                          OK       0
+00:30:37.263 CalibratorChanging                  OK       False
+00:30:37.266 CoverMoving                         OK       False
+00:30:37.266                                              
+00:30:37.266 Methods                                      
+00:30:37.316 OpenCover                           OK       CoverStatus is 'NotPresent' and a NotImplementedException error was generated as expected
+00:30:37.324 CloseCover                          OK       CoverStatus is 'NotPresent' and a NotImplementedException error was generated as expected
+00:30:37.347 HaltCover                           OK       CoverStatus is 'NotPresent' and a NotImplementedException error was generated as expected
+00:30:37.363 CalibratorOn                        OK       CalibratorOn with brightness -1 threw an InvalidValueException as expected
+00:30:37.937 CalibratorOn                        OK       CalibratorOn with brightness 0 was successful. The asynchronous operation took 0.6 seconds
+00:30:38.573 CalibratorOn                        OK       CalibratorOn with brightness 28 was successful. The asynchronous operation took 0.6 seconds
+00:30:39.148 CalibratorOn                        OK       CalibratorOn with brightness 56 was successful. The asynchronous operation took 0.6 seconds
+00:30:39.716 CalibratorOn                        OK       CalibratorOn with brightness 85 was successful. The asynchronous operation took 0.6 seconds
+00:30:40.786 CalibratorOn                        OK       CalibratorOn with brightness 114 was successful. The asynchronous operation took 1.1 seconds
+00:30:40.790 CalibratorOn                        OK       CalibratorOn with brightness 115 threw an InvalidValueException as expected
+00:30:40.809 CalibratorOff                       OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
+00:30:40.812 CalibratorOff                       OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+00:30:40.812                                              
+00:30:40.812 Post-run Checks                              
+00:30:40.818 PostRunCheck                        INFO     Turning off the calibrator...
+00:30:40.842 PostRunCheck                        INFO     Calibrator off.
+00:30:40.843                                              
+00:30:40.843 Disconnect from device                       
+00:30:41.356 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+00:30:41.357                                              
+00:30:41.357 Conformance test has finished                
+00:30:41.357                                              
+00:30:41.357 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+00:30:41.357                                     
+00:30:41.357 Timing Summary                               See Help for further information.
+00:30:41.357 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+00:30:41.357 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+00:30:41.357 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+00:30:41.357 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+00:30:41.358                                              
+00:30:41.358 Connect                                      At 00:30:36.650 Connect              0.004 seconds. ✓ (STANDARD)
+00:30:41.358 InterfaceVersion                             At 00:30:37.164 InterfaceVersion     0.000 seconds. ✓ (FAST)
+00:30:41.358 Connected                                    At 00:30:37.166 Connected            0.002 seconds. ✓ (FAST)
+00:30:41.358 Description                                  At 00:30:37.182 Description          0.013 seconds. ✓ (FAST)
+00:30:41.358 DriverInfo                                   At 00:30:37.185 DriverInfo           0.002 seconds. ✓ (FAST)
+00:30:41.358 DriverVersion                                At 00:30:37.188 DriverVersion        0.002 seconds. ✓ (FAST)
+00:30:41.358 Name                                         At 00:30:37.191 Name                 0.002 seconds. ✓ (FAST)
+00:30:41.358 SupportedActions                             At 00:30:37.203 SupportedActions     0.012 seconds. ✓ (FAST)
+00:30:41.358 DeviceState                                  At 00:30:37.223 DeviceState          0.019 seconds. ✓ (FAST)
+00:30:41.359 CalibratorState                              At 00:30:37.246 CalibratorState      0.008 seconds. ✓ (FAST)
+00:30:41.359 CoverState                                   At 00:30:37.249 CoverState           0.003 seconds. ✓ (FAST)
+00:30:41.359 MaxBrightness                                At 00:30:37.252 MaxBrightness        0.003 seconds. ✓ (FAST)
+00:30:41.359 Brightness                                   At 00:30:37.258 Brightness           0.003 seconds. ✓ (FAST)
+00:30:41.359 CalibratorChanging                           At 00:30:37.263 CalibratorChanging   0.002 seconds. ✓ (FAST)
+00:30:41.359 CoverMoving                                  At 00:30:37.266 CoverMoving          0.002 seconds. ✓ (FAST)
+00:30:41.359 CalibratorOn                                 At 00:30:37.424 CalibratorOn         0.061 seconds. ✓ (STANDARD)
+00:30:41.359 CalibratorOn                                 At 00:30:38.057 CalibratorOn         0.120 seconds. ✓ (STANDARD)
+00:30:41.359 CalibratorOn                                 At 00:30:38.628 CalibratorOn         0.055 seconds. ✓ (STANDARD)
+00:30:41.359 CalibratorOn                                 At 00:30:39.201 CalibratorOn         0.053 seconds. ✓ (STANDARD)
+00:30:41.360 CalibratorOn                                 At 00:30:39.770 CalibratorOn         0.054 seconds. ✓ (STANDARD)
+00:30:41.360 CalibratorOff                                At 00:30:40.803 CalibratorOff        0.013 seconds. ✓ (STANDARD)
+00:30:41.360 Disconnect                                   At 00:30:40.849 Disconnect           0.003 seconds. ✓ (STANDARD)
+00:30:41.360                                              
+00:30:41.360 Congratulations, all members returned within their target response times!!          

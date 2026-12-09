@@ -32,7 +32,7 @@ Every GIOTTO key is unit-wide, under no node.
 | get `MODNAME` | model: `GIOTTO` on the rig. INDI does not read it at its handshake; this driver refuses a unit whose `MODNAME` does not contain `GIOTTO` (case, spaces, `-` and `_` ignored) |
 | get `SWVERS` | object; `SWAPP` is the firmware (`1.03.09` on the rig), read for the web UI. No firmware floor is known, so none is applied |
 | get `SN` | serial number, read for the description: `GIOTTO`, the size, then the unit's serial (`GIOTTO15000362`, a GIOTTO 150, on the rig) |
-| get `MAX_BRIGHTNESS` | the top of the brightness range, ASCOM's `MaxBrightness`. INDI's handshake fails without it, and so does this driver's connect (a value below 1 too). 114 on the rig's GIOTTO 120, 150 and 255; the 220 and 320 are **unconfirmed** |
+| get `MAX_BRIGHTNESS` | the top of the brightness range, ASCOM's `MaxBrightness`. INDI's handshake fails without it, and so does this driver's connect (a value below 1 too). 114 on all five sizes on the rig: GIOTTO 120, 150, 220, 255 and 320 |
 | get `BRIGHTNESS` | the level the panel holds, 0..`MAX_BRIGHTNESS`, lit or not. During a fade it already reads the new level |
 | set `BRIGHTNESS` n | set the level; answers `"done"` (INDI checks for it) |
 | get `LIGHT` | 1 lit, 0 dark (INDI: `value == 1`) |
@@ -106,3 +106,23 @@ Raw serial from the Pi, AlpacaBridge not holding the port; each light change app
   issues, 0 timing issues. `CalibratorOn` reached `Ready` after 0.6 s at 0, 28 and 56 and 1.1 s at 85 and 114;
   `CalibratorOff` was `Ready` at once and left `LIGHT_STATUS` `off`. Report:
   `AlpacaCore/conformu/PrimaLuceLab/GIOTTO 255/Linux-arm64.txt`.
+
+## Observed on a GIOTTO 220 (fork rig, 2026-12-09)
+
+- `SN` `GIOTTO2200029`, `MODNAME` `GIOTTO`, `SWVERS` `{"SWAPP":"1.03.09","SWWEB":"1.1"}`, `MAX_BRIGHTNESS` 114,
+  `LIGHT_FADING` 1 with `LIGHT_FADING_TIME` 10, `NUM_STRIPLIGHTS` 1, `LIGHT_ATPWON` 0, and the same 44 keys in an
+  empty get as the 120. USB: CP2102N `10c4:ea60`, serial `f0ee3cfaa56aeb118275242eb44045d7`. Before the run: `LIGHT` 0, `BRIGHTNESS` 0,
+  `LIGHT_STATUS` `off`, `VIN_12V` 12.55, `NTC_T` 30.6 °C.
+- ConformU 4.6.0, this driver over localhost (run approved by the owner): 0 errors, 0 issues, 0 timing issues.
+  `CalibratorOn` reached `Ready` after 0.6 s at 0, 28 and 56 and 1.1 s at 85 and 114; `CalibratorOff` was `Ready` at once. Report:
+  `AlpacaCore/conformu/PrimaLuceLab/GIOTTO 220/Linux-arm64.txt`.
+
+## Observed on a GIOTTO 320 (fork rig, 2026-12-09)
+
+- `SN` `GIOTTO32000112`, `MODNAME` `GIOTTO`, `SWVERS` `{"SWAPP":"1.03.09","SWWEB":"1.1"}`, `MAX_BRIGHTNESS` 114,
+  `LIGHT_FADING` 1 with `LIGHT_FADING_TIME` 10, `NUM_STRIPLIGHTS` 1, `LIGHT_ATPWON` 0, and the same 44 keys in an
+  empty get as the 120. USB: CP2102N `10c4:ea60`, serial `4447e5ce678bee11937005028acbdcd8`. Before the run: `LIGHT` 0, `BRIGHTNESS` 114,
+  `LIGHT_STATUS` `off`, `VIN_12V` 13.00, `NTC_T` 19.1 °C.
+- ConformU 4.6.0, this driver over localhost (run approved by the owner): 0 errors, 0 issues, 0 timing issues.
+  `CalibratorOn` reached `Ready` after 0.6 s at 0, 28, 56 and 85 and 1.1 s at 114; `CalibratorOff` was `Ready` at once. Report:
+  `AlpacaCore/conformu/PrimaLuceLab/GIOTTO 320/Linux-arm64.txt`.
