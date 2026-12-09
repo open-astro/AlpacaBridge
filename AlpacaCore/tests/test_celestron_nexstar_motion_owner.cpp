@@ -324,7 +324,7 @@ TEST_CASE(
             alpacacore::AlpacaError::InvalidOperation);
     rig.st->hold_home.store(false);
     rig.st->goto_never_ends.store(false);
-    step_virtual(rig.clock, 3s);                               // past the fake GOTO's 1.5 s
+    step_virtual(rig.clock, 3s);                             // past the fake GOTO's 1.5 s
     REQUIRE(cel::poll_status_now_for_testing(*rig.driver));  // one poll tick asks the Dec motor
     CHECK_NOTHROW(rig.driver->pulse_guide(0, 500));
     CHECK(rig.st->guide_command_count(1) == 1);
