@@ -8651,7 +8651,10 @@ TEST_CASE("SkyWatcher async - a MoveAxis with no new call is stopped after 60 s"
         REQUIRE(clock.wait_for_woken_settled(kRendezvous));
     }
     CHECK_FALSE(mount.axis_running(2));
-    CHECK_THROWS_AS(driver->get_slewing(), alpacacore::AlpacaException);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_slewing(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message == "MoveAxis on axis 1 ran 60 s, the longest allowed; the driver stopped it");
     driver->abort_slew();  // clears the stored error
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
@@ -8690,7 +8693,7 @@ TEST_CASE("SkyWatcher async - a configured 20 s cap stops a MoveAxis at 20 s, no
     } catch (const alpacacore::AlpacaException& e) {
         message = e.what();
     }
-    CHECK(message.find("MoveAxis ran for 20 s with no new MoveAxis call") != std::string::npos);
+    CHECK(message.find("ran 20 s, the longest allowed") != std::string::npos);
     driver->set_connected(false);
 }
 
@@ -9163,8 +9166,8 @@ TEST_CASE("SkyWatcher async - a MoveAxis whose cap cannot start and whose stop t
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }, &message) ==
           static_cast<int>(alpacacore::AlpacaError::DriverException));
-    CHECK(message.find("MoveAxis could not start its time limit (") == 0);
-    CHECK(message.find("; stopping the axis failed: ") != std::string::npos);
+    CHECK(message.find("MoveAxis on axis 1: the cap could not start (") == 0);
+    CHECK(message.find("; the emergency stop failed: ") != std::string::npos);
     driver->set_connected(false);
 }
 

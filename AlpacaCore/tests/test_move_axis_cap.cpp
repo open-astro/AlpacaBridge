@@ -240,6 +240,73 @@ TEST_CASE("MoveAxisCap - a cap on one axis leaves the other axis's cap running",
     CHECK(rig.outcomes[0].second.rfind("MoveAxis on axis 0 ", 0) == 0);
 }
 
+// R1 (#3304, iOptron #2770): a body may stop its move before the limit, with a text of its own.
+TEST_CASE("MoveAxisCap - an early stop before the limit runs the verified stop and keeps its own text",
+          "[move-axis-cap]") {
+    CapRig rig;
+    std::atomic<bool> crossed{false};
+    std::atomic<int> checks{0};
+    auto body = rig.body();
+    body.early_stop = [&](alpacacore::util::OperationContext&) -> std::optional<std::string> {
+        ++checks;
+        if (!crossed.load()) return std::nullopt;
+        return std::string("MoveAxis stopped at the floor");
+    };
+    body.early_stop_interval = 1s;
+    const auto ticket = rig.cap.arm(0, 60s);
+    rig.cap.start(ticket, body);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    rig.advance(1s);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    rig.advance(1s);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    CHECK(checks.load() == 2);
+    CHECK(rig.stops.load() == 0);
+    crossed = true;
+    rig.advance(1s);  // 3 s: far short of the 60 s limit
+    rig.run_stop();
+    CHECK(rig.stops.load() == 1);
+    REQUIRE(rig.outcome_count() == 1);
+    CHECK(rig.outcomes[0].first == MoveAxisCap::Outcome::Stopped);
+    CHECK(rig.outcomes[0].second == "MoveAxis stopped at the floor");
+}
+
+TEST_CASE("MoveAxisCap - an early stop that does not verify reports StopFailed with its own text", "[move-axis-cap]") {
+    CapRig rig;
+    rig.moving = true;  // the mount reports motion through every stop
+    auto body = rig.body();
+    body.early_stop = [](alpacacore::util::OperationContext&) -> std::optional<std::string> {
+        return std::string("MoveAxis stopped at the floor");
+    };
+    body.early_stop_interval = 1s;
+    rig.cap.start(rig.cap.arm(1, 60s), body);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    rig.advance(1s);
+    rig.run_stop();
+    CHECK(rig.stops.load() == 3);
+    REQUIRE(rig.outcome_count() == 1);
+    CHECK(rig.outcomes[0].first == MoveAxisCap::Outcome::StopFailed);
+    CHECK(rig.outcomes[0].second ==
+          std::string("MoveAxis stopped at the floor; the stop failed: ") + alpacacore::util::kStopNotVerifiedText);
+}
+
+TEST_CASE("MoveAxisCap - a body with no early stop waits out its window in one wait", "[move-axis-cap]") {
+    CapRig rig;
+    auto body = rig.body();
+    body.early_stop_interval = 1s;  // an interval alone checks nothing
+    rig.cap.start(rig.cap.arm(0, 60s), body);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    const std::uint64_t waits = rig.clock.wait_count();
+    for (int i = 0; i < 5; ++i) rig.advance(1s);
+    CHECK(rig.clock.wait_count() == waits);  // still the one wait, never woken
+    CHECK(rig.clock.waiter_count() == 1);
+    rig.advance(55s);
+    rig.run_stop();
+    CHECK(rig.stops.load() == 1);
+    REQUIRE(rig.outcome_count() == 1);
+    CHECK(rig.outcomes[0].second == "MoveAxis on axis 0 ran 60 s, the longest allowed; the driver stopped it");
+}
+
 TEST_CASE("MoveAxisCap - a default ticket is never the latest arm and starts nothing", "[move-axis-cap]") {
     CapRig rig;
     rig.cap.set_spawn_for_testing(refuse_thread);  // a start that reached the slot would throw

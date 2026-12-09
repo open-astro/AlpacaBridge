@@ -2090,9 +2090,54 @@ TEST_CASE(
         SendFault fault([](const std::string& c) { return c == variable_rate(17, 6, 0); });
         CHECK(alpacacore::test::error_code_of([&] { d.move_axis(1, 1.0); }, &message) ==
               alpacacore::AlpacaError::DriverException);
-        CHECK(message.find("; stopping the axis failed: ") != std::string::npos);
+        CHECK(message.find("; the emergency stop failed: ") != std::string::npos);
         CHECK(d.get_slewing());  // the axis may still be moving
     }
+}
+
+// #3304: a refused cap start's stop never follows a newer MoveAxis on the wire. The MoveAxis holds initiator_mutex_
+// across the cap start and its emergency stop, and the stop goes out only while the move is still the axis's latest,
+// so a newer MoveAxis that arrives while the slot refuses lands after the stop and keeps its jog.
+TEST_CASE("SynScan Telescope Driver - a refused cap start's stop goes out before a newer MoveAxis, never after it",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    // The scaled rate of the last variable-rate frame (codes 6/7) on RA: 0 is a stop, 2 deg/s is 28800.
+    const auto last_ra_rate = [&] {
+        const auto commands = rig.handset.command_snapshot();
+        for (auto it = commands.rbegin(); it != commands.rend(); ++it) {
+            const std::string& c = *it;
+            if (c.size() >= 6 && c[0] == 'P' && c[1] == 3 && c[2] == 16 && (c[3] == 6 || c[3] == 7)) {
+                return (static_cast<unsigned char>(c[4]) << 8) | static_cast<unsigned char>(c[5]);
+            }
+        }
+        return -1;
+    };
+    std::thread newer;
+    std::atomic<bool> newer_threw{false};
+    std::atomic<int> spawns{0};
+    alpacacore::vendor::synscan::set_move_axis_cap_spawn_for_testing(d, [&](std::function<void()> body) -> std::thread {
+        if (spawns.fetch_add(1) > 0) return std::thread(std::move(body));  // the newer MoveAxis's cap
+        newer = std::thread([&] {
+            try {
+                d.move_axis(0, 2.0);
+            } catch (const std::exception&) {
+                newer_threw = true;
+            }
+        });
+        // Give the newer MoveAxis the time to reach the wire, were nothing holding it back.
+        static_cast<void>(
+            alpacacore::test::wait_until([&] { return last_ra_rate() == 28800; }, std::chrono::milliseconds(500)));
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+
+    CHECK_THROWS_AS(d.move_axis(0, 1.0), alpacacore::AlpacaException);
+    REQUIRE(newer.joinable());
+    newer.join();
+    CHECK_FALSE(newer_threw.load());
+    CHECK(last_ra_rate() == 28800);  // the newer MoveAxis's rate is the last on the wire: no stop followed it
+    CHECK(d.get_slewing());
+    d.set_connected(false);
 }
 
 TEST_CASE(

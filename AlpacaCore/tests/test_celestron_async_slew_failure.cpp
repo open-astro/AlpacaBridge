@@ -1588,7 +1588,7 @@ TEST_CASE("Celestron MoveAxis - a MoveAxis with no new MoveAxis for 60 s is stop
     step_virtual_fine(clock, std::chrono::seconds(6));  // the cap at 60 s, its verified stop after it
     std::string message;
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
-    CHECK(message.find("ran 60 s with no new MoveAxis") != std::string::npos);
+    CHECK(message.find("ran 60 s, the longest allowed; the driver stopped it") != std::string::npos);
     CHECK(axis_stop_count(*st, axis) == stops_before + 2);  // one stop (both fixed-rate commands), verified at once
     // The next motion command clears it.
     REQUIRE_NOTHROW(driver->move_axis(axis, 0.0));
@@ -1615,7 +1615,7 @@ TEST_CASE("Celestron MoveAxis - a configured 20 s cap stops a MoveAxis at 20 s, 
     step_virtual_fine(clock, std::chrono::seconds(6));  // the cap at 20 s, its verified stop after it
     std::string message;
     CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
-    CHECK(message.find("ran 20 s with no new MoveAxis") != std::string::npos);
+    CHECK(message.find("ran 20 s, the longest allowed") != std::string::npos);
     CHECK(axis_stop_count(*st, 0) == stops_before + 2);
     driver->set_connected(false);
 }
@@ -1653,7 +1653,7 @@ TEST_CASE("Celestron MoveAxis - a cap stop that keeps failing is sent 3 times an
     alpacacore::logging::set_log_sink(
         [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
             if (level == alpacacore::logging::LogLevel::Warn && component == "Celestron" &&
-                message.find("with no new MoveAxis") != std::string_view::npos &&
+                message.find("the longest allowed") != std::string_view::npos &&
                 message.find("the stop failed") != std::string_view::npos) {
                 ++stop_errors;
             }
@@ -1762,12 +1762,12 @@ TEST_CASE("Celestron MoveAxis - a cap the slot cannot start stops the axis and f
         CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
         const std::string reason = ex.what();
         if (jog_answered) {
-            CHECK(reason.find("MoveAxis could not start its time limit") != std::string::npos);
+            CHECK(reason.find("MoveAxis on axis 0: the cap could not start") != std::string::npos);
             CHECK((reason.find("the axis was stopped") != std::string::npos) == stop_answered);
-            CHECK((reason.find("stopping the axis failed: ") != std::string::npos) == !stop_answered);
+            CHECK((reason.find("the emergency stop failed: ") != std::string::npos) == !stop_answered);
         } else {
             CHECK(reason.find("Timeout waiting for Celestron response") != std::string::npos);
-            CHECK(reason.find("could not start its time limit") == std::string::npos);
+            CHECK(reason.find("the cap could not start") == std::string::npos);
         }
     }
     st->silent.store(false);
@@ -1779,6 +1779,55 @@ TEST_CASE("Celestron MoveAxis - a cap the slot cannot start stops the axis and f
     CHECK(driver->get_slewing() == !stop_answered);
     REQUIRE_NOTHROW(driver->move_axis(0, 0.0));
     CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+// #3304: a refused cap start's stop never follows a newer MoveAxis on the wire. The MoveAxis holds initiator_mutex_
+// across the cap start and its emergency stop, and the stop goes out only while the MoveAxis's claim holds, so a newer
+// MoveAxis that arrives while the slot refuses lands after the stop and keeps its jog.
+TEST_CASE("Celestron MoveAxis - a refused cap start's stop goes out before a newer MoveAxis, never after it",
+          "[celestron][telescope][async][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    // The scaled rate of the last variable-rate frame (ops 6/7) on RA: 0 is a stop, 2 deg/s is 28800.
+    const auto last_ra_rate = [&] {
+        std::lock_guard<std::mutex> lock(st->command_mutex);
+        for (auto it = st->commands.rbegin(); it != st->commands.rend(); ++it) {
+            const std::string& c = *it;
+            if (c.size() >= 6 && c[0] == 'P' && static_cast<unsigned char>(c[2]) == 0x10 && (c[3] == 6 || c[3] == 7)) {
+                return (static_cast<unsigned char>(c[4]) << 8) | static_cast<unsigned char>(c[5]);
+            }
+        }
+        return -1;
+    };
+    std::thread newer;
+    std::atomic<bool> newer_threw{false};
+    std::atomic<int> spawns{0};
+    alpacacore::vendor::celestron::set_move_axis_cap_spawn_for_testing(
+        *driver, [&](std::function<void()> body) -> std::thread {
+            if (spawns.fetch_add(1) > 0) return std::thread(std::move(body));  // the newer MoveAxis's cap
+            newer = std::thread([&] {
+                try {
+                    driver->move_axis(0, 2.0);
+                } catch (const std::exception&) {
+                    newer_threw = true;
+                }
+            });
+            // Give the newer MoveAxis the time to reach the wire, were nothing holding it back.
+            static_cast<void>(wait_until([&] { return last_ra_rate() == 28800; }, std::chrono::milliseconds(500)));
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+
+    CHECK_THROWS_AS(driver->move_axis(0, 1.0), alpacacore::AlpacaException);
+    REQUIRE(newer.joinable());
+    newer.join();
+    CHECK_FALSE(newer_threw.load());
+    CHECK(last_ra_rate() == 28800);  // the newer MoveAxis's rate is the last on the wire: no stop followed it
+    CHECK(read_slewing(*driver) == SlewingRead::True);
     driver->set_connected(false);
 }
 
@@ -1820,7 +1869,7 @@ TEST_CASE("Celestron MoveAxis - a cap stop the mount ignores is sent 3 times and
     } else {
         std::string message;
         CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
-        CHECK(message.find("ran 60 s with no new MoveAxis") != std::string::npos);
+        CHECK(message.find("ran 60 s, the longest allowed; the stop failed: ") != std::string::npos);
         CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
     }
     step_virtual_fine(clock, std::chrono::seconds(10));

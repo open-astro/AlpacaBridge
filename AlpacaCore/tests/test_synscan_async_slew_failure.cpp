@@ -3336,23 +3336,6 @@ TEST_CASE("SynScan - site, time and Sync writes are accepted after AbortSlew whi
     sc_bound::set_slew_body_exit_hook_for_testing(*rig.driver, {});
 }
 
-TEST_CASE("SynScan MoveAxis - a bound the slot cannot start stops the axis and fails the MoveAxis",
-          "[synscan][telescope][goto-safety]") {
-    MoveAxisBoundRig rig;
-    sc_bound::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
-        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-    });
-    try {
-        rig.driver->move_axis(1, 1.0);
-        FAIL("MoveAxis returned although its time limit could not start");
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-        CHECK(std::string(ex.what()).find("the axis was stopped") != std::string::npos);
-    }
-    CHECK(rig.stops(kDecMotor) == kStopCommands);  // fails closed: the move just started is stopped
-    CHECK(read_slewing(*rig.driver) == SlewingRead::False);
-}
-
 // The second check of a site or UTCDate write runs at the write's own wire turn: a MoveAxis that set its flags while
 // the write waited for its turn (queued behind it) is refused against, and the write sends nothing.
 TEST_CASE("SynScan - a site or time write is refused at its wire turn by a MoveAxis queued meanwhile",

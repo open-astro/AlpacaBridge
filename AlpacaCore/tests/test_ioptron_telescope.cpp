@@ -5221,7 +5221,7 @@ TEST_CASE("iOptron motion bound - a MoveAxis left running past its dead-man is s
     } sink_guard;
     alpacacore::logging::set_log_sink(
         [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
-            if (component != "iOptron" || message.find("MoveAxis ran for") == std::string_view::npos) return;
+            if (component != "iOptron" || message.find("the longest allowed") == std::string_view::npos) return;
             if (level == alpacacore::logging::LogLevel::Info) ++info_lines;
             if (level == alpacacore::logging::LogLevel::Warn || level == alpacacore::logging::LogLevel::Error) {
                 ++warn_lines;
@@ -5246,7 +5246,7 @@ TEST_CASE("iOptron motion bound - a MoveAxis left running past its dead-man is s
     CHECK(wait_until([&] { return mount.count(":qR#") == 1; }));
     CHECK(mount.count(":Q#") == 0);  // the cap stops its own axis only
     poll_ticks(clock, 4);            // the stop verifies after two still reads 500 ms apart
-    CHECK(contains(slewing_failure(*driver), "MoveAxis ran for 60 s"));
+    CHECK(contains(slewing_failure(*driver), "ran 60 s, the longest allowed"));
     REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));  // the body has logged and ended
     CHECK(info_lines.load() == 1);
     CHECK(warn_lines.load() == 0);
@@ -5276,7 +5276,7 @@ TEST_CASE("iOptron motion bound - a configured 20 s cap stops a MoveAxis at 20 s
     advance_polling(clock, std::chrono::seconds(2));
     CHECK(wait_until([&] { return mount.count(":qR#") == 1; }));
     poll_ticks(clock, 4);
-    CHECK(contains(slewing_failure(*driver), "MoveAxis ran for 20 s"));
+    CHECK(contains(slewing_failure(*driver), "ran 20 s, the longest allowed"));
     driver->abort_slew();
     driver->set_connected(false);
 }
@@ -5304,7 +5304,7 @@ TEST_CASE("iOptron motion bound - a dead-man stop ends that MoveAxis in the leas
     advance_polling(clock, std::chrono::seconds(2));
     REQUIRE(wait_until([&] { return mount.count(":qR#") == 1; }));
     poll_ticks(clock, 4);
-    REQUIRE(contains(slewing_failure(*driver), "MoveAxis ran for 60 s"));  // the cap's verified stop was kept
+    REQUIRE(contains(slewing_failure(*driver), "ran 60 s, the longest allowed"));  // the cap's verified stop was kept
     CHECK_FALSE(book.move_axis_running());
     driver->set_connected(false);
 }
@@ -5412,7 +5412,7 @@ TEST_CASE("iOptron motion bound - a jog on the other axis does not renew this ax
     CHECK(mount.count(":qD#") == 0);
     CHECK(mount.count(":Q#") == 0);
     CHECK(mount.count(":ST1#") == 0);  // axis 1 still jogs: Tracking stays as the jog left it
-    CHECK(contains(slewing_failure(*driver), "MoveAxis ran for 60 s"));
+    CHECK(contains(slewing_failure(*driver), "ran 60 s, the longest allowed"));
 
     advance_polling(clock, std::chrono::seconds(40));  // 101 s: axis 1's own 60 s
     CHECK(wait_until([&] { return mount.count(":qD#") == 1; }));
@@ -5454,7 +5454,7 @@ TEST_CASE("iOptron MoveAxis - a cap stop the mount ignores is sent 3 times and S
     REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
     CHECK(mount.count(":qR#") == 3);
     const std::string failure = slewing_failure(*driver);
-    CHECK(contains(failure, "MoveAxis ran for 60 s"));
+    CHECK(contains(failure, "ran 60 s, the longest allowed"));
     CHECK(contains(failure, alpacacore::util::kStopNotVerifiedText));
 
     advance_polling(clock, std::chrono::seconds(30));
@@ -5472,8 +5472,8 @@ TEST_CASE("iOptron MoveAxis - a cap stop the mount ignores is sent 3 times and S
 
 // #2651 (decision 0006 rule 2 fail closed): a MoveAxis whose cap the slot refuses is not left running with no
 // dead-man: the axis is stopped and the call fails.
-// Falsified by: ioptron_telescope_driver.cpp start_move_axis_cap() logging the refusal and returning (the move then
-// runs on with no cap: the throw and the :qR# fail).
+// Falsified by: ioptron_telescope_driver.cpp move_axis_cap_body()'s emergency stop sending nothing (the move then
+// runs on with no cap: the :qR# fails).
 TEST_CASE("iOptron motion bound - a MoveAxis whose cap cannot start is stopped and fails",
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
@@ -6385,7 +6385,7 @@ TEST_CASE("iOptron keeps a verified deadline stop and its failed Tracking restor
     }
     SECTION("the primary axis manual motion cap") {
         driver->move_axis(0, driver->get_axis_rate_range(0).second);
-        expected_bound = "MoveAxis ran for 60 s";
+        expected_bound = "ran 60 s, the longest allowed";
         stop_command = ":qR#";
         budget = std::chrono::seconds(60);
     }
@@ -7713,7 +7713,7 @@ TEST_CASE("iOptron MoveAxis - a floor stop the mount ignores is sent 3 times and
     CHECK(mount.count(":Q#") == 0);
     const std::string failure = slewing_failure(*driver);
     CHECK(contains(failure, "MoveAxis stopped at the mount's altitude limit 10"));
-    CHECK(contains(failure, "the mount did not stop"));
+    CHECK(contains(failure, "; the stop failed: "));
     CHECK(contains(failure, alpacacore::util::kStopNotVerifiedText));
     CHECK(mount.dec_degrees() == Catch::Approx(9.0).margin(1e-6));
     mount.set_system_status(1);
