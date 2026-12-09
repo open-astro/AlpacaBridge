@@ -119,11 +119,8 @@ void start_ra_pulse_parked(alpacacore::test::FakeTaskClock& clock, alpacacore::T
     REQUIRE(clock.wait_for_waiter_thread(body_id.get(), std::chrono::milliseconds(5000)));
 }
 
-// Starts the async GOTO and returns once its body is parked on the clock, so its GOTO is on the wire and the work it
-// does after the send is done: a case that then fixes the handset's state and polls once is not overwritten by the
-// body.
-void start_slew_parked(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver, double ra_hours,
-                       double dec_degrees) {
+// Names the next body the slew slot starts: the future holds its thread once the call that starts it has returned.
+std::future<std::thread::id> name_next_slew_body(alpacacore::TelescopeDriver& driver) {
     auto body_thread = std::make_shared<std::promise<std::thread::id>>();
     auto body_id = body_thread->get_future();
     auto named = std::make_shared<std::atomic<bool>>(false);
@@ -134,9 +131,40 @@ void start_slew_parked(alpacacore::test::FakeTaskClock& clock, alpacacore::Teles
         }
         return thread;
     });
+    return body_id;
+}
+
+// Starts the async GOTO and returns once its body is parked on the clock, so its GOTO is on the wire and the work it
+// does after the send is done: a case that then fixes the handset's state and polls once is not overwritten by the
+// body.
+void start_slew_parked(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver, double ra_hours,
+                       double dec_degrees) {
+    auto body_id = name_next_slew_body(driver);
     driver.slew_to_coordinates_async(ra_hours, dec_degrees);
     REQUIRE(body_id.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
     REQUIRE(clock.wait_for_waiter_thread(body_id.get(), std::chrono::milliseconds(5000)));
+}
+
+// advance_until() for one task the clock must not run ahead of. Each step waits, in real time, until `body` is parked
+// on the clock, and after the step until the threads it woke have settled. advance_until() meets any waiter, and the
+// status poll is always parked, so on a loaded host its 200 steps could all pass before a new body had waited once
+// (#3357: the AbortSlew stop check failed this way in 0.12 s). Stops when `body` is not parked within 20 s.
+bool advance_body_until(alpacacore::test::FakeTaskClock& clock, std::thread::id body, const std::function<bool()>& pred,
+                        std::chrono::milliseconds step = std::chrono::milliseconds(250), int max_steps = 200) {
+    for (int i = 0; i < max_steps && !pred(); ++i) {
+        if (!clock.wait_for_waiter_thread(body, std::chrono::seconds(20))) break;
+        clock.advance(step);
+        if (!clock.wait_for_woken_settled(std::chrono::seconds(20))) break;
+    }
+    return pred();
+}
+
+// AbortSlew over a moving mount, returning the thread of the stop check it starts on the slew slot (#3202).
+std::thread::id abort_slew_named(alpacacore::TelescopeDriver& driver) {
+    auto verify = name_next_slew_body(driver);
+    REQUIRE_NOTHROW(driver.abort_slew());
+    REQUIRE(verify.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    return verify.get();
 }
 
 // Steps the clock until the pulse is over: its IsPulseGuiding window has closed and `ended` (the command that ends the
@@ -1364,14 +1392,15 @@ TEST_CASE("SynScan AbortSlew - a stop does not publish the settling handset's tr
     driver->move_axis(1, 4.0);
     st->tracking_read_override = 1;
     const int writes_before = st->command_count('T');
-    REQUIRE_NOTHROW(driver->abort_slew());  // reads no tracking mode: the Dec motor still runs
+    const auto verify = abort_slew_named(*driver);  // reads no tracking mode: the Dec motor still runs
     poll_status_now_for_testing(*driver);
     CHECK_FALSE(driver->get_tracking());
     // A slow stop verify: its first read comes after the settle the stops began, so it resends and ends about 4.25 s
     // in. The axes count as still from there, and the read just after is still the settling one.
+    REQUIRE(clock.wait_for_waiter_thread(verify, std::chrono::seconds(20)));  // the 3.5 s lands on its first wait
     clock.advance(std::chrono::milliseconds(3500));
     clock.wait_for_woken_settled(std::chrono::seconds(2));
-    REQUIRE(advance_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::milliseconds(50)));
+    REQUIRE(advance_body_until(clock, verify, [&] { return !driver->get_slewing(); }, std::chrono::milliseconds(50)));
     poll_status_now_for_testing(*driver);
     CHECK_FALSE(driver->get_tracking());
     CHECK(st->command_count('T') == writes_before);  // AbortSlew restored no mode
@@ -3720,8 +3749,8 @@ TEST_CASE("SynScan AbortSlew - a stop the mount ignores is resent and fails afte
     st->ignore_cancels.store(100);
 
     // AbortSlew returns once the stops are sent (#3202); the slew slot verifies them and keeps the failure.
-    REQUIRE_NOTHROW(driver->abort_slew());
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    const auto verify = abort_slew_named(*driver);
+    REQUIRE(advance_body_until(clock, verify, [&] { return read_slewing(*driver) != SlewingRead::True; }));
     CHECK(st->command_count('M') == 3);  // the stop and two resends, then no more
     CHECK(st->goto_in_progress());
     // Slewing raises it: the mount may still be moving.
@@ -3740,8 +3769,8 @@ TEST_CASE("SynScan AbortSlew - a stop lost on the wire is resent and verifies", 
     auto driver = start_hanging_goto(*st, server, clock);
     st->ignore_cancels.store(1);
 
-    REQUIRE_NOTHROW(driver->abort_slew());
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    const auto verify = abort_slew_named(*driver);
+    REQUIRE(advance_body_until(clock, verify, [&] { return read_slewing(*driver) != SlewingRead::True; }));
     CHECK(st->command_count('M') == 2);  // the first stop did not take; the resend did
     CHECK_FALSE(st->goto_in_progress());
     CHECK(read_slewing(*driver) == SlewingRead::False);
@@ -3759,6 +3788,7 @@ TEST_CASE("SynScan AbortSlew - returns before the stop is verified and Slewing w
     auto driver = start_hanging_goto(*st, server, clock);
     st->ignore_cancels.store(1);  // the GOTO keeps running until the resend
 
+    auto verify_body = name_next_slew_body(*driver);
     std::atomic<bool> returned{false};
     std::thread caller([&] {
         try {
@@ -3778,7 +3808,9 @@ TEST_CASE("SynScan AbortSlew - returns before the stop is verified and Slewing w
         CHECK(st->command_count('M') == 1);
         CHECK(read_slewing(*driver) == SlewingRead::True);  // not verified yet: the GOTO is still running
     }
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    REQUIRE(verify_body.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    const auto verify = verify_body.get();
+    REQUIRE(advance_body_until(clock, verify, [&] { return read_slewing(*driver) != SlewingRead::True; }));
     CHECK(read_slewing(*driver) == SlewingRead::False);
     CHECK(st->command_count('M') == 2);
     CHECK_FALSE(st->goto_in_progress());
@@ -3798,14 +3830,12 @@ TEST_CASE("SynScan AbortSlew - Slewing stays true while the stop is verified tho
     (void)advance_until(clock, [] { return false; }, std::chrono::seconds(1), 9);
     st->drift_counts.store(2000);  // the position keeps moving through every stop: the verify cannot pass
 
-    REQUIRE_NOTHROW(driver->abort_slew());
+    const auto verify = abort_slew_named(*driver);
     SlewingRead read = SlewingRead::True;
-    for (int i = 0; i < 200 && read == SlewingRead::True; ++i) {
-        clock.wait_for_waiters(1, std::chrono::milliseconds(100));
-        clock.advance(std::chrono::milliseconds(250));
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
+    (void)advance_body_until(clock, verify, [&] {
         read = read_slewing(*driver);
-    }
+        return read != SlewingRead::True;
+    });
     CHECK(read == SlewingRead::Threw);  // never False over a moving mount
     driver->set_connected(false);
 }
@@ -3821,10 +3851,10 @@ TEST_CASE("SynScan AbortSlew - a resend whose tracking restore fails leaves Trac
     REQUIRE_NOTHROW(driver->set_tracking(true));
     st->ignore_cancels.store(1);  // the first stop is lost; the resend lands
 
-    REQUIRE_NOTHROW(driver->abort_slew());
+    const auto verify = abort_slew_named(*driver);
     CHECK(driver->get_tracking());    // the first restore was answered
     st->reject_tracking.store(true);  // the resend's `T` is dropped
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    REQUIRE(advance_body_until(clock, verify, [&] { return read_slewing(*driver) != SlewingRead::True; }));
     st->reject_tracking.store(false);
     CHECK_FALSE(driver->get_tracking());  // the RA stop ended tracking and its restore did not land
     driver->set_connected(false);
@@ -3841,9 +3871,9 @@ TEST_CASE("SynScan AbortSlew - a Tracking write during the verify is not undone 
     REQUIRE_NOTHROW(driver->set_tracking(true));
     st->ignore_cancels.store(1);
 
-    REQUIRE_NOTHROW(driver->abort_slew());
+    const auto verify = abort_slew_named(*driver);
     REQUIRE_NOTHROW(driver->set_tracking(false));
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    REQUIRE(advance_body_until(clock, verify, [&] { return read_slewing(*driver) != SlewingRead::True; }));
     CHECK_FALSE(driver->get_tracking());
     CHECK(st->tracking_mode.load() == 0);  // the handset is not tracking either
     driver->set_connected(false);
@@ -4318,13 +4348,14 @@ TEST_CASE("SynScan AbortSlew - a retried AbortSlew does not leave the old failur
     REQUIRE(server.ok());
     auto driver = start_hanging_goto(*st, server, clock);
     st->ignore_cancels.store(100);
-    REQUIRE_NOTHROW(driver->abort_slew());
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) == SlewingRead::Threw; }));  // not verified
+    const auto verify = abort_slew_named(*driver);
+    // Not verified: the stop is kept for Slewing.
+    REQUIRE(advance_body_until(clock, verify, [&] { return read_slewing(*driver) == SlewingRead::Threw; }));
 
     st->ignore_cancels.store(0);
-    REQUIRE_NOTHROW(driver->abort_slew());
+    const auto retried = abort_slew_named(*driver);
     CHECK(read_slewing(*driver) == SlewingRead::True);  // the new verify is running; the old error is cleared
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    REQUIRE(advance_body_until(clock, retried, [&] { return read_slewing(*driver) != SlewingRead::True; }));
     CHECK(read_slewing(*driver) == SlewingRead::False);
     driver->set_connected(false);
 }
@@ -4645,6 +4676,7 @@ TEST_CASE("SynScan V3 - AbortSlew ends a drifting landing between position sampl
     REQUIRE(advance_until(clock, [&] { return st->drift_reads.load() >= 6; }, 100ms, 180));
     REQUIRE(clock.wait_for_waiters(2, 5s));  // the landing's next sample is still on virtual time
     st->drift_counts = 0;                    // the explicit stop can now confirm that the mount is stationary
+    auto verify_body = name_next_slew_body(*driver);
     std::promise<std::thread::id> abort_thread;
     auto abort = std::async(std::launch::async, [&] {
         abort_thread.set_value(std::this_thread::get_id());
@@ -4664,7 +4696,9 @@ TEST_CASE("SynScan V3 - AbortSlew ends a drifting landing between position sampl
     REQUIRE_NOTHROW(abort.get());
     CHECK(interrupted == std::future_status::ready);
     // AbortSlew returned once its stops went out; the slew slot verifies them (#3202).
-    REQUIRE(advance_until(clock, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    REQUIRE(verify_body.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    const auto verify = verify_body.get();
+    REQUIRE(advance_body_until(clock, verify, [&] { return read_slewing(*driver) != SlewingRead::True; }));
     CHECK(read_slewing(*driver) == SlewingRead::False);
     CHECK(st->goto_count.load() == 1);
     driver->set_connected(false);
