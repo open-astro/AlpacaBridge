@@ -143,10 +143,11 @@ public:
             ALPACA_LOG_INFO("DeepSkyDad", "Flat panel disconnected");
             return;
         }
-        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
         if (connected_.load()) {
             teardown_locked();  // a lost link: start from a clean driver
         }
+        // After the teardown joined the poll, so a late on_lost cannot stamp past it (decision 0009 rule 3).
+        (void)link_lost_at_.consume();
         std::string firmware;
         util::connect_resolved(
             config_, resolved_, resolver_,
