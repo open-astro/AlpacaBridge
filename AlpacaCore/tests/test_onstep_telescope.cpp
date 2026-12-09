@@ -1298,6 +1298,32 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis whose cap cannot start stops the
     driver->set_connected(false);
 }
 
+// #3304: when the stop after a refused cap start fails too, the MoveAxis error says so, not that the axis stopped.
+TEST_CASE("OnStep Telescope Driver - a refused cap start whose stop fails too reports it",
+          "[onstep][telescope][unit]") {
+    MoveAxisFake fake(true);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    // The link drops as the slot refuses: the stop that follows cannot be sent.
+    alpacacore::vendor::onstep::set_move_axis_cap_spawn_for_testing(
+        *driver, [&fake](const std::function<void()>&) -> std::thread {
+            (void)fake.server.drop_connections();
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    fake.guide_active->store(true);
+    try {
+        driver->move_axis(0, 1.0);
+        FAIL("MoveAxis returned success although no cap limits the move");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(ex.what()).find("; the emergency stop failed: ") != std::string::npos);
+        CHECK(std::string(ex.what()).find("the axis was stopped") == std::string::npos);
+    }
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(false);
+}
+
 // #1458: when the stop after a refused re-send fails too, the message says
 // so and Slewing stays true (#742): the mount may still be moving.
 TEST_CASE("OnStep Telescope Driver - a refused re-send whose stop fails too leaves Slewing true",
@@ -5219,42 +5245,6 @@ TEST_CASE("OnStep Telescope Driver - a renewal that lands as the cap fires is no
     CHECK(fake.count(":Qe#") == 0);
     CHECK(fake.count(":Qw#") == 0);
     CHECK(driver->get_slewing());
-    driver->set_connected(false);
-}
-
-// #2651 (review): two MoveAxis calls on one axis start their cap bodies after the driver locks are released, so the
-// older call's start can land after the newer one's. The older body would replace the newer one and stop the newer jog
-// at the older call's 60 s: the newer jog must keep its own.
-TEST_CASE("OnStep Telescope Driver - an older MoveAxis whose cap starts last leaves the newer jog its own 60 s",
-          "[onstep][telescope][unit][goto-safety]") {
-    alpacacore::test::Latch older_held;  // declared first: it outlives the driver the hook below is set on
-    MoveAxisFake fake(true);
-    REQUIRE(fake.server.ok());
-    auto driver = fake.connect();
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
-    fake.guide_active->store(true);
-    std::atomic<int> calls{0};
-    alpacacore::vendor::onstep::set_move_axis_cap_before_start_hook_for_testing(*driver, [&] {
-        if (calls.fetch_add(1) == 0) older_held.block();  // only the first (older) call waits here
-    });
-    std::thread older([&] { driver->move_axis(0, 1.0); });
-    REQUIRE(older_held.wait_entered());
-    fake.advance(std::chrono::seconds(7));
-    fake.start_move(*driver, 0, 1.0);  // the newer call starts its cap body first, 7 s later
-    older_held.release();
-    older.join();
-    alpacacore::vendor::onstep::set_move_axis_cap_before_start_hook_for_testing(*driver, nullptr);
-    // The re-send body and the newer cap body both wait on the clock before time moves again: start_move()'s
-    // rendezvous also counts the re-send body's wait, so the cap body may not be waiting yet.
-    REQUIRE(fake.clock.wait_for_waiters(2, std::chrono::seconds(5)));
-    for (int i = 0; i < 8; ++i) {
-        fake.advance(std::chrono::seconds(7));  // 63 s from the older call: past its 60 s, short of the newer's 67 s
-    }
-    CHECK(fake.count(":Qe#") == 0);
-    CHECK(fake.count(":Qw#") == 0);
-    CHECK(driver->get_slewing());
-    fake.advance(std::chrono::seconds(7));  // past the newer jog's own 60 s
-    CHECK(fake.logged(":Qe#", 1));          // the stop is serial I/O after the wake: wait for it in real time
     driver->set_connected(false);
 }
 

@@ -126,7 +126,9 @@ vendor-agnostic; do them in the driver from the start.
   camera that composes the session; it never nests with the slot mutex), the
   `util::LinkLostStamp` mutex and the telescope's `util::MoveAxisLeaseBook` mutex (a MoveAxis cap's
   `note_axis_stopped()`, #2856) are leaves that nest under `mutex_` (decisions 0006, 0009, 0010,
-  0016, 0020). A leaf takes no other lock and runs
+  0016, 0020). `util::MoveAxisCap` (#3304) adds no leaf: its `arm()`, `cancel()` and `latest()` are atomics
+  plus the slot mutex, so they run under `mutex_`; its per-axis start lock is taken first, with no driver
+  lock held, and is held across a refused start's emergency stop. A leaf takes no other lock and runs
   no I/O or joins; a vendor-local leaf is named in its vendor file. Never acquire in
   reverse, and convert a whole driver class in one PR so the old and new order never mix
   in one class.

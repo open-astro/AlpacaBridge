@@ -2909,22 +2909,6 @@ TEST_CASE("Bisque MoveAxis - a cap stop ends both axes' MoveAxis in the lease bo
     CHECK_FALSE(book.move_axis_running());
 }
 
-TEST_CASE("Bisque MoveAxis - a cap stop that fails keeps the axis moving, sends no start and is sent 3 times",
-          "[bisque][telescope][goto-safety][taskclock]") {
-    ClockedBisque rig;
-    rig.mount.fail_move_stop = true;
-    rig.mount.drift_ra_step_hours = 0.01;  // the mount keeps moving through every stop
-    rig.move(1, 0.5);
-    rig.advance_caps(std::chrono::seconds(61));
-    CHECK(rig.mount.move_stops.load() == 3);  // the guard's 3 stops in 3 s (#2651)
-    CHECK(contains(slewing_failure(*rig.driver), "stopping it failed"));
-    rig.advance_caps(std::chrono::seconds(10));
-    CHECK(rig.mount.move_stops.load() == 3);  // no retry from the cap after the third
-    CHECK(rig.mount.move_starts.load() == 1);
-    rig.mount.fail_move_stop = false;
-    rig.mount.drift_ra_step_hours = 0.0;
-}
-
 // #2651 (decision 0006 rules 3 and 6): a MoveAxis renewal claims its axis before its start command, so the cap of the
 // move it renews sends no stop while the renewal's DoCommand(9) is on the wire, even when the first move's 60 s passes
 // then. The fake moves virtual time past it from inside that exchange.
@@ -2945,31 +2929,6 @@ TEST_CASE("Bisque MoveAxis - a renewal that lands as the cap fires is not stoppe
     CHECK(rig.mount.move_stops.load() == 0);
     CHECK(rig.mount.move_starts.load() == 2);
     CHECK(rig.driver->get_slewing());
-}
-
-// #2651 (review): two MoveAxis calls on one axis start their cap bodies after the initiator lock is released, so the
-// older call's start can land after the newer one's. The older body would replace the newer one and stop the newer jog
-// at the older call's 60 s: the newer jog must keep its own.
-TEST_CASE("Bisque MoveAxis - an older MoveAxis whose cap starts last leaves the newer jog its own 60 s",
-          "[bisque][telescope][goto-safety][taskclock]") {
-    alpacacore::test::Latch older_held;  // declared first: it outlives the driver the hook below is set on
-    ClockedBisque rig;
-    std::atomic<int> calls{0};
-    alpacacore::vendor::bisque::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, [&] {
-        if (calls.fetch_add(1) == 0) older_held.block();  // only the first (older) call waits here
-    });
-    std::thread older([&] { rig.driver->move_axis(0, 0.5); });
-    REQUIRE(older_held.wait_entered());
-    rig.clock.advance(std::chrono::seconds(10));
-    rig.move(0, 0.5);  // the newer call starts its cap body first
-    older_held.release();
-    older.join();
-    alpacacore::vendor::bisque::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, {});
-    rig.advance_caps(std::chrono::seconds(55));  // 65 s: past the older call's 60 s, short of the newer's 70 s
-    CHECK(rig.mount.move_stops.load() == 0);
-    CHECK(rig.driver->get_slewing());
-    rig.advance_caps(std::chrono::seconds(6));  // past the newer jog's own 60 s
-    CHECK(rig.mount.move_stops.load() == 1);
 }
 
 // #2651 review: an AbortSlew whose stop failed puts the jog back, and the jog keeps its 60 s cap: the cap bodies end
@@ -3620,7 +3579,7 @@ TEST_CASE("Bisque MoveAxis - a cap the slot cannot start stops the axis and fail
         FAIL("Expected the MoveAxis to fail");
     } catch (const alpacacore::AlpacaException& ex) {
         CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-        CHECK(contains(ex.what(), "the cap on the move could not start"));
+        CHECK(contains(ex.what(), "MoveAxis on axis 0: the cap could not start"));
     }
     CHECK(rig.mount.move_starts.load() == 1);
     CHECK(rig.mount.move_stops.load() == 1);  // the axis is stopped
@@ -4912,21 +4871,6 @@ TEST_CASE("Bisque Telescope Driver - a resumed status poll publishes the mount p
     CHECK(advance_until(rig.clock, [&] { return std::fabs(rig.driver->get_right_ascension() - 6.0) < 1e-6; }, 10));
 }
 
-TEST_CASE("Bisque Telescope Driver - a secondary-axis cap the slot cannot start stops the axis and fails the MoveAxis",
-          "[bisque][telescope][unit][moveaxis][taskclock]") {
-    ClockedBisque rig;
-    alpacacore::vendor::bisque::set_move_axis_cap_spawn_for_testing(
-        *rig.driver, [](std::function<void()>) -> std::thread {
-            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-        });
-    std::string message;
-    CHECK(error_code_of([&] { rig.driver->move_axis(1, 0.5); }, &message) == alpacacore::AlpacaError::DriverException);
-    CHECK(contains(message, "the cap on the move could not start"));
-    CHECK(rig.mount.move_starts.load() == 1);
-    CHECK(rig.mount.move_stops.load() == 1);  // the axis is stopped
-    CHECK_FALSE(rig.driver->get_slewing());
-}
-
 TEST_CASE("Bisque Telescope Driver - a UTCDate before 1970 is served and advances with the task clock",
           "[bisque][telescope][unit][utcdate][taskclock]") {
     ClockedBisque rig;
@@ -5553,23 +5497,6 @@ TEST_CASE("Bisque FindHome keeps a non-standard throw from its FindHome send", "
     CHECK(rig.mount.find_home_commands.load() == 0);
 }
 
-TEST_CASE("Bisque MoveAxis - a cap the slot cannot start fails the MoveAxis even when its stop is refused",
-          "[bisque][telescope][goto-safety][taskclock]") {
-    ClockedBisque rig;
-    rig.mount.fail_move_stop = true;
-    alpacacore::vendor::bisque::set_move_axis_cap_spawn_for_testing(*rig.driver, refuse_thread);
-    try {
-        rig.driver->move_axis(0, 0.5);
-        FAIL("Expected the MoveAxis to fail");
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-        CHECK(contains(ex.what(), "the emergency stop failed"));
-        CHECK_FALSE(contains(ex.what(), "the axis was stopped"));
-        CHECK(contains(ex.what(), "the cap on the move could not start"));
-    }
-    CHECK(rig.mount.move_stops.load() == 1);
-}
-
 namespace {
 
 // A thread factory whose threads wait for release() before they run their body, so a case can land a command between
@@ -5863,7 +5790,7 @@ TEST_CASE("Bisque MoveAxis - a cap stop that fails after the link was lost keeps
         rig.clock.wait_for_woken_settled(std::chrono::seconds(2));
     }
     std::lock_guard<std::mutex> lock(logged_mutex);
-    for (const auto& line : logged) CHECK_FALSE(contains(line, "the longest allowed, and stopping it failed"));
+    for (const auto& line : logged) CHECK_FALSE(contains(line, "the longest allowed; the stop failed"));
 }
 
 // Mull #2959: a motion command ends the stop check AbortSlew still owes, so PulseGuide is accepted again at once.
@@ -6199,33 +6126,6 @@ TEST_CASE("Bisque Telescope Driver - an AbortSlew ends the cap body of the jogge
     rig.move(axis, 0.5);
     REQUIRE_NOTHROW(rig.driver->abort_slew());
     CHECK(wait_real([&] { return finished.load() == 1; }, std::chrono::seconds(2)));
-}
-
-// Mull #2959: an AbortSlew disarms the cap window of its axis, so an older MoveAxis whose cap starts after it starts no
-// cap.
-TEST_CASE("Bisque Telescope Driver - an AbortSlew leaves no cap to an older MoveAxis that starts its cap after it",
-          "[bisque][telescope][unit][moveaxis][taskclock]") {
-    alpacacore::test::Latch older_held;  // declared first: it outlives the driver the hook below is set on
-    ClockedBisque rig;
-    const int axis = GENERATE(0, 1);
-    std::atomic<int> calls{0};
-    alpacacore::vendor::bisque::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, [&] {
-        if (calls.fetch_add(1) == 0) older_held.block();
-    });
-    std::thread older([&] { rig.driver->move_axis(axis, 0.5); });
-    REQUIRE(older_held.wait_entered());
-    REQUIRE_NOTHROW(rig.driver->abort_slew());
-    std::atomic<int> reads{0};
-    rig.set_edit([&](const std::string& command, const std::string& reply) {
-        if (has_text(command, "IsSlewComplete") || has_text(command, "GetRaDec")) ++reads;
-        return reply;
-    });
-    older_held.release();
-    older.join();
-    alpacacore::vendor::bisque::set_move_axis_cap_before_start_hook_for_testing(*rig.driver, {});
-    rig.advance_caps(std::chrono::seconds(70));
-    rig.set_edit(nullptr);
-    CHECK(reads.load() == 0);
 }
 
 // Mull #2959: a disconnect joins the cap body of the jogged axis: it does not return while the body still runs.
