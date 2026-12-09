@@ -10250,8 +10250,8 @@ TEST_CASE("SkyWatcher async - after a jog, a pulse on the axis the GOTO still dr
     mount.jump_axis_degrees(2, 20.0);
     driver->set_tracking(true);
     driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0), 10.0);
-    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1) && mount.axis_running(2); },
-                            std::chrono::milliseconds(5000)));
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
     auto jog = std::async(std::launch::async, [&] { driver->move_axis(0, 1.0); });
     REQUIRE(run_clock_until(
         clock, [&] { return jog.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
@@ -10299,8 +10299,8 @@ TEST_CASE("SkyWatcher async - after a jog, a pulse is accepted once the goto on 
     mount.jump_axis_degrees(2, 20.0);
     driver->set_tracking(true);
     driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0), 10.0);
-    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1) && mount.axis_running(2); },
-                            std::chrono::milliseconds(5000)));
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
     auto jog = std::async(std::launch::async, [&] { driver->move_axis(0, 1.0); });
     REQUIRE(run_clock_until(
         clock, [&] { return jog.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
@@ -10333,8 +10333,8 @@ TEST_CASE("SkyWatcher async - after a jog takes RA from FindHome, a pulse on Dec
     mount.set_home_index_degrees(2, 30.0);
     auto driver = connected_driver(mount, clock);
     driver->find_home();
-    REQUIRE(run_clock_until(clock, [&] { return mount.axis_running(1) && mount.axis_running(2); },
-                            std::chrono::milliseconds(5000)));
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
     auto jog = std::async(std::launch::async, [&] { driver->move_axis(0, 1.0); });
     REQUIRE(run_clock_until(
         clock, [&] { return jog.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
