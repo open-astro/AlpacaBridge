@@ -1630,10 +1630,11 @@ TEST_CASE("Celestron motion owner - PulseGuide during a slew, Park or FindHome i
 }
 
 // The refusal ends with the operation, on every way it ends: a landing, an AbortSlew, a FindHome the poll completes,
-// a slew start the slot refuses, a reconnect, and a MoveAxis that takes an axis from the slew.
+// a slew start the slot refuses, and a reconnect. A MoveAxis that takes one axis from the slew no longer ends it on
+// the other axis (#3306): see the "#3306" cases in test_celestron_nexstar_motion_owner.cpp.
 TEST_CASE("Celestron motion owner - PulseGuide is accepted again once the slew, Park or FindHome has ended (#2263)",
           "[celestron][telescope][pulseguide][motion-owner]") {
-    const int leg = GENERATE(0, 1, 2, 3, 4, 5);
+    const int leg = GENERATE(0, 1, 2, 3, 4);
     CAPTURE(leg);
     SupersedeRig rig;
     REQUIRE(rig.driver->get_can_pulse_guide());
@@ -1656,14 +1657,11 @@ TEST_CASE("Celestron motion owner - PulseGuide is accepted again once the slew, 
         });
         require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); },
                              alpacacore::AlpacaError::DriverException);
-    } else if (leg == 4) {
+    } else {
         rig.driver->slew_to_coordinates_async(5.5, 20.0);
         rig.driver->set_connected(false);
         REQUIRE(alpacacore::test::settle_connected(*rig.driver, true, std::chrono::seconds(10)));
         cel::set_status_poll_paused_for_testing(*rig.driver, true);
-    } else {
-        rig.driver->slew_to_coordinates_async(5.5, 20.0);
-        rig.driver->move_axis(0, 0.5);  // takes RA, and with it the slew, which owned both axes
     }
     CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
     CHECK(rig.driver->get_is_pulse_guiding());

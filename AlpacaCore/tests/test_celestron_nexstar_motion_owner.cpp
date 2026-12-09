@@ -274,3 +274,60 @@ TEST_CASE("Celestron motion owner - a failed pulse rearm sends no later guide ch
     CHECK(warnings.load() == 1);
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
 }
+
+// #3306: MoveAxis on one axis takes the slew claim, but the GOTO or FindHome still drives the other axis.
+TEST_CASE(
+    "Celestron motion owner - after a jog, a pulse on the axis the GOTO or FindHome still drives is refused (#3306)",
+    "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    const bool home = GENERATE(false, true);
+    CAPTURE(home);
+    NexstarRig rig;
+    REQUIRE(rig.driver->get_can_pulse_guide());
+    rig.st->hold_home.store(home);
+    rig.st->goto_never_ends.store(!home);
+    if (home) {
+        rig.driver->find_home();
+    } else {
+        rig.driver->slew_to_coordinates_async(5.5, 20.0);
+        REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    }
+    rig.driver->move_axis(0, 0.5);
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(0, 500); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rig.st->guide_command_count(1) == 0);
+    // Ending the jog must not leave the other axis moving with nothing owning it.
+    const int dec_stops = zero_rate_stops(*rig.st, 1);
+    rig.driver->move_axis(0, 0.0);
+    CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
+    rig.driver->abort_slew();
+}
+
+// #3306: the refusal lasts only while the GOTO or FindHome drives that axis. Once that axis's motor reports its motion
+// done (MC_SLEW_DONE, MC_LEVEL_DONE), a pulse there is accepted beside the jog (#2503).
+TEST_CASE(
+    "Celestron motion owner - after a jog, a pulse is accepted once the GOTO or FindHome on the other axis is "
+    "done (#3306)",
+    "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    const bool home = GENERATE(false, true);
+    CAPTURE(home);
+    NexstarRig rig;
+    rig.st->hold_home.store(home);
+    rig.st->goto_never_ends.store(!home);
+    if (home) {
+        rig.driver->find_home();
+    } else {
+        rig.driver->slew_to_coordinates_async(5.5, 20.0);
+        REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    }
+    rig.driver->move_axis(0, 0.5);
+    REQUIRE(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(0, 500); }) ==
+            alpacacore::AlpacaError::InvalidOperation);
+    rig.st->hold_home.store(false);
+    rig.st->goto_never_ends.store(false);
+    cel::set_status_poll_paused_for_testing(*rig.driver, false);  // the poll asks the Dec motor
+    step_virtual(rig.clock, 3s);
+    CHECK_NOTHROW(rig.driver->pulse_guide(0, 500));
+    CHECK(rig.st->guide_command_count(1) == 1);
+    CHECK(rig.driver->get_slewing());  // the jog runs on
+    rig.driver->abort_slew();
+}
