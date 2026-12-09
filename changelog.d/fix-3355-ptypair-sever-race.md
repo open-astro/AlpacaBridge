@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **PtyPair::sever() no longer races the fake's reader thread** (AlpacaCore tests, issue #3355): sever() replaces the pty ends with /dev/null through dup2() instead of closing them, so a reader thread that still holds the old master number writes into /dev/null, not into a freed descriptor that the next open() could reuse; the driver still sees the hangup at once. A new [stress-guard] case severs from the test thread while a reader thread writes the master, so the sanitizers-tsan job pins it.

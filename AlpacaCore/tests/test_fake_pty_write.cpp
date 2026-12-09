@@ -203,6 +203,7 @@ TEST_CASE("PtyPair - owns both descriptors: a construct/destroy loop leaves the 
         // The master is non-blocking from construction: the #424 property,
         // now set inside the pair rather than by each fake.
         CHECK((fcntl(pty.master_fd(), F_GETFL, 0) & O_NONBLOCK) != 0);
+        if (i % 2 == 1) pty.sever();  // a severed pair gives its /dev/null stand-ins back too (#3355)
     }
     // The leak check: the pair must give back exactly what it took.
     CHECK(open_fd_count() == before);
@@ -286,7 +287,10 @@ TEST_CASE("PtyPair - sever closes both ends, forgets the slave path, and is idem
     // let a test reopen a recycled /dev/pts/N.
     CHECK(pty.slave_path().empty());
     if (before >= 0) {
-        CHECK(open_fd_count() == before - 2);  // only the driver's own fd remains
+        // Issue #3355: both numbers stay open on /dev/null until the destructor, so a reader thread
+        // still holding one never writes into a reused descriptor. The construct/destroy loop above
+        // pins that the destructor releases them.
+        CHECK(open_fd_count() == before);
     }
     // The driver's side sees the unplug (issue #237): a write to the orphaned
     // slave fails with EIO, and a read returns at once with no data (0 or
@@ -302,6 +306,69 @@ TEST_CASE("PtyPair - sever closes both ends, forgets the slave path, and is idem
 
     pty.sever();  // a second sever, and then the destructor, must be no-ops
     CHECK(pty.master_fd() == -1);
+    ::close(driver_fd);
+}
+
+// Issue #3355: a test severs the pty from its own thread while the fake's
+// reader thread is polling, reading and writing the master. The cut must not
+// race that thread (TSan, via [stress-guard] in the sanitizers-tsan job), and
+// the descriptor numbers the reader may still hold must not be handed to the
+// next open() in the process, where a late reply would land in a stranger's file.
+TEST_CASE("PtyPair - sever from the test thread while the reader thread writes the master",
+          "[fakes][pty][unit][stress-guard]") {
+    PtyPair pty("PtyPair test");
+    const int driver_fd = ::open(pty.slave_path().c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+    REQUIRE(driver_fd >= 0);
+    const int master = pty.master_fd();
+    const int keepalive = pty.keepalive_fd();
+
+    // The shape of every fake's run(): poll, read, reply through master_fd().
+    std::atomic<bool> stop{false};
+    std::atomic<int> replies{0};
+    std::thread reader([&] {
+        char buf[64];
+        while (!stop.load()) {
+            pty_write_bounded(pty.master_fd(), std::string("ping"), stop, std::chrono::milliseconds(5));
+            replies.fetch_add(1);
+            struct pollfd pfd {};
+            pfd.fd = pty.master_fd();
+            pfd.events = POLLIN;
+            if (::poll(&pfd, 1, 1) > 0) (void)!::read(pty.master_fd(), buf, sizeof(buf));
+        }
+    });
+    // Sever only once the reader is busy on the master, draining as the driver would.
+    char sink[256];
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (replies.load() < 50 && std::chrono::steady_clock::now() < deadline) {
+        (void)!::read(driver_fd, sink, sizeof(sink));
+        (void)!::write(driver_fd, "q", 1);
+    }
+    REQUIRE(replies.load() >= 50);
+
+    pty.sever();
+
+    // Neither number the reader may still hold is free for reuse.
+    const int fresh = ::open("/dev/null", O_RDONLY);
+    REQUIRE(fresh >= 0);
+    CHECK(fresh != master);
+    CHECK(fresh != keepalive);
+    ::close(fresh);
+    // The driver still sees the unplug. A reader parked in poll() holds the old master until that
+    // poll returns, so the hangup can trail the cut by one poll slice.
+    ssize_t wrote = 0;
+    int write_err = 0;
+    const auto hangup_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    do {
+        wrote = ::write(driver_fd, "x", 1);
+        write_err = errno;
+    } while (wrote >= 0 && std::chrono::steady_clock::now() < hangup_deadline);
+    CHECK(wrote < 0);
+    CHECK(write_err == EIO);
+
+    // The reader keeps running against the cut pty without crashing, then stops normally.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    stop.store(true);
+    reader.join();
     ::close(driver_fd);
 }
 
