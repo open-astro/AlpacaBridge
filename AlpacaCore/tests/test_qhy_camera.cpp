@@ -3487,7 +3487,7 @@ TEST_CASE("QHY Camera Driver - AbortExposure does not call SDK cancellation with
 
 // Decision 0020 rule 5 (#1736): AbortExposure stops the SDK exposure first, then ends the exposure and joins its body,
 // so it returns only once the body has left the SDK.
-TEST_CASE("QHY Camera Driver - AbortExposure stops the SDK exposure before it joins the body",
+TEST_CASE("QHY Camera Driver - AbortExposure stops the SDK exposure before it cancels the body",
           "[qhy][camera][unit][taskclock]") {
     FakeTaskClock clock;
     SdkGate gate;
@@ -3503,7 +3503,8 @@ TEST_CASE("QHY Camera Driver - AbortExposure stops the SDK exposure before it jo
     REQUIRE(wait_until([&] { return gate.entered.load(); }));
     driver->abort_exposure();
     CHECK(cancels_while_held.load() == 1);
-    CHECK_FALSE(sdk.running->load());
+    // cancel() does not join (#3332): the body leaves the SDK on its own thread once the woken call returns.
+    CHECK(wait_until([&] { return !sdk.running->load(); }));
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
     CHECK_FALSE(driver->get_image_ready());  // the frame the stopped call returned is not served
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
@@ -3967,6 +3968,201 @@ TEST_CASE("QHY Camera Driver - Disconnect during a long exposure does not wait f
     CHECK(fake.call_count("get_single_frame") == 0);
     CHECK(fake.call_count("cancel_exposure") >= 1);
     CHECK_FALSE(driver->get_connected());
+}
+
+// #3332 (decision 0020 rule 5): GetQHYCCDSingleFrame has no timeout, and the SDK cancel need not wake it; the driver's
+// own comment records a ~64 s "Linearity HDR" readout on a miniCam8M. The gate stands in for that readout: it holds
+// the frame call until the case releases it, and the cancel does not. AbortExposure returns while the call is held and
+// abandons the frame; Disconnect, StartExposure and a setting wait for the body.
+namespace {
+
+// Runs `call` on a helper thread; joined with the gate open and the clock pumped on every exit path.
+struct HeldCall {
+    FakeTaskClock& clock;
+    SdkGate& gate;
+    std::function<void()> call;
+    std::atomic<bool> done{false};
+    std::atomic<int> error{-1};
+    std::thread thread{[this] {
+        error = worker_code_of(call);
+        done = true;
+    }};
+    JoinPumped joiner{clock, thread, &gate};
+};
+
+// Connects, starts a short exposure and returns once its body is inside the held frame call.
+void start_held_readout(alpacacore::CameraDriver& driver, SdkGate& gate) {
+    driver.set_connected(true);
+    driver.start_exposure(0.05, true);
+    REQUIRE(wait_until([&] { return gate.entered.load(); }));
+}
+
+}  // namespace
+
+TEST_CASE("QHY Camera Driver - AbortExposure during a readout the cancel does not wake returns and drops the frame",
+          "[qhy][camera][unit][taskclock]") {
+    FakeTaskClock clock;
+    SdkGate gate;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    gate.arm(fake, "get_single_frame");  // the cancel does not release it
+    ExposureObservedSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &gate};
+    start_held_readout(*driver, gate);
+
+    HeldCall aborter{clock, gate, [&] { driver->abort_exposure(); }};
+    CHECK(wait_until([&] { return aborter.done.load(); }, seconds(2)));
+    CHECK(aborter.error.load() == 0);
+    CHECK_FALSE(gate.release.load());
+    CHECK(sdk.running->load());  // the body is still inside the frame call
+    CHECK(fake.call_count("cancel_exposure") >= 1);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+
+    gate.release = true;  // the readout ends: its frame is not served
+    CHECK(wait_until([&] { return !sdk.running->load(); }));
+    CHECK_FALSE(driver->get_image_ready());
+    CHECK(error_code_of([&] { (void)driver->get_image_ready(); }) == 0);  // nothing kept as a failure
+}
+
+TEST_CASE("QHY Camera Driver - Disconnect during the aborted body's readout waits for it and closes after it",
+          "[qhy][camera][unit][taskclock]") {
+    FakeTaskClock clock;
+    SdkGate gate;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    gate.arm(fake, "get_single_frame");  // the cancel does not release it
+    ExposureObservedSDK sdk(fake);
+    sdk.defer_close = true;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &gate};
+    start_held_readout(*driver, gate);
+    HeldCall aborter{clock, gate, [&] { driver->abort_exposure(); }};
+    REQUIRE(wait_until([&] { return aborter.done.load(); }, seconds(2)));
+
+    // Rule 5's cancel() pattern (the maintainer decision on #3332): disconnect_and_join() joins the body, so the
+    // Disconnect waits for the readout and never closes the camera under the frame call.
+    HeldCall disconnect{clock, gate, [&] { driver->set_connected(false); }};
+    CHECK_FALSE(wait_until([&] { return disconnect.done.load(); }, milliseconds(300)));
+    CHECK_FALSE(sdk.close_observed.load());
+
+    gate.release = true;
+    step_until(clock, [&] { return disconnect.done.load(); }, milliseconds(10));
+    CHECK(disconnect.done.load());
+    CHECK(disconnect.error.load() == 0);
+    CHECK_FALSE(sdk.running->load());
+    CHECK(sdk.close_observed.load());
+    CHECK_FALSE(driver->get_connected());
+    sdk.LockedQHYSDK::close_camera("fake-qhy-0");
+}
+
+TEST_CASE("QHY Camera Driver - AbortExposure during a readout the cancel wakes ends the body at once",
+          "[qhy][camera][unit][taskclock]") {
+    FakeTaskClock clock;
+    SdkGate gate;
+    std::atomic<int> cancels_while_held{0};
+    auto fake = make_fake();
+    fake.read_directly = true;
+    hold_frame_until_cancel(fake, gate, cancels_while_held, milliseconds(0));
+    ExposureObservedSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &gate};
+    start_held_readout(*driver, gate);
+
+    driver->abort_exposure();
+    CHECK(cancels_while_held.load() == 1);
+    CHECK(wait_until([&] { return !sdk.running->load(); }, milliseconds(500)));
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+
+    // The camera is usable at once: the next exposure runs and delivers its frame.
+    HeldCall start{clock, gate, [&] { driver->start_exposure(0.05, true); }};
+    step_until(clock, [&] { return start.done.load(); }, milliseconds(10));
+    CHECK(start.error.load() == 0);
+    CHECK(wait_until([&] { return driver->get_image_ready(); }));
+}
+
+TEST_CASE("QHY Camera Driver - StartExposure during an aborted readout runs once it ends within the start bound",
+          "[qhy][camera][unit][taskclock]") {
+    FakeTaskClock clock;
+    SdkGate gate;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    gate.arm(fake, "get_single_frame");  // the cancel does not release it
+    ExposureObservedSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &gate};
+    start_held_readout(*driver, gate);
+    HeldCall aborter{clock, gate, [&] { driver->abort_exposure(); }};
+    REQUIRE(wait_until([&] { return aborter.done.load(); }, seconds(2)));
+
+    HeldCall start{clock, gate, [&] { driver->start_exposure(0.05, true); }};
+    step_until(clock, [] { return false; }, milliseconds(2), 25);  // 500 ms of the 2 s bound, the readout held
+    CHECK_FALSE(start.done.load());
+
+    gate.armed = false;
+    gate.release = true;
+    step_until(clock, [&] { return start.done.load(); }, milliseconds(10));
+    CHECK(start.error.load() == 0);
+    CHECK(wait_until([&] { return driver->get_image_ready(); }));
+    CHECK(fake.call_count("get_single_frame") == 2);
+}
+
+TEST_CASE("QHY Camera Driver - StartExposure during an aborted readout past the start bound is refused, then runs",
+          "[qhy][camera][unit][taskclock]") {
+    FakeTaskClock clock;
+    SdkGate gate;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    gate.arm(fake, "get_single_frame");  // the cancel does not release it: a 64 s readout outlasts any bound
+    ExposureObservedSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &gate};
+    start_held_readout(*driver, gate);
+    HeldCall aborter{clock, gate, [&] { driver->abort_exposure(); }};
+    REQUIRE(wait_until([&] { return aborter.done.load(); }, seconds(2)));
+
+    {
+        HeldCall start{clock, gate, [&] { driver->start_exposure(0.05, true); }};
+        const auto waited = step_until(clock, [&] { return start.done.load(); }, milliseconds(2));
+        CHECK(start.done.load());
+        CHECK(start.error.load() == AlpacaError::InvalidOperation);
+        CHECK(waited >= seconds(2));  // the session's default start bound, CaptureSession::kStartTimeout
+        CHECK_FALSE(gate.release.load());
+        gate.armed = false;
+        gate.release = true;
+    }
+    CHECK(wait_until([&] { return !sdk.running->load(); }));
+    HeldCall start{clock, gate, [&] { driver->start_exposure(0.05, true); }};
+    step_until(clock, [&] { return start.done.load(); }, milliseconds(10));
+    CHECK(start.error.load() == 0);
+    CHECK(wait_until([&] { return driver->get_image_ready(); }));
+}
+
+TEST_CASE("QHY Camera Driver - BinX after AbortExposure waits for the aborted body's readout",
+          "[qhy][camera][unit][taskclock]") {
+    FakeTaskClock clock;
+    SdkGate gate;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    gate.arm(fake, "get_single_frame");  // the cancel does not release it
+    ExposureObservedSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard guard{clock, driver, &gate};
+    start_held_readout(*driver, gate);
+    HeldCall aborter{clock, gate, [&] { driver->abort_exposure(); }};
+    REQUIRE(wait_until([&] { return aborter.done.load(); }, seconds(2)));
+
+    HeldCall writer{clock, gate, [&] { driver->set_bin_x(2); }};
+    step_until(clock, [] { return false; }, milliseconds(2), 25);  // 500 ms of the 2 s bound, the readout held
+    CHECK_FALSE(writer.done.load());
+
+    gate.armed = false;
+    gate.release = true;
+    step_until(clock, [&] { return writer.done.load(); }, milliseconds(10));
+    CHECK(writer.error.load() == 0);
+    CHECK(driver->get_bin_x() == 2);
 }
 
 TEST_CASE("QHY Camera Driver - an exposure the SDK still reports running is read once its time has passed (#2721)",
@@ -5701,7 +5897,8 @@ TEST_CASE("QHY Camera Driver - AbortExposure in the pre-download settle cancels 
     REQUIRE(clock.wait_for_waiters(1, seconds(2)));
 
     driver->abort_exposure();
-    CHECK(fake.call_count("cancel_exposure") == 2);  // AbortExposure's, then the stopped settle's
+    // AbortExposure's, then the stopped settle's; cancel() does not join (#3332), so the body's comes on its thread.
+    CHECK(wait_until([&] { return fake.call_count("cancel_exposure") == 2; }));
     CHECK(fake.call_count("get_single_frame") == 0);
     CHECK_FALSE(driver->get_image_ready());
 }
