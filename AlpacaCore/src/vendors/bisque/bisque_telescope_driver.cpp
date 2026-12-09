@@ -39,6 +39,7 @@
 #include <exception>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <numbers>
 #include <optional>
@@ -1231,6 +1232,7 @@ public:
         // 6). Its stop takes initiator_mutex_, which this call holds, and checks its stop reason there. A start that
         // threw never gets here, and leaves the cap that was running.
         const util::MoveAxisCap::Ticket cap = move_axis_cap_.arm(axis, move_axis_time_limit());
+        move_axis_cap_tickets_[axis] = cap;  // #3350: what the other axis's cap stop records as it goes out
         leave_home_locked();  // see note_slew_started_locked()
         drop_poll_in_flight_locked();
         return cap;
@@ -2632,9 +2634,14 @@ private:
     // body: the verified stop's hooks, the outcome it keeps for Slewing and the stop of a refused start (fail closed),
     // which is MoveAxis(axis, 0)'s own.
     void start_move_axis_cap(int axis, const util::MoveAxisCap::Ticket& ticket) {
+        // #3350: the other axis's ticket as the body's last stop went out, written by the stop and read by the outcome
+        // (both under mutex_, on the body's thread).
+        auto other_at_stop = std::make_shared<util::MoveAxisCap::Ticket>();
         util::MoveAxisCap::Body body;
-        body.hooks = [this, axis](util::OperationContext& ctx) { return move_axis_cap_hooks(axis, ctx); };
-        body.outcome = std::bind_front(&BisqueTelescopeDriver::keep_move_axis_cap_outcome, this, axis);
+        body.hooks = [this, axis, other_at_stop](util::OperationContext& ctx) {
+            return move_axis_cap_hooks(axis, ctx, *other_at_stop);
+        };
+        body.outcome = std::bind_front(&BisqueTelescopeDriver::keep_move_axis_cap_outcome, this, axis, other_at_stop);
         body.emergency_stop = [this, axis] {
             static_cast<void>(move_axis_under_initiator(axis, 0.0));
             return true;
@@ -2651,17 +2658,20 @@ private:
     // The hooks of one verified stop. The stop is DoCommand(10), which stops both axes; it takes initiator_mutex_,
     // the lock every motion initiator holds across its exchange, then checks its stop reason: a MoveAxis that
     // renewed or stopped the axis cancelled the slot while it held that lock (decision 0006 rule 6). The reads take no
-    // driver lock. Both axes are verified together, since both are stopped.
-    util::StopVerifyHooks move_axis_cap_hooks(int axis, util::OperationContext& ctx) {
+    // driver lock. Both axes are verified together, since both are stopped. Each stop records the other axis's ticket
+    // in `other_at_stop` (#3350): no MoveAxis arms between that record and the send, since both hold initiator_mutex_.
+    util::StopVerifyHooks move_axis_cap_hooks(int axis, util::OperationContext& ctx,
+                                              util::MoveAxisCap::Ticket& other_at_stop) {
         return {
             .send_stop =
-                [this, axis, &ctx] {
+                [this, axis, &ctx, &other_at_stop] {
                     std::lock_guard<std::mutex> ilock(initiator_mutex_);
                     {
                         std::lock_guard<std::mutex> lock(mutex_);
                         if (!move_axis_cap_owns_locked(axis, ctx)) {
                             return;
                         }
+                        other_at_stop = move_axis_cap_tickets_[1 - axis];
                     }
                     BisqueProtocolWrapper::instance().stop_open_loop_motion();
                 },
@@ -2686,7 +2696,8 @@ private:
     // next connect's stop).
     // Lease book (#2856): note_axis_stopped() stays here, under mutex_ beside the flag write, so the book and the jog
     // flags change together.
-    void keep_move_axis_cap_outcome(int axis, const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
+    void keep_move_axis_cap_outcome(int axis, const std::shared_ptr<const util::MoveAxisCap::Ticket>& other_at_stop,
+                                    const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
                                     const std::string& text) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (polled_.link_lost() || !move_axis_cap_owns_locked(axis, ctx)) {
@@ -2698,13 +2709,18 @@ private:
             ALPACA_LOG_WARN("Bisque", motion_error_);
             return;
         }
-        // DoCommand(10) stops open loop motion on both axes, so neither still moves, and the other axis's cap has
-        // nothing left to stop.
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
-        move_axis_leases().note_axis_stopped(0);  // #2856: the book's MoveAxis ends with the driver's jogs
-        move_axis_leases().note_axis_stopped(1);
-        move_axis_cap_.cancel(1 - axis);
+        // DoCommand(10) stops open loop motion on both axes. The other axis's jog ended with it only while the ticket
+        // the last stop recorded is still its latest arm (#3350): a MoveAxis that renewed or started it after the stop
+        // went out still runs, under its own cap. Then its cap has nothing left to stop.
+        manual_axis_slewing_[axis] = false;
+        move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jogs
+        const int other = 1 - axis;
+        // A default ticket (the other axis was never armed when the stop went out) has serial 0, never the latest.
+        if (move_axis_cap_.latest(*other_at_stop)) {
+            manual_axis_slewing_[other] = false;
+            move_axis_leases().note_axis_stopped(other);
+            move_axis_cap_.cancel(other);
+        }
         ALPACA_LOG_INFO("Bisque", motion_error_);
     }
 
@@ -2809,6 +2825,8 @@ private:
     util::MotionClaim slew_claim_;
     util::HoldWindow slew_hold_;  // under mutex_; Slewing's 8 s hold after a slew command (decision 0022)
     mutable bool manual_axis_slewing_[2] = {false, false};
+    // #3350, under mutex_: each axis's latest MoveAxis cap ticket, set by move_axis_under_initiator().
+    util::MoveAxisCap::Ticket move_axis_cap_tickets_[2];
     bool jog_pending_[2] = {false, false};  // under mutex_; a non-zero MoveAxis between its gate and its exit (#2503)
     // #2410, under mutex_: when a slew is stopped (run_slew_stop()) or a MoveAxis cap fires
     // (keep_move_axis_cap_outcome()), the failure Slewing raises until the next motion command or a connect, and the
