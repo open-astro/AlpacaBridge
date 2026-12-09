@@ -1949,13 +1949,14 @@ public:
         park_motion_seen_ = false;
         park_state_cached_ = false;
         write_frame_locked();
-        // Re-armed from the command's return, as before: completion still counts this guard (rule 3, open).
+        // Re-armed from the command's return: it covers the polls before the mount's status shows motion.
         slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
         // open-astro#575: a fresh initiator is a clean start -- a client
         // that calls FindHome after a failed GOTO must not be told the OLD
         // goto failed while it's homing.
         clear_last_slew_error_locked();
         home_command_active_ = true;  // #2408: until the poll sees it end, for refuse_while_moving()
+        slew_motion_seen_ = false;
         home_command_started_ = clock_.now();  // #2823: the home-search bound runs from here
     }
 
@@ -2007,7 +2008,7 @@ public:
         park_command_active_ = true;
         park_command_started_ = clock_.now();
         park_motion_seen_ = false;
-        // Re-armed from the command's return, as before: completion still counts this guard (rule 3, open).
+        // Re-armed from the command's return: it covers the polls before the mount's status shows motion.
         slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
         // open-astro#575: a fresh initiator is a clean start -- a client
         // that calls Park after a failed GOTO must not be told the OLD goto
@@ -2412,6 +2413,7 @@ public:
                     if (goto_claim_ == claim) {
                         goto_setup_pending_ = false;
                         slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
+                        slew_motion_seen_ = false;
                         // #2408: the slew bound and the landing check run from here, on this target.
                         goto_bound_claim_ = claim;
                         goto_accepted_at_ = clock_.now();
@@ -2717,8 +2719,9 @@ private:
             park_motion_seen_ = true;
             return ParkEvaluation::InProgress;
         }
-        // Early stationary/completed replies can precede motion; keep completion behind the startup guard.
-        if (park_command_active_ && slew_hold_.active(now) && park_status != ParkStatus::Error) {
+        // Early stationary/completed replies can precede motion; keep completion behind the startup guard until the
+        // mount has shown motion (decision 0022 rule 3, #3329).
+        if (park_command_active_ && !park_motion_seen_ && slew_hold_.active(now) && park_status != ParkStatus::Error) {
             return ParkEvaluation::InProgress;
         }
         // Every active park reaching the switch below has a stationary mandatory
@@ -3290,6 +3293,15 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!connected_.load() || token != snapshot_.begin_poll()) return;
+            // decision 0022 rules 2 and 3 (#3329): the window covers only the polls before the mount shows motion. A
+            // stopped status after motion lands the GOTO or FindHome and clears the window.
+            if (!goto_setup_pending_ && (goto_active_ || home_command_active_)) {
+                if (!status->stop_or_tracking) {
+                    slew_motion_seen_ = true;
+                } else if (slew_motion_seen_) {
+                    slew_hold_.clear();
+                }
+            }
             // Frame, GOTO completion and Park evaluation must all use this mandatory sample's guard deadline.
             if (slew_hold_.active(*frame.mandatory_at)) frame.status->stop_or_tracking = false;
             if (park_command_active_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
@@ -3308,6 +3320,7 @@ private:
                 if (goto_active_) note_goto_landed_locked(*eq);
                 goto_active_ = false;
                 home_command_active_ = false;  // the same stopped sample past the force window ends a FindHome
+                slew_motion_seen_ = false;
             }
         }
         if (restored) ALPACA_LOG_INFO("ZWO", "Mount communications restored");
@@ -3347,10 +3360,12 @@ private:
             park_failed_ = true;
             last_slew_error_ = "Park failed: mount reported a park error";
         }
+        const bool park_was_active = park_command_active_;
         const auto evaluation =
             unpark_in_progress_
                 ? ParkEvaluation::NotParked
                 : evaluate_park_state_locked(park_status.value_or(ParkStatus::Unknown), *status, *frame.mandatory_at);
+        if (park_was_active && evaluation == ParkEvaluation::Parked) slew_hold_.clear();  // decision 0022 rule 2
         frame.parked = evaluation == ParkEvaluation::Parked || (!unpark_in_progress_ && parked_cached_);
         if (!snapshot_.publish(token, frame)) return;
         park_state_cached_ = frame.parked;
@@ -4246,8 +4261,9 @@ private:
     std::array<bool, 2> manual_axis_slewing_;
     std::array<std::optional<bool>, 2> manual_axis_tracking_restore_;
     // The Slewing force window (decision 0022, util::HoldWindow): armed for 2 s / 5 s by the initiators, read by
-    // get_slewing(), the frame and park/GOTO completion. Under mutex_.
-    util::HoldWindow slew_hold_;
+    // get_slewing() and the frame, and by park/GOTO completion only until the mount's status shows motion (#3329).
+    // Under mutex_.
+    mutable util::HoldWindow slew_hold_;
     // A GOTO this driver started may still be in flight (open-astro#1274):
     // see own_goto_in_flight_locked(). Under mutex_.
     mutable bool goto_active_ = false;
@@ -4266,6 +4282,9 @@ private:
     mutable util::RelinkMotionStop relink_stop_;
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
     mutable bool home_command_active_ = false;
+    // The mount's status showed motion since this GOTO's ":MS" acceptance or this FindHome's ":hC" (#3329).
+    // Under mutex_.
+    mutable bool slew_motion_seen_ = false;
     std::chrono::steady_clock::time_point home_command_started_{};  // #2823: when ":hC" went out; under mutex_
     // open-astro#575: an async slew that fails AFTER the initiator returned
     // (mount rejects the GOTO, logged and forgotten by the setup body) used
