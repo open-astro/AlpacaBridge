@@ -137,11 +137,8 @@ public:
     // Decision 0009 rule 5: the one fault text. While lost, the loss reason, kept until the next Connect or
     // Disconnect; otherwise the Position cache's latched fault, empty while healthy.
     std::string get_link_fault() const override {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!lost_reason_.empty()) {
-                return lost_reason_;
-            }
+        if (std::string reason = link_.reason(); !reason.empty()) {
+            return reason;
         }
         return status_cache_.fault();
     }
@@ -149,7 +146,7 @@ public:
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
-        return link_lost_at_.consume();
+        return link_.consume_lost_at();
     }
 
     void set_after_connection_check_hook_for_testing(std::function<void()> hook) {
@@ -172,21 +169,16 @@ public:
         }
         // A Disconnect of a lost link (Connected already reads false) still tears down: it drops the kept loss
         // reason (decision 0009 rule 5) and releases an open the loss left behind.
-        if (connected == link_.is_open() && (connected || !has_lost_reason())) {
+        if (connected == link_.is_open() && (connected || link_.reason().empty())) {
             return;
         }
-        // A new epoch first: a call that captured the old link can no longer drop this one (issue #1668).
-        link_.begin_transition();
-
+        // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a call that captured the old link
+        // can no longer drop this one (issue #1668).
         if (connected) {
+            (void)link_.begin_connect();  // the relink consumes the loss stamp (rule 3)
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 release_open_locked();  // an open left from a lost link
-                (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    lost_reason_.clear();
-                }
                 {
                     std::lock_guard<std::mutex> lock(firmware_mutex_);
                     firmware_.clear();  // a connect that fails reports no firmware
@@ -205,11 +197,11 @@ public:
             return;
         }
 
+        link_.begin_disconnect();  // the loss stamp stays for the next Connect (Alternative E)
         // Clear driver state before the SDK close: a close that fails for another reason than a removed unit
         // still surfaces, but the driver must not stay half-connected.
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            lost_reason_.clear();  // decision 0009 rule 5: a Disconnect drops the kept loss reason
             slots_.clear_slot_count();
             if (wheel_index_.has_value()) {
                 wheel_id_.reset();
@@ -258,7 +250,7 @@ public:
             throw;
         }
         if (status.closed) {
-            throw AlpacaException(closed_reason(), AlpacaError::NotConnected);
+            throw_closed();
         }
         if (status.position == kMovingPosition) {
             // A moving frame is never held: the next poll sees the move end at once.
@@ -282,8 +274,7 @@ public:
             if (!wheel_info_valid_ || wheel_info_.slot_count <= 0) {
                 // A disconnect that cleared the info since the check above: NotConnected, not a DriverException.
                 if (!link_.is_open()) {
-                    throw AlpacaException(lost_reason_.empty() ? "Filter wheel not connected" : lost_reason_,
-                                          AlpacaError::NotConnected);
+                    throw_closed();
                 }
                 throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
             }
@@ -405,20 +396,17 @@ private:
     // get_link_fault() until the next Connect or Disconnect, one WARN. Caller holds io_mutex_ (no device call is in
     // flight) and no other driver lock. @p captured is the link word the read loaded before its refill, so a Connect
     // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
-    void lose_link_if_fault_stale_locked(util::LinkEpoch::Word captured) const {
+    void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
         const std::string fault = status_cache_.fault();
-        if (!status_cache_.fault_stale() || !link_.mark_lost(captured)) {
+        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
+        if (!status_cache_.fault_stale() ||
+            !link_.mark_lost(captured,
+                             unit_label_locked() + " did not answer for " +
+                                 std::to_string(util::kLinkStalenessBound.count()) + " s (" + printable(fault) +
+                                 "); Connect again when it answers",
+                             clock_.now())) {
             return;
         }
-        const std::string reason = unit_label_locked() + " did not answer for " +
-                                   std::to_string(util::kLinkStalenessBound.count()) + " s (" + printable(fault) +
-                                   "); Connect again when it answers";
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            lost_reason_ = reason;
-        }
-        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
-        link_lost_at_.note(clock_.now());
         ALPACA_LOG_WARN("ZWO", unit_label_locked() + " lost: Position fault stood for " +
                                    std::to_string(util::kLinkStalenessBound.count()) + " s; last position " +
                                    std::to_string(last_position_));
@@ -433,19 +421,11 @@ private:
 
     void ensure_connected() const {
         if (!link_.is_open()) {
-            throw AlpacaException(closed_reason(), AlpacaError::NotConnected);
+            throw_closed();
         }
     }
 
-    bool has_lost_reason() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return !lost_reason_.empty();
-    }
-
-    std::string closed_reason() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return lost_reason_.empty() ? "Filter wheel not connected" : lost_reason_;
-    }
+    [[noreturn]] void throw_closed() const { link_.throw_not_connected("Filter wheel not connected"); }
 
     // Caller holds io_mutex_. Runs @p fn under this driver's open; the link word is read first, so a disconnect
     // that won the I/O lock refuses here. Loss evidence from the SDK (EFW_ERROR_REMOVED, CLOSED, INVALID_ID on a
@@ -453,8 +433,8 @@ private:
     // issue #1668) and surfaces as NotConnected; any other error surfaces as itself.
     void call_locked(const std::function<void()>& fn) const {
         const auto captured = link_.load();
-        if (!util::LinkEpoch::is_open(captured)) {
-            throw AlpacaException(closed_reason(), AlpacaError::NotConnected);
+        if (!util::LostLinkLatch::is_open(captured)) {
+            throw_closed();
         }
         try {
             sdk_.with_link(open_id_, open_link_, fn);
@@ -463,13 +443,8 @@ private:
                 throw;
             }
             const std::string reason = unit_label_locked() + " was removed from USB; Connect again when it is back";
-            if (link_.mark_lost(captured)) {
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    lost_reason_ = reason;
-                }
-                // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
-                link_lost_at_.note(clock_.now());
+            // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
+            if (link_.mark_lost(captured, reason, clock_.now())) {
                 // Nothing is re-applied at the next Connect; the last-known position goes to the log once.
                 ALPACA_LOG_WARN("ZWO", unit_label_locked() + " lost (" + printable(e.what()) + "); last position " +
                                            std::to_string(last_position_));
@@ -584,12 +559,10 @@ private:
     bool wheel_info_valid_;
     // Under mutex_: names, offsets and the slot count they are checked against (issue #1991).
     util::FilterWheelSlots slots_;
-    // Connected, as epoch << 1 | open bit: begin_transition() and publish_open() in set_connected(), mark_lost() on
-    // loss evidence (issue #1668).
-    mutable util::LinkEpoch link_;
+    // Connected (issue #1668), the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),
+    // begin_disconnect() and publish_open() in set_connected(), mark_lost() on loss evidence (issue #3308).
+    mutable util::LostLinkLatch link_;
     util::TaskClock& clock_;
-    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
-    mutable util::LinkLostStamp link_lost_at_;
     std::function<void()> after_connection_check_hook_;  // test seam: set_after_connection_check_hook_for_testing()
     // Under io_mutex_: the open this driver holds (open_link_ 0 = none), the serial every Connect binds once one is
     // known (kept across Disconnect, in memory only: decision 0018), and the last position read, for the loss log.
@@ -598,11 +571,9 @@ private:
     mutable std::uint64_t open_link_{0};
     std::string bound_serial_;
     mutable int last_position_{0};
-    // Under mutex_: why a lost link refuses, cleared by the next Connect or Disconnect.
-    mutable std::string lost_reason_;
     // Lock order: transition_mutex_, then the status cache's mutex, then io_mutex_, then mutex_ (a leaf:
     // short state reads and writes, never held across an SDK call), then the SDK's SharedOpenTable mutex.
-    // link_.mark_lost() takes no lock and the SDK's with_link() holds none.
+    // link_ takes only its own leaf mutex and the SDK's with_link() holds none.
     // transition_mutex_ spans set_connected() only and no getter takes it; io_mutex_ serialises the
     // device transactions (connect, close, move, the Position refill). Never take the cache mutex
     // (reset/invalidate) while holding io_mutex_ or mutex_.

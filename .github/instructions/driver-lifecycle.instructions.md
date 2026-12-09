@@ -124,7 +124,7 @@ vendor-agnostic; do them in the driver from the start.
   slot mutex, the `StateSnapshot` mutex, the `util::PolledState` mutexes (a driver
   that composes `PolledState` for its poll-fed frame), the `util::CaptureSession` mutex (a
   camera that composes the session; it never nests with the slot mutex), the
-  `util::LinkLostStamp` mutex and the telescope's `util::MoveAxisLeaseBook` mutex (a MoveAxis cap's
+  `util::LinkLostStamp` mutex, the `util::LostLinkLatch` mutex (#3308) and the telescope's `util::MoveAxisLeaseBook` mutex (a MoveAxis cap's
   `note_axis_stopped()`, #2856) are leaves that nest under `mutex_` (decisions 0006, 0009, 0010,
   0016, 0020). `util::MoveAxisCap` (#3304) adds no leaf: its `latest()` is one atomic load, and `arm()` and
   `cancel()` are an atomic serial bump plus the slot mutex, so they run under `mutex_`; its per-axis start lock is taken first, with no driver

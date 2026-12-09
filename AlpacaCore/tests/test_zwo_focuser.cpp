@@ -625,7 +625,8 @@ TEST_CASE("ZWO EAF Focuser Driver - A disconnect during queued status reads is n
 
 // Issue #1500: EAF_ERROR_REMOVED reaches the driver as NotConnected. Positive evidence the transport is gone
 // (decision 0009 point 2a), so Connected reads false at once, not "communications compromised" after three polls.
-// Falsified by: the status refill counting a NotConnected SDK error as one more failed poll.
+// Falsified by: the status refill counting a NotConnected SDK error as one more failed poll. Also:
+// zwo_focuser_driver.cpp call_locked() passing link_.mark_lost() another time than clock_.now() (a wrong loss stamp).
 TEST_CASE("ZWO EAF Focuser Driver - A focuser removed from USB reads Connected false",
           "[zwo][focuser][unit][fake-sdk][link]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
@@ -636,9 +637,11 @@ TEST_CASE("ZWO EAF Focuser Driver - A focuser removed from USB reads Connected f
 
     sdk.remove();
     wait_past_status_ttl(clock);
+    const auto lost_at = clock.now();
     CHECK_THROWS(driver->get_position());
     CHECK_FALSE(driver->get_connected());
     require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*driver) == lost_at);  // rule 3
 }
 
 // Issue #1500: the replug gives the EAF a new SDK id; one Connect finds it again and the reads work.
@@ -907,8 +910,8 @@ struct FaultedEaf {
 // is a lost link, found by the next failed read: Connected false, members NotConnected, DeviceState empty, the open
 // closed at the loss, the reason kept (rule 5) and logged once. Nothing reopens it until the client's Connect.
 // Falsified by: zwo_focuser_driver.cpp read_status() without the staleness check in its catch (the read throws
-// DriverException and Connected stays true), or lose_link_if_fault_stale_locked() without link_lost_at_.note() (no
-// loss stamp).
+// DriverException and Connected stays true), or lose_link_if_fault_stale_locked() passing link_.mark_lost() another
+// time than clock_.now() (a wrong loss stamp).
 TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound loses the link on the next read",
           "[zwo][focuser][unit][fake-sdk][link]") {
     FaultedEaf eaf;
@@ -979,7 +982,7 @@ TEST_CASE("ZWO EAF Focuser Driver - A good read starts the staleness clock again
 }
 
 // A Disconnect after a staleness loss completes, does not close the open twice, and drops the kept reason (rule 5).
-// Falsified by: zwo_focuser_driver.cpp set_connected(false) without its lost_reason_.clear() (the reason survives
+// Falsified by: zwo_focuser_driver.cpp set_connected(false) without link_.begin_disconnect() (the reason survives
 // the Disconnect).
 TEST_CASE("ZWO EAF Focuser Driver - A Disconnect after a staleness loss clears the kept reason",
           "[zwo][focuser][unit][fake-sdk][link]") {
@@ -1368,32 +1371,52 @@ TEST_CASE("ZWO EAF Focuser Driver - a Connect scan whose close of another unit f
     CHECK(rig.sdk.last_read_id == 3);
 }
 
-// Falsified by: zwo_focuser_driver.cpp call_locked() not calling link_lost_at_.note() (no stamp), or set_connected()
-// not consuming the stamp on Connect (the last case finds the second loss's stamp).
-TEST_CASE("ZWO EAF Focuser Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+// Issue #3308, decision 0009 rule 5: a Disconnect racing a staleness loss. The loss closed the link word, then built
+// its reason and published it in a second step; a Disconnect that saw the closed link before the reason took the
+// no-op branch, and the old reason outlived it. A long fault text holds that window open for the Disconnect.
+// Falsified by: zwo_focuser_driver.cpp lose_link_if_fault_stale_locked() closing the link before it publishes the
+// reason, instead of through util::LostLinkLatch::mark_lost() (the reason survives the Disconnect).
+TEST_CASE("ZWO EAF Focuser Driver - a Disconnect racing a staleness loss is not followed by the old reason",
           "[zwo][focuser][unit][fake-sdk][link]") {
-    using alpacacore::vendor::zwo::consume_link_lost_at_for_testing;
-    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
-    FakeEAFSDK sdk;
-    auto driver = alpacacore::vendor::zwo::create_zwo_eaf_focuser(0, sdk.id, sdk, std::nullopt, clock);
-    driver->set_connected(true);
-    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // a Connect stamps nothing
+    struct QuietLog {  // the long fault text stays out of the test log
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        QuietLog() {
+            alpacacore::logging::set_log_sink([](alpacacore::logging::LogLevel, std::string_view, std::string_view) {});
+        }
+        ~QuietLog() { alpacacore::logging::set_log_sink(previous); }
+    } quiet;
+    Eaf eaf;
+    eaf.driver->set_connected(true);
+    REQUIRE(eaf.driver->get_position() == 500);
+    eaf.sdk.read_failure_text = std::string(std::size_t{8} << 20U, 'x');
+    eaf.sdk.fail_reads = true;
+    wait_past_status_ttl(eaf.clock);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(error_code_of([&] { (void)eaf.driver->get_position(); }) != 0);
+    }
+    REQUIRE_FALSE(eaf.driver->get_link_fault().empty());  // latched
+    eaf.clock.advance(alpacacore::util::kLinkStalenessBound);
 
-    sdk.remove();
-    wait_past_status_ttl(clock);
-    const auto lost_at = clock.now();
-    CHECK_THROWS(driver->get_position());  // the loss
-    clock.advance(std::chrono::seconds(5));
-    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
-    CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);  // the second failure did not move it
+    std::thread loss([&] { (void)error_code_of([&] { (void)eaf.driver->get_position(); }); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (eaf.driver->get_connected() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    const bool lost = !eaf.driver->get_connected();
+    eaf.driver->set_connected(false);  // lands while the loss may still be building its reason
+    loss.join();
+    REQUIRE(lost);
 
-    sdk.replug(9);
-    driver->set_connected(true);
-    sdk.remove();
-    wait_past_status_ttl(clock);
-    CHECK_THROWS(driver->get_position());  // a second loss, stamped
-    sdk.replug(11);
-    driver->set_connected(true);
-    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
-    driver->set_connected(false);
+    CHECK_FALSE(eaf.driver->get_connected());
+    std::string refusal;
+    try {
+        (void)eaf.driver->get_position();
+    } catch (const alpacacore::AlpacaException& e) {
+        refusal = e.what();
+    }
+    // Booleans, so a failure does not print the 8 MiB reason.
+    const bool reason_cleared = eaf.driver->get_link_fault().empty();
+    const bool default_refusal = refusal == "Focuser not connected";
+    CHECK(reason_cleared);
+    CHECK(default_refusal);
 }

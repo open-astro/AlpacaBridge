@@ -117,7 +117,7 @@ struct Rotator {
 // ---- EFW filter wheel ----
 
 // Falsified by: zwo_filterwheel_driver.cpp call_locked() rethrowing a NotConnected from the SDK without
-// link_.mark_lost() (Connected stays true).
+// link_.mark_lost() (Connected stays true), or passing it another time than clock_.now() (a wrong loss stamp).
 TEST_CASE("ZWO EFW link - a wheel removed from USB reads Connected false at once", "[zwo][filterwheel][unit][link]") {
     WarnCapture log;
     Wheel rig;
@@ -125,6 +125,7 @@ TEST_CASE("ZWO EFW link - a wheel removed from USB reads Connected false at once
 
     rig.sdk.remove();
     rig.clock.advance(kPastTtl);
+    const auto lost_at = rig.clock.now();
     require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);
 
     CHECK_FALSE(rig.driver->get_connected());
@@ -133,6 +134,7 @@ TEST_CASE("ZWO EFW link - a wheel removed from USB reads Connected false at once
     require_alpaca_error([&] { rig.driver->set_position(1); }, NotConnected);
     CHECK(rig.sdk.holders(5) == 0);  // the table closed the dead handle
     CHECK(lost_lines(log, "EFW-SN-1") == 1);
+    CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // rule 3
 
     rig.driver->set_connected(false);  // a lost wheel's Disconnect completes and clears the reason (rule 5)
     CHECK(rig.driver->get_link_fault().empty());
@@ -184,8 +186,8 @@ TEST_CASE("ZWO EFW link - two wheels swapped while disconnected are told apart b
 }
 
 // Falsified by: zwo_filterwheel_driver.cpp get_position() without lose_link_if_fault_stale_locked() in its catch
-// (the fault stands for ever with Connected true). Also: lose_link_if_fault_stale_locked() without
-// link_lost_at_.note() (no loss stamp).
+// (the fault stands for ever with Connected true). Also: lose_link_if_fault_stale_locked() passing link_.mark_lost()
+// another time than clock_.now() (a wrong loss stamp).
 TEST_CASE("ZWO EFW link - a Position fault standing past the staleness bound loses the link",
           "[zwo][filterwheel][unit][link]") {
     Wheel rig;
@@ -226,13 +228,15 @@ TEST_CASE("ZWO EFW link - a latched Position fault refuses a move", "[zwo][filte
 // ---- CAA rotator ----
 
 // Falsified by: zwo_rotator_driver.cpp call_locked() rethrowing a NotConnected from the SDK without
-// link_.mark_lost() (Connected stays true).
+// link_.mark_lost() (Connected stays true), or passing it another time than clock_.now() (a wrong loss stamp).
 TEST_CASE("ZWO CAA link - a rotator removed from USB reads Connected false at once", "[zwo][rotator][unit][link]") {
     WarnCapture log;
     Rotator rig;
     CHECK(rig.driver->get_position() == Catch::Approx(0.0));
 
     rig.sdk.remove();
+    rig.clock.advance(std::chrono::seconds(1));
+    const auto lost_at = rig.clock.now();
     require_alpaca_error([&] { rig.driver->move_absolute(90.0); }, NotConnected);  // a move meets it first
 
     CHECK_FALSE(rig.driver->get_connected());
@@ -242,6 +246,7 @@ TEST_CASE("ZWO CAA link - a rotator removed from USB reads Connected false at on
     require_alpaca_error([&] { rig.driver->halt(); }, NotConnected);
     CHECK(rig.sdk.holders(7) == 0);
     CHECK(lost_lines(log, "CAA-SN-1") == 1);
+    CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // rule 3
 
     rig.driver->set_connected(false);
     CHECK(rig.driver->get_link_fault().empty());
@@ -294,8 +299,8 @@ TEST_CASE("ZWO CAA link - two rotators swapped while disconnected are told apart
 }
 
 // Falsified by: zwo_rotator_driver.cpp read_status() without lose_link_if_fault_stale_locked() in its catch (the
-// fault stands for ever with Connected true). Also: lose_link_if_fault_stale_locked() without
-// link_lost_at_.note() (no loss stamp).
+// fault stands for ever with Connected true). Also: lose_link_if_fault_stale_locked() passing link_.mark_lost()
+// another time than clock_.now() (a wrong loss stamp).
 TEST_CASE("ZWO CAA link - a status fault standing past the staleness bound loses the link",
           "[zwo][rotator][unit][link]") {
     Rotator rig;
@@ -768,59 +773,4 @@ TEST_CASE("ZWO CAA link - a Connect scan whose close of another rotator fails st
     CHECK(rig.sdk.last_open_id == 7);
     CHECK(rig.sdk.close_calls == 2);
     CHECK(rig.sdk.holders(6) == 0);
-}
-
-// ---- The loss stamp (decision 0009 rule 3) ----
-
-// Falsified by: zwo_filterwheel_driver.cpp call_locked() not calling link_lost_at_.note() (no stamp), or
-// set_connected() not consuming the stamp on Connect (the last check finds the second loss's stamp).
-TEST_CASE("ZWO EFW link - a lost link is stamped once on the task clock and the next Connect clears it",
-          "[zwo][filterwheel][unit][link]") {
-    using alpacacore::vendor::zwo::consume_link_lost_at_for_testing;
-    Wheel rig;
-    CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());
-
-    rig.sdk.remove();
-    rig.clock.advance(kPastTtl);
-    const auto lost_at = rig.clock.now();
-    require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);  // the loss
-    rig.clock.advance(std::chrono::seconds(5));
-    require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);
-    CHECK(consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // the second failure did not move it
-
-    rig.sdk.replug(6);
-    rig.driver->set_connected(true);
-    rig.sdk.remove();
-    rig.clock.advance(kPastTtl);
-    require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);  // a second loss, stamped
-    rig.sdk.replug(8);
-    rig.driver->set_connected(true);
-    CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());  // the Connect consumed it
-    rig.driver->set_connected(false);
-}
-
-// Falsified by: zwo_rotator_driver.cpp call_locked() not calling link_lost_at_.note() (no stamp), or set_connected()
-// not consuming the stamp on Connect (the last check finds the second loss's stamp).
-TEST_CASE("ZWO CAA link - a lost link is stamped once on the task clock and the next Connect clears it",
-          "[zwo][rotator][unit][link]") {
-    using alpacacore::vendor::zwo::consume_link_lost_at_for_testing;
-    Rotator rig;
-    CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());
-
-    rig.sdk.remove();
-    rig.clock.advance(std::chrono::seconds(1));
-    const auto lost_at = rig.clock.now();
-    require_alpaca_error([&] { rig.driver->move_absolute(90.0); }, NotConnected);  // the loss
-    rig.clock.advance(std::chrono::seconds(5));
-    require_alpaca_error([&] { rig.driver->move_absolute(90.0); }, NotConnected);
-    CHECK(consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // the second failure did not move it
-
-    rig.sdk.replug(8);
-    rig.driver->set_connected(true);
-    rig.sdk.remove();
-    require_alpaca_error([&] { rig.driver->move_absolute(90.0); }, NotConnected);  // a second loss, stamped
-    rig.sdk.replug(9);
-    rig.driver->set_connected(true);
-    CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());  // the Connect consumed it
-    rig.driver->set_connected(false);
 }
