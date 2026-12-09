@@ -126,7 +126,7 @@ public:
 
     int get_interface_version() const override { return 3; }
 
-    bool get_connected() const override { return link_.is_open(); }
+    bool get_connected() const override { return util::LostLinkLatch::is_open(link_.load()); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -447,10 +447,10 @@ private:
         const std::string fault = status_cache_.fault();
         const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
         // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!link_.mark_lost(captured,
-                             "ToupTek AFW did not answer for " + seconds + " s (" + fault +
-                                 "); Connect again when it answers",
-                             clock_.now())) {
+        if (!link_.mark_lost(
+                captured,
+                "ToupTek AFW did not answer for " + seconds + " s (" + fault + "); Connect again when it answers",
+                clock_.now())) {
             return;
         }
         ALPACA_LOG_WARN(kLogTag, "ToupTek AFW lost: Position fault stood for " + seconds + " s");
@@ -471,9 +471,9 @@ private:
     }
 
     // The handle an SDK call may use, read under mutex_ while the caller holds the I/O lock (#2037): a disconnect
-    // clears handle_ under mutex_ (after the link word closed) and closes the handle only under the I/O lock, so a non-null
-    // value here is open for as long as the caller holds that lock. Null when no session is connected, including
-    // the window of a reconnect that has opened a wheel but not yet published Connected.
+    // clears handle_ under mutex_ (after the link word closed) and closes the handle only under the I/O lock, so a
+    // non-null value here is open for as long as the caller holds that lock. Null when no session is connected,
+    // including the window of a reconnect that has opened a wheel but not yet published Connected.
     HToupcam open_handle_locked() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return link_.is_open() ? handle_ : nullptr;

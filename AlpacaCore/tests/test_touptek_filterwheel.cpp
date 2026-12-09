@@ -397,6 +397,54 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a Disconnect of a lost wheel clears
     CHECK_FALSE(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*wheel.driver).has_value());
 }
 
+// Falsified by: touptek_filterwheel_driver.cpp lose_link_if_fault_stale_locked() letting a close_filter_wheel failure
+// escape (the loss would surface as the close error, not NotConnected), or not marking the link lost before the close.
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a failing close at the loss does not undo the loss",
+          "[touptek][filterwheel][unit][position-cache][link]") {
+    ConnectedAfw wheel;
+    wheel.fake.throw_from.insert(kPositionCall);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(wheel.driver->get_position());
+    }
+    wheel.clock.advance(alpacacore::util::kLinkStalenessBound);
+    wheel.fake.throw_from.insert("close_filter_wheel");
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wheel.driver->get_connected());
+    CHECK_FALSE(wheel.driver->get_link_fault().empty());
+    wheel.fake.throw_from.erase("close_filter_wheel");
+}
+
+// A read that began before a Disconnect and Connect finds a stale fault after them: the new link stays up.
+// Falsified by: link_epoch.h mark_lost() storing the reason before its CAS check on the captured word
+// (a refused loss leaves the old session's reason on the new one: the read says NotConnected, not DriverException).
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a stale fault met by a read from before a relink keeps the new link",
+          "[touptek][filterwheel][unit][position-cache][link][timing]") {
+    ConnectedAfw wheel;
+    wheel.fake.throw_from.insert(kPositionCall);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(wheel.driver->get_position());
+    }
+    wheel.clock.advance(alpacacore::util::kLinkStalenessBound);
+    std::atomic<bool> slow{true};
+    wheel.fake.before_call = [&](const std::string& fn) {  // the read holds the I/O lock for the delay, then fails
+        if (fn == kPositionCall && slow.load()) std::this_thread::sleep_for(300ms);
+    };
+    const int before = wheel.fake.call_count(kPositionCall);
+    auto read = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { (void)wheel.driver->get_position(); });
+    });
+    REQUIRE(alpacacore::test::wait_until([&] { return wheel.fake.call_count(kPositionCall) > before; }));
+    auto disconnect = std::async(std::launch::async, [&] { wheel.driver->set_connected(false); });  // new epoch at once
+    CHECK(read.get() == alpacacore::AlpacaError::DriverException);  // not the loss: that link was already gone
+    disconnect.get();
+    slow.store(false);
+    wheel.fake.throw_from.erase(kPositionCall);
+    wheel.connect();
+    CHECK(wheel.driver->get_connected());
+    CHECK(wheel.driver->get_link_fault().empty());
+    wheel.fake.before_call = nullptr;
+}
+
 // Falsified by: touptek_filterwheel_driver.cpp caching a -1 frame (the second poll is served -1 from the cache:
 // one SDK read for two polls), or mapping -1 to a slot (Position reads 0, not the ASCOM moving sentinel).
 TEST_CASE("ToupTek AFW Filter Wheel Driver - Position reads -1 while moving and the move end is seen at once",

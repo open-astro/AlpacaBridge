@@ -103,7 +103,7 @@ public:
 
     int get_interface_version() const override { return 3; }
 
-    bool get_connected() const override { return link_.is_open(); }
+    bool get_connected() const override { return util::LostLinkLatch::is_open(link_.load()); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -290,10 +290,10 @@ private:
         const std::string fault = status_cache_.fault();
         const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
         // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!link_.mark_lost(captured,
-                             "Player One PW did not answer for " + seconds + " s (" + fault +
-                                 "); Connect again when it answers",
-                             clock_.now())) {
+        if (!link_.mark_lost(
+                captured,
+                "Player One PW did not answer for " + seconds + " s (" + fault + "); Connect again when it answers",
+                clock_.now())) {
             return;
         }
         ALPACA_LOG_WARN("PlayerOne", "Player One PW lost: Position fault stood for " + seconds + " s");
@@ -455,8 +455,8 @@ std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_numbe
     return create_playerone_filterwheel(device_number, wheel_index, PlayerOnePWSDKWrapper::instance());
 }
 
-std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_number, int wheel_index,
-                                                                PlayerOnePWSDK& sdk, util::TaskClock& clock) {
+std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_number, int wheel_index, PlayerOnePWSDK& sdk,
+                                                                util::TaskClock& clock) {
     return std::make_unique<PlayerOnePWFilterWheelDriver>(device_number, wheel_index, sdk, clock);
 }
 
