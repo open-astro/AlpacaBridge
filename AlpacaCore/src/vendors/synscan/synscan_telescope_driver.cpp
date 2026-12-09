@@ -2447,7 +2447,8 @@ private:
     static int map_pointing_state_to_side(char side) {
         // SynScan 'W' = pointing west → OTA east of pier (HA > 0) → ASCOM pierEast (0).
         // SynScan 'E' = pointing east → OTA west of pier (HA < 0) → ASCOM pierWest (1).
-        // TODO: Adjust mapping for southern hemisphere per SynScan pointing-state rules.
+        // The same mapping holds south of the equator: a southern-site rig reading (#1754) gave 'W' at HA +2 h
+        // and 'E' at HA -2 h.
         if (side == 'W') {
             return 0;
         }
