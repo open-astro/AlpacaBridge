@@ -86,6 +86,8 @@ public:
     std::atomic<bool> moving{false};
     double temperature{12.5};
     std::atomic<bool> fail_reads{false};
+    // What a failed read throws while fail_reads is set; set it before the driver reads.
+    std::string read_failure_text{"link down"};
     bool fail_temperature{false};
     // Issue #1500: the temperature or step range read reports the unit removed (EAF_ERROR_REMOVED).
     bool temperature_removed{false};
@@ -265,7 +267,7 @@ private:
         ++moving_calls;
         check_unit(focuser_id);
         if (fail_reads) {
-            throw AlpacaException("link down", AlpacaError::DriverException);
+            throw AlpacaException(read_failure_text, AlpacaError::DriverException);
         }
         return moving || advance_motion_locked();
     }
@@ -275,7 +277,7 @@ private:
         last_read_id = focuser_id;
         check_unit(focuser_id);
         if (fail_reads) {
-            throw AlpacaException("link down", AlpacaError::DriverException);
+            throw AlpacaException(read_failure_text, AlpacaError::DriverException);
         }
         advance_motion_locked();
         return position;
