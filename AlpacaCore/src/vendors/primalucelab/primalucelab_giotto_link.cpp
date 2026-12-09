@@ -197,7 +197,9 @@ public:
 private:
     // LIGHT_STATUS reads "off", "fading" or "lighting" on the rig's GIOTTO (firmware 1.03.09): "fading" for about
     // half a second after a light-on or a level change, never after a light-off. INDI reads no LIGHT_STATUS, so a
-    // unit without it is driven as before, with no fade reported.
+    // unit without it is driven as before, with no fade reported. Only an answer decides that: a refusal, a reply
+    // without the key or one that is no text. Silence before the first answer (a lost line) is no fade this frame,
+    // and the next frame asks again.
     bool read_fading(detail::Transport& t) {
         const int mode = light_status_.load();  // -1 untried, 0 not reported, 1 reported
         if (mode == 0) return false;
@@ -212,6 +214,10 @@ private:
                 ALPACA_LOG_INFO(kLog, "GIOTTO reports LIGHT_STATUS: fades are reported");
             }
             return *text == "fading";
+        } catch (const detail::NoReply& e) {
+            if (mode == 1) throw;
+            ALPACA_LOG_DEBUG(kLog, std::string("GIOTTO LIGHT_STATUS not answered (") + e.what() + "): asked again");
+            return false;
         } catch (const AlpacaException& e) {
             if (e.error_code() == AlpacaError::NotConnected || mode == 1) throw;
             light_status_.store(0);

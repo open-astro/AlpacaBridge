@@ -444,7 +444,7 @@ private:
     // (ERR:) and not empty. Markers the vendor driver strips are stripped. Throws DriverException on silence.
     std::string exchange_locked(const std::string& req, int timeout_ms) {
         if (auto reply = exchange_or_silence_locked(req, timeout_ms)) return std::move(*reply);
-        throw AlpacaException(std::string(names_.device) + " did not answer " + req, AlpacaError::DriverException);
+        throw NoReply(std::string(names_.device) + " did not answer " + req, AlpacaError::DriverException);
     }
 
     // One exchange; no reply by the deadline is std::nullopt, every other failure throws as exchange_locked() does.

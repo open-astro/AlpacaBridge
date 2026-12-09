@@ -44,8 +44,9 @@ Every GIOTTO key is unit-wide, under no node.
 
 - Connect reads `MODNAME`, `MAX_BRIGHTNESS`, `SWVERS` and `SN`, and writes nothing.
 - The poll reads `LIGHT` and `BRIGHTNESS` in one get (one request a key on a unit that does not answer it), then
-  `LIGHT_STATUS`, every 500 ms. A unit that refuses or ignores `LIGHT_STATUS` at its first frame is read without it
-  from then on, and no fade is reported for it.
+  `LIGHT_STATUS`, every 500 ms. A unit whose first answer to `LIGHT_STATUS` is a refusal, a reply without the key
+  or a value that is not text is read without it from then on, and no fade is reported for it. A `LIGHT_STATUS` get
+  with no reply decides nothing: that frame reads no fade, and the next frame asks again.
 - `CalibratorOn(b)`: set `BRIGHTNESS` b, then set `LIGHT` 1, so the panel never lights at the previous level.
   `CalibratorOff`: set `LIGHT` 0; the level is left as it is. Disconnect writes nothing (INDI's turns the light off).
 - A fade is `CalibratorState` `NotReady` and `CalibratorChanging` true: from `CalibratorOn` (before a poll has read

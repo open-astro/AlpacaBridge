@@ -262,6 +262,7 @@ public:
         // not report LIGHT_STATUS is Ready at once, as INDI serves it.
         const bool fades = link_.reports_fading();
         const auto now = clock_.now();
+        if (!connected_.load()) return;  // a Disconnect that came in meanwhile reset the frame: write nothing into it
         state_.write([brightness, fades, now](GiottoStatus& s) {
             s.light = true;
             s.brightness = brightness;
@@ -277,6 +278,7 @@ public:
         if (link_.set_light(false) == PrimaLuceAck::Refused) {
             throw AlpacaException("PrimaLuceLab GIOTTO refused to turn its light off", AlpacaError::DriverException);
         }
+        if (!connected_.load()) return;  // as in calibrator_on()
         state_.write([](GiottoStatus& s) {
             s.light = false;
             s.fading = false;  // the rig's GIOTTO goes dark at once: LIGHT_STATUS reads "off", no fade
@@ -332,8 +334,13 @@ private:
         return {kStatePollPeriod, kFaultThreshold, 2 * kStatePollPeriod, "PrimaLuceLab GIOTTO"};
     }
 
+    // Caller holds transition_mutex_. connected_ turns false under command_mutex_, so a command in flight either
+    // commits before the frame is reset or sees the Disconnect and commits nothing.
     void teardown_locked() {
-        connected_.store(false);
+        {
+            std::lock_guard<std::mutex> command(command_mutex_);
+            connected_.store(false);
+        }
         state_.stop_and_join();
         state_.reset();
         link_.disconnect();
@@ -391,7 +398,7 @@ private:
     mutable GiottoLink link_;
 
     // Lock order: transition_mutex_ -> command_mutex_ (an I/O-level lock: the command's wire exchanges and its state
-    // commit). Getters take neither.
+    // commit; teardown_locked() takes it to turn connected_ false). Getters take neither.
     std::mutex transition_mutex_;
     std::mutex command_mutex_;
 

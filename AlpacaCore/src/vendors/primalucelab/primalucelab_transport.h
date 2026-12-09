@@ -45,6 +45,13 @@ struct TransportNames {
     const char* noun;    // "focuser", "ALTO": "Connect again once the <noun> is back"
 };
 
+/// No reply by the deadline (a DriverException): silence on the line, as opposed to an answer that refuses the
+/// request or lacks the key. A caller that learns a unit's features from its answers must not learn from silence.
+class NoReply : public AlpacaException {
+public:
+    using AlpacaException::AlpacaException;
+};
+
 /// {"req":{"<verb>":<body>}} with body {"<node>":<inner>} or, for a unit-wide key, <inner> itself.
 std::string request(std::string_view verb, std::string_view node, const std::string& inner);
 
@@ -110,7 +117,7 @@ public:
     bool lose_link_if(const std::function<bool()>& stale, const std::string& reason);
 
     /// The value at res.get.<node>.<key> (a unit-wide key when @p node is empty). A refusal, a missing key or
-    /// silence throws DriverException; a lost link NotConnected.
+    /// silence throws DriverException (silence as NoReply); a lost link NotConnected.
     json::Value get(std::string_view node, std::string_view key, int timeout_ms = kReplyTimeoutMs);
 
     /// Two values of one node (unit-wide keys when @p node is empty) under one hold of the I/O lock: one request
