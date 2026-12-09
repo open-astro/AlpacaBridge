@@ -9,8 +9,8 @@ and where each fact comes from. PrimaLuceLab publishes no protocol document. Sou
   Wi-Fi Virtual HandPad and PrimaLuceLab's own ASCOM CoverCalibrator driver (not read).
 
 The framing is the one the focuser uses (`ESATTO-ARCO-protocol.md`, "Framing"), on the same request handling
-(`primalucelab_transport.cpp`). What the rig showed of the GIOTTO behind an ALTO-1 is in "Observed" at the end. What
-is still marked **unconfirmed** was not seen on the rig.
+(`primalucelab_transport.cpp`). What the rig showed of each GIOTTO size (120, 150, 220, 255, 320) is in the "Observed"
+sections at the end. What is still marked **unconfirmed** was not seen on the rig.
 
 ## Link
 
