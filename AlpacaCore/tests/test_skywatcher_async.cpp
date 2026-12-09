@@ -10288,6 +10288,53 @@ TEST_CASE("SkyWatcher async - after a jog, a pulse on the axis the GOTO still dr
     driver->set_connected(false);
 }
 
+// #3306: the MoveAxis cap of a jog that took RA from a goto also stops Dec, which the goto still drives, and so does
+// the stop of a jog whose cap cannot start: neither may leave Dec moving with nothing owning it.
+TEST_CASE("SkyWatcher async - the cap of a jog that took RA from a goto also stops Dec (#3306)",
+          "[skywatcher][async][moveaxis][motion-owner][goto-safety][motion-limits]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    const bool refused = GENERATE(false, true);
+    CAPTURE(refused);
+    if (refused) {
+        sw::set_move_axis_cap_spawn_for_testing(*driver, [](const std::function<void()>&) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    } else {
+        driver->set_move_axis_time_limit(std::chrono::seconds(12));
+    }
+    mount.jump_axis_degrees(2, 20.0);
+    driver->set_tracking(true);
+    driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0), 10.0);
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
+    int stops = mount.stop_count(2);
+    auto jog = std::async(std::launch::async,
+                          [&] { return alpacacore::test::error_code_of([&] { driver->move_axis(0, 1.0); }); });
+    REQUIRE(run_clock_until(
+        clock, [&] { return jog.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
+        std::chrono::milliseconds(5000)));
+    if (refused) {
+        CHECK(jog.get() == alpacacore::AlpacaError::DriverException);
+    } else {
+        REQUIRE(jog.get() == 0);
+        for (int i = 0; i < 36; ++i) {  // 9 s: past the slew window, the cap 3 s away
+            clock.advance(std::chrono::milliseconds(250));
+            clock.wait_for_woken_settled(kRendezvous);
+        }
+        REQUIRE(mount.axis_running(2));  // the goto still drives Dec
+        stops = mount.stop_count(2);
+        // The cap at 12 s, its stop after it: read the board as Dec's stop count rises, before tracking restarts.
+        run_clock_until(clock, [&] { return mount.stop_count(2) > stops; }, std::chrono::milliseconds(5000));
+    }
+    CHECK(mount.stop_count(2) > stops);
+    CHECK_FALSE(mount.axis_running(2));
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
 // #3306: the refusal lasts only while the goto drives that axis. Once the board reports it at rest, a pulse there is
 // accepted beside the jog (#2503).
 TEST_CASE("SkyWatcher async - after a jog, a pulse is accepted once the goto on the other axis is done (#3306)",

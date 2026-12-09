@@ -342,16 +342,30 @@ TEST_CASE(
 
 // #3306: the MoveAxis cap of a jog that took one axis from a GOTO stops both axes, as a MoveAxis stop then does: a stop
 // of the jog's axis alone would leave the GOTO driving the other with nothing owning it.
+// A cap that cannot start stops both axes the same way.
 TEST_CASE("Celestron motion owner - the cap of a jog that took one axis from a GOTO stops both axes (#3306)",
           "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    const bool refused = GENERATE(false, true);
+    CAPTURE(refused);
     NexstarRig rig;
-    rig.driver->set_move_axis_time_limit(2s);
+    if (refused) {
+        cel::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    } else {
+        rig.driver->set_move_axis_time_limit(2s);
+    }
     rig.st->goto_never_ends.store(true);
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
-    rig.driver->move_axis(0, 0.5);
     const int cancels = rig.st->cancel_goto_count.load();
     const int dec_stops = zero_rate_stops(*rig.st, 1);
+    if (refused) {
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver->move_axis(0, 0.5); }) ==
+              alpacacore::AlpacaError::DriverException);
+    } else {
+        rig.driver->move_axis(0, 0.5);
+    }
     cel::set_status_poll_paused_for_testing(*rig.driver, false);
     step_virtual(rig.clock, 6s);  // the cap at 2 s, its verified stop after it
     CHECK(rig.st->cancel_goto_count.load() > cancels);
