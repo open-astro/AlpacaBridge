@@ -398,11 +398,9 @@ private:
     // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
     void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
         const std::string fault = status_cache_.fault();
-        if (!status_cache_.fault_stale()) {
-            return;
-        }
         // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!link_.mark_lost(captured,
+        if (!status_cache_.fault_stale() ||
+            !link_.mark_lost(captured,
                              unit_label_locked() + " did not answer for " +
                                  std::to_string(util::kLinkStalenessBound.count()) + " s (" + printable(fault) +
                                  "); Connect again when it answers",
