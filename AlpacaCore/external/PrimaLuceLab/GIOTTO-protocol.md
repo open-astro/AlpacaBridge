@@ -60,7 +60,7 @@ Every GIOTTO key is unit-wide, under no node.
 - PLAY's DARK mode (the status LEDs) and the HandPad presets.
 - The Wi-Fi link and its password.
 
-## Observed on the GIOTTO behind an ALTO-1 (fork rig, 2026-12-07)
+## Observed on the GIOTTO 150 behind the ALTO-1 (fork rig, 2026-12-07)
 
 - The ALTO-1 shows up as a USB 2.0 hub (SMSC `0424:2514`) with two CP2102N bridges behind it: port 1 the ALTO, port
   2 the GIOTTO (`MODNAME` `GIOTTO`, firmware 1.03.09). Both ports exist without either 12 V cable plugged in.
