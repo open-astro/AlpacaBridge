@@ -1395,12 +1395,12 @@ public:
             if (parked_ || parking_) {
                 return;  // ASCOM: Park on a parked (or parking) mount is harmless.
             }
-            if (!park_position_set_) {
-                std::tie(park_ra_hours_, park_dec_degrees_) = measure_equatorial(lock);
-                park_position_set_ = true;
+            if (park_position_set_) {
+                park_ra = park_ra_hours_;
+                park_dec = park_dec_degrees_;
+            } else {
+                std::tie(park_ra, park_dec) = default_park_target(lock);
             }
-            park_ra = park_ra_hours_;
-            park_dec = park_dec_degrees_;
             util::validate_ra_dec(park_ra, park_dec, "Park");
             // Run the slew-safety gate synchronously so an unaligned mount
             // still throws from Park (as the blocking implementation did)
@@ -4274,6 +4274,43 @@ private:
                     "Celestron cannot determine AlignmentMode for mount model ID " + std::to_string(mount_model_id_),
                     AlpacaError::DriverException);
         }
+    }
+
+    // #3204: the park target while SetPark was never called, computed at each Park so it never depends on where the
+    // mount was. The handset GoTo takes RA and Dec, so both defaults are converted at the current sidereal time.
+    // An Alt-Az mount parks at Az 0, Alt 0, the north point of the horizon: hour angle 12 h below the north pole north
+    // of the equator, hour angle 0 south of it. Any other mount, a model the driver cannot name included, parks at the
+    // visible celestial pole at hour angle +/-6 h: there the dec axis lies in the meridian plane, which is the
+    // counterweight-down home (kHomeHourAngleOffsetHours in the Sky-Watcher direct driver). The sign follows the side
+    // of pier the mount reports, so check_goto_pier_side() sees no flip to refuse; both signs are the same mount
+    // position at the pole.
+    std::pair<double, double> default_park_target(std::unique_lock<std::mutex>& lock) {
+        std::optional<AlignmentMode> alignment;
+        try {
+            alignment = alignment_mode_locked();
+        } catch (const AlpacaException&) {  // NOLINT(bugprone-empty-catch): an unknown model parks equatorial
+        }
+        const bool have_site = ensure_site_info_cached(lock);
+        check_connected();
+        if (!have_site) {
+            ALPACA_LOG_WARN("Celestron",
+                            "Park: no site is known, so the default park position (the celestial pole, or Az 0, "
+                            "Alt 0 on an Alt-Az mount) cannot be computed; parking at the current position");
+            return measure_equatorial(lock);
+        }
+        const double lst = util::local_sidereal_hours(std::chrono::system_clock::now(), site_longitude_cached_);
+        const double latitude = site_latitude_cached_;
+        if (alignment == AlignmentMode::AltAz) {
+            return latitude >= 0.0 ? std::make_pair(util::wrap_hours(lst - 12.0), 90.0 - latitude)
+                                   : std::make_pair(util::wrap_hours(lst), 90.0 + latitude);
+        }
+        // The same live pier read as check_goto_pier_side(), so the gate always finds the side it reads.
+        const char hw_side =
+            hc_available_ ? without_lock(lock, [] { return CelestronProtocolWrapper::instance().get_pier_side(); })
+                          : '0';
+        check_connected();
+        const double hour_angle = hw_side == 'E' ? -6.0 : 6.0;
+        return {util::wrap_hours(lst - hour_angle), latitude < 0.0 ? -90.0 : 90.0};
     }
 
     int tracking_mode_for_alignment_locked(AlignmentMode alignment) const {

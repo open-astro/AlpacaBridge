@@ -1178,7 +1178,7 @@ public:
             check_connected();
             // Still not parked or parking: only a Park sets either, and initiator_mutex_ keeps every other one out.
             if (!park_position_set_) {
-                store_park_position(lock);
+                store_default_park_position(lock);
             }
             park_altaz = park_alignment_mode_ == AlignmentMode::AltAz;
             if (park_altaz) {
@@ -4705,6 +4705,43 @@ private:
             park_ra_uses_hour_angle_ = true;
         }
         park_position_set_ = true;
+    }
+
+    // #3204: the park target while SetPark was never called. Each Park computes it again and leaves
+    // park_position_set_ false, so it never depends on where the mount was. An Alt-Az mount parks at Az 0, Alt 0.
+    // An equatorial mount, or one whose alignment the handset does not report, parks at the visible celestial pole at
+    // hour angle +6 h: at the pole the dec axis lies in the meridian plane at HA +/-6 h, which is the
+    // counterweight-down home (kHomeHourAngleOffsetHours in the Sky-Watcher direct driver). HA +6 h is a quarter turn
+    // west of the meridian, so the handset's counterweight-never-above-horizontal rule picks the side with the bar
+    // straight down.
+    void store_default_park_position(std::unique_lock<std::mutex>& lock) {
+        std::optional<AlignmentMode> alignment;
+        try {
+            alignment = alignment_mode_locked();
+        } catch (const AlpacaException&) {  // NOLINT(bugprone-empty-catch): a dual-mode or unknown handset: equatorial
+        }
+        if (alignment == AlignmentMode::AltAz) {
+            park_alignment_mode_ = AlignmentMode::AltAz;
+            park_azimuth_degrees_ = 0.0;
+            park_altitude_degrees_ = 0.0;
+            park_ra_uses_hour_angle_ = false;
+            return;
+        }
+        if (!site_info_valid_ && !slew_.running()) {  // no `w` queued behind a body's exchange
+            ensure_site_info_cached(lock);
+        }
+        if (!site_info_valid_) {
+            ALPACA_LOG_WARN("SynScan",
+                            "Park: no site is known, so the hemisphere of the default park position (the celestial "
+                            "pole) is not known; parking at the current position");
+            store_park_position(lock);
+            park_position_set_ = false;  // the next Park tries the default again
+            return;
+        }
+        park_alignment_mode_ = AlignmentMode::GermanPolar;
+        park_hour_angle_hours_ = 6.0;
+        park_dec_degrees_ = site_latitude_cached_ < 0.0 ? -90.0 : 90.0;
+        park_ra_uses_hour_angle_ = true;
     }
 
     LocationInfo current_location(std::unique_lock<std::mutex>& lock) const {
