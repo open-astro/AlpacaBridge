@@ -197,6 +197,14 @@ void start_once_body_returns(alpacacore::CameraDriver& driver, double duration) 
     REQUIRE(code == 0);
 }
 
+// AbortExposure returns before the body ends (decision 0020 rule 5, cancel()). A NumX write first waits for that body
+// (wait_until_idle), so the checks after it see everything the body sent. NumX is 0 before the sensor size is known
+// (a mirror lock-up camera skips the priming capture), and 0 is refused, so that case writes 1.
+void await_aborted_body(alpacacore::CameraDriver& driver) { driver.set_num_x(std::max(1, driver.get_num_x())); }
+
+// The driver's kBodyStopWait: how long StartExposure and a setting wait for a body that an abort left in the SDK.
+constexpr auto kBodyStopWait = std::chrono::seconds(40);
+
 }  // namespace
 
 TEST_CASE("GPhoto camera fake - connect populates handle and balances open/close", "[gphoto][camera][unit][fakesdk]") {
@@ -906,22 +914,18 @@ TEST_CASE("GPhoto camera fake - stop_exposure mid-bulb closes the shutter early"
     // full requested duration elapses.
     driver->start_exposure(5.0, true);
     await_flag(hold.holding);
-    // stop_exposure() joins the worker, so the toggle history alone cannot
-    // tell an early abort from the full 5 s bulb run: pin the "early" half
-    // by the clock. The abort poll slices are well under a second; the 2 s
-    // bound leaves headroom for a loaded runner while staying far from 5 s
-    // (review of #546).
+    // The toggle history alone cannot tell an early abort from the full 5 s bulb run: pin the "early" half by the
+    // clock. The 2 s bound leaves headroom for a loaded runner while staying far from 5 s (review of #546).
     const auto stop_started = std::chrono::steady_clock::now();
     driver->stop_exposure();
     const auto stop_took = std::chrono::steady_clock::now() - stop_started;
     CHECK(stop_took < std::chrono::seconds(2));
-    CHECK_FALSE(hold.past_cap);
 
+    driver->set_connected(false);  // joins the body, which closes the shutter after the stop returned (rule 5)
+    CHECK_FALSE(hold.past_cap);
     REQUIRE(fake.bulb_toggle_history.size() >= 2);
     CHECK(fake.bulb_toggle_history.front() == true);
     CHECK(fake.bulb_toggle_history.back() == false);
-
-    driver->set_connected(false);
 }
 
 TEST_CASE("GPhoto camera fake - bulb hold pumps camera events for the whole exposure instead of sleeping",
@@ -1117,13 +1121,12 @@ TEST_CASE("GPhoto camera fake - Canon bulb stop_exposure releases early", "[gpho
     const auto stop_started = std::chrono::steady_clock::now();
     driver->stop_exposure();
     CHECK(std::chrono::steady_clock::now() - stop_started < std::chrono::seconds(2));
-    CHECK_FALSE(hold.past_cap);
 
+    driver->set_connected(false);  // joins the body, which releases after the stop returned (rule 5)
+    CHECK_FALSE(hold.past_cap);
     REQUIRE(fake.remote_release_history.size() == 2);
     CHECK(fake.remote_release_history.front() == "Press Full");
     CHECK(fake.remote_release_history.back() == "Release Full");
-
-    driver->set_connected(false);
 }
 
 TEST_CASE("GPhoto camera fake - Canon release is sent even when the hold loop throws",
@@ -1527,7 +1530,8 @@ TEST_CASE("GPhoto camera fake - StartExposure during an exposure is refused and 
     require_alpaca_error([&] { driver->start_exposure(5.0, true); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Exposing);
 
-    driver->abort_exposure();  // joins the body
+    driver->abort_exposure();
+    await_aborted_body(*driver);
     CHECK_FALSE(hold.past_cap);
     CHECK(fake.remote_release_history == std::vector<std::string>{"Press Full", "Release Full"});
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
@@ -1536,12 +1540,11 @@ TEST_CASE("GPhoto camera fake - StartExposure during an exposure is refused and 
     driver->set_connected(false);
 }
 
-// Rule 8 of #1982: ISO is a camera setting, refused while an exposure runs and while a body the watchdog failed is
-// still inside libgphoto2 (one caller per handle), and written once the body has returned.
-TEST_CASE(
-    "GPhoto camera fake - SetGain is refused while exposing and while the body is returning, and allowed once "
-    "the frame is Ready",
-    "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+// Rule 8 of #1982: ISO is a camera setting, refused while an exposure runs. A body the watchdog failed is still inside
+// libgphoto2 (one caller per handle), so a SetGain then waits for it (decision 0020 rule 5, #3331) and writes once the
+// body has returned, never beside it.
+TEST_CASE("GPhoto camera fake - SetGain is refused while exposing and waits for a body the watchdog left in the SDK",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
     reset_gphoto_sensor_cache();
     alpacacore::test::FakeTaskClock clock;
     FakeGPhotoSDK fake;
@@ -1565,26 +1568,33 @@ TEST_CASE(
 
     clock.advance(std::chrono::seconds(62));  // past 1 s + 60 s: the watchdog fails it, the body stays in the SDK
     REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Idle);
-    require_alpaca_error([&] { driver->set_gain(1); }, alpacacore::AlpacaError::InvalidOperation);
-    CHECK(fake.cameras[0].choice_value.at("iso") == "200");
-
+    auto gain =
+        std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { driver->set_gain(2); }); });
+    const bool waited = gain.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
+    const std::string iso_beside_body = fake.cameras[0].choice_value.at("iso");
     armed.store(false);
     release.store(true);
+    CHECK(waited);
+    CHECK(iso_beside_body == "200");
+    CHECK(gain.get() == 0);
+    CHECK(driver->get_gain() == 2);
+    CHECK(fake.cameras[0].choice_value.at("iso") == "400");
+
     start_once_body_returns(*driver, 0.01);
     await_exposure_worker(*driver);
     REQUIRE(driver->get_image_ready());
-    driver->set_gain(2);
-    CHECK(driver->get_gain() == 2);
-    CHECK(fake.cameras[0].choice_value.at("iso") == "400");
+    driver->set_gain(3);
+    CHECK(fake.cameras[0].choice_value.at("iso") == "800");
 
     driver->set_connected(false);
 }
 
 // libgphoto2 serves one caller per handle, and StartExposure reads the mirror lock-up state from the camera. A body
-// the watchdog failed is still inside gp_camera_capture (no cancel), so the start is refused at once and reads nothing
-// beside it; it neither waits for the body nor joins it.
-TEST_CASE("GPhoto camera fake - StartExposure beside a body the watchdog left in the SDK is refused and reads nothing",
-          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+// the watchdog failed is still inside gp_camera_capture (no cancel), so the start waits for it (decision 0020 rule 2,
+// #3331) and reads nothing beside it, then runs once the body has returned.
+TEST_CASE(
+    "GPhoto camera fake - StartExposure beside a body the watchdog left in the SDK waits and reads nothing beside it",
+    "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
     reset_gphoto_sensor_cache();
     alpacacore::test::FakeTaskClock clock;
     FakeGPhotoSDK fake;
@@ -1611,15 +1621,14 @@ TEST_CASE("GPhoto camera fake - StartExposure beside a body the watchdog left in
     auto second = std::async(std::launch::async, [&] {
         return alpacacore::test::error_code_of([&] { driver->start_exposure(0.01, true); });
     });
-    const bool returned = second.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    const bool waited = second.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
     const auto reads_beside_body = std::count(fake.call_log.begin(), fake.call_log.end(), "has_widget");
     armed.store(false);
     release.store(true);
-    CHECK(returned);
-    CHECK(second.get() == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(waited);
     CHECK(reads_beside_body == reads);
+    CHECK(second.get() == 0);
 
-    start_once_body_returns(*driver, 0.01);
     await_exposure_worker(*driver);
     CHECK(driver->get_image_ready());
     driver->set_connected(false);
@@ -1656,7 +1665,8 @@ TEST_CASE("GPhoto camera fake - camera gone while an abort closes the shutter ke
     await_flag(hold.holding);
     const int closes = fake.close_count;
 
-    driver->abort_exposure();  // joins the worker
+    driver->abort_exposure();
+    await_aborted_body(*driver);
 
     CHECK_FALSE(hold.past_cap);
     CHECK(choice_writes.load() == 2);
@@ -2165,8 +2175,9 @@ TEST_CASE("GPhoto camera fake - an abort during the MLU settle still fires the s
     await_flag(hold.holding);
 
     const auto started = std::chrono::steady_clock::now();
-    driver->abort_exposure();  // joins the worker
+    driver->abort_exposure();
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+    await_aborted_body(*driver);
     CHECK_FALSE(hold.past_cap);
 
     CHECK(fake.remote_release_history == kPressReleasePressRelease);
@@ -3104,6 +3115,363 @@ TEST_CASE("GPhoto camera fake - a stop during the bulb file wait ends it after t
     CHECK(state_at_stop.load() == alpacacore::CameraState::Idle);
     CHECK(fake.bulb_file_polls == 16);  // one at 80 s, then 93 s to 107 s
     CHECK(clock.now().time_since_epoch() == std::chrono::seconds(108));
+}
+
+// Decision 0020 rule 4 (#3331): every pass of the bulb hold and of the frame wait goes through
+// CaptureControl::wait_for, so the watchdog deadline ends the exposure on the task clock with no getter. Here the
+// first hold slice overruns to 80 s, so the frame wait would run to 111 s; the deadline is 92 s (1 s + 60 s + the
+// 31 s file wait). At 92 s the body fails the exposure itself and polls only the 15 s aborted window for the frame.
+TEST_CASE("GPhoto camera fake - a bulb frame wait past the watchdog deadline ends there with no getter",
+          "[gphoto][camera][unit][fakesdk][taskclock][capture-session]") {
+    reset_gphoto_sensor_cache();
+    constexpr int kCap = 200;  // a wait that never ends throws through the cap, never spins
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_bulb_camera());
+    fake.skip_sleeps = true;
+    fake.bulb_file_polls_before_ready = 1000;  // the camera never posts the file
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    std::atomic<int> polls{0};
+    bool first_slice = true;
+    fake.before_call = [&](const std::string& name) {
+        if (name == "drain_events") {
+            clock.advance(first_slice ? std::chrono::seconds(80) : std::chrono::milliseconds(100));
+            first_slice = false;
+        } else if (name == "poll_bulb_file_and_download") {
+            if (++polls > kCap)
+                throw AlpacaException("bulb loops ran past the cap", alpacacore::AlpacaError::DriverException);
+            clock.advance(std::chrono::seconds(1));
+        }
+    };
+    driver->start_exposure(1.0, true);  // > 1/50 s native ceiling => bulb path
+    REQUIRE(alpacacore::test::wait_until([&] { return polls.load() >= 27; }));
+    // No getter has run: a 28th poll means the frame wait went on past the deadline.
+    CHECK_FALSE(alpacacore::test::wait_until([&] { return polls.load() > 27; }, std::chrono::milliseconds(300)));
+    CHECK(polls.load() == 27);  // 80 s to 91 s, then the aborted window from 92 s to 106 s
+    const std::string failure = alpacacore::test::alpaca_error_message([&] { (void)driver->get_image_ready(); },
+                                                                       alpacacore::AlpacaError::DriverException);
+    CHECK(failure.find("did not complete before its deadline") != std::string::npos);
+    driver->set_connected(false);
+    CHECK(fake.bulb_toggle_history == std::vector<bool>{true, false});
+    CHECK(clock.now().time_since_epoch() == std::chrono::seconds(107));
+}
+
+// The mirror lock-up settle and frame wait under the same rule. The first settle slice overruns to 100 s, past the
+// 92.02 s deadline (0.01 s + 60 s + the 30.01 s file wait + the 2 s settle). The second press and release still fire
+// (the mirror is up), and the frame wait is only the aborted window.
+TEST_CASE("GPhoto camera fake - a mirror lock-up exposure past the watchdog deadline ends there with no getter",
+          "[gphoto][camera][unit][fakesdk][taskclock][capture-session][mlu]") {
+    reset_gphoto_sensor_cache();
+    constexpr int kCap = 200;
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_mlu_camera());
+    fake.skip_sleeps = true;
+    fake.bulb_file_polls_before_ready = 1000;
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    std::atomic<int> polls{0};
+    bool first_slice = true;
+    fake.before_call = [&](const std::string& name) {
+        if (name == "drain_events") {
+            clock.advance(first_slice ? std::chrono::seconds(100) : std::chrono::milliseconds(100));
+            first_slice = false;
+        } else if (name == "poll_bulb_file_and_download") {
+            if (++polls > kCap)
+                throw AlpacaException("MLU loops ran past the cap", alpacacore::AlpacaError::DriverException);
+            clock.advance(std::chrono::seconds(1));
+        }
+    };
+    driver->start_exposure(0.01, true);
+    REQUIRE(alpacacore::test::wait_until([&] { return polls.load() >= 15; }));
+    CHECK_FALSE(alpacacore::test::wait_until([&] { return polls.load() > 15; }, std::chrono::milliseconds(300)));
+    CHECK(polls.load() == 15);  // the aborted window, 100 s to 114 s
+    const std::string failure = alpacacore::test::alpaca_error_message([&] { (void)driver->get_image_ready(); },
+                                                                       alpacacore::AlpacaError::DriverException);
+    CHECK(failure.find("did not complete before its deadline") != std::string::npos);
+    driver->set_connected(false);
+    CHECK(fake.remote_release_history == kPressReleasePressRelease);
+}
+
+// Decision 0020 rule 5 (#3331): AbortExposure cancels the body and returns; it does not join it. The body closes the
+// shutter and waits briefly for the discarded frame on its own thread. Here that frame wait is held open.
+TEST_CASE("GPhoto camera fake - AbortExposure during a bulb hold returns while the body waits for the discarded frame",
+          "[gphoto][camera][unit][fakesdk][capture-session]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    AbortOnlyHold hold;
+    hold.install(fake, clock);
+    fake.cameras.push_back(make_bulb_camera());
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+    alpacacore::test::Latch frame_wait;
+    fake.before_call = [&](const std::string& name) {
+        hold.on_call(name, clock);
+        if (name == "poll_bulb_file_and_download") frame_wait.block();
+    };
+
+    driver->start_exposure(5.0, true);
+    await_flag(hold.holding);
+    auto abort = std::async(std::launch::async,
+                            [&] { return alpacacore::test::worker_code_of([&] { driver->abort_exposure(); }); });
+    REQUIRE(frame_wait.wait_entered());
+    const bool returned = abort.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    const std::vector<bool> toggles = fake.bulb_toggle_history;  // the body is held in the frame wait
+    if (!returned) frame_wait.release();
+    REQUIRE(returned);
+    CHECK(abort.get() == 0);
+    CHECK(toggles == std::vector<bool>{true, false});  // closed before the frame wait
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+
+    frame_wait.release();
+    await_aborted_body(*driver);
+    CHECK_FALSE(hold.past_cap);
+    CHECK_FALSE(driver->get_image_ready());  // the frame that arrived was discarded
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    driver->set_connected(false);
+}
+
+namespace {
+
+// Holds the exposure's native gp_camera_capture open until release(); the connect's priming capture runs free.
+struct HeldNativeCapture {
+    alpacacore::test::Latch latch;
+    std::atomic<bool> armed{false};
+    std::atomic<int> captures{0};
+    void install(FakeGPhotoSDK& fake) {
+        fake.before_call = [this](const std::string& name) {
+            if (name != "capture_and_download") return;
+            ++captures;
+            if (armed.load()) latch.block();
+        };
+    }
+};
+
+}  // namespace
+
+// Decision 0020 rule 5 (#3331): libgphoto2 cannot cut a native capture short. AbortExposure returns while the capture
+// runs; a Disconnect waits for it and closes after it, and the camera works after a reconnect.
+TEST_CASE("GPhoto camera fake - AbortExposure during a native capture returns, and Disconnect closes after the capture",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    HeldNativeCapture held;
+    held.install(fake);
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    held.armed.store(true);
+    driver->start_exposure(1.0, true);  // a native shutter choice
+    REQUIRE(held.latch.wait_entered());
+    auto abort = std::async(std::launch::async,
+                            [&] { return alpacacore::test::worker_code_of([&] { driver->abort_exposure(); }); });
+    const bool returned = abort.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    if (!returned) held.latch.release();
+    REQUIRE(returned);
+    CHECK(abort.get() == 0);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+
+    const int closes = fake.close_count;
+    auto disconnect = std::async(
+        std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { driver->set_connected(false); }); });
+    const bool waited = disconnect.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
+    const int closes_beside_capture = fake.close_count;
+    held.armed.store(false);
+    held.latch.release();
+    CHECK(waited);
+    CHECK(closes_beside_capture == closes);
+    CHECK(disconnect.get() == 0);
+    CHECK(fake.close_count == closes + 1);
+    CHECK_FALSE(driver->get_connected());
+
+    driver->set_connected(true);
+    driver->start_exposure(0.01, true);
+    await_exposure_worker(*driver);
+    CHECK(driver->get_image_ready());
+    driver->set_connected(false);
+}
+
+// Decision 0020 rules 2 and 5 (#3331): a StartExposure right after an AbortExposure waits for the aborted body still
+// in its native capture, up to kBodyStopWait on the task clock. It runs once the capture returns in time, and is
+// refused with InvalidOperation when the capture outlasts the wait.
+TEST_CASE("GPhoto camera fake - StartExposure after AbortExposure waits for the native capture up to the stop wait",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    HeldNativeCapture held;
+    held.install(fake);
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    held.armed.store(true);
+    driver->start_exposure(1.0, true);
+    REQUIRE(held.latch.wait_entered());
+    auto abort = std::async(std::launch::async,
+                            [&] { return alpacacore::test::worker_code_of([&] { driver->abort_exposure(); }); });
+    const bool returned = abort.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    if (!returned) held.latch.release();
+    REQUIRE(returned);
+
+    const auto waits = clock.wait_count();
+    auto second = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { driver->start_exposure(0.01, true); });
+    });
+    const bool parked = clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5));
+    if (!parked) held.latch.release();
+    REQUIRE(parked);
+    CHECK(second.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
+
+    SECTION("the capture returns within the wait") {
+        held.armed.store(false);
+        held.latch.release();
+        CHECK(second.get() == 0);
+        await_exposure_worker(*driver);
+        CHECK(driver->get_image_ready());
+    }
+    SECTION("the capture outlasts the wait") {
+        clock.advance(kBodyStopWait);
+        CHECK(second.get() == alpacacore::AlpacaError::InvalidOperation);
+        held.armed.store(false);
+        held.latch.release();
+        start_once_body_returns(*driver, 0.01);
+        await_exposure_worker(*driver);
+        CHECK(driver->get_image_ready());
+    }
+    driver->set_connected(false);
+}
+
+// Decision 0020 rules 5 and 9 (#3331 review): a StartExposure waiting for the aborted native capture holds its
+// reservation, so an AbortExposure sent while it waits is recorded and no second exposure fires once the capture
+// returns.
+TEST_CASE("GPhoto camera fake - AbortExposure while StartExposure waits for the native capture ends that start",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    HeldNativeCapture held;
+    held.install(fake);
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    held.armed.store(true);
+    driver->start_exposure(1.0, true);
+    REQUIRE(held.latch.wait_entered());
+    driver->abort_exposure();
+    const int captures = held.captures.load();
+
+    const auto waits = clock.wait_count();
+    auto second = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { driver->start_exposure(0.01, true); });
+    });
+    const bool parked = clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5));
+    if (!parked) held.latch.release();
+    REQUIRE(parked);
+    const int abort_code = alpacacore::test::worker_code_of([&] { driver->abort_exposure(); });
+    held.armed.store(false);
+    held.latch.release();
+    CHECK(abort_code == 0);
+    CHECK(second.get() == 0);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+    CHECK(held.captures.load() == captures);
+    driver->set_connected(false);
+}
+
+// Decision 0020 rule 8 (#3331 review): a StartExposure waiting for the aborted native capture when a Disconnect
+// begins raises NotConnected, not InvalidOperation, while the Disconnect still waits for the capture.
+TEST_CASE("GPhoto camera fake - StartExposure waiting for the native capture raises NotConnected on a Disconnect",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    HeldNativeCapture held;
+    held.install(fake);
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    held.armed.store(true);
+    driver->start_exposure(1.0, true);
+    REQUIRE(held.latch.wait_entered());
+    driver->abort_exposure();
+
+    const auto waits = clock.wait_count();
+    auto second = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { driver->start_exposure(0.01, true); });
+    });
+    const bool parked = clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5));
+    if (!parked) held.latch.release();
+    REQUIRE(parked);
+    auto disconnect = std::async(
+        std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { driver->set_connected(false); }); });
+    const bool second_returned = second.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    held.armed.store(false);
+    held.latch.release();
+    REQUIRE(second_returned);
+    CHECK(second.get() == alpacacore::AlpacaError::NotConnected);
+    CHECK(disconnect.get() == 0);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Decision 0020 rule 5 (#3331): a setting refused while the body is busy waits for the aborted body first, so a
+// client's Gain or NumX write right after AbortExposure is not refused. The ISO write never runs beside the capture.
+TEST_CASE("GPhoto camera fake - Gain and NumX after AbortExposure wait for the native capture",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    HeldNativeCapture held;
+    held.install(fake);
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+    const int num_x = driver->get_num_x();
+
+    held.armed.store(true);
+    driver->start_exposure(1.0, true);
+    REQUIRE(held.latch.wait_entered());
+    auto abort = std::async(std::launch::async,
+                            [&] { return alpacacore::test::worker_code_of([&] { driver->abort_exposure(); }); });
+    const bool returned = abort.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
+    if (!returned) held.latch.release();
+    REQUIRE(returned);
+
+    auto gain =
+        std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { driver->set_gain(2); }); });
+    auto roi = std::async(std::launch::async,
+                          [&] { return alpacacore::test::worker_code_of([&] { driver->set_num_x(num_x - 2); }); });
+    const bool gain_waited = gain.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
+    const bool roi_waited = roi.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout;
+    const std::string iso_beside_capture = fake.cameras[0].choice_value.at("iso");
+    held.armed.store(false);
+    held.latch.release();
+    CHECK(gain_waited);
+    CHECK(roi_waited);
+    CHECK(iso_beside_capture == "200");
+    CHECK(gain.get() == 0);
+    CHECK(roi.get() == 0);
+    CHECK(fake.cameras[0].choice_value.at("iso") == "400");
+    CHECK(driver->get_num_x() == num_x - 2);
+    driver->set_connected(false);
 }
 
 TEST_CASE("GPhoto camera fake - a software ROI crops the decoded frame to StartX, StartY, NumX and NumY",
