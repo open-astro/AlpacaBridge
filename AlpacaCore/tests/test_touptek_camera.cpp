@@ -781,8 +781,8 @@ TEST_CASE("ToupTek Camera Driver - Connected binning and start position keep the
 TEST_CASE("ToupTek Camera Driver - Connected cooler members read and write the TEC registers",
           "[touptek][camera][unit]") {
     // Falsified by: set_cooler_on not reaching put_tec_enable, get_cooler_on not reading get_tec_enable,
-    // set_set_ccd_temperature dropping the deci-degree scaling, get_set_ccd_temperature reading the live
-    // temperature, or get_heat_sink_temperature returning something other than the sensor reading (21.0 C).
+    // set_set_ccd_temperature dropping the deci-degree scaling, or get_set_ccd_temperature reading the live
+    // temperature. HeatSinkTemperature is not the sensor reading (#3375).
     auto fake = fake_with_one_camera();
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
     driver->set_connected(true);
@@ -797,7 +797,6 @@ TEST_CASE("ToupTek Camera Driver - Connected cooler members read and write the T
     driver->set_set_ccd_temperature(-10.4);
     CHECK(fake.call_count("put_tec_target_deciC") == 1);
     CHECK(near(driver->get_set_ccd_temperature(), -10.4));
-    CHECK(near(driver->get_heat_sink_temperature(), 21.0));
 
     driver->set_connected(false);
 }
@@ -1174,5 +1173,20 @@ TEST_CASE("ToupTek Camera Driver - an AbortExposure during a StartExposure still
     std::this_thread::sleep_for(200ms);  // room for an exposure the abort missed to publish its frame
     CHECK_FALSE(frame_ready(*driver));
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    driver->set_connected(false);
+}
+
+// ICameraV4 HeatSinkTemperature is "the current heat sink (aka ambient) temperature" and raises
+// PropertyNotImplemented when it is not available. Toupcam_get_Temperature is "the temperature of the sensor"
+// (toupcam.h), so it is not a substitute (the rule QHY follows since #773); the fake offers no ambient reading.
+// Falsified by: touptek_camera_driver.cpp get_heat_sink_temperature() returning get_ccd_temperature().
+TEST_CASE("ToupTek Camera Driver - HeatSinkTemperature is not the sensor temperature", "[touptek][camera][unit]") {
+    auto fake = fake_with_one_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_can_set_ccd_temperature());
+    CHECK(near(driver->get_ccd_temperature(), 21.0));
+    require_alpaca_error([&] { (void)driver->get_heat_sink_temperature(); },
+                         alpacacore::AlpacaError::PropertyNotImplemented);
     driver->set_connected(false);
 }

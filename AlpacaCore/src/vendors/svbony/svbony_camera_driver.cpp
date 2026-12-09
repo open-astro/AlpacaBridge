@@ -669,7 +669,10 @@ public:
     }
 
     double get_heat_sink_temperature() const override {
-        return get_ccd_temperature();
+        ensure_connected();
+        // The SVBONY SDK has no heat-sink or ambient reading; SVB_CURRENT_TEMPERATURE is the sensor (#3375).
+        throw AlpacaException("HeatSinkTemperature is not available for SVBONY cameras",
+                              AlpacaError::PropertyNotImplemented);
     }
 
     ImageArray get_image_array() const override {

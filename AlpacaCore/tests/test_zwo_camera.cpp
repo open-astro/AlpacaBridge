@@ -981,3 +981,18 @@ TEST_CASE("ZWO Camera Driver - a link loss during the status poll ends the body 
     REQUIRE(lost.size() == 1);
     CHECK(lost.front().find(kSerial) != std::string::npos);
 }
+
+// ICameraV4 HeatSinkTemperature is "the current heat sink (aka ambient) temperature" and raises
+// PropertyNotImplemented when it is not available. ASICamera2.h has no heat-sink or ambient control (ASI_TEMPERATURE is
+// the sensor), so the sensor reading is not a substitute (the rule QHY follows since #773).
+// Falsified by: zwo_camera_driver.cpp get_heat_sink_temperature() returning get_ccd_temperature().
+TEST_CASE("ZWO Camera Driver - HeatSinkTemperature is not the sensor temperature", "[zwo][camera][unit]") {
+    alpacacore::test::FakeZWOSDK sdk;
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    camera->set_connected(true);
+    REQUIRE(camera->get_can_get_cooler_power());
+    CHECK(camera->get_ccd_temperature() == Catch::Approx(15.0));
+    require_alpaca_error([&] { (void)camera->get_heat_sink_temperature(); },
+                         alpacacore::AlpacaError::PropertyNotImplemented);
+    camera->set_connected(false);
+}

@@ -610,7 +610,12 @@ public:
 
     bool get_has_shutter() const override { return false; }
 
-    double get_heat_sink_temperature() const override { return get_ccd_temperature(); }
+    double get_heat_sink_temperature() const override {
+        ensure_connected();
+        // Toupcam_get_Temperature is the sensor, not a heat-sink or ambient reading (#3375).
+        throw AlpacaException("HeatSinkTemperature is not available for " + branding_.label + " cameras",
+                              AlpacaError::PropertyNotImplemented);
+    }
 
     ImageArray get_image_array() const override {
         std::shared_ptr<const ImageArray> image;
