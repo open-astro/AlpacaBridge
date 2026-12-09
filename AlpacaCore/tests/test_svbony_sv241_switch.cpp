@@ -97,11 +97,20 @@ ssize_t write_then_eio(int fd, const void* buf, std::size_t len) {
     return -1;
 }
 
+// The Connect's boot and warm-up retries and a write's read-back retries sleep on the driver's clock (decision 0005
+// rule 1). They pace the fake box, so each sleep moves the virtual time itself, and the box's warm-up runs on it.
+void pace_on_clock(FakeTaskClock& clock, FakeSvbonySv241& box) {
+    clock.set_sleeps_advance(true);
+    box.use_clock(clock);
+}
+
 struct Sv241Rig : alpacacore::test::PolledRig<FakeSvbonySv241, alpacacore::SwitchDriver> {
     Sv241Rig()
         : PolledRig({kTick, kBound}, [](FakeSvbonySv241& fake, FakeTaskClock& clock) {
               return sv::create_svbony_sv241_switch(0, fake.slave_path(), clock);
-          }) {}
+          }) {
+        pace_on_clock(clock(), fake());
+    }
 };
 
 }  // namespace
@@ -136,7 +145,8 @@ TEST_CASE("SVBONY SV241 Switch Driver - State machine", "[svbony][sv241][switch]
     require_alpaca_error([&] { d.set_switch(kDc1, true); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)d.get_switch_name(kDc1); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)d.get_can_write(kDc1); }, AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)d.get_max_switch_value(kDc1); }, AlpacaError::NotConnected);
+    CHECK(d.get_max_switch_value(kDc1) == 1.0);  // the ranges are static, for SetSwitchValue's range check
+    CHECK(d.get_switch_step(kAdjustable) == 0.1);
 
     REQUIRE(rig.connect());
     CHECK(d.get_description().find(rig.fake().slave_path()) != std::string::npos);
@@ -287,8 +297,15 @@ TEST_CASE("SVBONY SV241 Switch Driver - writes whose request sums to 255 apply",
 TEST_CASE("SVBONY SV241 Switch Driver - Value range validation", "[svbony][sv241][switch][fake]") {
     Sv241Rig rig;
     REQUIRE(rig.fake().ok());
-    REQUIRE(rig.connect());
     auto& d = rig.driver();
+    // InvalidValue precedes the connection check (AGENTS.md): the ranges are static.
+    require_alpaca_error([&] { d.set_switch_value(kDc1, 2.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_switch_value(kAdjustable, 15.4); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_switch_value(kDc1, 1.0); }, AlpacaError::NotConnected);
+    REQUIRE(rig.connect());
+    // A read-only switch refuses an out-of-range value as InvalidValue too, an in-range one as NotImplemented.
+    require_alpaca_error([&] { d.set_switch_value(kPwm1, 254.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_switch_value(kPwm1, 10.0); }, AlpacaError::NotImplemented);
     require_alpaca_error([&] { (void)d.get_switch_value(-1); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { (void)d.get_switch_value(16); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { (void)d.get_switch_name(16); }, AlpacaError::InvalidValue);
@@ -740,6 +757,7 @@ TEST_CASE("SVBONY SV241 Switch Driver - a refused poll thread fails the Connect"
     REQUIRE(fake.ok());
     FakeTaskClock clock;
     auto driver = sv::create_svbony_sv241_switch(0, fake.slave_path(), clock);
+    pace_on_clock(clock, fake);
     sv::set_sv241_poll_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
@@ -755,6 +773,7 @@ TEST_CASE("SVBONY SV241 Switch Driver - destruction while connected releases the
     {
         FakeTaskClock clock;
         auto driver = sv::create_svbony_sv241_switch(0, fake.slave_path(), clock);
+        pace_on_clock(clock, fake);
         REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
     }
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
@@ -864,6 +883,7 @@ TEST_CASE("SVBONY SV241 scan - skips held and silent ports, counts a connected b
     REQUIRE(other.held());
     FakeTaskClock clock;
     auto driver = sv::create_svbony_sv241_switch(0, session.slave_path(), clock);
+    pace_on_clock(clock, session);
     REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
     const auto session_requests = session.requests().size();
 
@@ -901,6 +921,7 @@ TEST_CASE("SVBONY SV241 scan - parks the ports it opens and restarts nothing tha
     // The scan left the box's port parked: the Connect after it does not restart the box again.
     FakeTaskClock clock;
     auto driver = sv::create_svbony_sv241_switch(0, box.slave_path(), clock);
+    pace_on_clock(clock, box);
     REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
     CHECK(box.boots() == 1);
     driver->set_connected(false);
@@ -929,13 +950,14 @@ TEST_CASE("SVBONY SV241 scan - the Connect after a probe that restarted the box 
     // The rig (2026-12-09): auto-detect's probe restarted the freshly plugged box, and the Connect's quiet open read
     // all start-up placeholders 190 ms later.
     alpacacore::test::FakeUsbSerialTree tree;
+    FakeTaskClock clock;
     FakeSvbonySv241 box;
+    pace_on_clock(clock, box);  // before the probe's restart, which starts the warm-up on the box's clock
     box.set_warmup(1200ms);
     tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", box.slave_path());
     REQUIRE(sv::enumerate_sv241_ports(tree.roots()).size() == 1);
     REQUIRE(box.boots() == 1);
 
-    FakeTaskClock clock;
     auto driver = sv::create_svbony_sv241_switch(0, box.slave_path(), clock);
     const auto before = box.count(0x05);
     REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));

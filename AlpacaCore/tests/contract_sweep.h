@@ -969,15 +969,17 @@ inline ContractEntry contract_entry_svbony_camera() {
 
 #ifdef ALPACACORE_ENABLE_SVBONY_POWER
 inline ContractEntry contract_entry_svbony_switch() {
-    return with_switch_caps(make_entry(
-                                "svbony_switch", "svbony", "switch", DeviceType::Switch,
-                                [](int n) -> std::unique_ptr<AlpacaDriver> {
-                                    return vendor::svbony::create_svbony_sv241_switch(n, "/dev/null");
-                                },
-                                kSrcAgents),
-                            DisconnectedRead::Static, DisconnectedRead::NotConnected, 0,
-                            "Sv241SwitchDriver and kSwitches: MaxSwitch is kSwitchCount; CanWrite and CanAsync "
-                            "connected_info(); id 0 (DC1) is writable");
+    return with_static_switch_range(
+        with_switch_caps(make_entry(
+                             "svbony_switch", "svbony", "switch", DeviceType::Switch,
+                             [](int n) -> std::unique_ptr<AlpacaDriver> {
+                                 return vendor::svbony::create_svbony_sv241_switch(n, "/dev/null");
+                             },
+                             kSrcAgents),
+                         DisconnectedRead::Static, DisconnectedRead::NotConnected, 0,
+                         "Sv241SwitchDriver and kSwitches: MaxSwitch is kSwitchCount; CanWrite and CanAsync "
+                         "connected_info(); id 0 (DC1) is writable"),
+        1.0);
 }
 #endif
 

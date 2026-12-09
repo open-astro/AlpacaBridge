@@ -221,14 +221,17 @@ Sv241ReadAll sv241_read_all(util::SerialLink& link);
 Sv241Exchange sv241_read_status(util::SerialLink& link);
 #endif
 
+// The driver's retry pauses. They are driver policy, not wire deadlines, so the driver waits them out on its TaskClock
+// (decision 0005 rule 1).
+
 /// The pause between two connect handshake attempts while the box boots (the vendor driver retries every ~100 ms).
-void sv241_wait_boot_retry();
+inline constexpr std::chrono::milliseconds kSv241BootRetry{100};
 
 /// The pause between two read-backs of a write the box has not shown yet.
-void sv241_wait_readback_retry();
+inline constexpr std::chrono::milliseconds kSv241ReadbackRetry{50};
 
 /// The pause between two connect readings while the box's sensors still send their start-up placeholders.
-void sv241_wait_warmup_retry();
+inline constexpr std::chrono::milliseconds kSv241WarmupRetry{500};
 
 /// How long both lines are held high before they drop, so the restart is a whole one and not a glitch.
 inline constexpr std::chrono::milliseconds kSv241ResetHold{200};

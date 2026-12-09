@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/util/task_clock.h>
 #include <poll.h>
 #include <termios.h>
 #include <unistd.h>
@@ -114,8 +115,11 @@ public:
     // 12 V input was cycled while the port stayed parked).
     void start_warmup(std::chrono::milliseconds warmup) {
         std::lock_guard<std::mutex> lock(mutex_);
-        warm_until_ = std::chrono::steady_clock::now() + warmup;
+        warm_until_ = now() + warmup;
     }
+    // Measure the warm-up on the driver's clock instead of steady_clock, so a FakeTaskClock's virtual time ends it as
+    // the driver's warm-up retries pass. Set it before the first boot; the clock must outlive the fake's use of it.
+    void use_clock(const alpacacore::util::TaskClock& clock) { clock_.store(&clock); }
     // What a boot prints after the ESP32 boot text; empty for none.
     void set_banner(std::string banner) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -230,7 +234,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (power_on_) outputs_ = *power_on_;
-            warm_until_ = std::chrono::steady_clock::now() + warmup_;
+            warm_until_ = now() + warmup_;
             text += banner_;
         }
         hung_.store(false);
@@ -322,8 +326,7 @@ private:
         } else if (command >= 0x03 && command <= 0x07) {
             const auto it = raw_.find(command);
             std::int32_t value = it == raw_.end() ? 0 : it->second;
-            if (std::chrono::steady_clock::now() < warm_until_)
-                value = (command == 0x03 || command == 0x07) ? 0 : 25600;
+            if (now() < warm_until_) value = (command == 0x03 || command == 0x07) ? 0 : 25600;
             const auto u = static_cast<std::uint32_t>(value);
             r = {0x24,
                  0x08,
@@ -371,6 +374,12 @@ private:
     std::optional<std::array<std::uint8_t, 10>> power_on_;
     std::chrono::milliseconds warmup_{0};
     std::chrono::steady_clock::time_point warm_until_{};
+    std::atomic<const alpacacore::util::TaskClock*> clock_{nullptr};
+
+    std::chrono::steady_clock::time_point now() const {
+        const auto* clock = clock_.load();
+        return clock != nullptr ? clock->now() : std::chrono::steady_clock::now();
+    }
     std::string banner_ = "SV241Pro\r\nV1.3\r\n2025-12-18\r\n";
     std::atomic<bool> ignore_sets_{false};
     std::atomic<bool> stop_{false};

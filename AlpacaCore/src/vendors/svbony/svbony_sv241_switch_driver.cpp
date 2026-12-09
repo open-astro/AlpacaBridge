@@ -148,7 +148,8 @@ bool raw_port_looks_like_candidate(const std::string& port_path, const std::file
 }
 
 // The restarts the auto-detect probe caused, by port, kept for the Connect that follows the scan: the probe has no
-// driver to tell, and that Connect then opens a parked port quietly. On the rig (2026-12-09) the probe's restart came
+// driver to tell, and that Connect then opens a parked port quietly. Each scan starts a new set, so a record no Connect
+// took lasts until the next scan, not for the life of the process. On the rig (2026-12-09) the probe's restart came
 // 190 ms before the Connect's first reading, which was all start-up placeholders. Maps the port to the banner, or ""
 // when none was read.
 struct ProbeRestarts {
@@ -165,6 +166,12 @@ std::string port_key(const std::string& port) {
     std::error_code ec;
     auto resolved = std::filesystem::canonical(port, ec).string();
     return ec ? port : resolved;
+}
+
+void clear_probe_restarts() {
+    auto& r = probe_restarts();
+    std::lock_guard<std::mutex> lock(r.mutex);
+    r.banners.clear();
 }
 
 void record_probe_restart(const std::string& port, const std::string& banner) {
@@ -219,7 +226,7 @@ bool probe_sv241_port(const std::string& port_path) {
             ++silent;
             continue;
         }
-        sv241_wait_boot_retry();
+        util::default_task_clock().sleep_for(kSv241BootRetry);  // the scan has no driver, so no injected clock
     }
     return false;
 #else
@@ -229,6 +236,7 @@ bool probe_sv241_port(const std::string& port_path) {
 }
 
 std::vector<Sv241PortInfo> enumerate_sv241_ports(const catalog::AttachedDeviceRoots& roots) {
+    clear_probe_restarts();
     struct Candidate {
         std::string path;
         std::string name;
@@ -428,16 +436,17 @@ public:
     }
 
     void set_switch_value(int id, double value) override {
+        // InvalidValue precedes the connection check: every range is static (kSwitches).
         const auto& i = info(id);
-        require_connected();
-        if (!i.writable) {
-            throw AlpacaException("Switch " + std::to_string(id) + " (" + i.name + ") is read-only",
-                                  AlpacaError::NotImplemented);
-        }
         if (!std::isfinite(value) || value < i.min || value > i.max) {
             throw AlpacaException(
                 "Switch " + std::to_string(id) + " value must be from " + number(i.min) + " to " + number(i.max),
                 AlpacaError::InvalidValue);
+        }
+        require_connected();
+        if (!i.writable) {
+            throw AlpacaException("Switch " + std::to_string(id) + " (" + i.name + ") is read-only",
+                                  AlpacaError::NotImplemented);
         }
         write_output(id, value);
     }
@@ -471,11 +480,11 @@ public:
 
     std::string get_switch_description(int id) const override { return connected_info(id).description; }
 
-    double get_min_switch_value(int id) const override { return connected_info(id).min; }
+    double get_min_switch_value(int id) const override { return info(id).min; }
 
-    double get_max_switch_value(int id) const override { return connected_info(id).max; }
+    double get_max_switch_value(int id) const override { return info(id).max; }
 
-    double get_switch_step(int id) const override { return connected_info(id).step; }
+    double get_switch_step(int id) const override { return info(id).step; }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_lost_at_.consume();
@@ -495,7 +504,8 @@ private:
         return kSwitches[static_cast<std::size_t>(id)];
     }
 
-    // Every member but MaxSwitch answers NotConnected while disconnected, as the other serial switches do.
+    // The other members answer NotConnected while disconnected. MaxSwitch and each switch's range and step do not:
+    // they are static (kSwitches), and SetSwitchValue checks the range before the connection.
     const SwitchInfo& connected_info(int id) const {
         const auto& i = info(id);
         require_connected();
@@ -612,7 +622,7 @@ private:
                     if (warmups++ == 0) {
                         ALPACA_LOG_INFO(kLog, "The SV241 on " + port + " is starting its sensors; waiting for them");
                     }
-                    sv241_wait_warmup_retry();
+                    clock_.sleep_for(kSv241WarmupRetry);
                     continue;
                 }
                 reading = read.reading;
@@ -622,7 +632,7 @@ private:
                 // The box is starting (it was just powered): the vendor driver waits it out.
                 restarted = true;
                 ALPACA_LOG_INFO(kLog, "The SV241 on " + port + " is booting; trying again");
-                sv241_wait_boot_retry();
+                clock_.sleep_for(kSv241BootRetry);
                 continue;
             }
             // INFO, not WARN: a Connect that fails is logged once, at ERROR, by AsyncConnectable.
@@ -752,7 +762,7 @@ private:
         }
         std::optional<Sv241Outputs> seen;
         for (int attempt = 0; attempt < kReadbackAttempts; ++attempt) {
-            if (attempt != 0) sv241_wait_readback_retry();
+            if (attempt != 0) clock_.sleep_for(kSv241ReadbackRetry);
             const Sv241Exchange status = sv241_read_status(link_);
             if (status.dead) {
                 lose_link_locked("SVBONY SV241 serial link lost (errno " + std::to_string(status.err) + ")");

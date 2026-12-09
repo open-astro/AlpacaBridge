@@ -44,11 +44,8 @@ constexpr std::chrono::milliseconds kReplyIdleGap{20};
 constexpr std::size_t kMaxReadBytes = 512;
 
 // The vendor driver sleeps 3 ms after a Set before it clears its buffers; a read-back follows ours, so give the box
-// a little longer to apply the output.
+// a little longer to apply the output. A wire settle, so it stays on steady_clock (decision 0005 rule 6).
 constexpr std::chrono::milliseconds kSetSettle{10};
-constexpr std::chrono::milliseconds kBootRetry{100};
-constexpr std::chrono::milliseconds kReadbackRetry{50};
-constexpr std::chrono::milliseconds kWarmupRetry{500};
 
 // A restart's boot text: the ESP32 starts printing within this long of the lines dropping, and the banner ends it. A
 // line quiet this long ends the read early (a firmware that prints no banner); none lasts past the bound. On the rig
@@ -455,11 +452,5 @@ Sv241ReadAll sv241_read_all(util::SerialLink& link) {
     return out;
 }
 #endif
-
-void sv241_wait_boot_retry() { std::this_thread::sleep_for(kBootRetry); }
-
-void sv241_wait_readback_retry() { std::this_thread::sleep_for(kReadbackRetry); }
-
-void sv241_wait_warmup_retry() { std::this_thread::sleep_for(kWarmupRetry); }
 
 }  // namespace alpacacore::vendor::svbony
