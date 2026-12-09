@@ -1831,8 +1831,7 @@ TEST_CASE("QHY Camera Driver - pending cancelled and timed out frames cannot pub
         JoinPumped joiner{clock, aborter, &gate};
         REQUIRE(wait_until([&] { return cancelled.load(); }));
         gate.release = true;
-        // Step the clock until the aborter returns: AbortExposure joins the body once the cancel releases its frame
-        // call.
+        // Step the clock until the aborter returns (AbortExposure does not join the body since #3332).
         step_until(clock, [&] { return abort_done.load(); });
         REQUIRE(abort_done.load());
         aborter.join();
@@ -3485,8 +3484,8 @@ TEST_CASE("QHY Camera Driver - AbortExposure does not call SDK cancellation with
     sdk.close_camera("");
 }
 
-// Decision 0020 rule 5 (#1736): AbortExposure stops the SDK exposure first, then ends the exposure and joins its body,
-// so it returns only once the body has left the SDK.
+// Decision 0020 rule 5 (#1736, #3332): AbortExposure stops the SDK exposure first, then cancels the exposure without
+// a join, so the body leaves the SDK on its own thread.
 TEST_CASE("QHY Camera Driver - AbortExposure stops the SDK exposure before it cancels the body",
           "[qhy][camera][unit][taskclock]") {
     FakeTaskClock clock;
