@@ -3824,24 +3824,24 @@ private:
     // motion is done (MC_SLEW_DONE, or MC_LEVEL_DONE for FindHome), with mutex_ free; a done axis ends the refusal. A
     // failed read keeps it: the next tick asks again.
     void probe_leftover_axis() {
-        std::optional<LeftoverAxis> leftover;
+        LeftoverAxis leftover;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (leftover_axes_locked() == 0) {
+            if (leftover_axes_locked() == 0 || !leftover_) {
                 leftover_.reset();
                 return;
             }
-            leftover = leftover_;
+            leftover = *leftover_;
         }
-        const int axis = leftover->watch.axes == util::MotionOwner::kPrimaryAxis ? 0 : 1;
+        const int axis = leftover.watch.axes == util::MotionOwner::kPrimaryAxis ? 0 : 1;
         bool done = false;
         try {
             auto& protocol = CelestronProtocolWrapper::instance();
-            done = leftover->home ? protocol.is_level_done(axis) : protocol.is_slew_done(axis);
+            done = leftover.home ? protocol.is_level_done(axis) : protocol.is_slew_done(axis);
         } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): still driven until a read says done
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        if (done && leftover_ && same_claim(leftover_->watch, leftover->watch)) {
+        if (done && leftover_ && same_claim(leftover_->watch, leftover.watch)) {
             leftover_.reset();
         }
     }
