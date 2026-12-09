@@ -2009,20 +2009,27 @@ TEST_CASE("Celestron Park without SetPark - a southern GEM parks at the south po
 }
 
 TEST_CASE("Celestron Park without SetPark - an Alt-Az mount parks at Az 0, Alt 0", "[celestron][telescope][park]") {
-    alpacacore::test::FakeTaskClock clock;
-    auto st = make_gem_handset(clock, '0');  // an Alt-Az HC answers an undefined pier byte
-    st->model_id.store(FakeCelestronHandset::kCpcModel);
-    alpacacore::test::FakeMountServer server(st->responder());
-    REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
-    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    driver->set_site_latitude(40.0);
+    // Az 0, Alt 0 is the north point of the horizon: at latitude 40 hour angle 12 h, Dec 50 (below the north pole);
+    // at latitude -30 hour angle 0, Dec 60 (above the hidden north pole).
+    struct Site {
+        double latitude, hour_angle, dec;
+    };
+    for (const Site site : {Site{40.0, 12.0, 50.0}, Site{-30.0, 0.0, 60.0}}) {
+        alpacacore::test::FakeTaskClock clock;
+        auto st = make_gem_handset(clock, '0');  // an Alt-Az HC answers an undefined pier byte
+        st->model_id.store(FakeCelestronHandset::kCpcModel);
+        alpacacore::test::FakeMountServer server(st->responder());
+        REQUIRE(server.ok());
+        auto driver = make_driver(server.port(), clock);
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+        driver->set_site_latitude(site.latitude);
 
-    REQUIRE_NOTHROW(driver->park());
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
-    // Az 0, Alt 0 at latitude 40 is the north point of the horizon: hour angle 12 h, Dec 50.
-    check_park_goto(*driver, st->goto_text(), 12.0, 50.0);
-    driver->set_connected(false);
+        INFO("latitude " << site.latitude);
+        REQUIRE_NOTHROW(driver->park());
+        REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+        check_park_goto(*driver, st->goto_text(), site.hour_angle, site.dec);
+        driver->set_connected(false);
+    }
 }
 
 TEST_CASE("Celestron Park without SetPark - a second Park after a slew elsewhere goes to the pole again",
