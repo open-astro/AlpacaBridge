@@ -28,6 +28,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_policy.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
@@ -738,6 +739,48 @@ TEST_CASE("OnStep link loss - the reconnect after a link loss stops motion whate
         CHECK(replugged.received(":Q#"));
         CHECK(replugged.received(":Qn#"));
     }
+    driver->set_connected(false);
+}
+
+// #2406: the reconnect's stops are checked like AbortSlew's. A mount that ignores them must not read as stopped: a
+// GOTO (no 'N') or a guide move, a MoveAxis ('g', which Slewing does not read from :GU# in a new session).
+TEST_CASE("OnStep link loss - stops the mount ignores on the reconnect are sent again, then Slewing raises",
+          "[onstep][serial][connected][goto-safety]") {
+    const std::string running = GENERATE(std::string("pEW180#"), std::string("NgpEW180#"));
+    CAPTURE(running);
+    alpacacore::test::FakeTaskClock clock;
+    FakeOnStepSerialMount first;
+    PortLink link(first.slave_path());
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, serial_info(link), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    FakeOnStepSerialMount replugged;
+    replugged.set_reply(":GU#", running);
+    first.sever_link();
+    link.repoint(replugged.slave_path());
+    REQUIRE_FALSE(driver->get_connected());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_slewing());  // the stops are not verified yet
+    const bool obeys = GENERATE(false, true);
+    CAPTURE(obeys);
+    if (obeys) replugged.set_reply(":GU#", "NpEW180#");
+    REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the status poll and the stop check
+    for (int i = 0; i < 20; ++i) {
+        clock.advance(std::chrono::milliseconds(250));
+        (void)clock.wait_for_woken_settled(std::chrono::seconds(5));
+    }
+    REQUIRE(alpacacore::vendor::onstep::poll_status_now_for_testing(*driver));
+    std::string outcome;
+    try {
+        outcome = driver->get_slewing() ? "true" : "false";
+    } catch (const alpacacore::AlpacaException& ex) {
+        outcome = ex.what();
+    }
+    CAPTURE(outcome);
+    const auto sent = replugged.commands();
+    CHECK(std::count(sent.begin(), sent.end(), std::string(":Q#")) == (obeys ? 1 : 3));
+    CHECK(outcome == (obeys ? "false" : alpacacore::util::kStopNotVerifiedText));
     driver->set_connected(false);
 }
 

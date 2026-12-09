@@ -986,7 +986,8 @@ public:
                     "OnStep");
             });
             connected_ = true;
-            if (stop_motion_after_link_loss_locked()) {
+            const bool relink_stops_sent = stop_motion_after_link_loss_locked();
+            if (relink_stops_sent) {
                 relink_watch.reset();  // the driver stopped the motion: its end is the driver's own
             }
             polled_.reset();
@@ -1004,6 +1005,10 @@ public:
             tracking_before_slew_ = false;
             status_read_since_move_ = false;
             begin_motion_command_locked();  // no stored motion failure or stop check outlives a session (#2406)
+            if (relink_stops_sent) {        // checked and sent again, as AbortSlew's (#3348)
+                relink_stop_check_ = true;
+                request_abort_verify_locked();
+            }
             synced_this_session_ = false;   // the first sync of a session is not bounded (#2406)
             last_site_info_attempt_ = std::chrono::steady_clock::time_point::min();
             site_read_warned_ = false;
@@ -1187,6 +1192,7 @@ public:
                 lock.lock();
                 fail_connect_locked("the status poll did not start");
             }
+            start_pending_abort_verify();
         } else {
             // Decision 0016, item 4: Connected goes false under mutex_ BEFORE the close, which runs through
             // Wire with mutex_ released; a getter during the close reads NotConnected, not a closing link.
@@ -4435,7 +4441,13 @@ private:
         // Past the window the frame decides. Landing (a reading after the :MS# answer that shows no GOTO) has
         // cleared the window and written the status; a reading from before the answer is never published over
         // the dispatch's write-through (decision 0010 token).
-        return served_status_locked().is_slewing;
+        const MountStatus status = served_status_locked();
+        // A MoveAxis the lost link left running is a guide move, which is_slewing does not show (#3348).
+        return status.is_slewing || (relink_stop_check_ && shows_motion(status));
+    }
+
+    static bool shows_motion(const MountStatus& status) {
+        return status.is_slewing || status.is_homing || (status.is_guide_active && !status.is_pulse_guide_active);
     }
 
     // Uses and clears the restore flag that start_slew_locked() set: restore
@@ -5142,6 +5154,7 @@ private:
     // cancel() never blocks, so mutex_ may be held (rule 10).
     void end_abort_verify_locked() const {
         abort_verify_pending_.store(false);
+        relink_stop_check_ = false;
         ++abort_verify_epoch_;
         abort_verify_.cancel();
     }
@@ -5212,9 +5225,7 @@ private:
                             run_abort_verify_hook("read_status");
                             StateLock lock(lock_gate_);
                             if (!owns_locked()) return std::nullopt;
-                            const MountStatus status = wire().get_status();
-                            const bool moving = status.is_slewing || status.is_homing ||
-                                                (status.is_guide_active && !status.is_pulse_guide_active);
+                            const bool moving = shows_motion(wire().get_status());
                             return util::MotionStatusReading{moving, clock_.now()};
                         },
                         .read_position = [&]() -> std::optional<util::PositionReading> {
@@ -5224,6 +5235,8 @@ private:
                             return util::PositionReading{{position.ra_hours, position.dec_degrees}, clock_.now()};
                         }})) {
                 ALPACA_LOG_DEBUG("OnStep", "AbortSlew: the stop is verified");
+                StateLock lock(lock_gate_, StateLock::Mode::State);
+                if (owns_locked()) relink_stop_check_ = false;
             }
         } catch (const AlpacaException& ex) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -5719,6 +5732,8 @@ private:
     mutable std::atomic<bool> abort_verify_pending_{false};
     // #2698: the motion epoch a stop check owns; every motion command and a connect move it on. Under mutex_.
     mutable std::uint64_t abort_verify_epoch_ = 0;
+    // #3348: the check follows a reconnect's stops, and has not verified them. Under mutex_.
+    mutable bool relink_stop_check_ = false;
 
     bool does_refraction_ = false;
     // From :GXEE# at connect on OnStepX; empty when unknown or disconnected.

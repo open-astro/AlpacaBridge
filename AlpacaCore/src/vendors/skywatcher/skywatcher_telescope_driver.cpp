@@ -592,7 +592,8 @@ public:
         bool driver_motion_before_cancel = false;
         if (!connected) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
-            driver_motion_before_cancel = connected_ && driver_motion_active_locked();
+            // A stop still being checked counts: the board may not have obeyed it (#3348).
+            driver_motion_before_cancel = connected_ && (driver_motion_active_locked() || abort_braking_locked());
         }
         if (connected) {
             StateLock lock(lock_gate_, StateLock::Mode::State);
@@ -825,9 +826,15 @@ public:
         if (connected) {
             // One poll body for the life of the connection (decision 0010),
             // started with no mutex held (AsyncOperation rule 10).
+            std::optional<util::MotionClaim> relink_watch;
+            if (std::exchange(relink_stop_unverified_, false)) {
+                relink_watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
+                abort_braking_watch_ = relink_watch;  // Slewing reads true until the stop is verified
+            }
             lock.unlock();
             try {
                 start_status_poller();
+                if (relink_watch) start_abort_verify(*relink_watch);
             } catch (...) {
                 // open-astro#3011: the poll is the only silence detector while idle, so the connect fails and
                 // closes the link, as Bisque and Celestron do. Undone as the disconnect branch does: tasks a
@@ -3430,6 +3437,8 @@ private:
         const bool lost_driver_motion = relink_stop_.stop_owed();
         const bool driver_motion_owed_stop = lost_driver_motion || driver_stop_unverified_;
         bool stops_sent = true;
+        relink_stop_unverified_ = false;
+        bool motion_preserved = false;
 
         // ONE budget for the whole stop-and-confirm phase, not one per axis.
         // Both axes can take the stopping branch, and this all runs inside
@@ -3467,6 +3476,7 @@ private:
             // started, and nobody now owns it (open-astro#2407).
             const bool goto_after_loss = lost_at.has_value() && !status.speed_mode;
             if (!long_unmonitored_outage && !driver_motion_owed_stop && !goto_after_loss) {
+                motion_preserved = true;
                 // Preserve the motion and leave every session flag clear.
                 //
                 // manual_axis_slewing_ means "a MoveAxis THIS driver issued
@@ -3532,6 +3542,8 @@ private:
             relink_stop_.stop_sent();
             driver_stop_unverified_ = false;
         }
+        // The stop check stops every running axis, so it must not run beside an axis kept running (tracking).
+        if (motion_preserved) relink_stop_unverified_ = false;
     }
 
     // Stop and CONFIRM: a stop command that was accepted is not an axis at
@@ -3553,6 +3565,7 @@ private:
         } catch (const std::exception& e) {
             ALPACA_LOG_ERROR("SkyWatcher",
                              "Failed to stop surviving motion on axis " + std::to_string(channel) + ": " + e.what());
+            relink_stop_unverified_ = true;
             return false;
         }
         while (clock_.now() < deadline) {
@@ -3569,6 +3582,7 @@ private:
             }
             protocol.call([&](auto&) { clock_.sleep_for(std::chrono::milliseconds(50)); });
         }
+        relink_stop_unverified_ = true;  // set_connected() hands it to AbortSlew's stop check (#3348)
         // The stop was sent and accepted; we simply ran out of the shared
         // connect budget before seeing it come to rest. Say both halves, so
         // this is not read as "the axis refused to stop".
@@ -7076,7 +7090,10 @@ private:
 
     // Called where a link loss or a failed disconnect stop ends a session: a driver motion still under way
     // is owed a stop on the next connect (adopt_surviving_motion_locked()), however short the outage.
-    void note_motion_at_link_loss_locked() { relink_stop_.note_link_lost(driver_motion_active_locked()); }
+    // A stop still being checked counts: the board may not have obeyed it (#3348).
+    void note_motion_at_link_loss_locked() {
+        relink_stop_.note_link_lost(driver_motion_active_locked() || abort_braking_locked());
+    }
 
     // A Park or FindHome body that failed. A MoveAxis is refused while parking and takes no slot claim during a
     // FindHome, so it never supersedes the body and owns neither its axes nor its failure (open-astro#2552): only
@@ -7723,6 +7740,8 @@ private:
     // the board, with no link loss (#3072 review): the next connect stops any axis it finds running, as for
     // relink_stop_, and a disconnect whose stops are acked clears it. Survives reset_runtime_state_locked() too.
     bool driver_stop_unverified_ = false;
+    // This connect's stop was not seen to take effect: AbortSlew's stop check follows it (#3348). Under mutex_.
+    bool relink_stop_unverified_ = false;
     // An AbortSlew whose axes were still braking when it returned (":L" ramps down like ":K" on MC 3.47, rig
     // 2026-11-29): its stop-check watch, so Slewing reads true until the check sees them at rest. A newer motion
     // command or stop, or a reconnect (claim_both_axes_locked()), reaches the watch's axes and ends it. Under mutex_.

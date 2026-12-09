@@ -550,12 +550,14 @@ public:
         // Issue #2396 (AB-9): a GOTO or a MoveAxis that was running when the link dropped is stopped as the first
         // command of the next Connect that opens the port, never forgotten. The record is taken here, before the reap
         // below ends the slew body, on a Connect or a Disconnect over the lost link, and it is kept in
-        // relink_stop_ until the :Q# is sent: a Connect that fails (at the open, or on the :Q# itself) leaves
+        // relink_stop_ until the Connect that sent the :Q# completes: one that fails at any point leaves
         // it for the next one, although the session reset or the teardown has cleared the motion flags. A Disconnect
         // over a live link records nothing (the client left the motion running on a link it could still command).
         if (connected_ && link_lost()) {
             StateLock state(lock_gate_, StateLock::Mode::State);
-            relink_stop_.note_link_lost(slew_in_progress_ || axis_move_active_primary_ || axis_move_active_secondary_);
+            // A stop that was not verified counts: the mount may not have obeyed it (#3348).
+            relink_stop_.note_link_lost(slew_in_progress_ || axis_move_active_primary_ || axis_move_active_secondary_ ||
+                                        stop_unverified_locked());
         }
         if (!connected || (connected_ && link_lost())) {
             // A disconnect, or a connect over a lost link (decision 0009 rule 4), ends the session's bodies
@@ -653,10 +655,10 @@ public:
                     "iOptron");
             });
             ALPACA_LOG_INFO("iOptron", "protocol.connect() returned true");
-            if (relink_stop_.stop_owed()) {
+            const bool relink_stop_sent = relink_stop_.stop_owed();
+            if (relink_stop_sent) {
                 try {
                     protocol.stop_slewing();
-                    relink_stop_.stop_sent();
                     ALPACA_LOG_WARN("iOptron", "Reconnected over a lost link with motion running; sent :Q#");
                 } catch (const std::exception& e) {
                     protocol.disconnect();
@@ -783,6 +785,11 @@ public:
                                       AlpacaError::DriverException);
             }
             connected_ = true;
+            unverified_stop_.reset();
+            if (relink_stop_sent) {
+                relink_stop_.stop_sent();
+                request_stop_verify_locked();  // checked and sent again, as AbortSlew's (#2760, #3348)
+            }
             fast_cache_until_ = clock_.now() + kFastCacheGrace;
             std::string mount_desc = mount_info_.model_name.empty()
                                          ? "unknown model"
@@ -798,6 +805,7 @@ public:
             host_clock_gate_.begin_connect();
             // After the locks are released: the body takes both.
             start_clock_sync();
+            start_pending_stop_verify();
             return;
         }
 
@@ -3665,8 +3673,13 @@ private:
     // MoveAxis(axis, 0), a disconnect) ends it. The MoveAxis cap verifies its own stop (move_axis_cap_hooks()).
     void request_stop_verify_locked(std::optional<bool> restore_tracking = std::nullopt) const {
         stop_verify_claim_ = motion_owner_.observe(util::MotionOwner::kBothAxes);
+        unverified_stop_ = stop_verify_claim_;
         stop_verify_restore_tracking_ = restore_tracking;
         stop_verify_pending_.store(true);
+    }
+
+    bool stop_unverified_locked() const {
+        return unverified_stop_ && motion_owner_.stop_reason(*unverified_stop_) == util::StopReason::None;
     }
 
     // A sent stop still needs verification. Keep a start failure for Slewing while the original motion claim owns
@@ -3776,6 +3789,10 @@ private:
         try {
             if (util::run_verified_stop(ctx, clock_, hooks)) {
                 ALPACA_LOG_DEBUG("iOptron", "The stop is verified");
+                {
+                    StateLock lock(lock_gate_, StateLock::Mode::State);
+                    if (motion_owner_.stop_reason(claim) == util::StopReason::None) unverified_stop_.reset();
+                }
                 restore_tracking_after_stop(ctx, claim);
             }
         } catch (const AlpacaException& e) {
@@ -4940,6 +4957,8 @@ private:
     // lock, the observed claim under mutex_.
     mutable std::atomic<bool> stop_verify_pending_{false};
     mutable util::MotionClaim stop_verify_claim_{};
+    // The watch of a stop not yet verified; a link lost meanwhile owes the mount a stop (#3348). Under mutex_.
+    mutable std::optional<util::MotionClaim> unverified_stop_{};
     mutable std::chrono::steady_clock::time_point park_override_until_{};
     // HAE29C wedged-park finalizer state — see park()/finalize_wedged_park_locked().
     mutable bool park_finalize_pending_ = false;

@@ -740,7 +740,8 @@ public:
                     protocol.abort_motion();
                     std::lock_guard<std::mutex> lock(mutex_);
                     relink_stop_.stop_sent();
-                    ALPACA_LOG_INFO("ZWO", "Reconnect after a lost link: stopped the motion that was running");
+                    request_stop_verify_locked();  // checked and sent again, as AbortSlew's (#3348)
+                    ALPACA_LOG_INFO("ZWO", "Reconnect after a lost link: sent :Q for the motion that was running");
                 }
                 const std::uint64_t client_writes_seen = utc_client_writes_copy();
                 connected_.store(true);
@@ -810,6 +811,7 @@ public:
                     throw AlpacaException("ZWO mount transport lost during connect", AlpacaError::DriverException);
                 caches_ready_.store(true);
                 start_poll_thread();
+                start_pending_stop_verify();
                 return;
             } catch (...) {
                 connected_.store(false);
@@ -3145,7 +3147,8 @@ private:
         if (loss_reason_.empty())
             loss_reason_ = transport_lost ? "ZWO mount transport lost" : "ZWO mount telemetry stalled for 30 s";
         // #2408 (#2396 AB-9): motion that was running when the link dropped is stopped by the next connect.
-        relink_stop_.note_link_lost(own_command_moving_locked());
+        // A stop still being checked counts: the mount may not have obeyed it (#3348).
+        relink_stop_.note_link_lost(own_command_moving_locked() || stop_verify_pending_ || stop_verify_slot_.running());
         connected_.store(false);
         caches_ready_.store(false);
         mount_identity_.reset();

@@ -1011,6 +1011,50 @@ TEST_CASE("SkyWatcher async - a relink stop that fails stays owed to the next co
     driver->set_connected(false);
 }
 
+// A connect stop the board acks but does not obey: Slewing reads true while AbortSlew's stop check sends ":L", and
+// raises when that does not stop the axis either.
+TEST_CASE("SkyWatcher async - a relink stop the board acks and ignores is not reported as stopped",
+          "[skywatcher][async][moveaxis][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    mount.ignore_ramped_stops(2, 10);
+    mount.ignore_instant_stops(2, 10);
+    mount.reject_ramped_stops(1, 10);  // the disconnect's stop fails, so the jog is owed one
+    driver->set_connected(false);
+    mount.reject_ramped_stops(1, 0);
+    // The connect waits up to 2 s on the clock for the axis to come to rest.
+    auto connect = std::async(std::launch::async, [&] { driver->set_connected(true); });
+    while (connect.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {
+        if (clock.wait_for_waiters(1, std::chrono::milliseconds(20))) clock.advance(kClockStep);
+    }
+    REQUIRE_NOTHROW(connect.get());
+    REQUIRE(driver->get_connected());
+    REQUIRE(mount.axis_running(2));
+    REQUIRE(read_slewing(*driver) == SlewingRead::True);
+    SECTION("no stop is obeyed: Slewing raises") {
+        CHECK(run_clock_until(
+            clock, [&] { return read_slewing(*driver) == SlewingRead::Threw; }, std::chrono::milliseconds(4000)));
+        CHECK(mount.axis_running(2));
+    }
+    SECTION("the check's stop is obeyed: Slewing ends false") {
+        mount.ignore_instant_stops(2, 0);
+        CHECK(run_clock_until(
+            clock, [&] { return read_slewing(*driver) == SlewingRead::False; }, std::chrono::milliseconds(4000)));
+        CHECK_FALSE(mount.axis_running(2));
+    }
+    SECTION("a session that ends during the check leaves the stop to the next connect") {
+        mount.ignore_ramped_stops(2, 0);
+        reconnect_through_refused_disconnect_stop(*driver, mount);
+        CHECK_FALSE(mount.axis_running(2));
+    }
+    mount.ignore_ramped_stops(2, 0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher async - a disconnect whose stops are acked clears an owed stop",
           "[skywatcher][async][abort][goto-safety]") {
     alpacacore::test::FakeTaskClock clock;

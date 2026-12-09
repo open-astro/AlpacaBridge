@@ -2056,6 +2056,32 @@ TEST_CASE("SkyWatcher serial - a GOTO-mode axis that survived the outage is stop
     driver->set_connected(false);
 }
 
+// The stop check stops both axes, so a Dec GOTO that ignores its relink stop must not cost RA the tracking the window
+// kept. Slewing stays true from the board's GOTO flag.
+TEST_CASE("SkyWatcher serial - an unverified relink stop on one axis leaves the other axis's kept tracking alone",
+          "[skywatcher][serial][relink][goto-safety]") {
+    RelinkWindowGuard window(std::chrono::hours(1));
+    auto board = std::make_unique<FakeSkyWatcherSerialBoard>();
+    PortLink link(board->slave_path());
+    auto driver = serial_driver(link.path.string());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    auto replugged = relink_board(board, link, *driver);
+    replugged->set_axis_running(sw::kAxisRa, true, /*speed_mode=*/true);
+    replugged->set_axis_running(sw::kAxisDec, true, /*speed_mode=*/false);
+    replugged->ignore_ramped_stops(sw::kAxisDec, 10);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(replugged->count_frames('K') >= 1);
+    CHECK_FALSE(replugged->wait_for_frames('L', 1, std::chrono::milliseconds(1500)));
+    CHECK(replugged->axis_running(sw::kAxisRa));
+    CHECK(driver->get_slewing());
+    replugged->ignore_ramped_stops(sw::kAxisDec, 0);
+    driver->set_connected(false);
+}
+
 // open-astro#2407: a MoveAxis this driver started is stopped on relink, however brief the outage. The client
 // that jogged the axis lost its link with it; the #521 window keeps only motion the driver cannot attribute.
 TEST_CASE("SkyWatcher serial - a MoveAxis under way when the link dropped is stopped on relink",

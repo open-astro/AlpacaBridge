@@ -2332,6 +2332,33 @@ TEST_CASE("iOptron Link - a relink stop that could not be sent is sent by the ne
     driver->set_connected(false);
 }
 
+// The cable is pulled after the :Q# went out but before the Connect ends, so nothing verified the stop.
+TEST_CASE("iOptron Link - a relink stop survives a reconnect that fails after the :Q#",
+          "[ioptron][telescope][unit][fake][link-lost][goto-safety]") {
+    FakeTaskClock clock;
+    MovablePort port;
+    PtyIoptronMount first;
+    first.model().set_goto_tracks_off(true);
+    port.point_at(first.slave_path());
+    auto driver = link_driver(serial_endpoint(port.path()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    lose_link_with_goto_running(*driver, first, clock);
+
+    first.model().set_fail_reads(false);
+    first.unplug_on(on_command(":GUT#"));
+    CHECK_THROWS_AS(driver->set_connected(true), alpacacore::AlpacaException);
+    REQUIRE(first.unplugged());
+    REQUIRE(first.model().count(":Q#") == 1);
+
+    PtyIoptronMount second;
+    port.point_at(second.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(first_command(second) == ":Q#");
+    driver->set_connected(false);
+}
+
 // Issue #2396 (AB-9): the relink stop survives a Connect that failed at the open (the node is gone). The next Connect
 // that opens the port sends :Q# first.
 TEST_CASE("iOptron Link - a relink stop survives a reconnect that fails at the open",

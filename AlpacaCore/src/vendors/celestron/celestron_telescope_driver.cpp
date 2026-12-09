@@ -2958,13 +2958,17 @@ private:
             },
             "Celestron");
         std::string relink_stop_failure;
+        bool relink_stop_sent = false;
         if (relink_stop_.stop_owed()) {
             // Before the poll starts, so nothing else is on the wire: under the relink's initiator_mutex_, or, for a
             // stop kept across a failed open or a Disconnect, with every initiator refused by check_connected().
             const std::string stop_error = stop_park_slew_wire();
             if (stop_error.empty()) {
-                ALPACA_LOG_INFO("Celestron", "Reconnect: the motion under way when the link was lost was stopped");
-                relink_stop_.stop_sent();
+                // Acknowledged, not yet verified: the AbortSlew stop check follows it once the connect completes, and
+                // the stop stays owed until then (#3293).
+                relink_stop_sent = true;
+                ALPACA_LOG_INFO("Celestron",
+                                "Reconnect: sent the stops for the motion under way when the link was lost");
             } else {
                 relink_stop_failure =
                     "Reconnect: stopping the motion under way when the link was lost failed: " + stop_error +
@@ -3163,7 +3167,7 @@ private:
         if (!started) {
             throw AlpacaException("Celestron status poll did not start", AlpacaError::DriverException);
         }
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (!time_write) {
             publish_mount_clock_locked(mount_clock);
         }
@@ -3175,6 +3179,10 @@ private:
         // Last step: any throw above keeps a failed relink stop owed for the next Connect. set_connected() clears it
         // once the status poll has started too; this session reports a failed relink stop through Slewing.
         connected_ = true;
+        if (relink_stop_sent) {
+            relink_stop_.stop_sent();
+            start_stop_check(lock, "Reconnect");
+        }
     }
 
     void check_connected() const {

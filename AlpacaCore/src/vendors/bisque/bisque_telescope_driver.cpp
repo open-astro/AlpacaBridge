@@ -341,7 +341,7 @@ public:
                 protocol.disconnect();
                 throw AlpacaException("TheSkyX handshake failed — is the mount connected in TheSkyX?");
             }
-            send_relink_stop_if_pending(lock);
+            const bool relink_abort_sent = send_relink_stop_if_pending(lock);
             // Check initial park/tracking state.
             bool parked_now = false;
             try {
@@ -382,8 +382,15 @@ public:
                 throw AlpacaException("Bisque status poll did not start", AlpacaError::DriverException);
             }
             connected_ = true;
+            if (relink_abort_sent) {  // checked and sent again, as AbortSlew's (#3348)
+                relink_abort_.stop_sent();
+                abort_verify_owed_ = AbortVerifyRequest{{false, false}, session_, abort_verify_epoch_, true};
+                abort_verify_pending_ = abort_verify_owed_;
+            }
             ALPACA_LOG_INFO("Bisque", "Connected to TheSkyX, parked=" + std::string(parked_ ? "true" : "false"));
             published_connected_ = true;  // the connect is complete (#910)
+            lock.unlock();
+            start_pending_abort_verify();
         } else {
             const bool axis_moving = manual_axis_slewing_[0] || manual_axis_slewing_[1];
             note_relink_stop_if_check_owed_locked();  // the join below ends the check with no verdict
@@ -1842,6 +1849,7 @@ private:
     bool get_slewing_locked() const {
         check_motion_error_locked();
         if (parking_ || homing_locked()) return true;  // a Park or FindHome body still running (#2809)
+        if (abort_verify_owed_ && abort_verify_owed_->relink) return true;
         // Within the slew-force window, report as slewing without querying.
         if (slewing_cached_ && slew_hold_.active(clock_.now())) {
             return true;
@@ -2076,14 +2084,16 @@ private:
     }
 
     // Call with `lock` (mutex_) released, right after the handshake: the stop goes out before any other command.
-    // A stop that fails fails the connect, and the record stays for the next one.
-    void send_relink_stop_if_pending(std::unique_lock<std::mutex>& lock) {
+    // A stop that fails fails the connect, and the record stays for the next one. Returns whether an Abort() went out:
+    // its record stays until the connect completes and hands it to the stop check. IsSlewComplete says nothing about
+    // a MoveAxis, so DoCommand(10) is not verified.
+    bool send_relink_stop_if_pending(std::unique_lock<std::mutex>& lock) {
         lock.lock();
         const bool abort_pending = relink_abort_.stop_owed();
         const bool move_stop_pending = relink_move_stop_.stop_owed();
         lock.unlock();
         if (!abort_pending && !move_stop_pending) {
-            return;
+            return false;
         }
         auto& protocol = BisqueProtocolWrapper::instance();
         try {
@@ -2102,10 +2112,10 @@ private:
                 AlpacaError::DriverException);
         }
         lock.lock();
-        relink_abort_.stop_sent();
         relink_move_stop_.stop_sent();
         lock.unlock();
-        ALPACA_LOG_INFO("Bisque", "Connect: stopped the motion a lost link left running");
+        ALPACA_LOG_INFO("Bisque", "Connect: sent the stop for the motion a lost link left running");
+        return abort_pending;
     }
 
     // Puts back what AbortSlew cleared when its stop failed or was not verified. Under mutex_.
@@ -2131,6 +2141,7 @@ private:
         bool axes[2] = {false, false};
         uint64_t session = 0;
         uint64_t epoch = 0;
+        bool relink = false;  // the stop is a reconnect's: Slewing reads true until it is verified (#3348)
     };
 
     // Every motion command (and a connect) ends the check of an older stop: the epoch a body owns moves on, so a body
