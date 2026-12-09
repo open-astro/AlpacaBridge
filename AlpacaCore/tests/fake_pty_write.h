@@ -128,7 +128,7 @@ public:
     /// caller by sever() clearing the member.
     std::string slave_path() const { return slave_path_; }
 
-    /// Close both ends now: the driver's writes on the slave fail with EIO
+    /// Release both pty ends now: the driver's writes on the slave fail with EIO
     /// and its reads return 0 at once from here on, which is what a USB
     /// unplug looks like (issues #237, #772). Not reversible, and slave_path() is cleared here (not
     /// in close_all(), which the destructor also runs) so a test that tried
@@ -140,6 +140,8 @@ public:
     /// once but keeps both numbers open until the destructor. A close() here
     /// raced the reader's read()/write() and freed the number for the next
     /// open() in the process, where a late reply would land in someone else's file.
+    /// A reader that keeps the old number gets EOF from /dev/null at once, so it
+    /// must reload master_fd() each loop pass (it is -1 now) or it spins.
     void sever() {
         if (severed_.exchange(true)) return;
         const int null_fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
@@ -164,7 +166,7 @@ private:
             master_fd_ = -1;
         }
     }
-    // Set once in the constructor and never changed, so the reader thread may read them unlocked.
+    // Set in the constructor and not changed until the destructor, so the reader thread may read them unlocked.
     int master_fd_ = -1;
     int keepalive_fd_ = -1;
     std::atomic<bool> severed_{false};
