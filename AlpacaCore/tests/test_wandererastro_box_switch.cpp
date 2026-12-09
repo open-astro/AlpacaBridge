@@ -281,7 +281,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Silent link faults reads, frames re
     CHECK_FALSE(driver->get_connected());
 }
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp await_frame retries a hangup to the deadline
+// Falsified by: wandererastro_stream_session.cpp handshake() retries a hangup to the deadline
 TEST_CASE("WandererAstro Box Switch Driver - Connect fails at once when the port hangs up mid-wait",
           "[wandererastro][switch][unit][fake]") {
     // No frame for 60 s; the master closes 300 ms in. await_frame's budget is
@@ -552,8 +552,8 @@ void require_box_lost(alpacacore::SwitchDriver& driver) {
 
 }  // namespace
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp reader_loop treating a
-// hangup errno as a plain read error for the silence latch (no end_link_from_reader call).
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp read_pass treating a
+// hangup errno as a plain read error for the silence latch (no end of the link).
 TEST_CASE("WandererAstro Box Switch Driver - a cable pulled with the stream running loses the link at once (#1988)",
           "[wandererastro][switch][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // never advanced: only the hangup can end the link
@@ -594,8 +594,8 @@ TEST_CASE("WandererAstro Box Switch Driver - a command on a pulled cable fails N
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp check_link_silence never
-// asking link_.fault_stale(now), so the fault stands with Connected true.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp check_link_silence never
+// asking health_.fault_stale(now), so the fault stands with Connected true.
 TEST_CASE("WandererAstro Box Switch Driver - a silence fault standing 30 s loses the link (#1988)",
           "[wandererastro][switch][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // outlives the driver
@@ -626,7 +626,7 @@ TEST_CASE("WandererAstro Box Switch Driver - a silence fault standing 30 s loses
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp disconnect not clearing
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp disconnect not clearing
 // loss_reason_, so the reason outlives the Disconnect.
 TEST_CASE("WandererAstro Box Switch Driver - the loss reason stays until the next Disconnect or Connect (#1988)",
           "[wandererastro][switch][unit][fake][link-lost]") {
@@ -806,7 +806,7 @@ TEST_CASE("FakeSerialStreamer - the fixed frame ignores a box command by default
     CHECK(box.frame() == kBoxFrame);
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp:506 set_usb sending
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp set_usb sending
 //   12 + group in place of 11 + group.
 TEST_CASE("WandererAstro Box Switch Driver - each output write comes back in the next frame",
           "[wandererastro][switch][unit][fake]") {
@@ -1459,7 +1459,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - absent sensor readings stay fini
     wrapper.disconnect();
 }
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp read_token clearing a token at the 64-byte limit.
+// Falsified by: wandererastro_box_protocol_wrapper.cpp frame_parser() clearing a token at the 64-byte limit.
 TEST_CASE("WandererAstro Box Protocol Wrapper - retains a full length numeric token",
           "[wandererastro][switch][unit][fake]") {
     const auto frame_with_voltage = [](std::string voltage) {
@@ -1494,7 +1494,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery discards frames
     CHECK(found.front().firmware_version == 20250501);
 }
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp open_serial_locked leaving old frame bytes queued.
+// Falsified by: wandererastro_stream_session.cpp handshake() leaving old frame bytes queued.
 TEST_CASE("WandererAstro Box Protocol Wrapper - Connect flushes queued status from before the session",
           "[wandererastro][switch][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1521,7 +1521,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - unusable dew point is reported a
     wrapper.disconnect();
 }
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp await_frame retaining field values across identity tokens.
+// Falsified by: wandererastro_box_protocol_wrapper.cpp frame_parser() retaining field values across identity tokens.
 TEST_CASE("WandererAstro Box Protocol Wrapper - a new identity drops an incomplete status frame",
           "[wandererastro][switch][unit][fake]") {
     const std::string partial = "ZXWBProV3A20250410A1A2A3A\n";
@@ -1567,8 +1567,8 @@ TEST_CASE("WandererAstro Box Switch Driver - a write or read that fails on a liv
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp reader_loop not re-checking link_lost_ before it stores a
-// frame, so a frame read across a write's loss refills the cleared cache.
+// Falsified by: wandererastro_stream_session.cpp read_pass not re-checking link_lost_ before a frame lands,
+// so a frame read across a write's loss refills the cleared cache.
 TEST_CASE("WandererAstro Box Protocol Wrapper - a frame read across a write's loss leaves the cache cleared",
           "[wandererastro][switch][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1711,9 +1711,9 @@ TEST_CASE("WandererAstro Box Switch Driver - every sensor reads its own frame fi
     driver->set_connected(false);
 }
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp:547 delete the link_lost_at_.note(clock_.now()) call (no stamp
-// at the loss); wandererastro_box_protocol_wrapper.cpp:413 delete the link_lost_at_.consume() call (the relink keeps
-// the stamp).
+// Falsified by: wandererastro_stream_session.cpp lose_link_locked delete the link_lost_at_.note(clock_.now()) call (no
+// stamp at the loss); wandererastro_stream_session.cpp handshake delete the link_lost_at_.consume() call (the relink
+// keeps the stamp).
 TEST_CASE(
     "WandererAstro Box Switch Driver - a lost link is stamped once on the task clock and the next Connect clears it",
     "[wandererastro][switch][unit][fake][link-lost]") {
@@ -1773,7 +1773,7 @@ private:
 };
 }  // namespace
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp lose_link_locked() storing link_lost_ before it reads the clock
+// Falsified by: wandererastro_stream_session.cpp lose_link_locked() storing link_lost_ before it reads the clock
 // for link_lost_at_, so a client that sees the loss and moves time stamps a later instant.
 TEST_CASE("WandererAstro Box Switch Driver - the loss stamp is taken before the loss shows",
           "[wandererastro][switch][unit][fake][link-lost]") {
