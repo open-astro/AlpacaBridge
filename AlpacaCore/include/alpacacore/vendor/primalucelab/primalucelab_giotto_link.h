@@ -81,8 +81,10 @@ public:
     std::string link_fault() const;
 
     /// LIGHT and BRIGHTNESS in one request where the unit answers it (the rig's GIOTTO does), then LIGHT_STATUS.
-    /// A unit that refuses or ignores LIGHT_STATUS at its first frame is read without it from then on (fading
-    /// false); one that stops answering it later faults the frame.
+    /// A unit that refuses LIGHT_STATUS, or answers it with no text, at its first frame is read without it from then
+    /// on (fading false). One that does not answer it is asked again on the next frame, and is read without it after
+    /// kLightStatusSilentFrames first frames with no reply (primalucelab_giotto_link.cpp). One that stops answering it
+    /// after it has answered faults the frame.
     GiottoStatus status();
     /// True once a frame has read LIGHT_STATUS on this link: a command can expect a fade.
     bool reports_fading() const noexcept;
