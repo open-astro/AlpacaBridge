@@ -35,7 +35,8 @@ struct Sv241ConnectionConfig {
 const std::vector<std::string>& sv241_usb_tokens();
 
 /// Opens @p port_path as a probe and asks it for the input voltage: true when an SV241 answers. Sends only that read.
-bool probe_sv241_port(const std::string& port_path);
+/// Its boot retries sleep on @p clock: the driver's own when a Connect scans (decision 0005), the default otherwise.
+bool probe_sv241_port(const std::string& port_path, util::TaskClock& clock = util::default_task_clock());
 
 struct Sv241PortInfo {
     std::string port_path;
@@ -45,10 +46,12 @@ struct Sv241PortInfo {
 
 /// The ports an SV241 answers on, in by-id order then /dev/ttyUSB* and /dev/ttyACM*. A port a connected SV241 holds
 /// is counted without being opened, so an index stays stable while another SV241 is connected.
-std::vector<Sv241PortInfo> enumerate_sv241_ports(const catalog::AttachedDeviceRoots& roots = {});
+std::vector<Sv241PortInfo> enumerate_sv241_ports(const catalog::AttachedDeviceRoots& roots = {},
+                                                 util::TaskClock& clock = util::default_task_clock());
 
 /// The @p index-th SV241 the scan finds; throws NotConnected when there is none.
-Sv241ConnectionConfig resolve_sv241_by_index(int index, const catalog::AttachedDeviceRoots& roots = {});
+Sv241ConnectionConfig resolve_sv241_by_index(int index, const catalog::AttachedDeviceRoots& roots = {},
+                                             util::TaskClock& clock = util::default_task_clock());
 
 /**
  * @brief The SVBONY SV241 Pro power box as a Switch on an explicit serial port.

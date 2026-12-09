@@ -13,6 +13,7 @@
 // The SVBONY SV241 Switch driver over FakeSvbonySv241 (fake_svbony_sv241.h). The driver runs on a FakeTaskClock, so
 // a poll tick is an advance(), not a sleep.
 
+#include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/serial_link.h>
@@ -1044,4 +1045,86 @@ TEST_CASE("SVBONY SV241 wire - a request that cannot be written is named", "[svb
     CHECK_FALSE(read.dead);
     CHECK(read.err == EINVAL);
     CHECK(read.failure.find("writing the input voltage request failed") != std::string::npos);
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp note_input_locked() without its kOverVoltage edge (no warning), or
+// warning on every poll above it.
+TEST_CASE("SVBONY SV241 Switch Driver - an input above its 12 V rating is warned about once, and served",
+          "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    std::atomic<int> warnings{0};
+    std::atomic<int> back{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                             [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                                 if (message.find("above its 12 V rating") != std::string_view::npos &&
+                                                     level == alpacacore::logging::LogLevel::Warn)
+                                                     warnings.fetch_add(1);
+                                                 if (message.find("input is back at") != std::string_view::npos)
+                                                     back.fetch_add(1);
+                                             });
+    rig.fake().set_raw(0x03, 1920);  // 19.2 V: a laptop supply on a 12 V box
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(19.2));  // shown, not refused
+    CHECK(warnings.load() == 1);
+    rig.tick();
+    CHECK(warnings.load() == 1);     // once, not once per poll
+    rig.fake().set_raw(0x03, 1480);  // 14.8 V: under the warning, above the all-clear
+    rig.tick();
+    CHECK(back.load() == 0);
+    rig.fake().set_raw(0x03, 1230);
+    rig.tick();
+    CHECK(back.load() == 1);
+    rig.fake().set_raw(0x03, 1600);
+    rig.tick();
+    CHECK(warnings.load() == 2);  // a new episode warns again
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp kSwitches with the Power maximum back at 200 W (a 13.8 V supply at
+// the box's 15 A trip draws more).
+TEST_CASE("SVBONY SV241 Switch Driver - a power reading above 200 W is served", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_raw(0x03, 1380);    // 13.8 V
+    rig.fake().set_raw(0x07, 139500);  // about 300 W by the vendor's calibration
+    REQUIRE(rig.connect());
+    const double watts = sv::sv241_power_watts(139500, 13.8);
+    REQUIRE(watts > 200.0);
+    CHECK(rig.driver().get_switch_value(kPower) == Catch::Approx(watts));
+    CHECK(rig.driver().get_max_switch_value(kPower) == 450.0);
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp probe_sv241_port() sleeping its boot retry on the default clock (the
+// scan a Connect runs would wait in real time, not on the driver's clock).
+TEST_CASE("SVBONY SV241 scan - a booting box's retry sleeps on the clock it is given",
+          "[svbony][sv241][autodetect][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeTaskClock clock;
+    FakeSvbonySv241 box;
+    pace_on_clock(clock, box);
+    REQUIRE(box.ok());
+    box.boot_next(1);  // the probe's first read gets boot text
+    tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", box.slave_path());
+    const auto start = clock.now();
+    const auto ports = sv::enumerate_sv241_ports(tree.roots(), clock);
+    REQUIRE(ports.size() == 1);
+    CHECK(clock.now() - start == sv::kSv241BootRetry);
+    CHECK(sv::resolve_sv241_by_index(0, tree.roots(), clock).serial_port == ports[0].port_path);
+}
+
+// Falsified by: svbony_sv241_catalog.cpp building the explicit-port driver for a serial entry with no port (its
+// factory refuses an empty port when the device is registered).
+TEST_CASE("SVBONY SV241 catalog - a serial entry with no port falls back to auto-detect",
+          "[svbony][sv241][catalog][unit]") {
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_builtin_schemas(catalog);
+    alpacacore::catalog::register_builtin_factories(catalog);
+    alpacacore::catalog::DeviceConfig config;
+    config.set("connectionType", std::string{"serial"});
+    config.set("portPath", std::string{});
+    std::unique_ptr<alpacacore::AlpacaDriver> driver;
+    REQUIRE_NOTHROW(driver = catalog.create({"svbony", alpacacore::DeviceType::Switch}, config, 0));
+    REQUIRE(driver != nullptr);
+    CHECK_FALSE(driver->get_connected());
 }

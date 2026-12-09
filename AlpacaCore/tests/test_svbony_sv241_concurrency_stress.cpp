@@ -36,7 +36,7 @@ void sv241_operate(alpacacore::test::StressCallGuard& guard, alpacacore::SwitchD
     guard([&] { static_cast<void>(sw.get_switch_value(14)); });
     guard([&] { static_cast<void>(sw.get_switch_name(5)); });
     guard([&] { sw.set_switch(1, true); });
-    guard([&] { sw.set_switch_value(8, 50.0); });
+    guard([&] { sw.set_switch_value(9, 50.0); });  // PWM2: PWM1 (8) is read-only
     guard([&] { sw.set_switch(1, false); });
     guard([&] { static_cast<void>(sw.get_device_state()); });
 }

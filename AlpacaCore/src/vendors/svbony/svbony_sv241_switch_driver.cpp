@@ -68,6 +68,12 @@ constexpr int kReadbackAttempts = 3;
 // Connect readings after a restart while the sensors still send their start-up placeholders, one every 0.5 s: about
 // kSv241Warmup in all. Past them the connect completes with what the box reads.
 constexpr int kWarmupAttempts = 30;
+// The box is rated 12 V in (10 A, 15 A overcurrent trip). Its switched DC and dew heater outputs pass the input
+// through, so a supply above kOverVoltage reaches the connected equipment: the driver warns once, and again only
+// after the input has been back at or below kOverVoltageCleared. The served range stays a plausibility limit
+// (0..30 V), so a wrong supply is shown, not refused.
+constexpr double kOverVoltage = 15.0;
+constexpr double kOverVoltageCleared = 14.5;
 
 // Switch ids. The outputs first, in the box's channel order, then the read-only readings.
 enum Sv241SwitchId : std::uint8_t {
@@ -121,8 +127,12 @@ constexpr std::array<SwitchInfo, kSwitchCount> kSwitches{{
      "Dew heater output PWM1, 0 (off) to 253 (full power), set by the box's automatic dew control (read-only)", 0.0,
      kSv241RawMax, 1.0, false},
     {"Dew heater PWM2", "Dew heater output PWM2, 0 (off) to 253 (full power)", 0.0, kSv241RawMax, 1.0, true},
-    {"Input voltage", "Input voltage (V, read-only)", 0.0, 30.0, 0.01, false},
-    {"Power", "Power drawn from the input (W, read-only; the vendor's calibration)", 0.0, 200.0, 0.01, false},
+    {"Input voltage",
+     "Input voltage (V, read-only). The box is rated 12 V; its DC and dew heater outputs pass the input through", 0.0,
+     30.0, 0.01, false},
+    // 450 W is 30 V times the box's 15 A overcurrent trip: a plausibility limit, not a rating.
+    {"Power", "Power drawn from the input (W, read-only; the vendor's calibration). The box is rated 10 A", 0.0, 450.0,
+     0.01, false},
     {"Ambient temperature", "Ambient temperature (degC, read-only)", kTempMin, kTempMax, 0.01, false},
     {"Ambient humidity", "Ambient relative humidity (%, read-only)", 0.0, 100.0, 0.01, false},
     {"Dew point", "Dew point from the ambient temperature and humidity (degC, read-only)", kTempMin, kTempMax, 0.01,
@@ -200,7 +210,7 @@ const std::vector<std::string>& sv241_usb_tokens() {
     return tokens;
 }
 
-bool probe_sv241_port(const std::string& port_path) {
+bool probe_sv241_port(const std::string& port_path, util::TaskClock& clock) {
 #ifndef _WIN32
     std::string error;
     Sv241Boot boot;
@@ -226,16 +236,17 @@ bool probe_sv241_port(const std::string& port_path) {
             ++silent;
             continue;
         }
-        util::default_task_clock().sleep_for(kSv241BootRetry);  // the scan has no driver, so no injected clock
+        clock.sleep_for(kSv241BootRetry);
     }
     return false;
 #else
     (void)port_path;
+    (void)clock;
     return false;
 #endif
 }
 
-std::vector<Sv241PortInfo> enumerate_sv241_ports(const catalog::AttachedDeviceRoots& roots) {
+std::vector<Sv241PortInfo> enumerate_sv241_ports(const catalog::AttachedDeviceRoots& roots, util::TaskClock& clock) {
     clear_probe_restarts();
     struct Candidate {
         std::string path;
@@ -290,7 +301,8 @@ std::vector<Sv241PortInfo> enumerate_sv241_ports(const catalog::AttachedDeviceRo
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         if (candidates[i].held) continue;
         ALPACA_LOG_INFO(kLog, "Probing " + candidates[i].path + " for an SVBONY SV241...");
-        workers.emplace_back([&found, &candidates, i] { found[i] = probe_sv241_port(candidates[i].path) ? 1 : 0; });
+        workers.emplace_back(
+            [&found, &candidates, &clock, i] { found[i] = probe_sv241_port(candidates[i].path, clock) ? 1 : 0; });
     }
     for (auto& w : workers) w.join();
 
@@ -309,8 +321,9 @@ std::vector<Sv241PortInfo> enumerate_sv241_ports(const catalog::AttachedDeviceRo
     return results;
 }
 
-Sv241ConnectionConfig resolve_sv241_by_index(int index, const catalog::AttachedDeviceRoots& roots) {
-    const auto ports = enumerate_sv241_ports(roots);
+Sv241ConnectionConfig resolve_sv241_by_index(int index, const catalog::AttachedDeviceRoots& roots,
+                                             util::TaskClock& clock) {
+    const auto ports = enumerate_sv241_ports(roots, clock);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("SVBONY SV241"), AlpacaError::NotConnected);
     }
@@ -671,6 +684,8 @@ private:
             startup_since_[i] = reading->startup[i] ? std::optional(now) : std::nullopt;
         }
         if (!boot.banner.empty()) firmware_ = boot.banner;
+        over_voltage_ = false;
+        log_input_change(note_input_locked(*reading));
 #else
         (void)port;
         throw AlpacaException("The SVBONY SV241 driver is Linux-only", AlpacaError::DriverException);
@@ -693,6 +708,38 @@ private:
 #endif
     }
 
+    // The over-voltage warning's edge, for log_input_change(): a message when the input crosses kOverVoltage upwards or
+    // falls back to kOverVoltageCleared, nothing otherwise. A start-up placeholder (0 V) is no reading of the input.
+    struct InputChange {
+        bool warn = false;  // WARN when the input went over kOverVoltage, INFO when it came back
+        std::string text;
+    };
+
+    std::optional<InputChange> note_input_locked(const Sv241Reading& r) {
+        if (r.startup[static_cast<std::size_t>(Sv241Sensor::InputVoltage)]) return std::nullopt;
+        const double volts = r.input_volts;
+        if (!over_voltage_ && volts > kOverVoltage) {
+            over_voltage_ = true;
+            return InputChange{true, "The SV241's input reads " + number(volts) +
+                                         " V, above its 12 V rating: its DC and dew heater outputs pass this voltage "
+                                         "to the equipment on them. Check the power supply."};
+        }
+        if (over_voltage_ && volts <= kOverVoltageCleared) {
+            over_voltage_ = false;
+            return InputChange{false, "The SV241's input is back at " + number(volts) + " V"};
+        }
+        return std::nullopt;
+    }
+
+    static void log_input_change(const std::optional<InputChange>& change) {
+        if (!change) return;
+        if (change->warn) {
+            ALPACA_LOG_WARN(kLog, change->text);
+        } else {
+            ALPACA_LOG_INFO(kLog, change->text);
+        }
+    }
+
     // --- The wire ---
 
     // One full reading under the I/O lock, committed under it. A hangup or a loss errno is a lost link at once
@@ -707,9 +754,11 @@ private:
         if (!read.reading) throw AlpacaException("SVBONY SV241: " + read.failure, AlpacaError::DriverException);
         bool restored = false;
         bool restarted = false;
+        std::optional<InputChange> input_change;
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
             if (!connected_.load()) return;
+            input_change = note_input_locked(*read.reading);
             // reading_ has its placeholders merged away, so the box's own last reading decides: one warning per
             // restart, not one per poll of its warm-up.
             const bool starting = looks_restarted(*read.reading);
@@ -719,6 +768,7 @@ private:
             restored = link_health_.on_reply();
         }
         if (restored) ALPACA_LOG_INFO(kLog, "SV241 restored: the poll answered again");
+        log_input_change(input_change);
         if (restarted) {
             ALPACA_LOG_WARN(kLog,
                             "The SV241 seems to have restarted: its sensors read their start-up values. Its "
@@ -849,7 +899,8 @@ private:
             std::string fault;
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
-                if (!link_health_.fault_stale(now)) return false;  // a write's read-back answered meanwhile
+                // Re-checked under the I/O lock: a Disconnect may have reset the health while this waited for it.
+                if (!link_health_.fault_stale(now)) return false;
                 fault = link_health_.fault();
             }
             try {
@@ -994,6 +1045,7 @@ private:
     // A leaf: the reading, the fault latch, the names; never held across an exchange.
     mutable std::mutex data_mutex_;
     std::optional<Sv241Reading> reading_;
+    bool over_voltage_ = false;  // the input is above kOverVoltage and was warned about (guarded by data_mutex_)
     bool box_starting_ = false;  // the box's last reading was all start-up placeholders (guarded by data_mutex_)
     // Per Sv241Sensor: since when the box has sent its start-up placeholder (merge_startup_locked()).
     std::array<std::optional<util::TaskClock::clock::time_point>, kSv241Sensors> startup_since_;
@@ -1031,7 +1083,9 @@ std::unique_ptr<SwitchDriver> create_svbony_sv241_switch_deferred(
 
 std::unique_ptr<SwitchDriver> create_svbony_sv241_switch_by_index(int device_number, int index,
                                                                   util::TaskClock& clock) {
-    return create_svbony_sv241_switch_deferred(device_number, [index] { return resolve_sv241_by_index(index); }, clock);
+    // The resolver runs inside the Connect, so its scan sleeps on the driver's clock (decision 0005 rule 1).
+    return create_svbony_sv241_switch_deferred(
+        device_number, [index, &clock] { return resolve_sv241_by_index(index, {}, clock); }, clock);
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_sv241_link_lost_at_for_testing(SwitchDriver& driver) {

@@ -24,8 +24,9 @@ void register_svbony_power_factory(DeviceCatalog& catalog) {
     Factory factory;
     factory.key = DeviceKey{"svbony", DeviceType::Switch};
     factory.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
-        if (config.get(kSvbonySv241ConnectionType) == "serial") {
-            // A saved serial entry with no port is refused at connect by the driver's factory (it needs a port).
+        // A serial entry with no port saved falls back to auto-detect, as the PrimaLuceLab entries do: the driver's
+        // explicit-port factory refuses an empty port when it is built, which is at registration, not at Connect.
+        if (config.get(kSvbonySv241ConnectionType) == "serial" && !config.get(kSvbonySv241PortPath).empty()) {
             return vendor::svbony::create_svbony_sv241_switch(device_number, config.get(kSvbonySv241PortPath));
         }
         return vendor::svbony::create_svbony_sv241_switch_by_index(device_number,
