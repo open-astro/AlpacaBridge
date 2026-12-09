@@ -15,6 +15,7 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -105,6 +106,12 @@ public:
         std::lock_guard<std::mutex> guard(mutex_);
         before_sleep_ = std::move(stored);
     }
+
+    /// Off by default. On, a sleep_for() does not block: the sleeping thread advance()s the clock by the duration
+    /// itself. For a driver whose sleeps pace a fake device that keeps its own time on this clock (the SVBONY SV241
+    /// Connect's boot and warm-up retries), so the test needs no thread to step each sleep. The sleeping thread then
+    /// takes the due waiters' mutexes, so it must not hold a mutex a due waiter waits with (decision 0005).
+    void set_sleeps_advance(bool on) { sleeps_advance_.store(on); }
 
     /// The virtual time. Each call is counted (now_calls()) under the same
     /// lock that reads the time, so a call counted after an advance() has
@@ -221,6 +228,10 @@ public:
         }
         if (before_sleep) {
             (*before_sleep)();
+        }
+        if (sleeps_advance_.load()) {
+            if (duration > std::chrono::nanoseconds::zero()) advance(duration);
+            return;
         }
         std::unique_lock<std::mutex> guard(mutex_);
         if (duration <= std::chrono::nanoseconds::zero()) {
@@ -479,6 +490,7 @@ private:
     std::shared_ptr<const BeforeBlock> before_block_;            // guarded by mutex_
     std::shared_ptr<const std::function<void()>> before_sleep_;  // guarded by mutex_
     std::shared_ptr<const AfterWake> after_wake_;                // guarded by mutex_
+    std::atomic<bool> sleeps_advance_{false};
 };
 
 // Run a hook on the test thread after sampling time. A hook can remove itself or call the driver

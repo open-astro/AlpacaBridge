@@ -21,6 +21,7 @@
     "AlpacaCore/external/Losmandy",
     "AlpacaCore/external/OnStep",
     "AlpacaCore/external/PrimaLuceLab",
+    "AlpacaCore/external/SVBONY-SV241",
     "AlpacaCore/external/SynScan",
     "AlpacaCore/external/WandererAstro",
     "AlpacaCore/external/iOptron",
@@ -62,6 +63,7 @@
     {"name": "gphoto2-cli", "check": {"provider": "github-release", "repo": "gphoto/gphoto2"}, "baseline": "2.5.32"}
   ],
   "no_upstream": [
+    {"path": "AlpacaCore/external/SVBONY-SV241", "reason": "the SV241 Pro protocol notes are written in this repository from the frames in issue #3349 and captures on the rig; SVBONY publishes no protocol document"},
     {"path": "AlpacaCore/external/ZWO/asiair-plus", "reason": "udev rules written in this repository for the ASIAIR Plus board; there is no upstream source"}
   ],
   "vendors": {

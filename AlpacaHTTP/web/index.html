@@ -1601,8 +1601,9 @@
 
                 </div>
 
-                <!-- SVBONY Camera Configuration -->
-                <div id="svbony-config" data-vendor="svbony" data-device-type="camera" class="vendor-config" style="display: none;">
+                <!-- SVBONY Camera and SV241 Power Box Configuration -->
+                <div id="svbony-config" data-vendor="svbony" class="vendor-config" style="display: none;">
+                  <div id="svbony-camera-config" data-device-type="camera">
                     <h3>SVBONY Camera Configuration</h3>
 
                     <div class="form-group">
@@ -1610,7 +1611,36 @@
                         <input type="number" id="svbony-camera-index" name="svbonyCameraIndex" data-config-key="cameraIndex" value="0" min="0" data-config-blank="default">
                         <small>0-based index from the SVBONY SDK enumeration.</small>
                     </div>
+                  </div>
 
+                  <div id="svbony-sv241-config" data-device-type="switch" style="display: none;">
+                    <h3>SVBONY SV241 Pro Power Box Configuration</h3>
+                    <small style="color: var(--form-note-text);">The USB SV241 Pro: five 12&nbsp;V DC outputs, two USB groups, an adjustable 0&ndash;15.3&nbsp;V output and two dew heater outputs, with input voltage, power, ambient temperature, humidity, dew point and lens temperature as read-only switches. Connecting only reads the box: no output changes until a client sets one. Setting the adjustable output to on sets it to its maximum, 15.3&nbsp;V.</small>
+
+                    <div class="form-group">
+                        <label for="svbony-sv241-connection-type">Connection Type:</label>
+                        <select id="svbony-sv241-connection-type" name="svbonySv241ConnectionType" data-config-key="connectionType" data-config-blank="default">
+                            <option value="auto">Auto-Detect (Recommended)</option>
+                            <option value="serial">Serial Port</option>
+                        </select>
+                    </div>
+
+                    <div id="svbony-sv241-auto-config" class="connection-config">
+                        <div class="form-group">
+                            <label for="svbony-sv241-index">SV241 Index:</label>
+                            <input type="number" id="svbony-sv241-index" name="svbonySv241Index" data-config-key="sv241Index" value="0" min="0" data-config-save="manual">
+                            <small>0-based index when more than one SV241 is plugged in.</small>
+                        </div>
+                    </div>
+
+                    <div id="svbony-sv241-serial-config" class="connection-config" style="display: none;">
+                        <div class="form-group">
+                            <label for="svbony-sv241-port-path">Serial Port:</label>
+                            <input type="text" id="svbony-sv241-port-path" name="svbonySv241PortPath" data-config-key="portPath" placeholder="/dev/ttyUSB0" data-config-save="trim" data-config-blank="default">
+                            <small>USB serial port path (e.g., /dev/ttyUSB0 on Linux).</small>
+                        </div>
+                    </div>
+                  </div>
                 </div>
 
                 <!-- Altair Camera Configuration -->

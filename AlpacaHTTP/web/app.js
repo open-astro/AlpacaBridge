@@ -3406,6 +3406,7 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('qhy-config').style.display = 'block';
     } else if (vendor === 'svbony') {
         document.getElementById('svbony-config').style.display = 'block';
+        updateSvbonyConfigFields();
     } else if (vendor === 'altair') {
         document.getElementById('altair-config').style.display = 'block';
     } else if (vendor === 'iguider') {
@@ -3631,6 +3632,31 @@ function updateJackeryConfigFields() {
         });
     }
 });
+
+// SVBONY offers its cameras and the SV241 Pro power box (Switch) from one vendor block: show the one the Device Type
+// names, and disable the other's inputs so their values cannot leak into this device's config.
+function updateSvbonyConfigFields() {
+    const camera = document.getElementById('svbony-camera-config');
+    const sv241 = document.getElementById('svbony-sv241-config');
+    if (!camera || !sv241) {
+        return;
+    }
+    const deviceTypeSelect = document.getElementById('device-type');
+    const isSwitch = (deviceTypeSelect ? normalizeDeviceType(deviceTypeSelect.value) : 'camera') === 'switch';
+    camera.style.display = isSwitch ? 'none' : 'block';
+    sv241.style.display = isSwitch ? 'block' : 'none';
+    setFieldGroupEnabled(camera, !isSwitch);
+    setFieldGroupEnabled(sv241, isSwitch);
+}
+
+const svbonySv241ConnectionType = document.getElementById('svbony-sv241-connection-type');
+if (svbonySv241ConnectionType) {
+    svbonySv241ConnectionType.addEventListener('change', function() {
+        const serial = this.value === 'serial';
+        document.getElementById('svbony-sv241-auto-config').style.display = serial ? 'none' : 'block';
+        document.getElementById('svbony-sv241-serial-config').style.display = serial ? 'block' : 'none';
+    });
+}
 
 // PrimaLuceLab offers a Focuser, the ARCO Rotator, the ECCO2 ObservingConditions and the ALTO or GIOTTO
 // CoverCalibrator from one vendor block, as the iFR does: show the one the Device Type names, and disable the others'
@@ -4931,6 +4957,11 @@ document.getElementById('device-form').addEventListener('submit', async function
         if (deviceData.connectionType !== 'serial') {
             const ifrIndex = readOptionalNumber(formData, `${prefix}Index`);
             deviceData.ifrIndex = ifrIndex !== null ? ifrIndex : 0;
+        }
+    } else if (deviceData.vendor === 'svbony' && normalizedType === 'switch') {
+        if (deviceData.connectionType !== 'serial') {
+            const sv241Index = readOptionalNumber(formData, 'svbonySv241Index');
+            deviceData.sv241Index = sv241Index !== null ? sv241Index : 0;
         }
     } else if (deviceData.vendor === 'primalucelab') {
         // Both halves carry the same fields under their own prefixed names (the FormData collision rule).

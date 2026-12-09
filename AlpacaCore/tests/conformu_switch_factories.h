@@ -73,6 +73,11 @@
 
 #include "fake_serial_streamer.h"
 #endif
+#ifdef FAKE_CONFORMU_SVBONY_POWER
+#include <alpacacore/vendor/svbony/svbony_sv241_switch_driver.h>
+
+#include "fake_svbony_sv241.h"
+#endif
 #ifdef FAKE_CONFORMU_PLAYERONE
 #include <alpacacore/util/thermal_camera_choice.h>
 #include <alpacacore/vendor/playerone/playerone_switch_driver.h>
@@ -241,6 +246,17 @@ inline FakeSerialStreamer& wandererastro_box() {
 }
 inline std::unique_ptr<SwitchDriver> make_wandererastro_box_switch(int device_number) {
     return vendor::wandererastro::create_wandererastro_box_switch(device_number, wandererastro_box().slave_path());
+}
+#endif
+
+#ifdef FAKE_CONFORMU_SVBONY_POWER
+// The SV241 Pro over a pseudo-terminal: writes apply and read back, the six sensors read their default raw values.
+inline FakeSvbonySv241& svbony_sv241() {
+    static FakeSvbonySv241 box;
+    return box;
+}
+inline std::unique_ptr<SwitchDriver> make_svbony_sv241_switch(int device_number) {
+    return vendor::svbony::create_svbony_sv241_switch(device_number, svbony_sv241().slave_path());
 }
 #endif
 
