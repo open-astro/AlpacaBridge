@@ -961,22 +961,33 @@ public:
         bool use_bulb;
         bool use_mlu;
         std::chrono::nanoseconds margin;
-        // Decision 0020 rule 9: reserved under mutex_ with the settings snapshot, so an ISO or ROI write cannot slip
-        // in before session_.start() publishes Exposing. A refused or throwing start releases it.
+        // Decision 0020 rule 9: reserved under mutex_ first, so an ISO or ROI write cannot slip in before
+        // session_.start() publishes Exposing, a closed session raises NotConnected (rule 8), and an AbortExposure
+        // that arrives during the wait below is recorded, not lost. A refused or throwing start releases it.
         util::CaptureReservation reservation;
-        (void)session_.wait_until_idle();  // an aborted body still in libgphoto2 (rule 5), without mutex_ (rule 6)
         {
             std::lock_guard<std::mutex> lock(mutex_);
             validate_exposure_locked(duration);
+            reservation = session_.reserve();
+        }
+        // An aborted body still in libgphoto2 (rule 5), waited for without mutex_ (rule 6), the reservation held.
+        const bool idle = session_.wait_until_idle();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            // A disconnect during the wait dropped the reservation (rule 8); its join keeps the session busy, so this
+            // comes before the body check below.
+            if (!session_.starting()) {
+                throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
+            }
+            ensure_connected();
             // The mirror lock-up read below is an SDK call, and libgphoto2 serves one caller per handle: a body that
-            // the watchdog failed, or that an abort cancelled, can still be inside it (there is no capture cancel).
-            // wait_until_idle() above waited up to kBodyStopWait for it (rules 2 and 5); a body still there is
-            // refused here rather than read beside. Before reserve(), which locks the settings itself.
-            if (session_.settings_locked()) {
+            // the watchdog failed, or that an abort cancelled, can still be inside it past kBodyStopWait (there is no
+            // capture cancel), so the start is refused rather than read beside it. A body that has published its
+            // frame makes no more SDK calls, and session_.start() waits for it to return.
+            if (!idle && (session_.failure() || !session_.image_ready())) {
                 throw AlpacaException("GPhoto: an exposure is in progress or still finishing; try again",
                                       AlpacaError::InvalidOperation);
             }
-            reservation = session_.reserve();
             active_handle = handle_;
             // Follow the camera's own mirror lock-up menu setting; the driver never writes it. With it on, the
             // body answers gp_camera_capture only after a 60 s timeout, so the shutter is fired with two

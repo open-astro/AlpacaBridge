@@ -110,8 +110,9 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   mirror lock-up read, so that SDK call never runs beside a body still inside libgphoto2. libgphoto2 has
   no capture-cancel primitive: a body the watchdog failed or an abort cancelled inside a native
   `gp_camera_capture()` stays there until the call returns. So AbortExposure and StopExposure call
-  `session_.cancel()` and return (rule 5, the ZWO pattern); StartExposure and each of those setters first
-  wait for that body with `session_.wait_until_idle()`, without `mutex_`, up to `kBodyStopWait` (40 s:
+  `session_.cancel()` and return (rule 5, the ZWO pattern); StartExposure (after its reservation, so an
+  abort during the wait is recorded and a disconnect raises NotConnected, rules 8 and 9) and each of those
+  setters first wait for that body with `session_.wait_until_idle()`, without `mutex_`, up to `kBodyStopWait` (40 s:
   the 30 s longest native shutter plus the download, which also covers the 15 s aborted bulb frame wait;
   not measured on a rig), and refuse only if it outlasts that; a disconnect joins it. Each bulb and mirror
   lock-up pump slice is the poll step, and every pass goes through a zero `CaptureControl::wait_for`, so

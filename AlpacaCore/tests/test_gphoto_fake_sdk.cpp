@@ -3245,9 +3245,12 @@ namespace {
 struct HeldNativeCapture {
     alpacacore::test::Latch latch;
     std::atomic<bool> armed{false};
+    std::atomic<int> captures{0};
     void install(FakeGPhotoSDK& fake) {
         fake.before_call = [this](const std::string& name) {
-            if (name == "capture_and_download" && armed.load()) latch.block();
+            if (name != "capture_and_download") return;
+            ++captures;
+            if (armed.load()) latch.block();
         };
     }
 };
@@ -3350,6 +3353,82 @@ TEST_CASE("GPhoto camera fake - StartExposure after AbortExposure waits for the 
         CHECK(driver->get_image_ready());
     }
     driver->set_connected(false);
+}
+
+// Decision 0020 rules 5 and 9 (#3331 review): a StartExposure waiting for the aborted native capture holds its
+// reservation, so an AbortExposure sent while it waits is recorded and no second exposure fires once the capture
+// returns.
+TEST_CASE("GPhoto camera fake - AbortExposure while StartExposure waits for the native capture ends that start",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    HeldNativeCapture held;
+    held.install(fake);
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    held.armed.store(true);
+    driver->start_exposure(1.0, true);
+    REQUIRE(held.latch.wait_entered());
+    driver->abort_exposure();
+    const int captures = held.captures.load();
+
+    const auto waits = clock.wait_count();
+    auto second = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { driver->start_exposure(0.01, true); });
+    });
+    const bool parked = clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5));
+    if (!parked) held.latch.release();
+    REQUIRE(parked);
+    const int abort_code = alpacacore::test::worker_code_of([&] { driver->abort_exposure(); });
+    held.armed.store(false);
+    held.latch.release();
+    CHECK(abort_code == 0);
+    CHECK(second.get() == 0);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+    CHECK(held.captures.load() == captures);
+    driver->set_connected(false);
+}
+
+// Decision 0020 rule 8 (#3331 review): a StartExposure waiting for the aborted native capture when a Disconnect
+// begins raises NotConnected, not InvalidOperation, while the Disconnect still waits for the capture.
+TEST_CASE("GPhoto camera fake - StartExposure waiting for the native capture raises NotConnected on a Disconnect",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    HeldNativeCapture held;
+    held.install(fake);
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    held.armed.store(true);
+    driver->start_exposure(1.0, true);
+    REQUIRE(held.latch.wait_entered());
+    driver->abort_exposure();
+
+    const auto waits = clock.wait_count();
+    auto second = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { driver->start_exposure(0.01, true); });
+    });
+    const bool parked = clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5));
+    if (!parked) held.latch.release();
+    REQUIRE(parked);
+    auto disconnect = std::async(
+        std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { driver->set_connected(false); }); });
+    const bool second_returned = second.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    held.armed.store(false);
+    held.latch.release();
+    REQUIRE(second_returned);
+    CHECK(second.get() == alpacacore::AlpacaError::NotConnected);
+    CHECK(disconnect.get() == 0);
+    CHECK_FALSE(driver->get_connected());
 }
 
 // Decision 0020 rule 5 (#3331): a setting refused while the body is busy waits for the aborted body first, so a
