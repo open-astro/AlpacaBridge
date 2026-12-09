@@ -72,4 +72,4 @@ primalucelab	focuser	fake_primalucelab.h	pending	6	-	not run yet: the fake rows 
 primalucelab	rotator	fake_primalucelab.h	pending	6	-	not run yet: the fake rows are added with the driver, and the first arm64 ConformU run of FakePrimaLuceLab is recorded after the rig run on an ESATTO 2" LP with an ARCO 2"
 primalucelab	observingconditions	fake_primalucelab_ecco.h	pending	6	-	not run yet: the first arm64 ConformU run of FakePrimaLuceLabEcco is recorded after the rig run on an ECCO2
 primalucelab	covercalibrator	fake_primalucelab_alto.h	pending	6	-	not run yet: the first arm64 ConformU run of FakePrimaLuceAlto is still to be recorded; the ALTO-1 and ALTO-2 rig reports are in AlpacaCore/conformu/PrimaLuceLab
-primalucelab	covercalibrator	fake_primalucelab_giotto.h	pending	6	-	not run yet: the first arm64 ConformU run of FakePrimaLuceGiotto is still to be recorded; the GIOTTO 120, 150 and 255 rig reports are in AlpacaCore/conformu/PrimaLuceLab
+primalucelab	covercalibrator	fake_primalucelab_giotto.h	run	6	AlpacaCore/conformu/PrimaLuceLab/Fake/Fake-covercalibrator-fake_primalucelab_giotto-Linux-arm64.txt	-

@@ -14,7 +14,7 @@
 # iEFW and QHY integrated filter wheels and the remotealpaca and WeeWX ObservingConditions since slice 6, the Jackery
 # SafetyMonitor and gauge Switch, and the ZWO dew heater,
 # ASIAIR Pro and ASIAIR Plus switches and the ToupTek thermal switch, AFW filter
-# wheel and AAF focuser since #2697; a row runs
+# wheel and AAF focuser since #2697, and the PrimaLuceLab GIOTTO flat panel; a row runs
 # only when its fake can pass ConformU on merit, and every other roster row is
 # pending with its reason),
 # one matrix job per row,
@@ -73,6 +73,8 @@ on:
       - "AlpacaCore/include/alpacacore/vendor/openweather/**"
       - "AlpacaCore/src/vendors/jackery/**"
       - "AlpacaCore/include/alpacacore/vendor/jackery/**"
+      - "AlpacaCore/src/vendors/primalucelab/**"
+      - "AlpacaCore/include/alpacacore/vendor/primalucelab/**"
       # The fakes, clocks and ConformU factories that fake_conformu_server
       # includes.
       - "AlpacaCore/tests/fake_skywatcher_*.h"
@@ -101,6 +103,7 @@ on:
       - "AlpacaCore/tests/fake_ioptron_ieaf.h"
       - "AlpacaCore/tests/fake_ioptron_ifr.h"
       - "AlpacaCore/tests/fake_primalucelab.h"
+      - "AlpacaCore/tests/fake_primalucelab_giotto.h"
       - "AlpacaCore/tests/fake_qhy_qfocuser.h"
       - "AlpacaCore/tests/conformu_filterwheel_factories.h"
       - "AlpacaCore/tests/fake_zwo_efw_sdk.h"
