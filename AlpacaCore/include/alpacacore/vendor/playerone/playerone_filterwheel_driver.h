@@ -13,9 +13,11 @@
 #pragma once
 
 #include <alpacacore/filterwheel_driver.h>
+#include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/playerone/playerone_pw_sdk.h>
 
 #include <memory>
+#include <optional>
 
 namespace alpacacore::vendor::playerone {
 
@@ -30,11 +32,15 @@ namespace alpacacore::vendor::playerone {
 std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_number, int wheel_index);
 
 /**
- * @brief As above, over an injected PW SDK (issue #1256). The two-argument
+ * @brief As above, over an injected PW SDK (issue #1256) and task clock (decision 0005). The two-argument
  *        factory passes the real PlayerOnePWSDKWrapper singleton; tests pass a
- *        fake. The SDK is not owned and must outlive the driver.
+ *        fake. The SDK and the clock are not owned and must outlive the driver.
  */
-std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_number, int wheel_index,
-                                                                PlayerOnePWSDK& sdk);
+std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_number, int wheel_index, PlayerOnePWSDK& sdk,
+                                                                util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam (#3253): reads and clears the wheel's loss stamp (decision 0009 rule 3); a driver that is not a Player
+/// One PW is a bad_cast.
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver);
 
 }  // namespace alpacacore::vendor::playerone

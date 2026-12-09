@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/touptek/touptek_filterwheel_driver.h>
 #include <alpacacore/version.h>
@@ -326,6 +327,74 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - failed Position reads are not serve
     CHECK(wheel.driver->get_link_fault().empty());
     CHECK(wheel.driver->get_position() == 0);
     CHECK(wheel.reads() == before + 1);
+}
+
+// Decision 0009 rule 2(b), issue #3253: a latched Position fault that has stood for util::kLinkStalenessBound on the
+// task clock is a lost link, found by the next failed read (the driver has no poll).
+// Falsified by: touptek_filterwheel_driver.cpp get_position() without lose_link_if_fault_stale_locked() in its catch
+// (the fault stands for ever with Connected true), or that function passing link_.mark_lost() another time than
+// clock_.now() (a wrong loss stamp), or not closing the wheel at the loss (close_filter_wheel not called), or a
+// Connect that leaves the loss reason in get_link_fault().
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a Position fault standing for the staleness bound loses the link",
+          "[touptek][filterwheel][unit][position-cache][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    using alpacacore::vendor::touptek::consume_link_lost_at_for_testing;
+    ConnectedAfw wheel;
+    wheel.fake.throw_from.insert(kPositionCall);
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        CHECK_THROWS(wheel.driver->get_position());
+    }
+    wheel.clock.advance(alpacacore::util::kLinkStalenessBound - 1s);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, AlpacaError::DriverException);
+    CHECK(wheel.driver->get_connected());  // just under the bound: a fault (rule 1)
+
+    wheel.clock.advance(1s);
+    const auto lost_at = wheel.clock.now();
+    const int closes = wheel.fake.call_count("close_filter_wheel");
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(wheel.driver->get_connected());
+    CHECK(wheel.driver->get_device_state().empty());
+    CHECK(wheel.driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(wheel.fake.call_count("close_filter_wheel") == closes + 1);  // the wheel may still be attached
+    require_alpaca_error([&] { wheel.driver->set_position(1); }, AlpacaError::NotConnected);
+    wheel.clock.advance(5s);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK(consume_link_lost_at_for_testing(*wheel.driver) == lost_at);  // stamped once, at the loss (rule 3)
+    CHECK(wheel.fake.call_count("open_filter_wheel_by_id") == 1);       // nothing reopened it (rule 4)
+
+    // The next Connect relinks with a fresh open and clears the reason and the stamp.
+    wheel.fake.throw_from.erase(kPositionCall);
+    wheel.clock.advance(1s);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, AlpacaError::NotConnected);
+    wheel.connect();
+    REQUIRE(wheel.driver->get_connected());
+    CHECK(wheel.fake.call_count("open_filter_wheel_by_id") == 2);
+    CHECK(wheel.driver->get_link_fault().empty());
+    CHECK(wheel.driver->get_position() == 0);
+}
+
+// Falsified by: touptek_filterwheel_driver.cpp set_connected(false) returning early on a lost link (Connected already
+// reads false), so the kept loss reason outlives the Disconnect (decision 0009 rule 5); or a Connect that does not
+// consume the loss stamp (link_.begin_connect(): the stamp kept across the Disconnect is still there after it).
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a Disconnect of a lost wheel clears the loss reason and Connect the stamp",
+          "[touptek][filterwheel][unit][position-cache][link]") {
+    ConnectedAfw wheel;
+    wheel.fake.throw_from.insert(kPositionCall);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(wheel.driver->get_position());
+    }
+    wheel.clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(wheel.driver->get_link_fault().empty());
+    const int closes = wheel.fake.call_count("close_filter_wheel");
+
+    wheel.driver->set_connected(false);
+    CHECK(wheel.driver->get_link_fault().empty());
+    CHECK(wheel.fake.call_count("close_filter_wheel") == closes);  // closed once, at the loss
+    wheel.fake.throw_from.erase(kPositionCall);
+    wheel.connect();  // the stamp outlived the Disconnect (decision 0009 Alternative E); this Connect consumes it
+    REQUIRE(wheel.driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*wheel.driver).has_value());
 }
 
 // Falsified by: touptek_filterwheel_driver.cpp caching a -1 frame (the second poll is served -1 from the cache:
