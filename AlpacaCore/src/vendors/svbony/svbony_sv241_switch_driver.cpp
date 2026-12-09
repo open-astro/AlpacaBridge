@@ -424,8 +424,7 @@ public:
     double get_switch_value(int id) const override {
         info(id);
         std::lock_guard<std::mutex> lock(data_mutex_);
-        require_serving_locked();
-        return value_locked(id);
+        return value_locked(id, require_serving_locked());
     }
 
     void set_switch_value(int id, double value) override {
@@ -657,6 +656,7 @@ private:
         const auto now = clock_.now();
         std::lock_guard<std::mutex> lock(data_mutex_);
         reading_ = *reading;
+        box_starting_ = looks_restarted(*reading);
         for (std::size_t i = 0; i < startup_since_.size(); ++i) {
             startup_since_[i] = reading->startup[i] ? std::optional(now) : std::nullopt;
         }
@@ -700,7 +700,11 @@ private:
         {
             std::lock_guard<std::mutex> lock(data_mutex_);
             if (!connected_.load()) return;
-            restarted = looks_restarted(*read.reading) && reading_ && !looks_restarted(*reading_);
+            // reading_ has its placeholders merged away, so the box's own last reading decides: one warning per
+            // restart, not one per poll of its warm-up.
+            const bool starting = looks_restarted(*read.reading);
+            restarted = starting && !box_starting_;
+            box_starting_ = starting;
             reading_ = merge_startup_locked(*read.reading, clock_.now());
             restored = link_health_.on_reply();
         }
@@ -906,10 +910,7 @@ private:
         return value;
     }
 
-    // Called after require_serving_locked(), which refuses a missing reading; checked again for clang-tidy.
-    double value_locked(int id) const {
-        if (!reading_) throw AlpacaException("SVBONY SV241 has no reading yet", AlpacaError::DriverException);
-        const Sv241Reading& r = *reading_;
+    double value_locked(int id, const Sv241Reading& r) const {
         switch (id) {
             case kInputVoltage:
                 return checked(id, r.input_volts);
@@ -954,15 +955,16 @@ private:
     }
 
     // Decision 0009 rule 1: while the fault is latched the last good values are not served, and nothing is written.
-    void require_serving_locked() const {
+    // Returns the reading to serve. A connected driver always holds one: the Connect commits it before Connected turns
+    // true, and a lost link clears both together, so the last check only guards that invariant.
+    const Sv241Reading& require_serving_locked() const {
         require_connected_locked();
         if (link_health_.faulted()) {
             throw AlpacaException("SVBONY SV241 communications compromised: " + link_health_.fault(),
                                   AlpacaError::DriverException);
         }
-        if (!reading_) {
-            throw AlpacaException("SVBONY SV241 has no reading yet", AlpacaError::DriverException);
-        }
+        if (!reading_) throw AlpacaException("SVBONY SV241 has no reading yet", AlpacaError::DriverException);
+        return *reading_;
     }
 
     int device_number_;
@@ -982,6 +984,7 @@ private:
     // A leaf: the reading, the fault latch, the names; never held across an exchange.
     mutable std::mutex data_mutex_;
     std::optional<Sv241Reading> reading_;
+    bool box_starting_ = false;  // the box's last reading was all start-up placeholders (guarded by data_mutex_)
     // Per Sv241Sensor: since when the box has sent its start-up placeholder (merge_startup_locked()).
     std::array<std::optional<util::TaskClock::clock::time_point>, kSv241Sensors> startup_since_;
     std::string firmware_;  // the banner of the last restart this driver saw; kept across a reconnect

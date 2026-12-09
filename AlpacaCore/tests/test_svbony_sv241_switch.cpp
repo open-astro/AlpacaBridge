@@ -17,13 +17,18 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/vendor/svbony/svbony_sv241_protocol_wrapper.h>
 #include <alpacacore/vendor/svbony/svbony_sv241_switch_driver.h>
 #include <alpacacore/version.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
@@ -63,6 +68,34 @@ constexpr int kAmbient = 12;
 constexpr int kHumidity = 13;
 constexpr int kDewPoint = 14;
 constexpr int kLens = 15;
+
+// serial_link.h's test seam for the write() under SerialLink::write_all(), installed until the scope ends. A pty's
+// write() fails only once the far end is gone, so a write error the link survives has no test without it.
+class WriteSeam {
+public:
+    explicit WriteSeam(alpacacore::util::TtyWriteFn fn)
+        : saved_(alpacacore::util::tty_write_syscall_for_testing().exchange(fn)) {}
+    ~WriteSeam() { alpacacore::util::tty_write_syscall_for_testing().store(saved_); }
+    WriteSeam(const WriteSeam&) = delete;
+    WriteSeam& operator=(const WriteSeam&) = delete;
+
+private:
+    alpacacore::util::TtyWriteFn saved_;
+};
+
+// EINVAL is no loss errno (is_serial_loss_errno()): the write fails and the link stays.
+ssize_t write_einval(int, const void*, std::size_t) {
+    errno = EINVAL;
+    return -1;
+}
+
+// The next g_writes_left writes go through, then each fails with EIO, a pulled cable's errno.
+std::atomic<int> g_writes_left{0};
+ssize_t write_then_eio(int fd, const void* buf, std::size_t len) {
+    if (g_writes_left.fetch_sub(1) > 0) return ::write(fd, buf, len);
+    errno = EIO;
+    return -1;
+}
 
 struct Sv241Rig : alpacacore::test::PolledRig<FakeSvbonySv241, alpacacore::SwitchDriver> {
     Sv241Rig()
@@ -607,6 +640,101 @@ TEST_CASE("SVBONY SV241 Switch Driver - a write to an unplugged box loses the li
     CHECK(d.get_link_fault().find("serial link lost") != std::string::npos);
 }
 
+// Falsified by: svbony_sv241_switch_driver.cpp write_output() throwing NotConnected for a write that failed with no
+// loss errno.
+TEST_CASE("SVBONY SV241 Switch Driver - a write that cannot be sent fails, a lost read-back loses the link",
+          "[svbony][sv241][switch][fake][link-lost]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    {
+        const WriteSeam seam(write_einval);
+        const auto msg = alpaca_error_message([&] { d.set_switch(kDc1, true); }, AlpacaError::DriverException);
+        CHECK(msg.find("writing switch 0 failed") != std::string::npos);
+    }
+    CHECK(d.get_connected());  // the link survives a write error that is no loss
+    CHECK(rig.fake().sets().empty());
+
+    g_writes_left.store(1);  // the Set goes out, the read-back's Status request finds the cable gone
+    {
+        const WriteSeam seam(write_then_eio);
+        require_alpaca_error([&] { d.set_switch(kDc1, true); }, AlpacaError::NotConnected);
+    }
+    CHECK_FALSE(d.get_connected());
+    CHECK(d.get_link_fault().find("serial link lost") != std::string::npos);
+    CHECK(rig.fake().sets().size() == 1);
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp open_and_identify() treating a dead link during the reads as a silent
+// box (the Connect would retry and restart a box that is gone).
+TEST_CASE("SVBONY SV241 Switch Driver - a box unplugged during the Connect's reads fails it",
+          "[svbony][sv241][switch][fake][link-lost]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    const std::string node = rig.fake().slave_path();
+    g_writes_left.store(0);
+    {
+        const WriteSeam seam(write_then_eio);
+        const auto msg = alpaca_error_message([&] { rig.driver().set_connected(true); }, AlpacaError::NotConnected);
+        CHECK(msg.find("went away during the connect") != std::string::npos);
+    }
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));
+    CHECK(rig.fake().boots() == 1);  // the open's restart only: no forced one for a box that is gone
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp open_and_identify() ignoring forced.dead after sv241_reset().
+TEST_CASE("SVBONY SV241 Switch Driver - a box unplugged during the forced restart fails the Connect",
+          "[svbony][sv241][switch][fake][link-lost]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    const std::string node = rig.fake().slave_path();
+    REQUIRE(rig.connect());  // parks the port: the next open is quiet
+    auto& d = rig.driver();
+    d.set_connected(false);
+
+    rig.fake().set_hung(true);  // the quiet open gets no answer, so the Connect restarts the box
+    rig.fake().unplug_at(FakeSvbonySv241::Unplug::AtReset);
+    const auto msg = alpaca_error_message([&] { d.set_connected(true); }, AlpacaError::NotConnected);
+    CHECK(msg.find("failed while the box restarted") != std::string::npos);
+    CHECK_FALSE(d.get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp poll_once() deciding the restart from reading_ (whose placeholders are
+// merged away), which warned on every poll of the warm-up.
+TEST_CASE("SVBONY SV241 Switch Driver - a box that restarts mid-session is reported", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    std::atomic<int> warnings{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.find("seems to have restarted") != std::string_view::npos)
+                                                     warnings.fetch_add(1);
+                                             });
+    rig.fake().start_warmup(60s);  // every sensor sends its start-up placeholder, as after a power cycle
+    rig.tick();
+    CHECK(warnings.load() == 1);
+    CHECK(d.get_switch_value(kAmbient) == Catch::Approx(20.0));  // the last real value, for the warm-up
+    rig.tick();
+    CHECK(warnings.load() == 1);  // once per restart, not once per poll
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp value_locked() serving a dew point for a humidity of 0.
+TEST_CASE("SVBONY SV241 Switch Driver - a humidity of 0 has no dew point", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_raw(0x06, 25400);  // 0 %
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK(d.get_switch_value(kHumidity) == Catch::Approx(0.0));
+    const auto msg = alpaca_error_message([&] { (void)d.get_switch_value(kDewPoint); }, AlpacaError::DriverException);
+    CHECK(msg.find("humidity above 0") != std::string::npos);
+}
+
 TEST_CASE("SVBONY SV241 Switch Driver - a refused poll thread fails the Connect", "[svbony][sv241][switch][fake]") {
     FakeSvbonySv241 fake;
     REQUIRE(fake.ok());
@@ -778,6 +906,23 @@ TEST_CASE("SVBONY SV241 scan - parks the ports it opens and restarts nothing tha
     driver->set_connected(false);
 }
 
+// Falsified by: svbony_sv241_switch_driver.cpp probe_sv241_port() returning false at the first boot text.
+TEST_CASE("SVBONY SV241 scan - skips a node it cannot open and waits out a booting box",
+          "[svbony][sv241][autodetect][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSvbonySv241 box;
+    box.boot_next(1);  // the probe's first read gets boot text: the box is still starting
+    tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", box.slave_path());
+    // A CH340 name whose node is no tty: the open's line setup fails, and the probe skips it.
+    const auto not_a_tty = tree.dev() / "not-a-tty";
+    { std::ofstream(not_a_tty) << "x"; }
+    tree.add_by_id_link("usb-1a86_USB_Serial_FILE-if00-port0", not_a_tty.string());
+    const auto ports = sv::enumerate_sv241_ports(tree.roots());
+    REQUIRE(ports.size() == 1);
+    CHECK(ports[0].port_path == canonical(box.slave_path()));
+    CHECK(box.count(0x03) == 2);  // the boot text, then the reply
+}
+
 // Falsified by: svbony_sv241_switch_driver.cpp open_and_identify() without take_probe_restart().
 TEST_CASE("SVBONY SV241 scan - the Connect after a probe that restarted the box waits out its start-up",
           "[svbony][sv241][autodetect][fake]") {
@@ -820,4 +965,61 @@ TEST_CASE("SVBONY SV241 scan - USB tokens", "[svbony][sv241][autodetect][unit]")
     CHECK(std::find(tokens.begin(), tokens.end(), "1a86") != tokens.end());  // the rig's CH340, 1a86:7523
     CHECK(std::find(tokens.begin(), tokens.end(), "10c4") == tokens.end());
     CHECK(std::find(tokens.begin(), tokens.end(), "CP210") == tokens.end());
+}
+
+// --- The wire functions over the fake (svbony_sv241_protocol_wrapper.cpp) ---
+
+// Falsified by: svbony_sv241_protocol_wrapper.cpp open_sv241_link() returning the link when finish_reset() failed.
+TEST_CASE("SVBONY SV241 wire - a box unplugged while it boots fails the open", "[svbony][sv241][wire][fake]") {
+    FakeSvbonySv241 fake;
+    REQUIRE(fake.ok());
+    const std::string node = fake.slave_path();
+    // Halfway through the boot text. (A unplug when the lines go up is the forced-restart case above: a fresh pty is
+    // not parked, so its first open raises no edge the fake sees.)
+    fake.unplug_at(FakeSvbonySv241::Unplug::MidBoot);
+    sv::Sv241Boot boot;
+    std::string error;
+    auto link = sv::open_sv241_link(node, alpacacore::util::SerialClaimKind::Link, &boot, &error);
+    CHECK_FALSE(link);
+    CHECK(boot.reset);
+    CHECK(boot.dead);
+    CHECK(error.find("failed while the box restarted") != std::string::npos);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));
+}
+
+// Falsified by: svbony_sv241_protocol_wrapper.cpp sv241_reset() going on to finish_reset() after its line change
+// failed.
+TEST_CASE("SVBONY SV241 wire - a lost link fails a restart and a request", "[svbony][sv241][wire][fake]") {
+    FakeSvbonySv241 fake;
+    REQUIRE(fake.ok());
+    sv::Sv241Boot boot;
+    std::string error;
+    auto link = sv::open_sv241_link(fake.slave_path(), alpacacore::util::SerialClaimKind::Link, &boot, &error);
+    REQUIRE(link);
+    REQUIRE(sv::sv241_read_status(link).reply);
+    fake.sever_link();
+
+    const sv::Sv241Boot forced = sv::sv241_reset(link);
+    CHECK(forced.dead);
+    CHECK(forced.err == EIO);
+    CHECK_FALSE(forced.reset);
+    const sv::Sv241Exchange ex = sv::sv241_read_status(link);
+    CHECK(ex.dead);
+    CHECK_FALSE(ex.reply);
+}
+
+// Falsified by: svbony_sv241_protocol_wrapper.cpp sv241_read_all() reporting a failed write as "no reply".
+TEST_CASE("SVBONY SV241 wire - a request that cannot be written is named", "[svbony][sv241][wire][fake]") {
+    FakeSvbonySv241 fake;
+    REQUIRE(fake.ok());
+    sv::Sv241Boot boot;
+    std::string error;
+    auto link = sv::open_sv241_link(fake.slave_path(), alpacacore::util::SerialClaimKind::Link, &boot, &error);
+    REQUIRE(link);
+    const WriteSeam seam(write_einval);
+    const sv::Sv241ReadAll read = sv::sv241_read_all(link);
+    CHECK_FALSE(read.reading);
+    CHECK_FALSE(read.dead);
+    CHECK(read.err == EINVAL);
+    CHECK(read.failure.find("writing the input voltage request failed") != std::string::npos);
 }

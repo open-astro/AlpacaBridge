@@ -327,13 +327,11 @@ util::SerialLink open_sv241_link(const std::string& port_path, util::SerialClaim
 
 Sv241Boot sv241_reset(util::SerialLink& link) {
     tcflush(link.fd(), TCIOFLUSH);
-    if (!link.reconfigure(configure_running)) {
-        Sv241Boot boot;
-        boot.err = errno;
-        boot.dead = link.lost() || util::is_serial_loss_errno(boot.err);
-        return boot;
-    }
-    return finish_reset(link);
+    if (link.reconfigure(configure_running)) return finish_reset(link);
+    Sv241Boot boot;
+    boot.err = errno;
+    boot.dead = link.lost() || util::is_serial_loss_errno(boot.err);
+    return boot;
 }
 
 Sv241Exchange sv241_exchange(util::SerialLink& link, Sv241Command command, std::size_t reply_length) {

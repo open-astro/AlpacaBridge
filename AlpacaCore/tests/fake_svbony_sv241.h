@@ -86,6 +86,12 @@ public:
         pty_.sever();
     }
 
+    // Where the box is unplugged by itself: when the next restart raises the lines, or halfway through the boot text
+    // that follows it. The worker closes both pty ends there, so the driver's next line change or read fails as a
+    // pulled cable does (EIO). Read slave_path() before arming it: the unplug clears it.
+    enum class Unplug { Never, AtReset, MidBoot };
+    void unplug_at(Unplug when) { unplug_at_.store(when); }
+
     // No reply to anything while muted (a box that stays plugged in and stops answering). Sets still apply.
     void set_muted(bool muted) { muted_.store(muted); }
     // Sets are recorded but change nothing (a box that ignores writes).
@@ -215,6 +221,7 @@ private:
         parked_ = parked;
         if (!parked) {
             in_reset_.store(true);  // the lines are up: the ESP32 is held in reset
+            if (unplug_at_.load() == Unplug::AtReset) unplug_from_worker();
             return;
         }
         std::string text =
@@ -229,7 +236,19 @@ private:
         hung_.store(false);
         in_reset_.store(false);
         boots_.fetch_add(1);
+        if (unplug_at_.load() == Unplug::MidBoot) {
+            static_cast<void>(pty_write_bounded(pty_.master_fd(), text.data(), text.size() / 2, stop_));
+            unplug_from_worker();
+            return;
+        }
         static_cast<void>(pty_write_bounded(pty_.master_fd(), text.data(), text.size(), stop_));
+    }
+
+    // sever_link() from the worker itself: it cannot join itself, so it only stops and closes both ends.
+    void unplug_from_worker() {
+        stop_.store(true);
+        gate_cv_.notify_all();
+        pty_.sever();
     }
 
     void run() {
@@ -347,6 +366,7 @@ private:
     std::atomic<int> hold_ms_{0};
     std::atomic<bool> muted_{false};
     std::atomic<bool> hung_{false};
+    std::atomic<Unplug> unplug_at_{Unplug::Never};
     std::atomic<int> boots_{0};
     std::optional<std::array<std::uint8_t, 10>> power_on_;
     std::chrono::milliseconds warmup_{0};

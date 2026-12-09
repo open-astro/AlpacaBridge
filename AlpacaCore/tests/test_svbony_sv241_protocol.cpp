@@ -193,3 +193,23 @@ TEST_CASE("SVBONY SV241 replies - a reply after noise is found", "[svbony][sv241
     REQUIRE(last.has_value());
     CHECK(sv::sv241_parse_value(*last, C::InputVoltage) == 1232);
 }
+
+// Falsified by: svbony_sv241_protocol_wrapper.cpp sensor_field() returning the ambient temperature for the humidity.
+TEST_CASE("SVBONY SV241 replies - a reading's sensors by name", "[svbony][sv241][unit]") {
+    sv::Sv241Reading r;
+    r.input_volts = 12.0;
+    r.power_watts = 3.0;
+    r.ambient_temp_c = 20.0;
+    r.humidity_percent = 45.0;
+    r.lens_temp_c = 18.5;
+    const sv::Sv241Reading& c = r;
+    CHECK(c.value(sv::Sv241Sensor::InputVoltage) == 12.0);
+    CHECK(c.value(sv::Sv241Sensor::Power) == 3.0);
+    CHECK(c.value(sv::Sv241Sensor::AmbientTemp) == 20.0);
+    CHECK(c.value(sv::Sv241Sensor::Humidity) == 45.0);
+    CHECK(c.value(sv::Sv241Sensor::LensTemp) == 18.5);
+    r.value(sv::Sv241Sensor::Humidity) = 50.0;
+    r.value(sv::Sv241Sensor::LensTemp) = 10.0;
+    CHECK(r.humidity_percent == 50.0);
+    CHECK(r.lens_temp_c == 10.0);
+}
