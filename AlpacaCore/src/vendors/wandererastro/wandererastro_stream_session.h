@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -53,7 +54,7 @@ struct StreamDevice {
 
 class StreamSession {
 public:
-    enum class Handshake { Ready, HungUp, TimedOut };
+    enum class Handshake : std::uint8_t { Ready, HungUp, TimedOut };
 
     StreamSession(util::TaskClock& clock, StreamDevice device);
     ~StreamSession();

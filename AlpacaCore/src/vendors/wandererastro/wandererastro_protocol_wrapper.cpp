@@ -324,20 +324,22 @@ public:
 
 private:
     detail::StreamDevice device() {
-        detail::StreamDevice d;
-        d.name = "WandererCover";
-        d.log_name = "WandererCover";
-        d.unit = "cover";
-        d.serial_owner = kSerialOwner;
-        d.terminator = '\n';
-        d.land = [this] { return land(); };
-        d.clear = [this] {
-            status_ = WandererStatus{};
-            firmware_date_.clear();
+        return {
+            .name = "WandererCover",
+            .log_name = "WandererCover",
+            .unit = "cover",
+            .fault_note = "",
+            .serial_owner = kSerialOwner,
+            .terminator = '\n',
+            .land = [this] { return land(); },
+            .clear =
+                [this] {
+                    status_ = WandererStatus{};
+                    firmware_date_.clear();
+                },
+            .invalidate = [this] { status_.valid = false; },
+            .silence_limit = [] { return std::chrono::milliseconds(kCoverLinkSilenceMs); },
         };
-        d.invalidate = [this] { status_.valid = false; };
-        d.silence_limit = [] { return std::chrono::milliseconds(kCoverLinkSilenceMs); };
-        return d;
     }
 
     // The connection's line parser: one status line per CR or LF, an overlong line dropped. Runs on the reading

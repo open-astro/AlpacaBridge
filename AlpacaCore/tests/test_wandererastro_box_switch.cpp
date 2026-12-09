@@ -1494,6 +1494,26 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery discards frames
     CHECK(found.front().firmware_version == 20250501);
 }
 
+// Falsified by: wandererastro_box_protocol_wrapper.cpp await_frame() ending the probe at the first overlong token or
+// the first malformed frame.
+TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery skips a malformed frame and an overlong token",
+          "[wandererastro][switch][unit][fake][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
+    std::string malformed = kBoxFrame;
+    malformed.replace(malformed.find("45.20"), 5, "bad");
+    malformed.pop_back();  // no newline: the next token must start at its identity
+    // 65 bytes without an 'A' are one overlong token, dropped whole.
+    alpacacore::test::FakeSerialStreamer box(malformed + std::string(65, 'x') + kBoxFrame,
+                                             std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
+
+    const auto found = wanderer::enumerate_wandererbox_ports();
+    REQUIRE(found.size() == 1);
+    CHECK(found.front().port_path == box.slave_path());
+    CHECK(found.front().firmware_version == 20250410);
+}
+
 // Falsified by: wandererastro_stream_session.cpp handshake() leaving old frame bytes queued.
 TEST_CASE("WandererAstro Box Protocol Wrapper - Connect flushes queued status from before the session",
           "[wandererastro][switch][unit][fake]") {

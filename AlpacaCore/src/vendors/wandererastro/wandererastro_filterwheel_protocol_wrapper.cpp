@@ -417,28 +417,31 @@ public:
 
 private:
     detail::StreamDevice device() {
-        detail::StreamDevice d;
-        d.name = "Wanderer filter wheel";
-        d.log_name = "Filter wheel";
-        d.unit = "wheel";
-        d.serial_owner = kSerialOwner;
-        // Commands are '\r'-terminated (unlike the WandererCover's '\n'),
-        // matching the vendor's INDI reference byte-for-byte.
-        d.terminator = '\r';
-        d.land = [this] { return land(); };
-        d.clear = [this] {
-            status_ = FilterWheelStatus{};
-            firmware_date_.clear();
-            silent_move_slot_ = 0;
+        return {
+            .name = "Wanderer filter wheel",
+            .log_name = "Filter wheel",
+            .unit = "wheel",
+            .fault_note = "",
+            .serial_owner = kSerialOwner,
+            // Commands are '\r'-terminated (unlike the WandererCover's '\n'),
+            // matching the vendor's INDI reference byte-for-byte.
+            .terminator = '\r',
+            .land = [this] { return land(); },
+            .clear =
+                [this] {
+                    status_ = FilterWheelStatus{};
+                    firmware_date_.clear();
+                    silent_move_slot_ = 0;
+                },
+            .invalidate = [this] { status_.valid = false; },
+            // Issue #237: kFilterWheelLinkSilenceMs without a frame, or kFilterWheelMoveSilenceMs while a commanded
+            // move has not yet reported its slot (the wheel is silent for the whole move).
+            .silence_limit =
+                [this] {
+                    return std::chrono::milliseconds(silent_move_slot_ != 0 ? kFilterWheelMoveSilenceMs
+                                                                            : kFilterWheelLinkSilenceMs);
+                },
         };
-        d.invalidate = [this] { status_.valid = false; };
-        // Issue #237: kFilterWheelLinkSilenceMs without a frame, or kFilterWheelMoveSilenceMs while a commanded move
-        // has not yet reported its slot (the wheel is silent for the whole move).
-        d.silence_limit = [this] {
-            return std::chrono::milliseconds(silent_move_slot_ != 0 ? kFilterWheelMoveSilenceMs
-                                                                    : kFilterWheelLinkSilenceMs);
-        };
-        return d;
     }
 
     // The connection's token parser. Runs on the reading thread (the handshake's, then the reader's) with no lock

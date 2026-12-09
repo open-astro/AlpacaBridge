@@ -409,25 +409,27 @@ public:
 
 private:
     detail::StreamDevice device() {
-        detail::StreamDevice d;
-        d.name = "WandererBox";
-        d.log_name = "WandererBox";
-        d.unit = "box";
-        d.fault_note = " and reads will fail";
-        d.serial_owner = kSerialOwner;
-        d.terminator = '\n';
-        d.land = [this] {
-            state_ = pending_;
-            firmware_date_ = format_firmware_date(pending_.firmware_version);
-            return true;
+        return {
+            .name = "WandererBox",
+            .log_name = "WandererBox",
+            .unit = "box",
+            .fault_note = " and reads will fail",
+            .serial_owner = kSerialOwner,
+            .terminator = '\n',
+            .land =
+                [this] {
+                    state_ = pending_;
+                    firmware_date_ = format_firmware_date(pending_.firmware_version);
+                    return true;
+                },
+            .clear =
+                [this] {
+                    state_ = BoxState{};
+                    firmware_date_.clear();
+                },
+            .invalidate = [this] { state_.valid = false; },
+            .silence_limit = [] { return std::chrono::milliseconds(kBoxLinkSilenceMs); },
         };
-        d.clear = [this] {
-            state_ = BoxState{};
-            firmware_date_.clear();
-        };
-        d.invalidate = [this] { state_.valid = false; };
-        d.silence_limit = [] { return std::chrono::milliseconds(kBoxLinkSilenceMs); };
-        return d;
     }
 
     static std::string format_firmware_date(int fw) {
