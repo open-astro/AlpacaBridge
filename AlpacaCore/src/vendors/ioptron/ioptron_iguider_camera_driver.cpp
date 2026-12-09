@@ -22,9 +22,11 @@
 // exposure takes up to ~4x that exposure to deliver anything.
 //
 // Threads and locks: one stream worker, run in the stream_ slot, owns every
-// V4L2 call from the end of connect until disconnect joins it. mutex_ is a
-// short state lock and is never held across a V4L2 call; connect does its I/O
-// under transition_mutex_ only (decision 0016).
+// V4L2 call from the end of connect until disconnect joins it. An exposure is a
+// util::CaptureSession body (decision 0020) that waits in
+// CaptureControl::wait_for_signal() until the worker hands it a settled frame,
+// and publishes it. mutex_ is a short state lock and is never held across a
+// V4L2 call; connect does its I/O under transition_mutex_ only (decision 0016).
 //
 // Link loss (decision 0009): a stall or V4L2 error latches a fault, which the
 // next frame clears. The link is LOST at once when the camera is gone (an
@@ -35,6 +37,7 @@
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/camera_frame_request.h>
+#include <alpacacore/util/capture_session.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/frame_layout.h>
 #include <alpacacore/util/link_health.h>
@@ -49,6 +52,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -111,6 +115,7 @@ struct Roi {
     int start_y = 0;
     int num_x = kWidth;
     int num_y = kHeight;
+    bool operator==(const Roi&) const = default;
 };
 
 // Whether the subframe lies on the sensor (util/camera_frame_request.h, #2261; it never adds start + num, which can
@@ -147,6 +152,7 @@ public:
           clock_(clock),
           device_number_(device_number),
           configured_path_(std::move(device_path)),
+          session_("iGuider", clock, kExposureGrace),
           stream_("iGuider stream", stream_generation_, clock) {}
 
     void set_stream_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
@@ -359,43 +365,54 @@ public:
         if (duration > kIGuiderDurations.back()) {
             throw AlpacaException(kDurationText, AlpacaError::InvalidValue);
         }
-        std::shared_ptr<const ImageArray> retired_image;
-        std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected();
-        if (!roi_fits(roi_)) {
-            throw AlpacaException("Subframe StartX/StartY + NumX/NumY exceeds the 1280x960 sensor",
-                                  AlpacaError::InvalidValue);
+        util::CaptureReservation reservation;
+        double taken = 0.0;
+        std::chrono::nanoseconds margin{};
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ensure_connected();
+            if (!roi_fits(roi_)) {
+                throw AlpacaException("Subframe StartX/StartY + NumX/NumY exceeds the 1280x960 sensor",
+                                      AlpacaError::InvalidValue);
+            }
+            ensure_link_locked();
+            reservation = session_.reserve();  // #2259 step 5: InvalidOperation while one is in flight (rule 9)
+            const std::size_t step = iguider_exposure_step(duration);
+            taken = kIGuiderDurations[step];
+            // The frames the settle waits out run at the exposure being replaced.
+            const double replaced = kIGuiderDurations[iguider_tick_step(desired_ticks_)];
+            desired_ticks_ = kIGuiderTicks[step];
+            exposure_ticks_ = desired_ticks_;
+            exposure_duration_ = taken;
+            exposure_roi_ = roi_;
+            request_time_ = clock_.now();
+            // The watchdog leaves room for the settle frames at the longer of the two exposures and one frame at the
+            // new one, then the grace.
+            const double settle_seconds = kSettleFrames * (std::max(taken, replaced) + kReadoutMarginSeconds);
+            margin = seconds_to_duration(settle_seconds + kReadoutMarginSeconds) + kExposureGrace;
+            handed_.reset();
         }
-        ensure_link_locked();
-        ensure_not_exposing_locked();  // #2259 step 5: a second StartExposure no longer supersedes
-        const std::size_t step = iguider_exposure_step(duration);
-        const double taken = kIGuiderDurations[step];
-        // The frames the settle waits out run at the exposure being replaced.
-        const double replaced = kIGuiderDurations[iguider_tick_step(desired_ticks_)];
-        desired_ticks_ = kIGuiderTicks[step];
-        exposure_ticks_ = desired_ticks_;
-        exposure_duration_ = taken;
-        exposure_roi_ = roi_;
-        request_time_ = clock_.now();
-        // Room for the settle frames at the longer of the two exposures and one
-        // frame at the new one, then the grace.
-        const double settle_seconds = kSettleFrames * (std::max(taken, replaced) + kReadoutMarginSeconds);
-        const auto frame_wait = seconds_to_duration(settle_seconds + taken + kReadoutMarginSeconds);
-        exposure_deadline_ = request_time_ + frame_wait + kExposureGrace;
-        ++exposure_token_;  // supersedes an exposure still in flight
-        exposure_pending_ = true;
-        image_ready_ = false;
-        retired_image = std::move(last_image_);
-        exposure_failure_.clear();
+        try {
+            // True when an AbortExposure came during the reservation: no body ran, nothing to undo.
+            (void)session_.start(
+                std::move(reservation), taken, [this](util::CaptureControl& control) { exposure_body(control); },
+                margin);
+        } catch (...) {
+            drop_handoff();  // a frame handed to a body that never started
+            throw;
+        }
     }
 
     void abort_exposure() override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected();
-        if (exposure_pending_) {
-            exposure_pending_ = false;
-            ++exposure_token_;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ensure_connected();
+            // A start between its reservation and Exposing: the session applies the abort there (rule 9).
+            if (session_.record_abort()) return;
         }
+        // The stream never stops (it would not restart), so there is no SDK exposure to stop first (rule 5).
+        session_.abort();
+        drop_handoff();
     }
 
     void stop_exposure() override {
@@ -407,18 +424,15 @@ public:
     CameraState get_camera_state() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        latch_exposure_timeout_locked();
         if (!link_fault_.empty()) return CameraState::Error;
-        return exposure_pending_ ? CameraState::Exposing : CameraState::Idle;
+        return session_.camera_state();  // the session applies the watchdog
     }
 
     bool get_image_ready() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        latch_exposure_timeout_locked();
         ensure_link_locked();
-        throw_exposure_failure_locked();
-        return image_ready_;
+        return session_.image_ready();  // raises a kept failure (rule 3)
     }
 
     ImageArray get_image_array() const override {
@@ -426,13 +440,8 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
-            latch_exposure_timeout_locked();
             ensure_link_locked();
-            throw_exposure_failure_locked();
-            if (!image_ready_ || !last_image_) {
-                throw AlpacaException::asked_too_early("Image not ready");
-            }
-            image = last_image_;
+            image = session_.image();
         }
         return *image;  // copy outside the state lock
     }
@@ -442,12 +451,12 @@ public:
         return "Int32";
     }
 
+    // Progress runs from the request against the exposure plus its readout, and stays below 100 until the frame is in.
     double get_percent_completed() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        latch_exposure_timeout_locked();
         ensure_link_locked();
-        if (!exposure_pending_) return image_ready_ ? 100.0 : 0.0;
+        if (session_.camera_state() != CameraState::Exposing) return session_.percent_completed();
         const double total = exposure_duration_ + kReadoutMarginSeconds;
         const double elapsed = std::chrono::duration<double>(clock_.now() - request_time_).count();
         return std::clamp(elapsed / total * 100.0, 0.0, 99.0);
@@ -456,13 +465,13 @@ public:
     double get_last_exposure_duration() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        return last_exposure_duration_locked();
+        return session_.last_exposure_duration();
     }
 
     std::chrono::system_clock::time_point get_last_exposure_start_time() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        (void)last_exposure_duration_locked();  // InvalidOperation until an image succeeds.
+        (void)session_.last_exposure_duration();  // InvalidOperation until an image succeeds.
         // uvcvideo advertises SOE even for host arrival timestamps; no verified iGuider photon-start source.
         throw AlpacaException("iGuider does not provide a verified exposure start timestamp",
                               AlpacaError::PropertyNotImplemented);
@@ -517,21 +526,19 @@ private:
     Roi roi_;
     std::string link_fault_;  // latched stream fault; empty while frames flow, kept after a loss
 
-    // The exposure in flight, guarded by mutex_.
-    mutable bool exposure_pending_ = false;
-    mutable std::uint64_t exposure_token_ = 0;
+    // The last request, guarded by mutex_. StartExposure writes it while it holds the session's reservation, so it
+    // describes the exposure whenever the session reads Exposing.
     std::int32_t exposure_ticks_ = 0;
     double exposure_duration_ = 0.0;
     Roi exposure_roi_;
     util::TaskClock::clock::time_point request_time_{};
-    util::TaskClock::clock::time_point exposure_deadline_{};
-    mutable std::string exposure_failure_;
+    // The frame the stream worker hands the exposure body, guarded by mutex_; handoff_cv_ wakes the worker when the
+    // body has taken it or ended.
+    std::shared_ptr<const ImageArray> handed_;
+    std::condition_variable handoff_cv_;
 
-    // The last result, guarded by mutex_.
-    bool image_ready_ = false;
-    std::shared_ptr<const ImageArray> last_image_;
-    // No LastExposure pair: the stream supplies a duration, but no verified UTC photon-start timestamp.
-    std::optional<double> last_exposure_duration_;
+    // The exposure: state, kept failure and LastExposure (decision 0020). Before the stream slot, which uses it.
+    util::CaptureSession session_;
 
     // Last members: destroyed first, so the worker is joined before anything it touches.
     util::OperationGeneration stream_generation_;
@@ -566,9 +573,10 @@ private:
     void set_bin(int bin) {
         util::check_bin(bin, kRequestTexts);
         util::check_bin_supported(bin, kIGuiderBins, kRequestTexts);
+        (void)session_.wait_until_idle();  // an exposure the watchdog ended may still be returning (rule 6: no mutex_)
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
-        ensure_not_exposing_locked();
+        session_.ensure_settings_unlocked();
     }
 
     // The value checks stay here, not in check_frame_size()/check_frame_start(): the iGuider's text names the value,
@@ -578,57 +586,51 @@ private:
             throw AlpacaException("Subframe value " + std::to_string(value) + " is out of range",
                                   AlpacaError::InvalidValue);
         }
+        (void)session_.wait_until_idle();  // as in set_bin()
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
         ensure_link_locked();
-        ensure_not_exposing_locked();
+        // #2259 canonical order, last step: a geometry write during an exposure is InvalidOperation, as on every
+        // other camera. The exposure keeps its own window (exposure_roi_), so this is the contract's answer rather
+        // than a guard against a torn frame.
+        session_.ensure_settings_unlocked();
         roi_.*member = value;
     }
 
-    // #2259 canonical order, last step: a geometry write or a second StartExposure while an exposure is pending is
-    // InvalidOperation, as on every other camera. The pending exposure keeps its own window (exposure_roi_), so this
-    // is the contract's answer rather than a guard against a torn frame; a StartExposure used to supersede.
-    void ensure_not_exposing_locked() const {
-        latch_exposure_timeout_locked();
-        if (exposure_pending_) {
-            throw AlpacaException("Cannot change camera settings during an exposure", AlpacaError::InvalidOperation);
-        }
-    }
-
-    void throw_exposure_failure_locked() const {
-        if (!exposure_failure_.empty()) {
-            throw AlpacaException(exposure_failure_, AlpacaError::DriverException);
-        }
-    }
-
-    double last_exposure_duration_locked() const {
-        if (!last_exposure_duration_) {
-            throw AlpacaException::asked_too_early("No image has been successfully acquired yet");
-        }
-        return *last_exposure_duration_;
-    }
-
-    void latch_exposure_timeout_locked() const {
-        if (exposure_pending_ && clock_.now() >= exposure_deadline_) {
-            ALPACA_LOG_WARN(kLog, "Exposure got no frame before its deadline");
-            exposure_failure_ = "iGuider delivered no frame for the exposure; check the USB connection";
-            exposure_pending_ = false;
-            ++exposure_token_;
-        }
-    }
-
-    void reset_session_locked(std::shared_ptr<const ImageArray>& retired_image) {
+    void reset_session_locked() {
         gain_ = kGainMin;
         desired_ticks_ = kIGuiderTicks.front();
         roi_ = Roi{};
         link_fault_.clear();
         link_lost_.store(false);
-        exposure_pending_ = false;
-        ++exposure_token_;
-        exposure_failure_.clear();
-        image_ready_ = false;
-        retired_image = std::move(last_image_);
-        last_exposure_duration_.reset();
+    }
+
+    // Drops a handed frame and wakes the stream worker waiting on it: the body took it or ended, or never ran.
+    void drop_handoff() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        handed_.reset();
+        handoff_cv_.notify_all();
+    }
+
+    // The exposure body (decision 0020 rule 4): it waits on the task clock, bounded by the session watchdog, for the
+    // stream worker to hand it a frame, then publishes it. A frame handed before the body began is taken at once.
+    void exposure_body(util::CaptureControl& control) {
+        struct DropOnExit {
+            IGuiderCameraDriver& driver;
+            ~DropOnExit() { driver.drop_handoff(); }
+        } const drop{*this};
+        control.exposure_started();
+        do {
+            std::shared_ptr<const ImageArray> image;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                image = handed_;
+            }
+            if (image) {
+                (void)control.image_ready(std::move(image));  // false, and dropped, once aborted or timed out
+                return;
+            }
+        } while (control.wait_for_signal());
     }
 
     // ---- Connect / disconnect (under transition_mutex_, never mutex_) ------
@@ -676,11 +678,11 @@ private:
             throw AlpacaException(std::string("iGuider connect failed: ") + e.what(), AlpacaError::DriverException);
         }
 
-        std::shared_ptr<const ImageArray> retired_image;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             handle_ = handle;
-            reset_session_locked(retired_image);
+            reset_session_locked();
+            session_.open();  // rule 8: a disconnect closed it; transition_mutex_ means none is running
         }
         try {
             stream_.start([this, handle](util::OperationContext& ctx) { stream_body(ctx, handle); });
@@ -716,7 +718,6 @@ private:
     }
 
     void stop_and_close() {
-        std::shared_ptr<const ImageArray> retired_image;
         int handle = -1;
         {
             // Publish disconnected and clear state BEFORE the close, so an
@@ -724,10 +725,14 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             handle = handle_;
             handle_ = -1;
-            reset_session_locked(retired_image);
+            reset_session_locked();
             connected_.store(false);
         }
-        stream_.cancel_all_and_join();  // without mutex_ (slot rule 10)
+        // Without mutex_ (decision 0020 rule 6, slot rule 10): ends the exposure body and clears the image, the
+        // failure and the last exposure; then a worker waiting on a handed frame is released and joined.
+        session_.disconnect_and_join();
+        drop_handoff();
+        stream_.cancel_all_and_join();
         {
             // The worker may have latched a fault between the clear above and the join.
             std::lock_guard<std::mutex> lock(mutex_);
@@ -822,21 +827,10 @@ private:
         ++s.frames_since_change;
         clear_link_fault();
 
-        std::uint64_t token = 0;
         Roi roi;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!exposure_pending_ || s.applied_ticks != exposure_ticks_ || s.frames_since_change < kSettleFrames) {
-                return;
-            }
-            // A frame integrated wholly after the request: either the controls
-            // changed after it and the settle frames have passed, or it arrived
-            // a full exposure plus readout after it.
-            const bool settled_after_request = s.change_time >= request_time_;
-            const bool long_enough =
-                arrival - request_time_ >= seconds_to_duration(exposure_duration_ + kReadoutMarginSeconds);
-            if (!settled_after_request && !long_enough) return;
-            token = exposure_token_;
+            if (!frame_serves_request_locked(s, arrival)) return;
             roi = exposure_roi_;
         }
 
@@ -845,14 +839,29 @@ private:
         const util::FrameWindow window{roi.start_x, roi.start_y, roi.num_x, roi.num_y};
         auto image = std::make_shared<const ImageArray>(
             util::build_frame_image(luma, layout, window, util::FrameEdgeRule::ZeroFill, kLog));
-        std::lock_guard<std::mutex> lock(mutex_);
-        latch_exposure_timeout_locked();
-        if (!exposure_pending_ || exposure_token_ != token) return;  // aborted or superseded meanwhile
-        last_image_ = std::move(image);
-        image_ready_ = true;
-        last_exposure_duration_ = exposure_duration_;
-        exposure_pending_ = false;
-        exposure_failure_.clear();
+        std::unique_lock<std::mutex> lock(mutex_);
+        // Aborted, timed out or replaced by a request this frame does not serve while it was converted.
+        if (!frame_serves_request_locked(s, arrival) || exposure_roi_ != roi) return;
+        handed_ = std::move(image);
+        session_.signal();
+        // Wait until the body has published it, so no later frame or getter races the publish. Re-checked on the
+        // task clock: a body the watchdog failed before it began never takes the frame.
+        while (handed_ && session_.camera_state() == CameraState::Exposing) {
+            (void)clock_.wait_for(lock, handoff_cv_, kReadTimeout, [this] { return !handed_; });
+        }
+    }
+
+    // Caller holds mutex_. Whether a frame that arrived at `arrival`, at the stream's current settings, serves the
+    // exposure in flight: the session reads Exposing, the frame has the requested exposure and is past the settle
+    // frames, and it integrated wholly after the request: either the controls changed after it and the settle frames
+    // have passed, or it arrived a full exposure plus readout after it.
+    bool frame_serves_request_locked(const StreamState& s, util::TaskClock::clock::time_point arrival) const {
+        if (session_.camera_state() != CameraState::Exposing) return false;
+        if (s.applied_ticks != exposure_ticks_ || s.frames_since_change < kSettleFrames) return false;
+        const bool settled_after_request = s.change_time >= request_time_;
+        const bool long_enough =
+            arrival - request_time_ >= seconds_to_duration(exposure_duration_ + kReadoutMarginSeconds);
+        return settled_after_request || long_enough;
     }
 
     void latch_link_fault(const std::string& reason, StreamState& s) {
@@ -874,10 +883,6 @@ private:
             if (handle_ != handle) return;  // a Disconnect is tearing the session down
             handle_ = -1;
             link_fault_ = reason;
-            if (exposure_pending_) {
-                exposure_pending_ = false;
-                ++exposure_token_;
-            }
             // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss. Before the
             // latch, so a client that sees Connected false and Connects consumes a stamp that is already there. The
             // stamp's mutex is a leaf.
@@ -885,6 +890,8 @@ private:
             link_lost_.store(true);
         }
         ALPACA_LOG_ERROR(kLog, "iGuider link lost: " + reason + "; connect again to resume");
+        session_.abort();  // ends the exposure in flight; the next Connect's disconnect_and_join clears the rest
+        drop_handoff();
         close_quietly(handle);
     }
 
