@@ -458,17 +458,40 @@ TEST_CASE("PrimaLuceLab GIOTTO link - an unanswered first LIGHT_STATUS is asked 
     FakePrimaLuceGiotto giotto;
     pll::GiottoLink link;
     (void)link.connect(port_config(giotto.slave_path()));
-    giotto.set_ignored("\"LIGHT_STATUS\"");
+    giotto.ignore("\"LIGHT_STATUS\"");
     const auto first = link.status();  // LIGHT and BRIGHTNESS answer; LIGHT_STATUS does not
     CHECK_FALSE(first.fading);
     CHECK_FALSE(link.reports_fading());
     const auto asked = giotto.count("\"LIGHT_STATUS\"");
     CHECK(asked >= 1);
-    giotto.set_ignored("");
+    giotto.clear_ignored();
     REQUIRE(link.set_light(true) == pll::PrimaLuceAck::Accepted);
     CHECK(link.status().fading);  // asked again, and the fade is read
     CHECK(link.reports_fading());
     CHECK(giotto.count("\"LIGHT_STATUS\"") > asked);
+    link.disconnect();
+}
+
+// Falsified by: primalucelab_giotto_link.cpp read_fading() asking a LIGHT_STATUS that never answers on every frame
+// (no kLightStatusSilentFrames bound), or latching before the third silent frame.
+TEST_CASE("PrimaLuceLab GIOTTO link - a LIGHT_STATUS that never answers is given up after three frames",
+          "[primalucelab][covercalibrator][unit]") {
+    FakePrimaLuceGiotto giotto;
+    pll::GiottoLink link;
+    (void)link.connect(port_config(giotto.slave_path()));
+    giotto.ignore("\"LIGHT_STATUS\"");
+    CHECK_FALSE(link.status().fading);
+    CHECK_FALSE(link.status().fading);
+    const auto after_two = giotto.count("\"LIGHT_STATUS\"");
+    CHECK_FALSE(link.status().fading);  // the third silent frame gives up
+    const auto after_three = giotto.count("\"LIGHT_STATUS\"");
+    CHECK(after_three > after_two);  // the third frame still asked
+    CHECK_FALSE(link.reports_fading());
+    giotto.clear_ignored();
+    REQUIRE(link.set_light(true) == pll::PrimaLuceAck::Accepted);
+    CHECK_FALSE(link.status().fading);  // not asked again, so no fade is read
+    CHECK(giotto.count("\"LIGHT_STATUS\"") == after_three);
+    CHECK_FALSE(link.reports_fading());
     link.disconnect();
 }
 

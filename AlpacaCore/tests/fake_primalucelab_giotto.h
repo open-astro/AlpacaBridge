@@ -107,10 +107,15 @@ public:
         refused_.push_back(needle);
     }
     void set_text_errors(bool on) { text_errors_.store(on); }
-    /// Requests containing @p needle are recorded and left unanswered (a line that loses them); empty: none.
-    void set_ignored(const std::string& needle) {
+    /// Requests containing @p needle are recorded and left unanswered (a line that loses them), as refuse() refuses.
+    void ignore(const std::string& needle) {
         std::lock_guard<std::mutex> lock(mutex_);
-        ignored_ = needle;
+        ignored_.push_back(needle);
+    }
+    /// Every request is answered again.
+    void clear_ignored() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        ignored_.clear();
     }
     /// A get of @p key answers @p raw_json as the value.
     void override_value(const std::string& key, const std::string& raw_json) {
@@ -181,7 +186,9 @@ private:
         if (silent_.load()) return;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!ignored_.empty() && has(req, ignored_)) return;
+            for (const auto& needle : ignored_) {
+                if (has(req, needle)) return;
+            }
         }
         if (hang_up_.exchange(false)) {
             stop_.store(true);  // the reader loop ends; the destructor's join finds it done
@@ -293,7 +300,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<std::string> requests_;
     std::vector<std::string> refused_;
-    std::string ignored_;
+    std::vector<std::string> ignored_;
     std::vector<std::pair<std::string, std::string>> overrides_;
     std::string modname_ = "GIOTTO";    // as the rig's unit behind the ALTO-1 answers
     std::string firmware_ = "1.03.09";  // the rig's GIOTTO behind the ALTO-1
