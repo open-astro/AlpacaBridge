@@ -1558,6 +1558,60 @@ TEST_CASE("SynScan Park - a handset that never reports the park GOTO keeps the P
     driver->set_connected(false);
 }
 
+// A dropped `L` reply is not the handset reporting the park GOTO (#3330): the first reply after the GOTO is lost and
+// the handset never reports the GOTO, so the Park still ends no sooner than 8 s after it.
+TEST_CASE("SynScan Park - a dropped first status reply does not count as the handset reporting the park GOTO (#3330)",
+          "[park][synscan][hold-window]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
+    alpacacore::vendor::synscan::set_sidereal_wall_clock_for_testing(*driver, [wall] { return wall; });
+    driver->set_park();
+    st->no_motion.store(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);  // only Park reads L
+    park_body.install(*driver);
+    const auto start = clock.now();
+    driver->park();
+    REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
+    st->drop_slew_status.store(1);  // the body waits 250 ms on the clock before its first poll
+    REQUIRE(park_body.finish(clock));
+    CHECK(driver->get_at_park());
+    CHECK(st->drop_slew_status.load() == 0);
+    CHECK(clock.now() - start >= std::chrono::seconds(8));
+    driver->set_connected(false);
+}
+
+// Decision 0022 rules 2 and 3 (#3330): a Park lands on the handset's stopped status. The park GOTO is reported for
+// 1.5 s, so AtPark reads true and Slewing false before the 8 s hold ends. finish() steps only while the Park body
+// waits, so virtual time cannot run past the 1.5 s GOTO before the body's first poll (#2561, #2811).
+TEST_CASE("SynScan Park - a park GOTO the handset reports done lands before the 8 s hold ends (#3330)",
+          "[park][synscan][hold-window]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    ParkBodyThread park_body;
+    auto driver = mk(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const auto wall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
+    alpacacore::vendor::synscan::set_sidereal_wall_clock_for_testing(*driver, [wall] { return wall; });
+    driver->set_park();
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    park_body.install(*driver);
+    const auto start = clock.now();
+    driver->park();
+    REQUIRE(park_body.finish(clock));
+    CHECK(driver->get_at_park());
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(clock.now() - start < std::chrono::seconds(8));
+    driver->set_connected(false);
+}
+
 // The mount is held 3 h of RA from where SetPark stored the park position, and the status poll has read it (a stale
 // or unread origin never allows the far-miss repeat, #2763).
 void move_mount_away(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
@@ -2075,7 +2129,8 @@ TEST_CASE("SynScan - an alt-az park the mount does not reach fails and one it re
 }
 
 // The 8 s start hold of an alt-az Park runs from its GOTO, not from the Park call: a body that starts late sends its
-// GOTO into a window armed afresh, and the handset is not asked whether it is done before that window ends.
+// GOTO into a window armed afresh, and a stopped status from a handset that never reports the GOTO is not its landing
+// until 8 s after that GOTO (#3330).
 TEST_CASE("SynScan Park - an alt-az park body that starts late holds Slewing for 8 s from its GOTO",
           "[park][synscan][telescope]") {
     alpacacore::test::FakeTaskClock clock;
@@ -2087,6 +2142,7 @@ TEST_CASE("SynScan Park - an alt-az park body that starts late holds Slewing for
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
     driver->set_park();
+    st->no_motion.store(true);
     std::promise<void> may_start;
     const std::shared_future<void> start = may_start.get_future().share();
     std::atomic<std::thread::id> body{};
@@ -2108,7 +2164,7 @@ TEST_CASE("SynScan Park - an alt-az park body that starts late holds Slewing for
             clock.wait_for_woken_settled(2s);
         }
     }
-    CHECK(st->slew_status_polls.load() == polls);
+    CHECK(st->slew_status_polls.load() > polls);  // the handset is asked from the first poll
     CHECK_FALSE(driver->get_at_park());
     REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
     CHECK(driver->get_at_park());
