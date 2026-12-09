@@ -203,6 +203,7 @@ TEST_CASE("PtyPair - owns both descriptors: a construct/destroy loop leaves the 
         // The master is non-blocking from construction: the #424 property,
         // now set inside the pair rather than by each fake.
         CHECK((fcntl(pty.master_fd(), F_GETFL, 0) & O_NONBLOCK) != 0);
+        if (i % 2 == 1) pty.sever();  // a severed pair gives its /dev/null stand-ins back too (#3355)
     }
     // The leak check: the pair must give back exactly what it took.
     CHECK(open_fd_count() == before);
@@ -286,7 +287,10 @@ TEST_CASE("PtyPair - sever closes both ends, forgets the slave path, and is idem
     // let a test reopen a recycled /dev/pts/N.
     CHECK(pty.slave_path().empty());
     if (before >= 0) {
-        CHECK(open_fd_count() == before - 2);  // only the driver's own fd remains
+        // Issue #3355: both numbers stay open on /dev/null until the destructor, so a reader thread
+        // still holding one never writes into a reused descriptor. The construct/destroy loop above
+        // pins that the destructor releases them.
+        CHECK(open_fd_count() == before);
     }
     // The driver's side sees the unplug (issue #237): a write to the orphaned
     // slave fails with EIO, and a read returns at once with no data (0 or
@@ -349,9 +353,15 @@ TEST_CASE("PtyPair - sever from the test thread while the reader thread writes t
     CHECK(fresh != master);
     CHECK(fresh != keepalive);
     ::close(fresh);
-    // The driver still sees the unplug.
-    const ssize_t wrote = ::write(driver_fd, "x", 1);
-    const int write_err = errno;
+    // The driver still sees the unplug. A reader parked in poll() holds the old master until that
+    // poll returns, so the hangup can trail the cut by one poll slice.
+    ssize_t wrote = 0;
+    int write_err = 0;
+    const auto hangup_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    do {
+        wrote = ::write(driver_fd, "x", 1);
+        write_err = errno;
+    } while (wrote >= 0 && std::chrono::steady_clock::now() < hangup_deadline);
     CHECK(wrote < 0);
     CHECK(write_err == EIO);
 
