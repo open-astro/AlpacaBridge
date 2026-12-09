@@ -879,8 +879,9 @@ private:
                 startup_since_[si].reset();
                 continue;
             }
-            if (!startup_since_[si]) startup_since_[si] = now;
-            if (reading_ && !reading_->startup[si] && now - *startup_since_[si] < kSv241Warmup) {
+            const auto since = startup_since_[si].value_or(now);
+            startup_since_[si] = since;
+            if (reading_ && !reading_->startup[si] && now - since < kSv241Warmup) {
                 next.value(sensor) = reading_->value(sensor);
                 next.startup[si] = false;
             }
@@ -905,7 +906,9 @@ private:
         return value;
     }
 
+    // Called after require_serving_locked(), which refuses a missing reading; checked again for clang-tidy.
     double value_locked(int id) const {
+        if (!reading_) throw AlpacaException("SVBONY SV241 has no reading yet", AlpacaError::DriverException);
         const Sv241Reading& r = *reading_;
         switch (id) {
             case kInputVoltage:

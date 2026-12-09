@@ -12,9 +12,9 @@
 
 #pragma once
 
-// The SVBONY SV241 Pro power box wire protocol (AlpacaCore/external/SVBONY-SV241/SV241-protocol.md, issue #3349): binary
-// 6-byte requests "24 06 CMD P1 P2 CK" at 115200 8N1, fixed-length replies whose byte 2 echoes CMD and whose last
-// byte is the checksum. The frame helpers are pure and run everywhere; the wire functions are Linux-only and hold
+// The SVBONY SV241 Pro power box wire protocol (AlpacaCore/external/SVBONY-SV241/SV241-protocol.md, issue #3349):
+// binary 6-byte requests "24 06 CMD P1 P2 CK" at 115200 8N1, fixed-length replies whose byte 2 echoes CMD and whose
+// last byte is the checksum. The frame helpers are pure and run everywhere; the wire functions are Linux-only and hold
 // every wait the protocol needs (decision 0005 rule 6: wire time lives in the wrapper).
 
 #include <array>
