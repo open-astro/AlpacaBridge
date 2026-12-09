@@ -1089,7 +1089,7 @@ TEST_CASE(
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
 }
 
-// Falsified by: caching firmware zero so it masks a valid firmware date for the rest of the connection.
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:347 the handshake ready lambda returning true on firmware zero.
 TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware zero does not mask the first valid date",
           "[wandererastro][filterwheel][unit][fake]") {
     using namespace std::chrono_literals;
@@ -1102,24 +1102,12 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware zero does not m
         if (status.valid && status.firmware_version == 0) saw_zero_frame.store(true);
     });
 
-    // Both snapshots arrive in one write. If Connect polls between them, it correctly rejects zero.
-    // Allow a retry of that ordering so the assertion exercises a session established by the second snapshot.
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        saw_zero_frame.store(false);
-        alpacacore::test::FakeSerialStreamer wheel("WSFW368A0A3A\nWSFW368A20261231A3A\n", 1s, 25ms);
-        try {
-            REQUIRE(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
-        } catch (const alpacacore::AlpacaException& error) {
-            REQUIRE(error.error_code() == alpacacore::AlpacaError::NotConnected);
-            REQUIRE(std::string_view(error.what()).starts_with("Wanderer filter wheel firmware 0 is too old"));
-            continue;
-        }
-        CHECK(saw_zero_frame.load());
-        CHECK(wrapper.get_firmware_date() == "2026-12-31");
-        wrapper.disconnect();
-        return;
-    }
-    FAIL("Connect did not accept the valid snapshot queued immediately after firmware zero");
+    // The handshake is not ready on firmware zero, so Connect waits for the second snapshot and succeeds.
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A0A3A\nWSFW368A20261231A3A\n", 1s, 25ms);
+    REQUIRE(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
+    CHECK(saw_zero_frame.load());
+    CHECK(wrapper.get_firmware_date() == "2026-12-31");
+    wrapper.disconnect();
 }
 
 // Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp land() formatting an implausible firmware date as
