@@ -21,9 +21,14 @@ without per-line hashes, so their existing files have counts-only findings.
 --mode fail (CI's setting) exits 1 if a file loses coverage or a partial head
 cannot be compared because the base is unavailable. --mode report writes findings as warnings and exits 0.
 
+--branch-mode report|fail (#2958) adds the same comparison for branches, after the line one: a file is
+reported when its missed non-exception branches grew (gcov `throw` branches never count). Branches are
+matched by their line's hash and their index on that line. A new file is not reported, and a base without
+per-branch data (none, or a stable counts-only summary) is a note in report mode and a failure in fail mode.
+
 Usage:
     coverage_ratchet.py --pr PR.json --base BASE.json [--only REGEX] [--mode report|fail]
-    coverage_ratchet.py --pr PR.json --find-base SHA --repo OWNER/NAME [--mode report|fail]
+    coverage_ratchet.py --pr PR.json --find-base SHA --repo OWNER/NAME [--mode report|fail] [--branch-mode report|fail]
     coverage_ratchet.py --pr PR.json --require-full
     coverage_ratchet.py --self-test
 """
@@ -40,6 +45,13 @@ WORKFLOW = "ci.yml"
 ARTIFACT = "coverage"
 ARTIFACT_FILE = "combined-raw.json"
 MAX_LINES_LISTED = 15
+WORDS = {
+    "line": {"title": "Coverage ratchet", "unit": "lines", "lost": "no longer run: lines",
+             "new": "new lines never run:", "lost_col": "Lines no longer run", "new_col": "New lines never run"},
+    "branch": {"title": "Branch coverage ratchet", "unit": "branches", "lost": "branches no longer taken on lines",
+               "new": "new branches never taken on lines", "lost_col": "Lines with branches no longer taken",
+               "new_col": "Lines with new branches never taken"},
+}
 
 
 def file_lines(entry):
@@ -75,6 +87,28 @@ def load(doc):
         for number, (md5, count) in file_lines(entry).items():
             old = merged.get(number, (md5, 0))
             merged[number] = (md5, old[1] + count)
+    return out
+
+
+def load_branches(doc):
+    """{path: {(line_number, index): (md5#index, count)}}: non-exception branches only (#2958).
+
+    The coverage job drops exception branches (gcovr --exclude-throw-branches), but older base reports still hold
+    them; leaving them out here first gives both the same index for each remaining branch of a line.
+    """
+    if "files" not in doc:
+        raise ValueError("not a gcovr JSON report (no 'files')")
+    out = {}
+    for entry in doc["files"]:
+        merged = out.setdefault(entry["file"], {})
+        for line in entry.get("lines", []):
+            if line.get("gcovr/noncode") or line.get("gcovr/excluded"):
+                continue
+            taken = [b["count"] for b in line.get("branches", []) if not b.get("throw")]
+            for index, count in enumerate(taken):
+                key = (line["line_number"], index)
+                md5, old = merged.get(key, ("%s#%d" % (line.get("gcovr/md5", ""), index), 0))
+                merged[key] = (md5, old + count)
     return out
 
 
@@ -126,27 +160,31 @@ def numbers(lines):
     return shown + (", ..." if len(lines) > MAX_LINES_LISTED else "")
 
 
-def describe(f):
+def describe(f, kind="line"):
+    w = WORDS[kind]
     covered, total = f["after"]
     if f["new"]:
-        text = "new file at %d/%d lines covered (%d missed)" % (covered, total, total - covered)
+        text = "new file at %d/%d %s covered (%d missed)" % (covered, total, w["unit"], total - covered)
     else:
         b_covered, b_total = f["before"]
-        text = "missed lines grew from %d to %d (%d/%d covered before, %d/%d now)" % (
-            b_total - b_covered, total - covered, b_covered, b_total, covered, total)
+        text = "missed %s grew from %d to %d (%d/%d covered before, %d/%d now)" % (
+            w["unit"], b_total - b_covered, total - covered, b_covered, b_total, covered, total)
     if f["lost"]:
-        text += "; no longer run: lines %s" % numbers(f["lost"])
+        text += "; %s %s" % (w["lost"], numbers(f["lost"]))
     if f["new_uncovered"]:
-        text += "; new lines never run: %s" % numbers(f["new_uncovered"])
+        text += "; %s %s" % (w["new"], numbers(f["new_uncovered"]))
     return text
 
 
-def summary(findings, base_label, mode):
-    out = ["## Coverage ratchet (%s mode)\n" % mode, "Compared with %s.\n" % base_label]
+def summary(findings, base_label, mode, kind="line"):
+    w = WORDS[kind]
+    out = ["## %s (%s mode)\n" % (w["title"], mode), "Compared with %s.\n" % base_label]
+    if kind == "branch":
+        out.append("Exception branches (gcov `throw`) are not counted.\n")
     if not findings:
-        out.append("No file lost line coverage.\n")
+        out.append("No file lost %s coverage.\n" % kind)
         return "\n".join(out)
-    out.append("| File | Before (covered/total) | Now | Lines no longer run | New lines never run |")
+    out.append("| File | Before (covered/total) | Now | %s | %s |" % (w["lost_col"], w["new_col"]))
     out.append("|---|---:|---:|---|---|")
     for f in findings:
         before = "new" if f["new"] else "%d/%d" % f["before"]
@@ -158,12 +196,12 @@ def summary(findings, base_label, mode):
     return "\n".join(out) + "\n"
 
 
-def annotation(f, level):
+def annotation(f, level, kind="line"):
     lines = f["lost"] or f["new_uncovered"]
     location = "file=%s" % f["file"]
     if lines:
         location += ",line=%d" % lines[0]
-    return "::%s %s,title=Coverage ratchet::%s %s" % (level, location, f["file"], describe(f))
+    return "::%s %s,title=%s::%s %s" % (level, location, WORDS[kind]["title"], f["file"], describe(f, kind))
 
 
 # --- base lookup -------------------------------------------------------------
@@ -232,8 +270,9 @@ def fetch_base(repo, sha):
 
 # --- driver ------------------------------------------------------------------
 
-def run(pr_doc, base_doc, base_label, mode, only=None, out=sys.stdout, summary_path=None):
+def run(pr_doc, base_doc, base_label, mode, only=None, out=None, summary_path=None):
     """Print the report and return the exit status."""
+    out = sys.stdout if out is None else out
     if base_doc is None:
         # Stable pushes do not retain combined reports and even main artifacts expire. A nonempty, fully
         # covered head has zero missed lines in every file, so a missed-line increase is impossible.
@@ -265,6 +304,30 @@ def run(pr_doc, base_doc, base_label, mode, only=None, out=sys.stdout, summary_p
     return 1 if findings and mode == "fail" else 0
 
 
+def run_branches(pr_doc, base_doc, base_label, mode, only=None, out=None, summary_path=None):
+    """The branch ratchet (#2958): files whose missed non-exception branches grew. Returns the exit status.
+
+    A new file is not reported: branch coverage has no fixed target, only per-file numbers that must not fall.
+    """
+    out = sys.stdout if out is None else out
+    if base_doc is None or "gcovr/summary_format_version" in base_doc:
+        text = "## %s (%s mode)\n\nNo per-branch base to compare with: %s\n" % (
+            WORDS["branch"]["title"], mode, base_label)
+        findings = None
+    else:
+        findings = [f for f in compare(load_branches(base_doc), load_branches(pr_doc), only) if not f["new"]]
+        for f in findings:
+            f["lost"] = sorted({number for number, _ in f["lost"]})
+            f["new_uncovered"] = sorted({number for number, _ in f["new_uncovered"]})
+            print(annotation(f, "error" if mode == "fail" else "warning", "branch"), file=out)
+        text = summary(findings, base_label, mode, "branch")
+    print(text, file=out)
+    if summary_path:
+        with open(summary_path, "a") as fh:
+            fh.write(text)
+    return 1 if mode == "fail" and (findings is None or findings) else 0
+
+
 def require_full(doc, out=sys.stdout, summary_path=None):
     """Enforce the final per-file threshold using exact line counts."""
     files = load(doc)
@@ -288,9 +351,11 @@ def require_full(doc, out=sys.stdout, summary_path=None):
 
 
 def report(files):
-    """A gcovr JSON document from {path: [(line, md5, count), ...]}."""
-    return {"files": [{"file": p, "lines": [{"line_number": n, "gcovr/md5": m, "count": c} for n, m, c in ls]}
-                      for p, ls in files.items()]}
+    """A gcovr JSON document from {path: [(line, md5, count[, [(branch count, throw), ...]]), ...]}."""
+    return {"files": [{"file": p, "lines": [
+        {"line_number": n, "gcovr/md5": m, "count": c,
+         "branches": [{"count": b, "throw": t} for b, t in (rest[0] if rest else [])]}
+        for n, m, c, *rest in ls]} for p, ls in files.items()]}
 
 
 def self_test():
@@ -439,6 +504,66 @@ def self_test():
     check("a filter cannot hide an incomplete head from the no-base proof",
           run(dropped, None, "expired", "fail", only="b.cpp", out=io.StringIO()) == 1)
 
+    # Branches (#2958): missed non-exception branches per file, matched like lines; exception branches are left out.
+    br_base = report({"e.cpp": [(1, "if", 4, [(3, False), (0, True), (1, False)]),
+                                (2, "x", 4, [(0, False), (4, False)])]})
+
+    def branch_findings(pr, base_doc=br_base):
+        out = io.StringIO()
+        return run_branches(pr, base_doc, "base", "report", out=out), out.getvalue()
+
+    lost = report({"e.cpp": [(1, "if", 4, [(3, False), (0, True), (0, False)]), (2, "x", 4, [(0, False), (4, False)])]})
+    status, text = branch_findings(lost)
+    check("a branch no longer taken is reported with its line", status == 0
+          and "::warning file=e.cpp,line=1,title=Branch coverage ratchet::" in text
+          and "missed branches grew from 1 to 2 (3/4 covered before, 2/4 now)" in text
+          and "branches no longer taken on lines 1" in text)
+    check("fail mode exits 1 on a lost branch",
+          run_branches(lost, br_base, "base", "fail", out=io.StringIO()) == 1)
+    status, text = branch_findings(br_base, report({"e.cpp": [
+        (1, "if", 4, [(3, False), (5, True), (1, False)]), (2, "x", 4, [(0, False), (4, False)])]}))
+    check("an exception branch no longer taken does not count", "No file lost branch coverage." in text)
+    no_throw = report({"e.cpp": [(1, "if", 4, [(3, False), (1, False)]), (2, "x", 4, [(0, False), (4, False)])]})
+    status, text = branch_findings(no_throw)
+    check("a head without exception branches matches a base with them", "No file lost branch coverage." in text)
+    moved_br = report({"e.cpp": [(1, "new", 1), (2, "if", 4, [(3, False), (1, False)]),
+                                 (3, "x", 4, [(0, False), (4, False)])]})
+    check("a moved line keeps its branches", "No file lost branch coverage." in branch_findings(moved_br)[1])
+    moved_lost_br = report({"e.cpp": [(1, "new", 1), (2, "if", 4, [(3, False), (0, False)]),
+                                      (3, "x", 4, [(0, False), (4, False)])]})
+    check("a moved line's branch no longer taken is named by its new number",
+          "branches no longer taken on lines 2" in branch_findings(moved_lost_br)[1])
+    added_br = report({"e.cpp": [(1, "new", 1, [(0, False), (0, False)]), (2, "if", 4, [(3, False), (1, False)]),
+                                 (3, "x", 4, [(0, False), (4, False)])]})
+    text = branch_findings(added_br)[1]
+    check("an added line's branches are new, not lost",
+          "new branches never taken on lines 1" in text and "no longer taken on" not in text)
+    new_br = report({"e.cpp": [(1, "if", 4, [(3, False), (1, False)]), (2, "x", 4, [(0, False), (4, False)])],
+                     "f.cpp": [(1, "f", 1, [(1, False), (0, False)])]})
+    check("a new file below 100% branches is not reported (no fixed target)",
+          "No file lost branch coverage." in branch_findings(new_br)[1])
+    excluded_br = {"files": [{"file": "e.cpp", "lines": [
+        {"line_number": 1, "gcovr/md5": "if", "count": 4, "gcovr/excluded": True,
+         "branches": [{"count": 0, "throw": False}]}]}]}
+    check("branches on excluded lines do not count", load_branches(excluded_br) == {"e.cpp": {}})
+    status, text = branch_findings(lost, None)
+    check("no base is a note in report mode", status == 0 and "No per-branch base" in text)
+    check("an old stable summary has no per-branch base",
+          run_branches(lost, legacy, "stable", "fail", out=io.StringIO()) == 1)
+    import contextlib
+    with tempfile.TemporaryDirectory() as directory:
+        paths = {}
+        for name, doc in (("base", br_base), ("pr", lost)):
+            paths[name] = os.path.join(directory, name + ".json")
+            with open(paths[name], "w") as fh:
+                json.dump(doc, fh)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), contextlib.redirect_stdout(out):
+            status = main(["--pr", paths["pr"], "--base", paths["base"], "--branch-mode", "report"])
+        check("--branch-mode runs the branch ratchet after the line ratchet", status == 0
+              and "No file lost line coverage." in out.getvalue()
+              and "## Branch coverage ratchet (report mode)" in out.getvalue())
+
     try:
         load({"nope": []})
         check("a document without files is refused", False)
@@ -461,6 +586,8 @@ def main(argv):
     p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"), help="OWNER/NAME for --find-base")
     p.add_argument("--only", metavar="REGEX", help="compare only files whose path matches")
     p.add_argument("--mode", choices=("report", "fail"), default="fail")
+    p.add_argument("--branch-mode", choices=("report", "fail"),
+                   help="also compare missed non-exception branches per file, in this mode")
     args = p.parse_args(argv)
     if args.self_test:
         return self_test()
@@ -483,7 +610,12 @@ def main(argv):
             label, base_doc = fetch_base(args.repo, args.find_base)
         except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
             label, base_doc = "base lookup failed: %s" % e, None
-    return run(pr_doc, base_doc, label, args.mode, args.only, summary_path=os.environ.get("GITHUB_STEP_SUMMARY"))
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    status = run(pr_doc, base_doc, label, args.mode, args.only, summary_path=summary_path)
+    if args.branch_mode:
+        status = max(status, run_branches(pr_doc, base_doc, label, args.branch_mode, args.only,
+                                          summary_path=summary_path))
+    return status
 
 
 if __name__ == "__main__":
