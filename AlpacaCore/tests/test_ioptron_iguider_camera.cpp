@@ -484,8 +484,8 @@ TEST_CASE("iOptron iGuider Camera Driver - Gain maps onto the UVC gain", "[ioptr
 
 // Issue #2259: a second StartExposure while one is in flight is InvalidOperation, as on every other camera (it used
 // to supersede the first); the exposure in flight keeps running and serves its own frame. A geometry write is refused
-// the same way. Falsified by: ioptron_iguider_camera_driver.cpp start_exposure without its
-// ensure_not_exposing_locked().
+// the same way. Falsified by: ioptron_iguider_camera_driver.cpp start_exposure without session_.reserve(), or the
+// geometry setters without session_.ensure_settings_unlocked().
 TEST_CASE("iOptron iGuider Camera Driver - A new exposure or a geometry write is refused while one is in flight",
           "[ioptron][iguider][camera][unit]") {
     Rig rig;
@@ -915,7 +915,7 @@ TEST_CASE("iOptron iGuider Camera Driver - a replaced exposure rejects an in-fli
         if (!arm_allocation) {
             next_frame.block();
         } else if (ticks == 78) {
-            // The frame conversion allocates its output after reading the exposure token.
+            // The frame conversion allocates its output between on_frame's two frame_serves_request_locked() checks.
             arm_allocation = false;
             pending_image_allocation = &converting_old_image;
         }

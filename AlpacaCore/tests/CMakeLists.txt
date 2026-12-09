@@ -475,7 +475,7 @@ endif()
 if(TARGET alpacacore_ioptron)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_ioptron)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_IOPTRON)
-    # The iGuider test pauses image conversion after the worker snapshots the exposure token.
+    # The iGuider test pauses image conversion between on_frame's request check and its re-check.
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_Znwm")
     # The iFR test pauses an old session's loss check before it can stamp the replacement session.
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZNK10alpacacore6vendor7ioptron7IfrLink10link_aliveEv")
