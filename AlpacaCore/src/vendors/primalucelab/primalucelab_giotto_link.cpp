@@ -203,8 +203,8 @@ private:
     // half a second after a light-on or a level change, never after a light-off. INDI reads no LIGHT_STATUS, so a
     // unit without it is driven as before, with no fade reported. Only an answer decides that: a refusal, a reply
     // without the key or one that is no text. Silence before the first answer (a lost line) is no fade this frame,
-    // and the next frame asks again, up to kLightStatusSilentFrames frames: a unit that never answers is then driven
-    // without it too.
+    // and the next frame asks again, up to kLightStatusSilentFrames frames in a row (any answer ends the count): a
+    // unit that never answers is then driven without it too.
     bool read_fading(detail::Transport& t) {
         const int mode = light_status_.load();  // -1 untried, 0 not reported, 1 reported
         if (mode == 0) return false;
@@ -271,7 +271,7 @@ private:
 
     std::atomic<std::shared_ptr<detail::Transport>> transport_;
     std::atomic<int> light_status_{-1};  // read_fading(): -1 untried, 0 not reported, 1 reported
-    std::atomic<int> light_status_silent_{0};  // read_fading(): first frames with no LIGHT_STATUS reply
+    std::atomic<int> light_status_silent_{0};  // read_fading(): first frames in a row with no LIGHT_STATUS reply
 };
 
 GiottoLink::GiottoLink() : impl_(std::make_unique<Impl>()) {}

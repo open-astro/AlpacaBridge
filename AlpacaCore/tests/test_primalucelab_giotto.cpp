@@ -481,8 +481,10 @@ TEST_CASE("PrimaLuceLab GIOTTO link - a LIGHT_STATUS that never answers is given
     (void)link.connect(port_config(giotto.slave_path()));
     giotto.ignore("\"LIGHT_STATUS\"");
     CHECK_FALSE(link.status().fading);
+    const auto after_one = giotto.count("\"LIGHT_STATUS\"");
     CHECK_FALSE(link.status().fading);
     const auto after_two = giotto.count("\"LIGHT_STATUS\"");
+    CHECK(after_two > after_one);       // the second frame still asked: one silent frame does not give up
     CHECK_FALSE(link.status().fading);  // the third silent frame gives up
     const auto after_three = giotto.count("\"LIGHT_STATUS\"");
     CHECK(after_three > after_two);  // the third frame still asked
