@@ -113,7 +113,8 @@ Today's date in `YYYY-MM-DD` (UTC is fine). Then:
 3. CHANGELOG: `python3 scripts/changelog_fragments.py --release X.Y.Z --date YYYY-MM-DD`. It writes
    the expanded `## [X.Y.Z] - YYYY-MM-DD` section under the intro, collapses the previous release
    into `<details>`, merges any legacy `UNRELEASED` section, and deletes the fragments (commit
-   those deletions). The newest release stays expanded.
+   those deletions). The newest release stays expanded. A stable release after a long beta can
+   delete hundreds of fragments; Step 5 splits a PR that would pass 300 files.
 4. README headline count: `- **N validated devices. M brands. One server.** <brand list>`.
    Recount rather than trust the old number — the line was three releases stale at 4.0.0. The
    script that gates the line (check 15, issue #684) also prints its numbers, so there is one
@@ -190,8 +191,13 @@ entry.
 
 ## Step 5 — Commit, PR, review loop, merge
 
-1. Run `./scripts/ci_preflight.sh` (the quick set; a release PR changes no code, so CI's build
-   and test jobs are the rest of the check). It must pass; fix anything it flags on this branch.
+1. Run `PREFLIGHT_BASE=origin/stable/X.Y ./scripts/ci_preflight.sh` (the quick set; a release PR
+   changes no code, so CI's build and test jobs are the rest of the check; a plain-from-`main`
+   release uses `origin/main`). The default base is the local `main`, and against it the
+   pre-flight checks every source file `stable/X.Y` differs in, so cppcheck fails on code the
+   release does not touch (6.0.0). Stage the fragment deletions first (`git add -A`): the unicode
+   scan reads tracked files, and an unstaged deleted fragment is one it cannot open. It must
+   pass; fix anything it flags on this branch.
 2. Show the user the diff summary and this commit message, and wait for approval:
 
    ```
@@ -211,6 +217,41 @@ entry.
    ```
 
    Then commit (with the session's attribution trailer) and push the branch.
+
+   **Over 300 files: split the PR.** The review bot lists a PR's files with `gh pr diff`, which
+   GitHub refuses past 300 files (`HTTP 406 ... diff exceeded the maximum number of files`), so
+   the review fails before it starts and no retry helps; the 6.0.0 release deleted 641
+   fragments (#3396). Count first: `git diff --name-only origin/stable/X.Y...HEAD | wc -l`. Over
+   300, keep the release files and the first fragments in alphabetical order on
+   `release/X.Y.Z`, up to 295 files in all, and put the rest of the deletions in deletion-only
+   PRs of at most 290 files each, every one cut from `origin/stable/X.Y` (the sets do not
+   overlap, so all of them open and review at once), on `release/X.Y.Z-fragments-N`, titled
+   `Release X.Y.Z: delete the consumed changelog fragments (part N of M)`:
+
+   ```bash
+   full=$(git rev-parse HEAD)          # the full release commit, before the reset loses it
+   files="VERSION README.md SUPPORTED-DRIVERS.md CHANGELOG.md docs/releases/X.Y.Z.md"
+   tmp=$(mktemp -d)                    # lists outside the tree, so `git add -A` never stages them
+   git checkout -B release/X.Y.Z origin/stable/X.Y
+   git checkout "$full" -- $files
+   ls changelog.d | grep -v '^README.md$' | sort > "$tmp/frags.txt"
+   first=$(( 295 - $(wc -w <<<"$files") ))   # the release PR's share; 290 with these five files
+   head -n "$first" "$tmp/frags.txt" | sed 's|^|changelog.d/|' | xargs git rm -q
+   tail -n +"$(( first + 1 ))" "$tmp/frags.txt" | split -l 290 - "$tmp/part_"
+   git commit ... && git push --force-with-lease="release/X.Y.Z:$full" origin release/X.Y.Z
+   # then each $tmp/part_* on its own branch from origin/stable/X.Y: sed, xargs git rm -q, commit, push
+   ```
+
+   The reset rewrites a branch already pushed, so its push is `--force-with-lease` pinned to the
+   full release commit. A release that changes a file beyond these five adds it to `files`,
+   which shrinks the first part to keep the release PR under 300.
+
+   Merge `release/X.Y.Z` first, since it holds the CHANGELOG section the other parts' fragments
+   went into, and tag only once every part has merged. Between merges `changelog_to_deb.py`
+   warns that fragments remain beside a released `VERSION`; that is expected. Before opening
+   them, merge all the branches into a scratch branch and run
+   `python3 scripts/changelog_fragments.py --check` and `python3 scripts/check_docs_drift.py`:
+   `changelog.d/` must hold only `README.md`.
 3. Open the PR with `gh pr create` (beta and stable modes: `--base stable/X.Y`) titled `Release X.Y.Z`
    (beta: `Release X.Y.0-beta.N`). The body is
    `.github/PULL_REQUEST_TEMPLATE.md` filled in (the `pr-template` job refuses any other shape):
@@ -219,11 +260,16 @@ entry.
    template's feature labels `**Problem**` (the fragments no release carries yet), `**Proposed
    change**` (cut X.Y.Z by this skill) and `**Alternatives considered**`, each with content, plus
    `Refs #N` for a release or tracking issue when one exists ("No issue exists" alone fails the
-   check); `- None: release PR, no test case added` under **Falsified by**; the checks this skill ran, as commands with their results in a fenced block, under
-   **Verification**. Check it with
-   `python3 scripts/check_pr_template.py --body-file <file>`. Do not go through `/submit-pr`'s
+   check); under **Falsified by**, `- None: release PR, no test case added`, but only when the
+   base branch's template has that section: the CI body checks run from the base, and a
+   `stable/X.Y` cut before the `- None:` form was added (`stable/6.0`) has no section and
+   refuses that line as malformed. The checks this skill ran go under **Verification**, as
+   commands with their results in a fenced block. Check the body from the release branch,
+   which carries the base's scripts, with both
+   `python3 scripts/check_pr_template.py --body-file <file>` and
+   `python3 scripts/check_falsified_by.py --base origin/stable/X.Y --body-file <file>`. Do not go through `/submit-pr`'s
    release question; this skill already did that work.
-4. Run the `/pr-checker` loop on the PR until it is merged. A docs-only release PR should be one
+4. Run the `/pr-checker` loop on the PR (and on every split part) until it is merged. A docs-only release PR should be one
    round; the bot's notes on wording of the release notes are the user's call, not defects.
 
 ## Step 6 — Tag and verify the Release
