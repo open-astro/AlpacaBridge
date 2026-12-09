@@ -432,7 +432,9 @@ jobs:
         # AlpacaCore as a subdirectory, and both suites write the same .gcda
         # files there (issue #1251). Raw JSON only: build-vendors merges the
         # three shards' files (gcovr -a adds the hit counts) and writes the
-        # reports.
+        # reports. --exclude-throw-branches drops the exception branches gcc
+        # emits at every call that can throw (about 30% of all branches, issue
+        # #2958): the branch numbers count decisions the code makes.
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -444,6 +446,7 @@ jobs:
             --exclude '.*/examples/' \
             --exclude '.*/build[^/]*/' \
             --gcov-ignore-parse-errors=all \
+            --exclude-throw-branches \
             --filter 'AlpacaCore/(src|include)/' \
             --filter 'AlpacaHTTP/(src|include)/' \
             --json "coverage-raw/shard-${SHARD}.json" \
@@ -542,22 +545,27 @@ jobs:
           import json
           rows = [("AlpacaCore", "alpacacore"), ("AlpacaHTTP", "alpacahttp"),
                   ("Combined", "combined")]
-          print("## Line coverage (all vendors, arm64)\n")
-          print("| Component | Lines covered | Lines total | Line % |")
-          print("|---|---:|---:|---:|")
+          print("## Line and branch coverage (all vendors, arm64)\n")
+          print("Branches leave out exception branches (#2958). Per file: "
+                "`combined.json` and the HTML report in a `main` push run's `coverage` artifact.\n")
+          print("| Component | Lines covered | Lines total | Line % "
+                "| Branches covered | Branches total | Branch % |")
+          print("|---|---:|---:|---:|---:|---:|---:|")
           totals = {}
           for label, name in rows:
               with open(f"coverage/{name}.json") as f:
                   s = json.load(f)
-              totals[name] = s['line_total']
+              totals[name] = (s['line_total'], s['branch_total'])
               print(f"| {label} | {s['line_covered']} | {s['line_total']} "
-                    f"| {s['line_percent']:.1f} |")
+                    f"| {s['line_percent']:.1f} | {s['branch_covered']} "
+                    f"| {s['branch_total']} | {s['branch_percent']:.1f} |")
           # The component reports are filtered from the combined JSON (gcovr
           # -a). The two filters are disjoint, so they must add up to the
           # combined total; if they do not, gcovr stopped applying --filter to
           # a tracefile and the component rows are wrong.
-          if totals["alpacacore"] + totals["alpacahttp"] != totals["combined"]:
-              raise SystemExit(f"component line totals {totals} do not add up")
+          core, http, combined = (totals[n] for n in ("alpacacore", "alpacahttp", "combined"))
+          if (core[0] + http[0], core[1] + http[1]) != combined:
+              raise SystemExit(f"component line and branch totals {totals} do not add up")
           PY
 
       - name: Upload coverage report
@@ -576,12 +584,16 @@ jobs:
         # scripts/coverage_ratchet.py (#2906): each file whose missed lines grew
         # against the nearest base-branch push run with a coverage artifact goes to the
         # job summary and an error annotation. A new untested file or a per-file
-        # increase in missed lines fails the required all-vendors check.
+        # increase in missed lines fails the required all-vendors check. Files whose
+        # missed non-exception branches grew (#2958) are listed as warnings: branch
+        # coverage still switches between runs of the same source, so the branch
+        # ratchet reports only.
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           COVERAGE_RATCHET_MODE: fail
-        run: python3 -I scripts/coverage_ratchet.py --mode "${COVERAGE_RATCHET_MODE}" --pr coverage/combined-raw.json --find-base HEAD^1
+          COVERAGE_BRANCH_RATCHET_MODE: report
+        run: python3 -I scripts/coverage_ratchet.py --mode "${COVERAGE_RATCHET_MODE}" --branch-mode "${COVERAGE_BRANCH_RATCHET_MODE}" --pr coverage/combined-raw.json --find-base HEAD^1
 
       - name: Require full per-file line coverage
         run: python3 -I scripts/coverage_ratchet.py --pr coverage/combined-raw.json --require-full
