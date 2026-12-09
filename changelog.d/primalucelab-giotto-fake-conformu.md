@@ -1,0 +1,3 @@
+### Changed (CI)
+
+- **PrimaLuceLab GIOTTO in the fake ConformU run** (AlpacaCore, vendor `primalucelab`, part of #2078): the `fake_primalucelab_giotto.h` row of `scripts/conformu_fake_runs.tsv` was `pending`; it is now `run`, with its arm64 report at `AlpacaCore/conformu/PrimaLuceLab/Fake/Fake-covercalibrator-fake_primalucelab_giotto-Linux-arm64.txt`. The `ConformU fake` workflow's paths now include the PrimaLuceLab driver sources and `AlpacaCore/tests/fake_primalucelab_giotto.h`, so a change to either runs the row. The `fake_conformu_server` host and the factory were already in place since #3340. Test-only, no production change.
