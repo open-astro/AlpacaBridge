@@ -284,16 +284,13 @@ private:
     // flight) and no other driver lock. @p captured is the link word the read loaded before its refill, so a Connect
     // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
     void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
-        if (!status_cache_.fault_stale()) {
-            return;
-        }
         const std::string fault = status_cache_.fault();
         const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
         // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!link_.mark_lost(
-                captured,
-                "Player One PW did not answer for " + seconds + " s (" + fault + "); Connect again when it answers",
-                clock_.now())) {
+        if (!status_cache_.fault_stale() || !link_.mark_lost(captured,
+                                                             "Player One PW did not answer for " + seconds + " s (" +
+                                                                 fault + "); Connect again when it answers",
+                                                             clock_.now())) {
             return;
         }
         ALPACA_LOG_WARN("PlayerOne", "Player One PW lost: Position fault stood for " + seconds + " s");
