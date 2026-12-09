@@ -18,6 +18,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/frame_layout.h>
 #include <alpacacore/util/image_validation.h>
+#include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/playerone/playerone_camera_driver.h>
@@ -39,6 +40,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace alpacacore::vendor::playerone {
@@ -173,7 +175,7 @@ public:
             ALPACA_LOG_WARN("PlayerOne", "Error stopping the exposure during destruction: " + stop_error);
         }
         session_.disconnect_and_join();
-        if (connected_.load()) {
+        if (link_.is_open() || !link_.reason().empty()) {
             try {
                 apply_connected(false);
             } catch (const std::exception& e) {
@@ -222,7 +224,14 @@ public:
 
     int get_interface_version() const override { return 4; }  // ICameraV4 (Platform 7)
 
-    bool get_connected() const override { return connected_.load(); }
+    bool get_connected() const override { return link_.is_open(); }
+
+    // Decision 0009 rule 5: the loss reason, kept until the next Connect or Disconnect.
+    std::string get_link_fault() const override { return link_.reason(); }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_.consume_lost_at();
+    }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -263,22 +272,27 @@ public:
             if (exposure_stop_error.empty()) {
                 session_.disconnect_and_join();
             }
+        } else if (!link_.reason().empty()) {
+            // A relink after a loss: the failed body is joined before the open it may still use is closed.
+            session_.disconnect_and_join();
         }
         std::unique_lock<std::mutex> lock(mutex_);
         // Base gates BEFORE the idempotency check: a sync disconnect during an
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
         // newer pending disconnect by staying down.
-        if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+        if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        if (connected && consume_pending_disconnect(link_.is_open())) {
             return;
         }
         if (!connected && !exposure_stop_error.empty()) {
             throw AlpacaException(exposure_stop_error, AlpacaError::DriverException);
         }
-        if (connected == connected_.load()) {
+        // A Disconnect of a lost link (Connected already reads false) still tears down: it drops the kept loss reason
+        // (decision 0009 rule 5) and closes an open the loss left behind.
+        if (connected == link_.is_open() && (connected || link_.reason().empty())) {
             // Idempotent (ASCOM): a redundant Connect/Disconnect is a no-op and must
             // NOT reset exposure state. The Platform-7 `connect` endpoint calls
             // connect() unconditionally, so wiping here would abort an in-flight
@@ -292,6 +306,10 @@ public:
             // Decision 0016 rule 4: the handshake runs under transition_mutex_ with mutex_
             // released, so Name and the other identity getters answer while the SDK opens.
             // Everything it learns lands in locals and is published under mutex_ at the end.
+            // A new epoch first, the loss reason cleared with it: a call that captured the lost link cannot drop this
+            // one. The relink consumes the loss stamp (decision 0009 rule 3) and closes an open the loss left.
+            (void)link_.begin_connect();
+            release_open_locked();
             connect_in_flight_.store(true);
             const std::optional<bool> session_cooler_on = session_cooler_on_;
             const std::optional<int> session_target_c = session_target_c_;
@@ -423,6 +441,7 @@ public:
                 restore_session_cooler(camera_id, info, caps, session_cooler_on, session_target_c);
 
                 lock.lock();
+                open_id_ = camera_id;
                 camera_info_ = info;
                 camera_info_valid_ = true;
                 if (!info.name.empty()) cached_name_ = info.name;
@@ -448,7 +467,7 @@ public:
 
             reset_exposure_state_locked();
             session_.open();
-            connected_.store(true);
+            link_.publish_open();
             return;
         }
 
@@ -458,15 +477,12 @@ public:
         // throwing close can't trap the driver half-connected — same order as
         // the switch/EFW siblings, per the driver-lifecycle.instructions.md disconnect rule (#116).
         // The exposure body is already joined (disconnect_and_join() above).
-        const int close_id = (camera_info_valid_ && camera_info_.camera_id >= 0) ? camera_info_.camera_id : -1;
         camera_info_ = {};
         camera_info_valid_ = false;
         caps_ = {};
         reset_exposure_state_locked();
-        connected_.store(false);
-        if (close_id >= 0) {
-            sdk.close_camera(close_id);
-        }
+        link_.begin_disconnect();  // the loss stamp stays for the next Connect (decision 0009 Alternative E)
+        release_open_locked();
     }
 
     std::vector<std::string> get_supported_actions() const override {
@@ -574,7 +590,16 @@ public:
 
     double get_ccd_temperature() const override {
         ensure_connected();
-        return with_camera([this](int id) { return sdk_.get_temperature_c(id); });
+        return with_camera([this](int id) {
+            const double celsius = sdk_.get_temperature_c(id);
+            // A pulled camera answers -300 with POA_OK (rig, #2717): loss evidence, never a reading (issue #3254).
+            if (celsius < kAbsoluteZeroC) {
+                throw AlpacaException(
+                    "Player One camera gone: the SDK reported a CCD temperature of " + std::to_string(celsius) + " C",
+                    AlpacaError::NotConnected);
+            }
+            return celsius;
+        });
     }
 
     bool get_cooler_on() const override {
@@ -1321,6 +1346,7 @@ private:
     const std::chrono::steady_clock::duration completion_grace_;
     util::TaskClock& clock_;
     static constexpr int kDownloadTimeoutMs = 5000;  // one get_image_data call; the session watchdog bounds the rest
+    static constexpr double kAbsoluteZeroC = -273.15;
     PlayerOneCameraInfo camera_info_{};
     bool camera_info_valid_{false};
     // Under mutex_: the last name the SDK reported (start-up or connect), kept across disconnect.
@@ -1331,7 +1357,12 @@ private:
     std::optional<bool> session_cooler_on_;
     std::optional<int> session_target_c_;
 
-    std::atomic<bool> connected_{false};
+    // Connected, the loss reason and the loss stamp as one value (decision 0009, issue #3254).
+    mutable util::LostLinkLatch link_;
+    // Under mutex_: the camera id this driver holds open in the SDK wrapper's ref-counted table, -1 when none. A loss
+    // closes it at once unless an exposure body may still be inside an SDK call; then the next Connect or Disconnect
+    // closes it.
+    mutable int open_id_{-1};
     // True while set_connected(true) runs its SDK handshake with mutex_ released.
     std::atomic<bool> connect_in_flight_{false};
     std::mutex transition_mutex_;
@@ -1357,19 +1388,15 @@ private:
     util::AsyncOperation pulse_slot_;  // the pulse-off timer body; destroyed (joined) before the members it uses
 
     // Declared after every member the exposure body touches: destroyed first, so the body is joined before they die.
-    util::CaptureSession session_;
+    mutable util::CaptureSession session_;
 
     void ensure_connected() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
+        if (!link_.is_open()) {
+            link_.throw_not_connected("Camera not connected");
         }
     }
 
-    void ensure_connected_locked() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-        }
-    }
+    void ensure_connected_locked() const { ensure_connected(); }
 
     // Reject runtime sensor-register / geometry writes while a frame is
     // integrating: the exposure body polls/downloads holding no lock, so a
@@ -1407,13 +1434,47 @@ private:
     // Fast register/control calls only — the exposure body keeps its bare
     // id snapshot because it must not hold mutex_ across the blocking image
     // wait. Must NOT be called with mutex_ already held (non-recursive).
+    //
+    // Decision 0009 rule 2a: NotConnected from the call (the wrapper's POA_ERROR_NOT_OPENED, DEVICE_NOT_FOUND or
+    // ACCESS_DENIED, or the -300 temperature sentinel) is a lost link at once (issue #3254).
     template <typename Fn>
     auto with_camera(Fn&& fn) const -> decltype(fn(0)) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_.load() || !camera_info_valid_ || camera_info_.camera_id < 0) {
-            throw AlpacaException("Camera ID not available", AlpacaError::NotConnected);
+        if (!link_.is_open() || !camera_info_valid_ || camera_info_.camera_id < 0) {
+            link_.throw_not_connected("Camera ID not available");
         }
-        return fn(camera_info_.camera_id);
+        const auto captured = link_.load();
+        try {
+            return fn(camera_info_.camera_id);
+        } catch (const std::exception& e) {
+            if (!util::is_link_loss(e)) {
+                throw;
+            }
+            note_loss_locked(captured, e.what());
+            link_.throw_not_connected("Camera not connected");
+        }
+    }
+
+    // Decision 0009 rule 3: Connected reads false, members refuse with the reason, one WARN, the loss stamped once on
+    // the task clock, an exposure in flight fails with the reason, and the dead handle is closed. A link a Disconnect,
+    // a relink or another call closed first is left alone. Requires mutex_.
+    void note_loss_locked(util::LostLinkLatch::Word captured, std::string reason) const {
+        if (!link_.mark_lost(captured, reason, clock_.now())) {
+            return;
+        }
+        ALPACA_LOG_WARN("PlayerOne", "Camera " + camera_info_.serial_number + " lost: " + reason);
+        session_.fail(reason);  // a no-op when nothing is exposing
+        if (!session_.busy()) {
+            release_open_locked();  // a body still inside an SDK call keeps it until the next Connect or Disconnect
+        }
+    }
+
+    // Closes the open this driver holds, if any. The wrapper's close never throws. Requires mutex_.
+    void release_open_locked() const {
+        const int id = std::exchange(open_id_, -1);
+        if (id >= 0) {
+            sdk_.close_camera(id);
+        }
     }
 
     // Issue #1998: on the Uranus-C PRO the open after a Disconnect runs POAInitCamera, which restores the camera's
@@ -1517,7 +1578,7 @@ private:
     }
 
     std::string stop_sdk_exposure_locked() {
-        if (!connected_.load() || !camera_info_valid_ || camera_info_.camera_id < 0 || !sdk_exposure_started_) {
+        if (!link_.is_open() || !camera_info_valid_ || camera_info_.camera_id < 0 || !sdk_exposure_started_) {
             return {};
         }
         std::string stop_error;
@@ -1540,6 +1601,11 @@ private:
         std::optional<PlayerOneGuideDirection> direction;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (!link_.is_open()) {
+                // A lost camera has no guide output left to stop: its Disconnect completes (decision 0009 rule 4).
+                reset_exposure_state_locked();
+                return;
+            }
             if (pulse_guide_failure_.empty() || !active_pulse_direction_) return;
             camera_id = camera_info_.camera_id;
             direction = active_pulse_direction_;
@@ -1573,13 +1639,12 @@ private:
         std::lock_guard<std::mutex> transition_lock(transition_mutex_);
         std::lock_guard<std::mutex> pulse_lock(pulse_guide_lifecycle_mutex_);
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_.load()) return;
-        const int camera_id = camera_info_valid_ ? camera_info_.camera_id : -1;
         camera_info_ = {};
         camera_info_valid_ = false;
         caps_ = {};
         reset_exposure_state_locked();
-        connected_.store(false);
+        link_.begin_disconnect();
+        const int camera_id = std::exchange(open_id_, -1);
         if (camera_id >= 0) {
             try {
                 sdk_.close_camera(camera_id);
@@ -1694,6 +1759,10 @@ void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread
     if (auto* playerone = dynamic_cast<PlayerOneCameraDriver*>(&driver)) {
         playerone->set_pulse_spawn_for_testing(std::move(spawn));
     }
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
+    return dynamic_cast<PlayerOneCameraDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 std::unique_ptr<CameraDriver> create_playerone_camera(int device_number, int camera_index) {

@@ -19,6 +19,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <thread>
 
 namespace alpacacore::vendor::playerone {
@@ -42,5 +43,8 @@ std::unique_ptr<CameraDriver> create_playerone_camera(
 /// Test seam (issue #2886): replaces the thread factory of the pulse-guide timer slot, so a case can make the timer's
 /// start fail. Call before the first PulseGuide. A driver not from the factories is ignored.
 void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam (issue #3254): reads and clears the loss stamp (decision 0009 rule 3) of a driver from the factories.
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver);
 
 }  // namespace alpacacore::vendor::playerone
