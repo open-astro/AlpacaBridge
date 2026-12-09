@@ -2715,6 +2715,7 @@ private:
         manual_axis_slewing_[axis] = false;
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jogs
         const int other = 1 - axis;
+        // A default ticket (the other axis was never armed when the stop went out) has serial 0, never the latest.
         if (move_axis_cap_.latest(*other_at_stop)) {
             manual_axis_slewing_[other] = false;
             move_axis_leases().note_axis_stopped(other);
