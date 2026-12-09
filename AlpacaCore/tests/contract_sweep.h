@@ -117,6 +117,9 @@
 #ifdef ALPACACORE_ENABLE_SVBONY
 #include <alpacacore/vendor/svbony/svbony_camera_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+#include <alpacacore/vendor/svbony/svbony_sv241_switch_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_CELESTRON
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
 #include <alpacacore/vendor/celestron/celestron_dew_heater_switch_driver.h>
@@ -964,6 +967,20 @@ inline ContractEntry contract_entry_svbony_camera() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+inline ContractEntry contract_entry_svbony_switch() {
+    return with_switch_caps(make_entry(
+                                "svbony_switch", "svbony", "switch", DeviceType::Switch,
+                                [](int n) -> std::unique_ptr<AlpacaDriver> {
+                                    return vendor::svbony::create_svbony_sv241_switch(n, "/dev/null");
+                                },
+                                kSrcAgents),
+                            DisconnectedRead::Static, DisconnectedRead::NotConnected, 0,
+                            "Sv241SwitchDriver and kSwitches: MaxSwitch is kSwitchCount; CanWrite and CanAsync "
+                            "connected_info(); id 0 (DC1) is writable");
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_GPHOTO
 inline ContractEntry contract_entry_gphoto_camera() {
     return make_entry(
@@ -1271,6 +1288,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #else
 #define CS_SVBONY(X)
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+#define CS_SVBONY_POWER(X) X(svbony_switch)
+#else
+#define CS_SVBONY_POWER(X)
+#endif
 #ifdef ALPACACORE_ENABLE_GPHOTO
 #define CS_GPHOTO(X) X(gphoto_camera)
 #else
@@ -1340,6 +1362,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_REMOTEALPACA(X) \
     CS_GEMINI(X) \
     CS_SVBONY(X) \
+    CS_SVBONY_POWER(X) \
     CS_GPHOTO(X) \
     CS_TOUPTEK(X) \
     CS_TOUPTEK_STELLAVITA(X) \
@@ -1456,6 +1479,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"touptek", "switch", "fake_touptek_powerbox_sdk.h"},
     {"altair", "camera", "fake_touptek_sdk.h"},  // the ToupTek camera driver behind the Altair factory
     {"svbony", "camera", "fake_svbony_sdk.h"},
+    {"svbony", "switch", "fake_svbony_sv241.h"},
     {"gphoto", "camera", "fake_gphoto_sdk.h"},
     {"wandererastro", "covercalibrator", "fake_serial_streamer.h"},
     {"wandererastro", "filterwheel", "fake_serial_streamer.h"},

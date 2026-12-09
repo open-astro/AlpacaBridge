@@ -4108,6 +4108,39 @@ int main() {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+    {
+        // case: svbony sv241 configs round-trip
+        // The SV241 Switch beside the SVBONY cameras: both connection types survive the sanitizer.
+        const auto serial = roundtrip_config(router,
+                                             {{"vendor", "svbony"},
+                                              {"deviceType", "switch"},
+                                              {"deviceNumber", 9875},
+                                              {"connectionType", "serial"},
+                                              {"portPath", "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"},
+                                              {"sv241Index", 1}},
+                                             "Switch", 9875);
+        EXPECT(serial.is_object() && !serial.empty());
+        EXPECT(serial.value("vendor", "") == "svbony");
+        EXPECT(serial.value("connectionType", "") == "serial");
+        EXPECT(serial.value("portPath", "") == "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0");
+        EXPECT(serial.value("sv241Index", -1) == 1);
+        remove_device(router, "svbony", "switch", 9875);
+
+        const auto automatic = roundtrip_config(router,
+                                                {{"vendor", "svbony"},
+                                                 {"deviceType", "switch"},
+                                                 {"deviceNumber", 9876},
+                                                 {"connectionType", "auto"},
+                                                 {"sv241Index", 2}},
+                                                "Switch", 9876);
+        EXPECT(automatic.is_object() && !automatic.empty());
+        EXPECT(automatic.value("connectionType", "") == "auto");
+        EXPECT(automatic.value("sv241Index", -1) == 2);
+        remove_device(router, "svbony", "switch", 9876);
+    }
+#endif
+
 #ifdef ALPACACORE_ENABLE_JACKERY
     {
         // case: jackery safetymonitor config round-trips
@@ -10103,7 +10136,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 65);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 66);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
@@ -10180,10 +10213,15 @@ int main() {
 #endif
             }
             if (entry.value("vendor", "") == "svbony") {
+                // The cameras follow the SVBONY option, the SV241 power box (Switch) its own.
+                const bool sv241 = entry.value("deviceType", "") == "switch";
 #ifdef ALPACACORE_ENABLE_SVBONY
-                entry["available"] = true;
+                entry["available"] = !sv241;
 #else
                 entry["available"] = false;
+#endif
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+                if (sv241) entry["available"] = true;
 #endif
             }
             if (entry.value("vendor", "") == "ifr") {

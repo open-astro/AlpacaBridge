@@ -134,6 +134,7 @@ cmake --build AlpacaHTTP/build --parallel
 | `ALPACACORE_ENABLE_SYNSCAN` | `OFF` | Sky-Watcher mounts through the SynScan hand controller |
 | `ALPACACORE_ENABLE_CELESTRON` | `OFF` | Celestron mounts |
 | `ALPACACORE_ENABLE_SVBONY` | `OFF` | SVBONY cameras |
+| `ALPACACORE_ENABLE_SVBONY_POWER` | `OFF` | SVBONY SV241 Pro power box (Switch; no SDK) |
 | `ALPACACORE_ENABLE_TOUPTEK` | `OFF` | ToupTek cameras |
 | `ALPACACORE_ENABLE_ALTAIR` | `OFF` | Altair Astro cameras (ToupTek OEM; requires `ALPACACORE_ENABLE_TOUPTEK`) |
 | `ALPACACORE_ENABLE_PLAYERONE` | `OFF` | Player One cameras |

@@ -1,0 +1,823 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+// The SVBONY SV241 Switch driver over FakeSvbonySv241 (fake_svbony_sv241.h). The driver runs on a FakeTaskClock, so
+// a poll tick is an advance(), not a sleep.
+
+#include <alpacacore/switch_driver.h>
+#include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/vendor/svbony/svbony_sv241_switch_driver.h>
+#include <alpacacore/version.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <limits>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "catch2_compat.h"
+#include "deferred_connect_cases.h"
+#include "driver_rig.h"
+#include "fake_svbony_sv241.h"
+#include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
+
+namespace {
+
+namespace AlpacaError = alpacacore::AlpacaError;
+using alpacacore::test::alpaca_error_message;
+using alpacacore::test::FakeSvbonySv241;
+using alpacacore::test::FakeTaskClock;
+using alpacacore::test::require_alpaca_error;
+namespace sv = alpacacore::vendor::svbony;
+using namespace std::chrono_literals;
+
+constexpr auto kTick = 2100ms;  // longer than the 2 s poll period
+constexpr auto kBound = 5000ms;
+
+// Switch ids (svbony_sv241_switch_driver.cpp).
+constexpr int kDc1 = 0;
+constexpr int kDc5 = 4;
+constexpr int kUsb35 = 6;
+constexpr int kAdjustable = 7;
+constexpr int kPwm1 = 8;
+constexpr int kPwm2 = 9;
+constexpr int kInputVoltage = 10;
+constexpr int kPower = 11;
+constexpr int kAmbient = 12;
+constexpr int kHumidity = 13;
+constexpr int kDewPoint = 14;
+constexpr int kLens = 15;
+
+struct Sv241Rig : alpacacore::test::PolledRig<FakeSvbonySv241, alpacacore::SwitchDriver> {
+    Sv241Rig()
+        : PolledRig({kTick, kBound}, [](FakeSvbonySv241& fake, FakeTaskClock& clock) {
+              return sv::create_svbony_sv241_switch(0, fake.slave_path(), clock);
+          }) {}
+};
+
+}  // namespace
+
+TEST_CASE("SVBONY SV241 Switch Driver - Defaults", "[svbony][sv241][switch][unit]") {
+    auto d = sv::create_svbony_sv241_switch(3, "/dev/ttyUSB0");
+    CHECK(d->get_device_number() == 3);
+    CHECK(d->get_device_type() == alpacacore::DeviceType::Switch);
+    CHECK_FALSE(d->get_connected());
+    require_alpaca_error([] { (void)sv::create_svbony_sv241_switch(0, ""); }, AlpacaError::InvalidValue);
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - Device metadata", "[svbony][sv241][switch][unit]") {
+    auto d = sv::create_svbony_sv241_switch(0, "/dev/ttyUSB0");
+    CHECK(d->get_name() == "SVBONY SV241 Pro");
+    CHECK(d->get_interface_version() == 3);
+    CHECK(d->get_driver_version() == alpacacore::kVersion);
+    CHECK(d->get_driver_info().find("SV241") != std::string::npos);
+    CHECK(d->get_description().find("SV241") != std::string::npos);
+    CHECK(d->get_max_switch() == 16);
+    CHECK(d->get_device_state().empty());
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp connected_info() without its require_connected() (metadata answers
+// while disconnected).
+TEST_CASE("SVBONY SV241 Switch Driver - State machine", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    auto& d = rig.driver();
+    require_alpaca_error([&] { (void)d.get_switch_value(kDc1); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)d.get_switch(kDc1); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { d.set_switch(kDc1, true); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)d.get_switch_name(kDc1); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)d.get_can_write(kDc1); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)d.get_max_switch_value(kDc1); }, AlpacaError::NotConnected);
+
+    REQUIRE(rig.connect());
+    CHECK(d.get_description().find(rig.fake().slave_path()) != std::string::npos);
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+
+    d.set_connected(false);
+    CHECK_FALSE(d.get_connected());
+    require_alpaca_error([&] { (void)d.get_switch_value(kInputVoltage); }, AlpacaError::NotConnected);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
+    REQUIRE(rig.connect());
+    CHECK(d.get_switch_value(kAmbient) == Catch::Approx(20.0));
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp open_and_identify() sending a Set (the vendor driver's all-on/off
+// toggle) or anything other than the six reads.
+TEST_CASE("SVBONY SV241 Switch Driver - connecting and polling send only reads", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_port(kDc1, true);  // left on by the last session
+    REQUIRE(rig.connect());
+    rig.tick(2);
+    rig.driver().set_connected(false);
+    CHECK(rig.fake().sets().empty());
+    for (const auto& r : rig.fake().requests()) CHECK((r.command >= 0x03 && r.command <= 0x08));
+    CHECK(rig.fake().count(0x08) == 3);  // the connect's reading and two polls
+    CHECK(rig.fake().bad_checksums() == 0);
+    // The outputs are as they were: a connect and a disconnect change nothing.
+    CHECK(rig.fake().status_bytes()[0] == 0xFF);
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - the readings", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+    CHECK(d.get_switch_value(kPower) == Catch::Approx((15.57 * 30.75 + 269.39) / 1000.0));
+    CHECK(d.get_switch_value(kAmbient) == Catch::Approx(20.0));
+    CHECK(d.get_switch_value(kHumidity) == Catch::Approx(45.0));
+    CHECK(d.get_switch_value(kLens) == Catch::Approx(18.5));
+    CHECK(d.get_switch_value(kDewPoint) == Catch::Approx(7.66).margin(0.05));  // 20 degC at 45 %
+    for (int id = kInputVoltage; id <= kLens; ++id) {
+        INFO(id);
+        CHECK_FALSE(d.get_can_write(id));
+        const double v = d.get_switch_value(id);
+        CHECK(v >= d.get_min_switch_value(id));
+        CHECK(v <= d.get_max_switch_value(id));
+        require_alpaca_error([&] { d.set_switch_value(id, d.get_min_switch_value(id)); }, AlpacaError::NotImplemented);
+    }
+    // A poll serves new readings.
+    rig.fake().set_raw(0x05, 27650);  // 22.50 degC
+    rig.tick();
+    CHECK(d.get_switch_value(kAmbient) == Catch::Approx(22.5));
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - the outputs the box reports", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_status_byte(2, 0x01);  // DC3 on: any non-zero byte is on
+    rig.fake().set_status_byte(7, 198);   // adjustable output
+    rig.fake().set_status_byte(8, 120);   // PWM1
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK_FALSE(d.get_switch(kDc1));
+    CHECK(d.get_switch(2));
+    CHECK(d.get_switch_value(2) == 1.0);
+    CHECK(d.get_switch_value(kAdjustable) == Catch::Approx(12.0));  // raw 198, 11.97 V
+    CHECK(d.get_switch(kAdjustable));
+    CHECK(d.get_switch_value(kPwm1) == 120.0);
+    CHECK_FALSE(d.get_switch(kPwm2));
+    // PWM1 is the box's automatic heater, so it is read-only: a write is refused and nothing is sent.
+    CHECK_FALSE(d.get_can_write(kPwm1));
+    CHECK(d.get_can_write(kPwm2));
+    require_alpaca_error([&] { d.set_switch_value(kPwm1, 100.0); }, AlpacaError::NotImplemented);
+    CHECK(rig.fake().sets().empty());
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp write_output() sending P2 = 1 for "on" (the vendor sends FF).
+TEST_CASE("SVBONY SV241 Switch Driver - switching a port", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    d.set_switch(kDc5, true);
+    CHECK(d.get_switch(kDc5));
+    d.set_switch_value(kUsb35, 1.0);
+    CHECK(d.get_switch_value(kUsb35) == 1.0);
+    // Writing on to a port already on leaves it on: no toggle (the vendor driver's defect 3).
+    d.set_switch(kDc5, true);
+    CHECK(d.get_switch(kDc5));
+    d.set_switch(kDc5, false);
+    CHECK_FALSE(d.get_switch(kDc5));
+
+    const auto sets = rig.fake().sets();
+    REQUIRE(sets.size() == 4);
+    CHECK((sets[0].p1 == 4 && sets[0].p2 == 0xFF));
+    CHECK((sets[1].p1 == 6 && sets[1].p2 == 0xFF));
+    CHECK((sets[2].p1 == 4 && sets[2].p2 == 0xFF));
+    CHECK((sets[3].p1 == 4 && sets[3].p2 == 0x00));
+    CHECK(rig.fake().bad_checksums() == 0);
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp write_output() sending the volts (12) instead of the raw value (C6).
+TEST_CASE("SVBONY SV241 Switch Driver - the adjustable output and the heaters", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK(d.get_switch_step(kAdjustable) == 0.1);
+    CHECK(d.get_max_switch_value(kAdjustable) == Catch::Approx(15.3));
+
+    d.set_switch_value(kAdjustable, 12.0);
+    CHECK(rig.fake().status_bytes()[7] == 0xC6);
+    CHECK(d.get_switch_value(kAdjustable) == Catch::Approx(12.0));  // raw 198, served on the 0.1 V grid
+    d.set_switch_value(kAdjustable, 9.9);
+    CHECK(d.get_switch_value(kAdjustable) == Catch::Approx(9.9));
+    d.set_switch(kAdjustable, false);
+    CHECK(rig.fake().status_bytes()[7] == 0);
+
+    d.set_switch_value(kPwm2, 100.0);
+    CHECK(rig.fake().status_bytes()[9] == 100);
+    CHECK(d.get_switch_value(kPwm2) == 100.0);
+    d.set_switch_value(kPwm2, 253.0);
+    CHECK(rig.fake().status_bytes()[9] == 253);
+    CHECK(d.get_switch(kPwm2));
+
+    const auto sets = rig.fake().sets();
+    REQUIRE(sets.size() == 5);
+    CHECK((sets[0].p1 == 7 && sets[0].p2 == 0xC6));
+    CHECK((sets[3].p1 == 9 && sets[3].p2 == 100));
+    CHECK((sets[4].p1 == 9 && sets[4].p2 == 253));
+}
+
+// Falsified by: svbony_sv241_protocol_wrapper.cpp sv241_checksum() keeping a sum of exactly 255 as 0xFF (the fake,
+// like the box, ignores the request and the write fails).
+TEST_CASE("SVBONY SV241 Switch Driver - writes whose request sums to 255 apply", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    d.set_switch_value(kPwm2, 203.0);  // 24 06 01 09 CB: the rig's ConformU issue
+    CHECK(rig.fake().status_bytes()[9] == 203);
+    d.set_switch_value(kAdjustable, 12.4);  // raw 205: 24 06 01 07 CD
+    CHECK(rig.fake().status_bytes()[7] == 205);
+    CHECK(rig.fake().bad_checksums() == 0);
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - Value range validation", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    require_alpaca_error([&] { (void)d.get_switch_value(-1); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)d.get_switch_value(16); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { (void)d.get_switch_name(16); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_switch_value(kDc1, 2.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_switch_value(kDc1, -0.5); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_switch_value(kAdjustable, 15.4); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_switch_value(kAdjustable, -1.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_switch_value(kPwm2, 254.0); }, AlpacaError::InvalidValue);
+    require_alpaca_error([&] { d.set_switch_value(kPwm2, std::numeric_limits<double>::quiet_NaN()); },
+                         AlpacaError::InvalidValue);
+    CHECK(rig.fake().sets().empty());
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - async is not supported and names are kept", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK_FALSE(d.get_can_async(kDc1));
+    CHECK(d.get_state_change_complete(kDc1));
+    require_alpaca_error([&] { d.set_async(kDc1, true); }, AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { d.set_async_value(kDc1, 1.0); }, AlpacaError::MethodNotImplemented);
+    CHECK(d.get_switch_name(kUsb35) == "USB3-5");
+    d.set_switch_name(kUsb35, "Camera hub");
+    CHECK(d.get_switch_name(kUsb35) == "Camera hub");
+    CHECK(d.get_switch_description(kAdjustable).find("15.3") != std::string::npos);
+    CHECK(rig.fake().sets().empty());
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - DeviceState", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    const auto state = rig.driver().get_device_state();
+    CHECK(state.size() == 16 * 3 + 1);
+    CHECK(state.back().name == "TimeStamp");
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp write_output() returning without the read-back (a box that ignores
+// the write reads as switched).
+TEST_CASE("SVBONY SV241 Switch Driver - a write the box does not apply fails", "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    rig.fake().set_ignore_sets(true);
+    const auto msg = alpaca_error_message([&] { d.set_switch(kDc1, true); }, AlpacaError::DriverException);
+    CHECK(msg.find("still reports 0") != std::string::npos);
+    CHECK_FALSE(d.get_switch(kDc1));  // served as the box reports it
+    CHECK(d.get_connected());
+
+    rig.fake().set_ignore_sets(false);
+    rig.fake().set_muted(true);
+    const auto silent = alpaca_error_message([&] { d.set_switch(kDc1, true); }, AlpacaError::DriverException);
+    CHECK(silent.find("did not answer the read-back") != std::string::npos);
+    CHECK(d.get_connected());
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - out-of-range readings are refused, a humidity overshoot reads 100",
+          "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_raw(0x06, 25400 + 10300);  // 103 %
+    rig.fake().set_raw(0x03, 9000);           // 90 V
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK(d.get_switch_value(kHumidity) == 100.0);
+    CHECK(d.get_switch_value(kDewPoint) == Catch::Approx(20.0).margin(0.01));
+    require_alpaca_error([&] { (void)d.get_switch_value(kInputVoltage); }, AlpacaError::DriverException);
+    // DeviceState leaves out the one switch it cannot read.
+    CHECK(d.get_device_state().size() == 15 * 3 + 1);
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - a booting box is waited out, noise before a reply is skipped",
+          "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().boot_next(3);
+    rig.fake().set_reply_prefix("\x00\xFF garbage ");
+    REQUIRE(rig.connect());
+    CHECK(rig.driver().get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+    CHECK(rig.fake().sets().empty());
+}
+
+// Falsified by: svbony_sv241_protocol_wrapper.cpp open_sv241_link() setting 115200 on every open (each Connect
+// restarts the box).
+TEST_CASE("SVBONY SV241 Switch Driver - the first open restarts a freshly plugged box once, a reconnect does not",
+          "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    CHECK(rig.fake().in_reset());  // a fresh port's speed is not B0: the first open holds the box in reset
+    rig.fake().set_power_on_outputs({0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x50});  // the rig's
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK(rig.fake().boots() == 1);
+    CHECK(d.get_switch(kDc1));  // what the box reports after its restart
+    CHECK(d.get_switch_value(kPwm2) == 80.0);
+    CHECK(d.get_description().find("firmware SV241Pro V1.3 2025-12-18") != std::string::npos);
+
+    d.set_connected(false);
+    CHECK_FALSE(rig.fake().in_reset());  // the close left the port parked at B0
+    REQUIRE(rig.connect());
+    rig.tick();
+    d.set_connected(false);
+    REQUIRE(rig.connect());
+    CHECK(rig.fake().boots() == 1);
+    CHECK(d.get_description().find("firmware SV241Pro V1.3") != std::string::npos);  // kept from the restart
+    CHECK(rig.fake().sets().empty());
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp open_and_identify() without its sv241_reset() fallback.
+TEST_CASE("SVBONY SV241 Switch Driver - a box that does not answer a quiet open is restarted once",
+          "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    d.set_connected(false);
+
+    rig.fake().set_hung(true);  // a restart recovers it
+    REQUIRE(rig.connect());
+    CHECK(rig.fake().boots() == 2);
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+    d.set_connected(false);
+
+    rig.fake().set_muted(true);  // a restart does not: one per Connect, then the refusal
+    const auto msg = alpaca_error_message([&] { d.set_connected(true); }, AlpacaError::NotConnected);
+    CHECK(msg.find("No SVBONY SV241 answered") != std::string::npos);
+    CHECK(rig.fake().boots() == 3);
+    CHECK(rig.fake().sets().empty());
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp open_and_identify() committing the first reading after a restart.
+TEST_CASE("SVBONY SV241 Switch Driver - a restart's start-up readings are waited out",
+          "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    rig.fake().set_warmup(1200ms);
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    CHECK(rig.fake().count(0x03) >= 2);  // readings until the placeholders were gone
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+    CHECK(d.get_switch_value(kAmbient) == Catch::Approx(20.0));
+    CHECK(d.get_switch_value(kHumidity) == Catch::Approx(45.0));
+    CHECK(d.get_switch_value(kLens) == Catch::Approx(18.5));
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp open_and_identify() waiting only after a restart it caused itself
+// (without climate_startup()).
+TEST_CASE("SVBONY SV241 Switch Driver - a quiet open during a start-up the driver did not cause waits it out",
+          "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    d.set_connected(false);
+
+    rig.fake().start_warmup(1200ms);  // its 12 V was cycled: placeholders, but no restart over USB
+    const auto before = rig.fake().count(0x05);
+    REQUIRE(rig.connect());
+    CHECK(rig.fake().boots() == 1);
+    CHECK(rig.fake().count(0x05) - before >= 2);  // readings until the placeholders were gone
+    CHECK(d.get_switch_value(kAmbient) == Catch::Approx(20.0));
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+    d.set_connected(false);
+
+    rig.fake().set_raw(0x03, 0);  // the 12 V input is off: a real 0 V, not a start-up, is served at once
+    const auto quiet = rig.fake().count(0x03);
+    REQUIRE(rig.connect());
+    CHECK(rig.fake().count(0x03) - quiet == 1);
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(0.0));
+    CHECK(rig.fake().sets().empty());
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp poll_once() committing the reading without merge_startup_locked().
+TEST_CASE("SVBONY SV241 Switch Driver - start-up readings mid-session keep the last real value for the warm-up only",
+          "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    rig.fake().set_raw(0x05, 25600);  // ambient: its start-up placeholder (2.0 degC)
+    rig.fake().set_raw(0x03, 0);      // input voltage: its start-up placeholder
+    rig.fake().set_raw(0x06, 30000);  // humidity: a real change, served at once
+    rig.tick();
+    CHECK(d.get_switch_value(kAmbient) == Catch::Approx(20.0));
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+    CHECK(d.get_switch_value(kHumidity) == Catch::Approx(46.0));
+    rig.tick();
+    CHECK(d.get_switch_value(kAmbient) == Catch::Approx(20.0));
+
+    rig.clock().advance(16s);  // past kSv241Warmup: a voltage that stays 0 is served as read
+    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+    rig.tick();
+    CHECK(d.get_switch_value(kAmbient) == Catch::Approx(2.0));
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(0.0));
+
+    rig.fake().set_raw(0x05, 27650);
+    rig.tick();
+    CHECK(d.get_switch_value(kAmbient) == Catch::Approx(22.5));
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - Identity refusals", "[svbony][sv241][switch][fake]") {
+    {
+        Sv241Rig rig;
+        rig.fake().set_foreign_reply(std::string("{\"res\":{\"get\":{\"SN\":\"ESATTO30001\"}}}\r\n"));
+        const auto msg = alpaca_error_message([&] { rig.driver().set_connected(true); }, AlpacaError::NotConnected);
+        CHECK(msg.find("No SVBONY SV241 answered") != std::string::npos);
+        CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
+        CHECK(rig.fake().sets().empty());
+    }
+    {
+        Sv241Rig rig;
+        rig.fake().set_muted(true);
+        require_alpaca_error([&] { rig.driver().set_connected(true); }, AlpacaError::NotConnected);
+        CHECK_FALSE(rig.driver().get_connected());
+    }
+    {
+        auto d = sv::create_svbony_sv241_switch(0, "/dev/nonexistent-sv241");
+        require_alpaca_error([&] { d->set_connected(true); }, AlpacaError::NotConnected);
+    }
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - a silent box faults the link and a reply restores it",
+          "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+
+    rig.fake().set_muted(true);
+    rig.tick(2);
+    CHECK(d.get_link_fault().empty());  // two misses do not latch
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+    rig.tick();
+    CHECK(d.get_connected());
+    CHECK_FALSE(d.get_link_fault().empty());
+    const auto read = alpaca_error_message([&] { (void)d.get_switch_value(kDc1); }, AlpacaError::DriverException);
+    CHECK(read.find("communications compromised") != std::string::npos);
+    require_alpaca_error([&] { d.set_switch(kDc1, true); }, AlpacaError::DriverException);
+    CHECK(rig.fake().sets().empty());  // nothing is written while faulted
+    // Static metadata keeps answering.
+    CHECK(d.get_switch_name(kDc1) == "DC1");
+
+    rig.fake().set_muted(false);
+    rig.tick();
+    CHECK(d.get_link_fault().empty());
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp note_poll_failure() never treating a stale fault as a loss.
+TEST_CASE("SVBONY SV241 Switch Driver - a fault past the link-loss bound drops Connected",
+          "[svbony][sv241][switch][fake][link-lost]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+
+    rig.fake().set_muted(true);
+    rig.tick(3);
+    CHECK(d.get_connected());
+    rig.clock().advance(31s);
+    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+    CHECK_FALSE(d.get_connected());
+    require_alpaca_error([&] { (void)d.get_switch_value(kDc1); }, AlpacaError::NotConnected);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
+    CHECK(d.get_link_fault().find("stopped answering") != std::string::npos);
+
+    rig.fake().set_muted(false);
+    REQUIRE(rig.connect());
+    CHECK(d.get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+    CHECK(d.get_link_fault().empty());
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp lose_link_locked() without its link_lost_at_.note(clock_.now()) call.
+TEST_CASE("SVBONY SV241 Switch Driver - a lost link is stamped once and the next Connect clears it",
+          "[svbony][sv241][switch][fake][link-lost]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    CHECK_FALSE(sv::consume_sv241_link_lost_at_for_testing(rig.driver()).has_value());
+
+    const auto lose = [&] {
+        rig.fake().set_muted(true);
+        rig.tick(3);
+        rig.clock().advance(31s);
+        const auto lost_at = rig.clock().now();
+        REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+        REQUIRE_FALSE(rig.driver().get_connected());
+        return lost_at;
+    };
+
+    lose();
+    rig.clock().advance(5s);
+    rig.fake().set_muted(false);
+    REQUIRE(rig.connect());
+    CHECK_FALSE(sv::consume_sv241_link_lost_at_for_testing(rig.driver()).has_value());
+
+    const auto lost_at = lose();
+    rig.clock().advance(5s);
+    CHECK(sv::consume_sv241_link_lost_at_for_testing(rig.driver()) == lost_at);
+    CHECK_FALSE(sv::consume_sv241_link_lost_at_for_testing(rig.driver()).has_value());
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp poll_once() treating a dead link as a failed poll (DriverException).
+TEST_CASE("SVBONY SV241 Switch Driver - a cable pulled during a poll loses the link at once",
+          "[svbony][sv241][switch][fake][link-lost]") {
+    FakeTaskClock clock;
+    auto fake = std::make_unique<FakeSvbonySv241>();
+    REQUIRE(fake->ok());
+    alpacacore::test::ReplugPort port{*fake};
+    const std::string node = fake->slave_path();
+    auto driver = sv::create_svbony_sv241_switch(0, port.path.string(), clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+
+    fake->gate_next();
+    clock.advance(kTick);
+    REQUIRE(fake->wait_gate_reached(kBound));
+    fake->sever_link();
+    REQUIRE(clock.wait_for_woken_settled(kBound));
+    CHECK(clock.waiter_count() == 0);  // the poll ended in that tick
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_switch_value(kDc1); }, AlpacaError::NotConnected);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));
+    CHECK(driver->get_link_fault().find("serial link lost") != std::string::npos);
+
+    // A replugged box comes back on the next Connect.
+    auto replugged = std::make_unique<FakeSvbonySv241>();
+    REQUIRE(replugged->ok());
+    port.replug(*replugged);
+    fake = std::move(replugged);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    CHECK(driver->get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp write_output() treating a dead link as DriverException.
+TEST_CASE("SVBONY SV241 Switch Driver - a write to an unplugged box loses the link",
+          "[svbony][sv241][switch][fake][link-lost]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    rig.fake().sever_link();
+    require_alpaca_error([&] { d.set_switch(kDc1, true); }, AlpacaError::NotConnected);
+    CHECK_FALSE(d.get_connected());
+    CHECK(d.get_link_fault().find("serial link lost") != std::string::npos);
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - a refused poll thread fails the Connect", "[svbony][sv241][switch][fake]") {
+    FakeSvbonySv241 fake;
+    REQUIRE(fake.ok());
+    FakeTaskClock clock;
+    auto driver = sv::create_svbony_sv241_switch(0, fake.slave_path(), clock);
+    sv::set_sv241_poll_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK_THROWS(driver->set_connected(true));
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("SVBONY SV241 Switch Driver - destruction while connected releases the port",
+          "[svbony][sv241][switch][fake]") {
+    FakeSvbonySv241 fake;
+    REQUIRE(fake.ok());
+    {
+        FakeTaskClock clock;
+        auto driver = sv::create_svbony_sv241_switch(0, fake.slave_path(), clock);
+        REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+    CHECK(fake.sets().empty());
+}
+
+// --- Auto-detect ---
+
+namespace {
+
+using Info = sv::Sv241ConnectionConfig;
+
+Info spawn(std::unique_ptr<FakeSvbonySv241>& fake) {
+    fake = std::make_unique<FakeSvbonySv241>();
+    return Info{fake->slave_path()};
+}
+
+alpacacore::test::DeferredFactory<Info> make_deferred() {
+    return [](alpacacore::util::ConnectionResolver<Info> resolver) -> std::unique_ptr<alpacacore::AlpacaDriver> {
+        return sv::create_svbony_sv241_switch_deferred(0, std::move(resolver));
+    };
+}
+
+std::string canonical(const std::string& path) { return std::filesystem::canonical(path).string(); }
+
+}  // namespace
+
+TEST_CASE("SVBONY SV241 auto-detect - a failed scan refuses the connect, not construction",
+          "[svbony][sv241][switch][unit]") {
+    alpacacore::test::check_deferred_connect_refused<Info>(make_deferred(), "No SVBONY SV241 found");
+}
+
+TEST_CASE("SVBONY SV241 auto-detect - resolves at connect and reuses the endpoint", "[svbony][sv241][switch][fake]") {
+    std::unique_ptr<FakeSvbonySv241> fake;
+    alpacacore::test::check_deferred_connect_reuses_endpoint<Info>(make_deferred(), [&fake] { return spawn(fake); });
+}
+
+TEST_CASE("SVBONY SV241 auto-detect - re-scans when the resolved endpoint dies", "[svbony][sv241][switch][fake]") {
+    // The old endpoint dies by removing its link, never by destroying its fake (the pts number would be freed for
+    // another ctest process: see the ECCO case).
+    std::vector<std::unique_ptr<FakeSvbonySv241>> fakes;
+    std::unique_ptr<alpacacore::test::ReplugPort> link;
+    alpacacore::test::check_deferred_connect_re_resolves<Info>(make_deferred(), [&fakes, &link] {
+        link.reset();
+        fakes.push_back(std::make_unique<FakeSvbonySv241>());
+        link = std::make_unique<alpacacore::test::ReplugPort>(*fakes.back());
+        return Info{link->path.string()};
+    });
+}
+
+TEST_CASE("SVBONY SV241 auto-detect - the production factory constructs with no hardware",
+          "[svbony][sv241][switch][unit]") {
+    std::unique_ptr<alpacacore::SwitchDriver> driver;
+    REQUIRE_NOTHROW(driver = sv::create_svbony_sv241_switch_by_index(0, 0));
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error(
+        [] { (void)sv::create_svbony_sv241_switch_deferred(0, alpacacore::util::ConnectionResolver<Info>{}); },
+        AlpacaError::InvalidValue);
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp probe_sv241_port() returning true for any reply (the foreign port is
+// listed).
+TEST_CASE("SVBONY SV241 scan - finds the box among CH340 ports and never probes other bridges",
+          "[svbony][sv241][autodetect][fake]") {
+    // The rig (2026-12-09): the box's CH340 had a CH340-based device and three CP2102N devices beside it.
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSvbonySv241 box;
+    FakeSvbonySv241 foreign;    // another CH340 device, without a USB serial number either: a raw node
+    FakeSvbonySv241 cp210x;     // a CP2102N device: never probed
+    FakeSvbonySv241 unrelated;  // an FTDI device: never probed
+    foreign.set_foreign_reply(std::string("{\"res\":{\"get\":{\"SN\":\"ESATTO30001\"}}}\r\n"));
+    tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", box.slave_path());
+    tree.add_linked_port("ttyUSB3", foreign.slave_path(), "1a86", "", "USB Serial");
+    tree.add_by_id_link("usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_3486f907-if00-port0",
+                        cp210x.slave_path());
+    tree.add_linked_port("ttyUSB5", unrelated.slave_path(), "0403", "FTDI", "FT232R USB UART");
+
+    const auto ports = sv::enumerate_sv241_ports(tree.roots());
+    REQUIRE(ports.size() == 1);
+    CHECK(ports[0].port_path == canonical(box.slave_path()));
+    CHECK(ports[0].device_id == "usb-1a86_USB_Serial-if00-port0");
+    CHECK(foreign.count(0x03) >= 1);  // probed, and refused
+    CHECK(cp210x.requests().empty());
+    CHECK(unrelated.requests().empty());
+    CHECK(box.sets().empty());
+    for (const auto& r : box.requests()) CHECK(r.command == 0x03);  // the probe sends one read
+
+    CHECK(sv::resolve_sv241_by_index(0, tree.roots()).serial_port == canonical(box.slave_path()));
+    require_alpaca_error([&] { (void)sv::resolve_sv241_by_index(1, tree.roots()); }, AlpacaError::InvalidValue);
+}
+
+TEST_CASE("SVBONY SV241 scan - skips held and silent ports, counts a connected box, finds raw nodes",
+          "[svbony][sv241][autodetect][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSvbonySv241 raw;      // no by-id name: found through /dev/ttyUSB1
+    FakeSvbonySv241 held;     // another device's link: never opened
+    FakeSvbonySv241 mute;     // never answers
+    FakeSvbonySv241 session;  // a connected SV241 holds it: counted, never probed
+    mute.set_muted(true);
+    tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB Serial");
+    tree.add_by_id_link("usb-1a86_USB_Serial_HELD-if00-port0", held.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_MUTE-if00-port0", mute.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_SESS-if00-port0", session.slave_path());
+
+    auto other =
+        alpacacore::util::SerialPortClaim::acquire(held.slave_path(), alpacacore::util::SerialClaimKind::Link, "Other");
+    REQUIRE(other.held());
+    FakeTaskClock clock;
+    auto driver = sv::create_svbony_sv241_switch(0, session.slave_path(), clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    const auto session_requests = session.requests().size();
+
+    const auto ports = sv::enumerate_sv241_ports(tree.roots());
+    CHECK(ports.size() == 2);
+    CHECK(std::count_if(ports.begin(), ports.end(),
+                        [&](const auto& p) { return p.port_path == canonical(raw.slave_path()) && !p.held; }) == 1);
+    CHECK(std::count_if(ports.begin(), ports.end(),
+                        [&](const auto& p) { return p.port_path == canonical(session.slave_path()) && p.held; }) == 1);
+    CHECK(held.requests().empty());
+    CHECK(mute.count(0x03) >= 1);
+    CHECK(session.requests().size() == session_requests);
+    driver->set_connected(false);
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp probe_sv241_port() restarting a port that does not answer.
+TEST_CASE("SVBONY SV241 scan - parks the ports it opens and restarts nothing that does not answer",
+          "[svbony][sv241][autodetect][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSvbonySv241 box;
+    FakeSvbonySv241 hung;
+    tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", box.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial_HUNG-if00-port0", hung.slave_path());
+    REQUIRE(sv::enumerate_sv241_ports(tree.roots()).size() == 2);
+    CHECK(box.boots() == 1);  // freshly plugged: the first open restarts each
+    CHECK(hung.boots() == 1);
+
+    hung.set_hung(true);
+    const auto ports = sv::enumerate_sv241_ports(tree.roots());
+    REQUIRE(ports.size() == 1);
+    CHECK(ports[0].port_path == canonical(box.slave_path()));
+    CHECK(box.boots() == 1);
+    CHECK(hung.boots() == 1);
+
+    // The scan left the box's port parked: the Connect after it does not restart the box again.
+    FakeTaskClock clock;
+    auto driver = sv::create_svbony_sv241_switch(0, box.slave_path(), clock);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    CHECK(box.boots() == 1);
+    driver->set_connected(false);
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp open_and_identify() without take_probe_restart().
+TEST_CASE("SVBONY SV241 scan - the Connect after a probe that restarted the box waits out its start-up",
+          "[svbony][sv241][autodetect][fake]") {
+    // The rig (2026-12-09): auto-detect's probe restarted the freshly plugged box, and the Connect's quiet open read
+    // all start-up placeholders 190 ms later.
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSvbonySv241 box;
+    box.set_warmup(1200ms);
+    tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", box.slave_path());
+    REQUIRE(sv::enumerate_sv241_ports(tree.roots()).size() == 1);
+    REQUIRE(box.boots() == 1);
+
+    FakeTaskClock clock;
+    auto driver = sv::create_svbony_sv241_switch(0, box.slave_path(), clock);
+    const auto before = box.count(0x05);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    CHECK(box.boots() == 1);
+    CHECK(box.count(0x05) - before >= 2);
+    CHECK(driver->get_switch_value(kAmbient) == Catch::Approx(20.0));
+    CHECK(driver->get_switch_value(kInputVoltage) == Catch::Approx(12.30));
+    CHECK(driver->get_description().find("firmware SV241Pro V1.3 2025-12-18") != std::string::npos);
+
+    driver->set_connected(false);  // the probe's record was taken: a reconnect waits for nothing
+    const auto quiet = box.count(0x05);
+    REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
+    CHECK(box.count(0x05) - quiet == 1);
+    CHECK(box.sets().empty());
+    driver->set_connected(false);
+}
+
+TEST_CASE("SVBONY SV241 scan - nothing found refuses NotConnected", "[svbony][sv241][autodetect][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    CHECK(sv::enumerate_sv241_ports(tree.roots()).empty());
+    require_alpaca_error([&] { (void)sv::resolve_sv241_by_index(0, tree.roots()); }, AlpacaError::NotConnected);
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp sv241_usb_tokens() still listing the CP210x bridge (10c4).
+TEST_CASE("SVBONY SV241 scan - USB tokens", "[svbony][sv241][autodetect][unit]") {
+    const auto& tokens = sv::sv241_usb_tokens();
+    CHECK(std::find(tokens.begin(), tokens.end(), "1a86") != tokens.end());  // the rig's CH340, 1a86:7523
+    CHECK(std::find(tokens.begin(), tokens.end(), "10c4") == tokens.end());
+    CHECK(std::find(tokens.begin(), tokens.end(), "CP210") == tokens.end());
+}

@@ -230,6 +230,11 @@
 
 #include "fake_svbony_sdk.h"
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+#include <alpacacore/vendor/svbony/svbony_sv241_switch_driver.h>
+
+#include "fake_svbony_sv241.h"
+#endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 #include <alpacacore/vendor/playerone/playerone_camera_driver.h>
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
@@ -4306,6 +4311,35 @@ Tier2Host tier2_host_svbony_camera() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+// The SV241 Pro over FakeSvbonySv241: the hold delays the handshake's first reply (under its 1 s timeout).
+Tier2Host tier2_host_svbony_switch() {
+    Tier2Host h{"svbony_switch",
+                "svbony",
+                "switch",
+                "fake_svbony_sv241.h",
+                DeviceType::Switch,
+                "svbony_switch",
+                {},
+                true,
+                {},
+                ""};
+    h.connectable = [](bool hold) {
+        auto fake = std::make_shared<alpacacore::test::FakeSvbonySv241>();
+        if (hold) fake->hold_next_reply(kHold);
+        return host_over(fake, [](const alpacacore::test::FakeSvbonySv241& f) -> std::unique_ptr<AlpacaDriver> {
+            return alpacacore::vendor::svbony::create_svbony_sv241_switch(0, f.slave_path());
+        });
+    };
+    h.failing = []() {
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::svbony::create_svbony_sv241_switch(0, kAbsentPort);
+        return hosted;
+    };
+    return h;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_GPHOTO
 struct GPhotoSdkHold {
     alpacacore::test::FakeGPhotoSDK fake;
@@ -4650,6 +4684,11 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
 #else
 #define CS2_SVBONY(X)
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+#define CS2_SVBONY_POWER(X) X(svbony_switch, PRB)
+#else
+#define CS2_SVBONY_POWER(X)
+#endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 #define CS2_PLAYERONE(X) X(playerone_camera, CAM) X(playerone_filterwheel, PRB) X(playerone_switch, PRB) X(ioptron_camera, CAM)
 #else
@@ -4685,6 +4724,7 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
     CS2_TOUPTEK(X) \
     CS2_ALTAIR(X) \
     CS2_SVBONY(X) \
+    CS2_SVBONY_POWER(X) \
     CS2_PLAYERONE(X) \
     CS2_GPHOTO(X) \
     CS2_WANDERERASTRO(X)
@@ -6545,7 +6585,7 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
 #ifdef ALPACACORE_ENABLE_ALTAIR
     CS2_ENABLED("altair")
 #endif
-#ifdef ALPACACORE_ENABLE_SVBONY
+#if defined(ALPACACORE_ENABLE_SVBONY) || defined(ALPACACORE_ENABLE_SVBONY_POWER)
     CS2_ENABLED("svbony")
 #endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
@@ -6564,6 +6604,13 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
     // The iCAM is catalogued as iOptron but compiled by the Player One option in either partial build.
     const auto compiled_id = [&](const std::string& id) {
         if (id == "ioptron_camera") return enabled.contains("playerone");
+            // The SVBONY cameras and the SV241 power box are built by two options under one catalog vendor.
+#ifndef ALPACACORE_ENABLE_SVBONY
+        if (id == "svbony_camera") return false;
+#endif
+#ifndef ALPACACORE_ENABLE_SVBONY_POWER
+        if (id == "svbony_switch") return false;
+#endif
         return std::any_of(enabled.begin(), enabled.end(),
                            [&](const std::string& vendor) { return id.starts_with(vendor + "_"); });
     };
@@ -6824,6 +6871,9 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 #endif
 #ifdef ALPACACORE_ENABLE_SVBONY
     CS_EXPECT_VENDOR("SVBONY", "svbony");
+#endif
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+    CS_EXPECT_VENDOR("SVBONY_POWER", "svbony");
 #endif
 #ifdef ALPACACORE_ENABLE_CELESTRON
     CS_EXPECT_VENDOR("CELESTRON", "celestron");

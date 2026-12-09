@@ -69,6 +69,9 @@ void register_builtin_factories([[maybe_unused]] DeviceCatalog& catalog) {
 #ifdef ALPACACORE_ENABLE_SVBONY
     register_svbony_factory(catalog);
 #endif
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+    register_svbony_power_factory(catalog);
+#endif
 #ifdef ALPACACORE_ENABLE_GPHOTO
     register_gphoto_factory(catalog);
 #endif

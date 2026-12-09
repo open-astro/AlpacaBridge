@@ -12,7 +12,7 @@
 
 #pragma once
 
-// SVBONY camera catalog field declarations, shared by svbony_schema.cpp (no
+// SVBONY camera and SV241 power box catalog field declarations, shared by svbony_schema.cpp (no
 // vendor header) and svbony_catalog.cpp (the factory, vendor header allowed).
 // No vendor header here either: the schema file includes this one and compiles
 // in every build (including vendors-OFF).
@@ -21,6 +21,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <string>
 #include <vector>
 
 // Designated initializers of Field<T> leave most members defaulted on purpose
@@ -44,6 +45,26 @@ inline const Field<std::int64_t> kSvbonyCameraIndex{.key = "cameraIndex",
 
 inline const std::vector<FieldRef>& svbony_camera_fields() {
     static const std::vector<FieldRef> fields{kSvbonyCameraIndex.ref()};
+    return fields;
+}
+
+// The SV241 power box (Switch): "auto" (or unset) scans at connect and takes the sv241Index-th box found; "serial"
+// names the port.
+inline const Field<std::string> kSvbonySv241ConnectionType{
+    .key = "connectionType", .default_value = "auto", .role = Role::Discriminator};
+inline const Field<std::string> kSvbonySv241PortPath{.key = "portPath",
+                                                     .default_value = "",
+                                                     .role = Role::PortPath,
+                                                     .applies_when = AppliesWhen{"connectionType", "serial"}};
+inline const Field<std::int64_t> kSvbonySv241Index{.key = "sv241Index",
+                                                   .default_value = 0,
+                                                   .role = Role::EnumerationIndex,
+                                                   .min = 0,
+                                                   .max = std::numeric_limits<int>::max()};
+
+inline const std::vector<FieldRef>& svbony_sv241_fields() {
+    static const std::vector<FieldRef> fields{kSvbonySv241ConnectionType.ref(), kSvbonySv241PortPath.ref(),
+                                              kSvbonySv241Index.ref()};
     return fields;
 }
 
