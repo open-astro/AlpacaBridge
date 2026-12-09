@@ -1266,9 +1266,10 @@ public:
                 // Lands on the handset's stopped status once it reported the park GOTO, as the slew wait does
                 // (decision 0022 rule 3, #3330).
                 const auto poll_slewing = [&] {
+                    bool answered = false;
                     const bool reported = poll_hardware_slewing_locked(
-                        lock, true, std::nullopt, [&ctx] { return slot_stopped(&ctx); }, true);
-                    park_goto_reported = park_goto_reported || reported;
+                        lock, true, std::nullopt, [&ctx] { return slot_stopped(&ctx); }, true, &answered);
+                    park_goto_reported = park_goto_reported || (reported && answered);
                     return reported ||
                            (!park_goto_reported && clock_.now() - park_dispatched_at < kGotoUnreportedGrace);
                 };
@@ -4476,9 +4477,11 @@ private:
     // itself).
     // ignore_force: read the handset even inside the start force window (the slew and Park waits: their start grace,
     // #2412, and their landing, #3330).
+    // answered: set true only when the handset answered `L` (#3330); a failed read returns a value it never sent.
     bool poll_hardware_slewing_locked(std::unique_lock<std::mutex>& lock, bool propagate_error = false,
                                       std::optional<int> ignore_jog_axis = std::nullopt,
-                                      const std::function<bool()>& lost = {}, bool ignore_force = false) const {
+                                      const std::function<bool()>& lost = {}, bool ignore_force = false,
+                                      bool* answered = nullptr) const {
         for (int axis = 0; axis < 2; ++axis) {
             if (manual_axis_slewing_[static_cast<std::size_t>(axis)] && ignore_jog_axis != axis) {
                 return true;
@@ -4495,6 +4498,9 @@ private:
                 return slewing_cached_;
             }
             note_slewing_read_locked(reply);
+            if (answered != nullptr) {
+                *answered = true;
+            }
             if (propagate_error) {
                 park_poll_failures_ = 0;
             }
@@ -4843,6 +4849,7 @@ private:
         auto start = clock_.now();
         const auto start_grace = std::chrono::seconds(2);
         bool saw_slewing = false;
+        bool handset_reported = false;  // a real `1` from the handset, never a failed read's cached value (#3330)
         bool grace_checked = false;
         auto sleep_unlocked = [&](std::chrono::milliseconds d) {
             lock.unlock();
@@ -4863,14 +4870,16 @@ private:
             // read runs with mutex_ released; a poll that was overtaken applies nothing.
             // The handset's own answer, never the force window (decision 0022 rule 3, #3330): once it has reported the
             // GOTO, its stopped status is the landing.
+            bool answered = false;
             const bool reported = poll_hardware_slewing_locked(
-                lock, false, std::nullopt, [&] { return lost_ownership_locked(claim, ctx); }, true);
+                lock, false, std::nullopt, [&] { return lost_ownership_locked(claim, ctx); }, true, &answered);
             if (lost_ownership_locked(claim, ctx)) {
                 return false;
             }
             check_connected();
             if (reported) {
                 saw_slewing = true;
+                handset_reported = handset_reported || answered;
             }
             if (!saw_slewing && !grace_checked && (clock_.now() - start) >= start_grace) {
                 grace_checked = true;
@@ -4880,7 +4889,7 @@ private:
                 }
             }
             // A stopped status before the handset first reported the GOTO is not a landing (`unreported_grace`).
-            const bool slewing = reported || (!saw_slewing && clock_.now() - start < unreported_grace);
+            const bool slewing = reported || (!handset_reported && clock_.now() - start < unreported_grace);
             if (!slewing) {
                 break;
             }

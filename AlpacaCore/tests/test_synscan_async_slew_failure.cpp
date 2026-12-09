@@ -1206,6 +1206,69 @@ TEST_CASE("SynScan hold window - a GOTO the handset never reports keeps Slewing 
     driver->set_connected(false);
 }
 
+// A dropped `L` reply is not the handset reporting the GOTO (#3330): the read fails, the wait keeps its cached
+// Slewing, and the next stopped `L` is still before the handset ever reported the GOTO, so it is no landing for 8 s.
+TEST_CASE("SynScan hold window - a dropped first status reply does not count as the handset reporting the GOTO",
+          "[synscan][telescope][hold-window]") {
+    alpacacore::test::FakeTaskClock clock;
+    std::atomic<bool> dropped{false};  // the fake calls a copy of the hook, so the flag lives here
+    auto st = make_handset(clock);
+    st->no_motion.store(true);
+    st->land_on_goto.store(false);
+    {
+        std::lock_guard<std::mutex> lock(st->before_reply_mutex);
+        st->before_reply = [state = st.get(), &dropped](const std::string& command) {
+            if (command != "L" || !state->goto_seen.load() || dropped.exchange(true)) return;
+            state->drop_slew_status = 1;  // the first L after the GOTO goes unanswered
+        };
+    }
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> finished{false};
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_tracking(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker = std::this_thread::get_id();
+            body();
+            finished = true;
+        });
+    });
+    const auto step_slew = [&] {
+        if (finished.load() || clock.wait_for_waiter_thread(worker.load(), 10ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(2s);
+        }
+    };
+    // The handset's position, "12AB0500,20000500#".
+    const double ra = 0x12AB0500 / 4294967296.0 * 24.0;
+    const double dec = 0x20000500 / 4294967296.0 * 360.0;
+    const auto start = clock.now();
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(ra, dec));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    REQUIRE(wait_until(
+        [&] {
+            step_slew();
+            return finished.load() || clock.now() - start >= 7750ms;
+        },
+        10s));
+    CHECK(st->drop_slew_status.load() == 0);  // the drop was consumed
+    CHECK(driver->get_slewing());
+    REQUIRE(wait_until(
+        [&] {
+            step_slew();
+            return read_slewing(*driver) != SlewingRead::True;
+        },
+        10s));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    CHECK(clock.now() - start >= std::chrono::seconds(8));
+    driver->set_connected(false);
+}
+
 // Rule 2: AbortSlew clears the hold, so Slewing reads false as soon as it returns.
 TEST_CASE("SynScan hold window - AbortSlew inside the hold clears Slewing at once",
           "[synscan][telescope][hold-window]") {

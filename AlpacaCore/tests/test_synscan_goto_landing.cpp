@@ -3541,7 +3541,8 @@ TEST_CASE("SynScan GOTO landing - the hunt waits for a poll tick that is inside 
     });
     // The GOTO ends and the hunt asks for the line: virtual time steps through the whole GOTO and the landing. The
     // hunt reads nothing while the tick holds the line, up to the 1.5 s bound, so a stretch of virtual time at least
-    // the bound separates two precise reads that start after the GOTO's 8 s start window.
+    // the bound separates two precise reads that start once the GOTO ended: it lands on the handset's stopped status
+    // (#3330), so a stretch that starts before it would only measure the GOTO.
     auto last_reads = st->position_reads.load();
     const auto slew_started = clock.now();
     auto last_change = slew_started;
@@ -3550,7 +3551,8 @@ TEST_CASE("SynScan GOTO landing - the hunt waits for a poll tick that is inside 
     while (!done.load() && Clock::now() < hold_until) {
         step_virtual(clock);
         if (st->position_reads.load() != last_reads) {
-            if (last_change - slew_started >= std::chrono::seconds(8)) {
+            const auto goto_at = Clock::time_point(Clock::duration(st->first_goto_at.load()));
+            if (st->goto_count.load() > 0 && last_change >= goto_at + std::chrono::milliseconds(st->goto_ms.load())) {
                 longest_gap = std::max(longest_gap, clock.now() - last_change);
             }
             last_reads = st->position_reads.load();
