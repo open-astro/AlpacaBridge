@@ -75,9 +75,12 @@ constexpr auto kWheelFrame = "WSFW368A20260124A3A\n";
 constexpr auto kBoxFrame =
     "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n";
 
-// The wrappers read TaskClock when resetting link health before launching
-// their readers. The next two caller-side reads of the real clock belong to
-// the Connect deadline. The reader itself proceeds with the real serial clock.
+// The stream session reads TaskClock when it resets link health, before the
+// handshake reads anything. The next two caller-side reads of the real clock
+// are the handshake's start and its first deadline check, which lands exactly
+// on the deadline once a whole frame waits on the wire. The clock then holds at
+// the deadline for the next reads, so a handshake that read on at its deadline
+// would land that frame and connect.
 class ConnectBoundaryClock final : public util::TaskClock {
 public:
     clock::time_point now() const override {
@@ -110,6 +113,13 @@ private:
     };
     const NowHook expire_ = [this] {
         saw_frame = rig::wait_until(frame_ready, 3s);
+        held_samples_ = 1024;
+        next_now = &hold_;
+        return SteadyClock::time_point{} + 1s;
+    };
+    mutable unsigned held_samples_ = 0;
+    const NowHook hold_ = [this] {
+        if (--held_samples_ != 0) next_now = &hold_;
         return SteadyClock::time_point{} + 1s;
     };
 };
@@ -122,7 +132,12 @@ void check_expired_connect(const char* frame) {
     Config config;
     config.serial_port = serial.slave_path();
     config.serial_timeout_s = 1;
-    clock.frame_ready = [&] { return wrapper.get_status().valid; };
+    // A whole frame written after the handshake flushed the port: the first call takes the count.
+    long long sent_at_deadline = -1;
+    clock.frame_ready = [&] {
+        if (sent_at_deadline < 0) sent_at_deadline = serial.frames_sent();
+        return serial.frames_sent() >= sent_at_deadline + 2;
+    };
     rig::require_alpaca_error([&] { wrapper.connect(config); }, alpacacore::AlpacaError::NotConnected);
     CHECK(clock.saw_frame);
     CHECK_FALSE(wrapper.is_connected());

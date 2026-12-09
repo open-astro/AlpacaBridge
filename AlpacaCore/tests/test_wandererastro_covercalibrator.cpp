@@ -1119,7 +1119,9 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a write or read that fails on 
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: wandererastro_stream_session.cpp handshake() not clearing the cache on a failed handshake.
+// Falsified by: wandererastro_stream_session.cpp lose_link_locked() not clearing the cache (the frame is complete
+// before the hangup, so the session publishes and its reader loses the link). Red on main for the cover: its
+// failed Connect kept the frame and the firmware date.
 TEST_CASE("WandererAstro Cover Protocol Wrapper - a hangup after the first frame of a Connect leaves no status behind",
           "[wandererastro][covercalibrator][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;
