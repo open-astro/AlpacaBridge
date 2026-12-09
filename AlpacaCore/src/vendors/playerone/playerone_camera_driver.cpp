@@ -224,7 +224,8 @@ public:
 
     int get_interface_version() const override { return 4; }  // ICameraV4 (Platform 7)
 
-    bool get_connected() const override { return link_.is_open(); }
+    // Lock-free: one atomic load of the link word (check_docs_drift.py classifies get_connected() by its body).
+    bool get_connected() const override { return util::LinkEpoch::is_open(link_.load()); }
 
     // Decision 0009 rule 5: the loss reason, kept until the next Connect or Disconnect.
     std::string get_link_fault() const override { return link_.reason(); }
@@ -1458,14 +1459,13 @@ private:
     // Decision 0009 rule 3: Connected reads false, members refuse with the reason, one WARN, the loss stamped once on
     // the task clock, an exposure in flight fails with the reason, and the dead handle is closed. A link a Disconnect,
     // a relink or another call closed first is left alone. Requires mutex_.
-    void note_loss_locked(util::LostLinkLatch::Word captured, std::string reason) const {
-        if (!link_.mark_lost(captured, reason, clock_.now())) {
-            return;
-        }
-        ALPACA_LOG_WARN("PlayerOne", "Camera " + camera_info_.serial_number + " lost: " + reason);
-        session_.fail(reason);  // a no-op when nothing is exposing
-        if (!session_.busy()) {
-            release_open_locked();  // a body still inside an SDK call keeps it until the next Connect or Disconnect
+    void note_loss_locked(util::LostLinkLatch::Word captured, const std::string& reason) const {
+        if (link_.mark_lost(captured, reason, clock_.now())) {
+            ALPACA_LOG_WARN("PlayerOne", "Camera " + camera_info_.serial_number + " lost: " + reason);
+            session_.fail(reason);  // a no-op when nothing is exposing
+            if (!session_.busy()) {
+                release_open_locked();  // a body still inside an SDK call keeps it until the next Connect or Disconnect
+            }
         }
     }
 
