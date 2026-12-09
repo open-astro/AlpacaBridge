@@ -130,6 +130,7 @@ gcovr --root . -j "${jobs}" \
   --exclude '.*/examples/' \
   --exclude '.*/build[^/]*/' \
   --gcov-ignore-parse-errors=all \
+  --exclude-throw-branches \
   "${filters[@]}" \
   --json "${build}/coverage.json" \
   --txt "${build}/coverage.txt" \

@@ -1,0 +1,3 @@
+### Added (tooling)
+
+- **CI reports branch coverage and lists each file whose missed branches grew** (CI, issue #2958): the all-vendors coverage job now collects with gcovr `--exclude-throw-branches`, so its job summary shows per-component branch coverage without the exception branches gcc emits at every call that can throw, and the `coverage` artifact keeps the per-file numbers. `scripts/coverage_ratchet.py --branch-mode` compares a pull request's missed branches per file with the base and lists each file where they grew, as warnings. It reports only for now, because 153 branches in 35 files still switch between `main` runs of the same source. `scripts/coverage.sh` drops exception branches too.
