@@ -20,6 +20,7 @@
 #include <condition_variable>
 #include <functional>
 #include <future>
+#include <limits>
 #include <mutex>
 #include <thread>
 
@@ -797,6 +798,28 @@ TEST_CASE("ToupTek Camera Driver - Connected cooler members read and write the T
     CHECK(fake.call_count("put_tec_target_deciC") == 1);
     CHECK(near(driver->get_set_ccd_temperature(), -10.4));
     CHECK(near(driver->get_heat_sink_temperature(), 21.0));
+
+    driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - A set point beyond the int range is InvalidValue, not wrapped into range",
+          "[touptek][camera][unit]") {
+    // Falsified by: set_set_ccd_temperature narrowing lround(temperature * 10) to int with no range check, so
+    // 429496730 C (4294967300 deci-C, which wraps to 4) and 1e300, NaN or infinity (lround out of range) reach the
+    // TEC as some other set point and are accepted.
+    auto fake = fake_with_one_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+
+    driver->set_set_ccd_temperature(-10.0);
+    const double inf = std::numeric_limits<double>::infinity();
+    for (const double setpoint :
+         {1e300, -1e300, 429496730.0, -429496730.0, inf, -inf, std::numeric_limits<double>::quiet_NaN()}) {
+        INFO("set point " << setpoint);
+        require_alpaca_error([&] { driver->set_set_ccd_temperature(setpoint); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK(near(driver->get_set_ccd_temperature(), -10.0));  // a refused write leaves the target alone
+    }
+    CHECK(fake.call_count("put_tec_target_deciC") == 1);
 
     driver->set_connected(false);
 }
