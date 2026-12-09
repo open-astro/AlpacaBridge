@@ -159,6 +159,10 @@ public:
         stream_.set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_exposure_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        session_.set_spawn_for_testing(std::move(spawn));
+    }
+
     ~IGuiderCameraDriver() override {
         // Blocks new connection tasks, then joins the in-flight one: MUST be
         // first, before members the task touches are destroyed (base contract).
@@ -916,6 +920,11 @@ std::unique_ptr<CameraDriver> create_iguider_camera(int device_number, const std
 void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
                                           std::function<std::thread(std::function<void()>)> spawn) {
     dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));
+}
+
+void set_iguider_exposure_spawn_for_testing(CameraDriver& camera,
+                                            std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<IGuiderCameraDriver&>(camera).set_exposure_spawn_for_testing(std::move(spawn));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_iguider_link_lost_at_for_testing(CameraDriver& camera) {
