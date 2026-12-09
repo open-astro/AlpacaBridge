@@ -1,0 +1,3 @@
+### Fixed
+
+- **Celestron NexStar SiderealTime follows UTCDate** (Celestron NexStar, issue #3378): `SiderealTime`, `DestinationSideOfPier` and the GoTo pier-side check took local sidereal time from the host clock, while `UTCDate` reports the mount clock source (the hand controller clock read at connect, the connect time write, or a client write). After a client wrote a UTCDate one hour ahead, SiderealTime was 3609.86 s away from the one UTCDate explains. They now take it at the instant UTCDate reports, and use the host clock only while no mount clock is known (ITelescopeV4 `SiderealTime`, as ZWO AM does since #2286).
