@@ -19,6 +19,7 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/pointing.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
@@ -857,6 +858,146 @@ TEST_CASE("SynScan hour-angle park after a reconnect without a site - Park uses 
     REQUIRE(gotos.size() == 1);
     INFO("Park GOTO after a reconnect without a site: " << gotos.front());
     CHECK(std::abs(goto_ra_hours(gotos.front()) - 6.0) < 0.01);
+    driver->set_connected(false);
+}
+
+namespace {
+
+// #3204: Park with no SetPark goes to the default park position, computed at each Park. The sidereal wall time is
+// pinned, so an equatorial default's RA (LST - 6 h at longitude 0) is exact.
+const auto kDefaultParkWall = std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)};
+
+// Dec, or altitude for "b"/"B", in signed degrees of a SynScan GOTO command.
+double goto_second_degrees(const std::string& cmd) {
+    const bool precise = cmd.front() == 'r' || cmd.front() == 'b';
+    const std::string hex = cmd.substr(cmd.find(',') + 1, precise ? 8 : 4);
+    const double degrees =
+        static_cast<double>(std::stoul(hex, nullptr, 16)) / (precise ? 4294967296.0 : 65536.0) * 360.0;
+    return degrees > 180.0 ? degrees - 360.0 : degrees;
+}
+
+std::unique_ptr<alpacacore::TelescopeDriver> connect_default_park_driver(alpacacore::test::FakeMountServer& server,
+                                                                         alpacacore::test::FakeTaskClock& clock) {
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
+        0, endpoint(server.port()), alpacacore::vendor::synscan::SynScanVersion::V4, std::nullopt, std::nullopt,
+        std::nullopt, std::nullopt, alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_sidereal_wall_clock_for_testing(*driver, [] { return kDefaultParkWall; });
+    return driver;
+}
+
+// The pole GOTO counterweights down: Dec +90 or -90 at hour angle +6 h (RA = LST - 6 h at longitude 0).
+void check_pole_park_goto(const std::string& cmd, double pole_dec) {
+    INFO("Park GOTO: " << cmd);
+    CHECK(goto_second_degrees(cmd) == Catch::Approx(pole_dec).margin(0.001));
+    const double lst = alpacacore::util::local_sidereal_hours(kDefaultParkWall, 0.0);
+    CHECK(std::abs(alpacacore::util::shortest_ra_delta_hours(lst - 6.0, goto_ra_hours(cmd))) < 0.001);
+}
+
+}  // namespace
+
+TEST_CASE("SynScan Park without SetPark - a northern equatorial mount parks at the pole at hour angle 6 h",
+          "[synscan][telescope][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);  // EQM-35 Pro at RA 0, Dec 0; the fake site is latitude 0, longitude 0
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_default_park_driver(server, clock);
+
+    driver->park();
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    const auto gotos = st->goto_snapshot();
+    REQUIRE(gotos.size() == 1);
+    check_pole_park_goto(gotos.front(), 90.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan Park without SetPark - a southern equatorial mount parks at the south pole",
+          "[synscan][telescope][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_default_park_driver(server, clock);
+    driver->set_site_latitude(-30.0);
+
+    driver->park();
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    const auto gotos = st->goto_snapshot();
+    REQUIRE(gotos.size() == 1);
+    check_pole_park_goto(gotos.front(), -90.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan Park without SetPark - an Alt-Az mount parks at Az 0, Alt 0", "[synscan][telescope][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->model_id.store(128);  // AZ GOTO
+    st->set_position("40000000,20000000#");
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_default_park_driver(server, clock);
+
+    driver->park();
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    const auto gotos = st->goto_snapshot();
+    REQUIRE(gotos.size() == 1);
+    INFO("Alt-Az Park GOTO: " << gotos.front());
+    CHECK((gotos.front() == "b00000000,00000000" || gotos.front() == "B0000,0000"));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan Park without SetPark - a second Park after a slew elsewhere goes to the pole again",
+          "[synscan][telescope][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_default_park_driver(server, clock);
+
+    driver->park();
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    driver->unpark();
+    st->set_position("20000000,10000000#");  // the mount was moved to RA 3 h, Dec 22.5
+    driver->park();
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    const auto gotos = st->goto_snapshot();
+    REQUIRE(gotos.size() == 2);
+    check_pole_park_goto(gotos.back(), 90.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SynScan Park without SetPark - an unknown alignment with no site parks where the mount is and warns",
+          "[synscan][telescope][park]") {
+    std::atomic<int> warnings{0};
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn && component == "SynScan" &&
+                message.find("Park: no site is known") != std::string_view::npos) {
+                ++warnings;
+            }
+        });
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->model_id.store(255);  // no alignment the driver can name
+    st->no_location.store(true);
+    st->set_position("40000000,10000000#");  // RA 6 h, Dec 22.5
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = connect_default_park_driver(server, clock);
+
+    driver->park();
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    const auto gotos = st->goto_snapshot();
+    REQUIRE(gotos.size() == 1);
+    INFO("Park GOTO: " << gotos.front());
+    CHECK(goto_ra_hours(gotos.front()) == Catch::Approx(6.0).margin(0.001));
+    CHECK(goto_second_degrees(gotos.front()) == Catch::Approx(22.5).margin(0.001));
+    CHECK(warnings.load() == 1);
     driver->set_connected(false);
 }
 

@@ -20,11 +20,13 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
+#include <alpacacore/util/pointing.h>
 #include <alpacacore/vendor/celestron/celestron_protocol_wrapper.h>
 #include <alpacacore/vendor/celestron/celestron_telescope_driver.h>
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdio>
@@ -36,6 +38,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
@@ -1934,5 +1937,169 @@ TEST_CASE(
         CHECK_NOTHROW(driver->pulse_guide(0, 500));
         CHECK(driver->get_is_pulse_guiding());
     }
+    driver->set_connected(false);
+}
+
+namespace {
+
+// RA (hours) and Dec (signed degrees) of a NexStar GOTO: "rRRRRRRRR,DDDDDDDD" (precise) or "RRRRR,DDDD".
+std::pair<double, double> celestron_goto_ra_dec(const std::string& cmd) {
+    const bool precise = cmd.front() == 'r';
+    const std::size_t digits = precise ? 8 : 4;
+    const double full_scale = precise ? 4294967296.0 : 65536.0;
+    const double ra = static_cast<double>(std::stoul(cmd.substr(1, digits), nullptr, 16)) / full_scale * 24.0;
+    double dec =
+        static_cast<double>(std::stoul(cmd.substr(cmd.find(',') + 1, digits), nullptr, 16)) / full_scale * 360.0;
+    if (dec > 180.0) dec -= 360.0;
+    return {ra, dec};
+}
+
+// #3204: the GOTO a Park sent sits at `hour_angle` hours west of the driver's sidereal time and at `dec`. The host
+// clock drives the NexStar LST, so RA is checked to 0.01 h (36 s).
+void check_park_goto(alpacacore::TelescopeDriver& driver, const std::string& cmd, double hour_angle, double dec) {
+    INFO("Park GOTO: " << cmd);
+    const auto [ra, goto_dec] = celestron_goto_ra_dec(cmd);
+    CHECK(goto_dec == Catch::Approx(dec).margin(0.01));
+    const double lst = driver.get_sidereal_time();
+    CHECK(std::abs(alpacacore::util::shortest_ra_delta_hours(lst - hour_angle, ra)) < 0.01);
+}
+
+// A GEM (Advanced VX: no RA lead, GermanPolar) at RA 3 h, Dec 22.5 on the fake site, latitude 0, longitude 0.
+std::shared_ptr<FakeCelestronHandset> make_gem_handset(alpacacore::util::TaskClock& clock, char pier_side = 'W') {
+    auto handset = std::make_shared<FakeCelestronHandset>(clock, CelestronTracking::Off, "20000500,10000500#");
+    handset->model_id.store(20);
+    handset->pier_side.store(pier_side);
+    return handset;
+}
+
+}  // namespace
+
+TEST_CASE("Celestron Park without SetPark - a northern GEM parks at the pole at hour angle 6 h on its pier side",
+          "[celestron][telescope][park]") {
+    for (const char pier_side : {'W', 'E'}) {
+        alpacacore::test::FakeTaskClock clock;
+        auto st = make_gem_handset(clock, pier_side);
+        alpacacore::test::FakeMountServer server(st->responder());
+        REQUIRE(server.ok());
+        auto driver = make_driver(server.port(), clock);
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+        INFO("pier side " << pier_side);
+        REQUIRE_NOTHROW(driver->park());
+        REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+        CHECK(st->goto_count.load() == 1);
+        check_park_goto(*driver, st->goto_text(), pier_side == 'W' ? 6.0 : -6.0, 90.0);
+        driver->set_connected(false);
+    }
+}
+
+TEST_CASE("Celestron Park without SetPark - a southern GEM parks at the south pole", "[celestron][telescope][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_gem_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_site_latitude(-30.0);
+
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    check_park_goto(*driver, st->goto_text(), 6.0, -90.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron Park without SetPark - an Alt-Az mount parks at Az 0, Alt 0", "[celestron][telescope][park]") {
+    // Az 0, Alt 0 is the north point of the horizon: at latitude 40 hour angle 12 h, Dec 50 (below the north pole);
+    // at latitude -30 hour angle 0, Dec 60 (above the hidden north pole).
+    struct Site {
+        double latitude, hour_angle, dec;
+    };
+    for (const Site site : {Site{40.0, 12.0, 50.0}, Site{-30.0, 0.0, 60.0}}) {
+        alpacacore::test::FakeTaskClock clock;
+        auto st = make_gem_handset(clock, '0');  // an Alt-Az HC answers an undefined pier byte
+        st->model_id.store(FakeCelestronHandset::kCpcModel);
+        alpacacore::test::FakeMountServer server(st->responder());
+        REQUIRE(server.ok());
+        auto driver = make_driver(server.port(), clock);
+        REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+        driver->set_site_latitude(site.latitude);
+
+        INFO("latitude " << site.latitude);
+        REQUIRE_NOTHROW(driver->park());
+        REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+        check_park_goto(*driver, st->goto_text(), site.hour_angle, site.dec);
+        driver->set_connected(false);
+    }
+}
+
+TEST_CASE("Celestron Park without SetPark - a second Park after a slew elsewhere goes to the pole again",
+          "[celestron][telescope][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_gem_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    driver->unpark();
+    st->set_position("10000500,08000500#");  // the mount now reads RA 1.5 h, Dec 11.25
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(wait_until([&] { return st->goto_count.load() == 2; }, 5s));
+    check_park_goto(*driver, st->goto_text(), 6.0, 90.0);
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron Park after SetPark - Park goes to the SetPark position, not the default",
+          "[celestron][telescope][park]") {
+    alpacacore::test::FakeTaskClock clock;
+    // No pier byte: the pier gate is skipped, so the host clock's hour angle of RA 3 h cannot refuse the Park.
+    auto st = make_gem_handset(clock, '0');
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    driver->set_park();  // RA 3 h, Dec 22.5
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    const auto [ra, dec] = celestron_goto_ra_dec(st->goto_text());
+    INFO("Park GOTO: " << st->goto_text());
+    CHECK(ra == Catch::Approx(3.0).margin(0.001));
+    CHECK(dec == Catch::Approx(22.5).margin(0.001));
+    driver->set_connected(false);
+}
+
+TEST_CASE("Celestron Park without SetPark - an unknown model with no site parks where the mount is and warns",
+          "[celestron][telescope][park]") {
+    std::atomic<int> warnings{0};
+    struct SinkGuard {
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
+    } sink_guard;
+    alpacacore::logging::set_log_sink(
+        [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn && component == "Celestron" &&
+                message.find("Park: no site is known") != std::string_view::npos) {
+                ++warnings;
+            }
+        });
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_gem_handset(clock, '0');
+    st->model_id.store('0');  // no alignment the driver can name
+    st->w_unanswered.store(true);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    const auto [ra, dec] = celestron_goto_ra_dec(st->goto_text());
+    INFO("Park GOTO: " << st->goto_text());
+    CHECK(ra == Catch::Approx(3.0).margin(0.001));
+    CHECK(dec == Catch::Approx(22.5).margin(0.001));
+    CHECK(warnings.load() == 1);
     driver->set_connected(false);
 }

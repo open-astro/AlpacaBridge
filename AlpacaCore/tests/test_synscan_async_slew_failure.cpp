@@ -2182,6 +2182,7 @@ TEST_CASE("SynScan hold window - a refused Park leaves a running pulse alone (#2
           "[synscan][telescope][hold-window][pulseguiding][park]") {
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
+    st->no_location.store(true);  // no site: Park parks where the mount is, so it reads the position (#3204)
     std::atomic<bool> silent_position{false};
     alpacacore::test::FakeMountServer server(
         [&silent_position, inner = st->responder()](const std::string& chunk) -> std::string {
