@@ -1912,6 +1912,13 @@ public:
                 throw AlpacaException("PulseGuide is not allowed on an axis MoveAxis is moving",
                                       AlpacaError::InvalidOperation);
             }
+            // #3306: refused, with no time window, on the axis a goto or FindHome still drives after a jog took the
+            // other one from it.
+            if ((leftover_axes_locked() & util::MotionOwner::axes_of(util::MotionCommand::PulseGuide, pulse_index)) !=
+                0) {
+                throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
+                                      AlpacaError::InvalidOperation);
+            }
 
             // Reads are live (dead-reckoned) during pulses — no frozen-target
             // accumulation, and pulses never rewrite the slew Target
@@ -2985,6 +2992,10 @@ public:
             move_axis_cap_.cancel(axis);
             const bool moving = !is_stop;
             if (moving) {
+                // #3306: a jog takes only its own axis from a goto, Park or FindHome; the board drives the other on.
+                const bool takes_slew = motion_owner_.slew_running() || goto_in_progress_ || homing_;
+                const util::MotionClaim other_axis =
+                    motion_owner_.observe(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis));
                 supersede_pulse_locked(axis);
                 parked_ = false;
                 at_home_ = false;
@@ -3003,6 +3014,12 @@ public:
                 // #2503: a PulseGuide on this axis is refused from the claim below, over the stop-wait that
                 // releases the locks, until the flag is set; the count drops under mutex_ on every exit.
                 const JogPending pending(lock, jog_pending_[axis]);
+                // #3306: recorded before the claim below, whose stop-wait releases the locks, so a pulse on the other
+                // axis is refused there too.
+                if (takes_slew) {
+                    leftover_ = other_axis;
+                    leftover_since_ = clock_.now();
+                }
                 start_speed_motion_locked(lock, channel, sky_move_axis_rate_locked(axis, rate), /*anchor_model=*/true);
                 manual_axis_slewing_[axis] = true;
                 started = true;
@@ -3018,6 +3035,7 @@ public:
                 // exceed 1 s), then restores the previous tracking state per
                 // ASCOM.
                 faulted_stop_locked([&] { wire().stop_motion(channel); });
+                faulted_stop_locked([&] { stop_leftover_axis_locked(&Wire::stop_motion); });  // #3306
                 advance_model_anchor_locked();  // keep the motion up to the stop
                 cmd_axis_rate_deg_s_[axis] = 0.0;
                 // The stop is a motion command: take a claim on this axis so
@@ -4500,6 +4518,13 @@ private:
         if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
             return false;
         }
+        // #3306: a leftover goto axis that this sample, begun after the jog, reads at rest has ended. Checked before
+        // the publish, which a model write since the sample refuses: the running bit is the board's either way.
+        const std::uint8_t leftover = leftover_axes_locked();
+        if (leftover != 0 && sampled_at > leftover_since_ &&
+            !(leftover == util::MotionOwner::kPrimaryAxis ? frame.ra_running : frame.dec_running)) {
+            leftover_.reset();
+        }
         if (snapshot_.publish(token, frame)) {  // false: a write landed since the sample
             adopt_frame_locked(frame, sampled_at, /*force=*/false);
         }
@@ -4850,6 +4875,23 @@ private:
 
     [[nodiscard]] bool claim_lost_locked(const util::MotionClaim& claim) const {
         return motion_owner_.stop_reason(claim) != util::StopReason::None;
+    }
+
+    // #3306: the axis (a util::MotionOwner axis bit) a goto, Park or FindHome still drives after a jog took the other
+    // one, or 0. A PulseGuide there is refused, and the end of the jog stops it too. Under mutex_.
+    std::uint8_t leftover_axes_locked() const {
+        return leftover_ && !claim_lost_locked(*leftover_) ? leftover_->axes : std::uint8_t{0};
+    }
+
+    // #3306: ends the jog's leftover goto, FindHome or Park motion with the jog: stops that axis with `stop` and
+    // cancels it, so the refusal ends. Nothing when there is none. Under mutex_; throws what the stop throws.
+    void stop_leftover_axis_locked(Wire::AxisStop stop) {
+        const std::uint8_t axes = leftover_axes_locked();
+        if (axes == 0) {
+            return;
+        }
+        (wire().*stop)(axes == util::MotionOwner::kPrimaryAxis ? kAxisRa : kAxisDec);
+        motion_owner_.cancel(axes);
     }
 
     // A command on `channel` (kAxisRa or kAxisDec) alone: a one-axis claim, which a command on the other axis
@@ -6639,6 +6681,7 @@ private:
         }
         try {
             wire().instant_stop(axis == 0 ? kAxisRa : kAxisDec);
+            stop_leftover_axis_locked(&Wire::instant_stop);  // #3306
         } catch (...) {
             driver_stop_unverified_ = true;
             throw;
@@ -6669,6 +6712,7 @@ private:
                 return;  // a newer command or a disconnect owns the axis: it sends nothing
             }
             wire().instant_stop(channel);
+            stop_leftover_axis_locked(&Wire::instant_stop);  // #3306: the cap ends the jog as MoveAxis(axis, 0) does
         };
         const auto read_status = [this, channel]() -> std::optional<util::MotionStatusReading> {
             {
@@ -7786,6 +7830,11 @@ private:
     // #2263: who owns each axis. Every motion command claims the axes it moves (claim_axis_locked(),
     // claim_both_axes_locked()) and every unlocked stop-wait checks its claim (claim_lost_locked()).
     util::MotionOwner motion_owner_;
+    // #3306: the axis a goto, Park or FindHome still drives after a non-zero MoveAxis took the other one from it,
+    // watched from that MoveAxis on (observe()), and when the watch began. mutex_. It holds until a newer claim or a
+    // stop reaches that axis, or a poll sampled after `since` reads that axis at rest (leftover_axes_locked()).
+    std::optional<util::MotionClaim> leftover_;
+    std::chrono::steady_clock::time_point leftover_since_{};
     bool park_position_set_ = false;
     double park_ra_axis_deg_ = 0.0;
     double park_dec_axis_deg_ = 0.0;
