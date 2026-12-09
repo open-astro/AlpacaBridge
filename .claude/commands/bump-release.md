@@ -229,11 +229,22 @@ entry.
    `Release X.Y.Z: delete the consumed changelog fragments (part N of M)`:
 
    ```bash
+   full=$(git rev-parse HEAD)          # the full release commit, before the reset loses it
+   files="VERSION README.md SUPPORTED-DRIVERS.md CHANGELOG.md docs/releases/X.Y.Z.md"
+   tmp=$(mktemp -d)                    # lists outside the tree, so `git add -A` never stages them
    git checkout -B release/X.Y.Z origin/stable/X.Y
-   git checkout <full-release-commit> -- VERSION README.md SUPPORTED-DRIVERS.md CHANGELOG.md docs/releases/X.Y.Z.md
-   ls changelog.d | grep -v '^README.md$' | sort > frags.txt && split -l 290 frags.txt part_
-   sed 's|^|changelog.d/|' part_aa | xargs git rm -q   # part_ab, part_ac ... on their own branches
+   git checkout "$full" -- $files
+   ls changelog.d | grep -v '^README.md$' | sort > "$tmp/frags.txt"
+   first=$(( 295 - $(wc -w <<<"$files") ))   # the release PR's share; 290 with these five files
+   head -n "$first" "$tmp/frags.txt" | sed 's|^|changelog.d/|' | xargs git rm -q
+   tail -n +"$(( first + 1 ))" "$tmp/frags.txt" | split -l 290 - "$tmp/part_"
+   git commit ... && git push --force-with-lease="release/X.Y.Z:$full" origin release/X.Y.Z
+   # then each $tmp/part_* on its own branch from origin/stable/X.Y: sed, xargs git rm -q, commit, push
    ```
+
+   The reset rewrites a branch already pushed, so its push is `--force-with-lease` pinned to the
+   full release commit. A release that changes a file beyond these five adds it to `files`,
+   which shrinks the first part to keep the release PR under 300.
 
    Merge `release/X.Y.Z` first, since it holds the CHANGELOG section the other parts' fragments
    went into, and tag only once every part has merged. Between merges `changelog_to_deb.py`
