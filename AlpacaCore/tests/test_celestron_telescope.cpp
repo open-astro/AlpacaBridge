@@ -936,6 +936,9 @@ struct SnapshotMount {
     std::atomic<bool> tracking{true};
     std::atomic<char> pier{'W'};
     std::atomic<bool> shifted{false};
+    std::atomic<bool> runaway{false};  // Dec keeps moving after an acknowledged stop
+    std::atomic<int> runaway_reads{0};
+    std::atomic<int> obeys_stop_at{0};  // with runaway: the goto cancel (m_count) from which Dec holds still; 0: never
     std::atomic<bool> w_fail{false};  // the location query goes unanswered
     std::atomic<int> w_delay_ms{0};   // the location query answers after this long
     std::atomic<int> w_count{0};      // location queries received
@@ -986,6 +989,13 @@ std::string snapshot_reply(SnapshotMount& st, const std::string& chunk) {
             return std::string(8, '\0') + "#";
         case 'e':
         case 'E':
+            // Dec moves 0.025 degrees between two reads, whatever stops were acknowledged (until a stop is obeyed)
+            if (st.runaway.load() && (st.obeys_stop_at.load() == 0 || st.m_count.load() < st.obeys_stop_at.load())) {
+                char buf[32];
+                std::snprintf(buf, sizeof buf, "12AB0500,%08X#",
+                              0x20000500u + 298262u * static_cast<unsigned>(st.runaway_reads.fetch_add(1) + 1));
+                return buf;
+            }
             return st.shifted.load() ? "13AB0500,21000500#" : "12AB0500,20000500#";
         case 'z':
         case 'Z':
@@ -2878,6 +2888,100 @@ TEST_CASE("Celestron Link - a relink stop survives a failed open and a Disconnec
     CHECK(received.front() == 'M');
     CHECK(relink_stops_lead(received, 0x10));
     CHECK(relink_stops_lead(received, 0x11));
+    driver.set_connected(false);
+}
+
+// A relink stop the mount acknowledges but does not obey: Slewing must not settle on false while Dec still moves.
+// The AbortSlew section is the control: the same mount, the same motion, the stop check that exists today.
+TEST_CASE("Celestron Link - an acknowledged relink stop the mount ignores is not reported as stopped",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    REQUIRE_NOTHROW(driver.move_axis(1, 0.025));
+    rig.st->runaway.store(true);
+    SECTION("reconnect over a lost link") {
+        rig.mount->unplug_on(on_command('T'));
+        require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+        rig.replug();
+        driver.set_connected(true);
+        REQUIRE(driver.get_connected());
+        CHECK(rig.mount->received().front() == 'M');  // the stop went out and was answered
+    }
+    SECTION("control: AbortSlew") { REQUIRE_NOTHROW(driver.abort_slew()); }
+    cel::set_status_poll_paused_for_testing(driver, false);  // the poll serves Dec and Slewing, as on a rig
+    // The poll body and the stop check park on the fake clock before it moves; one that parks late would wait
+    // 250 ms of a clock that has already passed. Not a REQUIRE: without the fix there is no stop check.
+    (void)rig.clock.wait_for_waiters(2, std::chrono::seconds(5));
+    const auto read_slewing = [&]() -> std::string {
+        try {
+            return driver.get_slewing() ? "true" : "false";
+        } catch (const alpacacore::AlpacaException& e) {
+            return e.what();
+        }
+    };
+    const double dec1 = driver.get_declination();
+    for (int i = 0; i < 120; ++i) rig.advance(std::chrono::milliseconds(250));  // 30 s, past the three-stop check
+    const std::string outcome = read_slewing();
+    const double dec2 = driver.get_declination();
+    INFO("Slewing after 30 s: " << outcome << "; Dec " << dec1 << " -> " << dec2);
+    CHECK(dec2 - dec1 > 0.02);  // the axis did keep moving
+    CHECK(outcome != "true");
+    CHECK(outcome != "false");
+    driver.set_connected(false);
+}
+
+// #3293: the first relink stop is acknowledged but not obeyed; the resend is. Slewing holds true meanwhile and then
+// ends false with no error, and the log says "stopped" only after the check passed.
+TEST_CASE("Celestron Link - a relink stop that takes a resend to verify ends with Slewing false",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    REQUIRE_NOTHROW(driver.move_axis(1, 0.025));
+    rig.st->runaway.store(true);
+    rig.mount->unplug_on(on_command('T'));
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    rig.replug();
+    rig.st->obeys_stop_at.store(rig.st->m_count.load() + 2);  // the relink stop is the first, its resend the second
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    CHECK(driver.get_slewing());  // Connect did not wait for the check, and the stop is not yet verified
+    cel::set_status_poll_paused_for_testing(driver, false);
+    // The poll body and the stop check park on the fake clock before it moves; one that parks late would wait
+    // 250 ms of a clock that has already passed. Not a REQUIRE: without the fix there is no stop check.
+    (void)rig.clock.wait_for_waiters(2, std::chrono::seconds(5));
+    for (int i = 0; i < 120 && driver.get_slewing(); ++i) rig.advance(std::chrono::milliseconds(250));
+    CHECK_FALSE(driver.get_slewing());  // throws if the check failed
+    CHECK(rig.st->m_count.load() >= rig.st->obeys_stop_at.load());
+    driver.set_connected(false);
+}
+
+// #3293: a newer motion command or a Disconnect takes the check over, as it does AbortSlew's.
+TEST_CASE("Celestron Link - a relink stop check is taken over by AbortSlew and by Disconnect",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    REQUIRE_NOTHROW(driver.move_axis(1, 0.025));
+    rig.st->runaway.store(true);
+    rig.mount->unplug_on(on_command('T'));
+    require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_slewing());
+    SECTION("AbortSlew") {
+        rig.st->obeys_stop_at.store(rig.st->m_count.load() + 1);  // the AbortSlew stop is obeyed
+        REQUIRE_NOTHROW(driver.abort_slew());
+        cel::set_status_poll_paused_for_testing(driver, false);
+        (void)rig.clock.wait_for_waiters(2, std::chrono::seconds(5));  // the poll and the AbortSlew check
+        for (int i = 0; i < 120 && driver.get_slewing(); ++i) rig.advance(std::chrono::milliseconds(250));
+        CHECK_FALSE(driver.get_slewing());
+    }
+    SECTION("Disconnect") {
+        REQUIRE_NOTHROW(driver.set_connected(false));
+        CHECK_FALSE(driver.get_connected());
+    }
     driver.set_connected(false);
 }
 

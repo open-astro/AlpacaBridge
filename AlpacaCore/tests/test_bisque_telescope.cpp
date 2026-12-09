@@ -3420,6 +3420,42 @@ TEST_CASE("Bisque link loss - a slew the lost link left running gets Abort() fir
     CHECK(since[1] == "IsParked");
 }
 
+// #3348: an Abort() TheSkyX acknowledges but the mount ignores. The reconnect's stop gets AbortSlew's stop check, and
+// Slewing reads true until it verifies.
+TEST_CASE("Bisque link loss - an Abort the mount ignores on the reconnect is sent again, three times at most",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
+    lose_link(rig);
+    const int aborts_before = rig.mount.abort_commands.load();
+    const int ignored = GENERATE(1, 10);
+    CAPTURE(ignored);
+    rig.mount.ignore_aborts = ignored;
+    REQUIRE_NOTHROW(rig.driver->set_connected(true));
+    CHECK(rig.driver->get_slewing());
+    pause_poll(*rig.driver);
+    SECTION("the check runs to its end") {
+        rig.settle_slew_stop();
+        if (ignored == 1) {
+            CHECK(rig.mount.abort_commands.load() == aborts_before + 2);
+            CHECK_FALSE(rig.mount.slewing.load());
+            CHECK_FALSE(rig.driver->get_slewing());
+        } else {
+            CHECK(rig.mount.abort_commands.load() == aborts_before + 3);
+            CHECK(rig.mount.slewing.load());
+            CHECK(contains(slewing_failure(*rig.driver), alpacacore::util::kStopNotVerifiedText));
+        }
+    }
+    SECTION("a link lost during the check leaves the stop owed") {
+        lose_link(rig);
+        rig.mount.ignore_aborts = 0;
+        REQUIRE_NOTHROW(rig.driver->set_connected(true));
+        CHECK(rig.mount.abort_commands.load() == aborts_before + 2);
+        CHECK_FALSE(rig.mount.slewing.load());
+    }
+}
+
 // #2966 review: AbortSlew clears Slewing before its stop check verifies the stop. A link lost during the check must
 // still leave the stop to the next connect, as a running slew does.
 TEST_CASE("Bisque link loss - an AbortSlew whose stop check had not ended gets Abort() first from the reconnect",
