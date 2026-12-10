@@ -371,8 +371,8 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a frame from another product i
 
 // ---------------------------------------------------------------------------
 // Issue #3380: a cover move that never arrives is a failed move (ascom-contract.instructions.md, "A failed async
-// operation body keeps its error"): CoverState Error and CoverMoving false after kMoveTimeout (120 s), kept until the next
-// cover command or a reconnect. The fake keeps streaming the closed angle, so an Open never arrives.
+// operation body keeps its error"): CoverState Error and CoverMoving false after kMoveTimeout (120 s), kept until the
+// next cover command or a reconnect. The fake keeps streaming the closed angle, so an Open never arrives.
 // ---------------------------------------------------------------------------
 
 namespace {
