@@ -251,9 +251,10 @@ public:
         }
         // transition_mutex_ spans the whole connect/disconnect and is taken by
         // no getter, so mutex_ stays free during the SDK open (decision 0016
-        // item 4). connected_, the handle and the identity change only inside
-        // this lock; mutex_ is taken just to publish them, or to clear connected_
-        // and the handle (the identity stays for the getters).
+        // item 4). The link opens, a Disconnect closes it, and the handle and the
+        // identity change, only inside this lock (a loss closes the link from any
+        // thread, but never opens it); mutex_ is taken just to publish them, or to
+        // clear the link and the handle (the identity stays for the getters).
         // transition_mutex_ also serialises the thermal poller's start (connect
         // path, below) against its stop (disconnect path).
         std::lock_guard<std::mutex> transition_lock(transition_mutex_);
@@ -287,8 +288,8 @@ public:
             stop_thermal_poller();
         }
         // Base gates BEFORE the idempotency check: a connect must honor a newer
-        // pending disconnect by staying down. connected_ only changes under
-        // transition_mutex_, so the read needs no mutex_.
+        // pending disconnect by staying down. The link opens only under
+        // transition_mutex_ (a loss only closes it), so the read needs no mutex_.
         if (connected && consume_pending_disconnect(link_.is_open())) {
             return;
         }
@@ -362,9 +363,9 @@ public:
                 }
             }
 
-            // Everything from here until connected_ is set true must release the
+            // Everything from here until the link is published open must release the
             // freshly opened handle on failure: the destructor only closes when
-            // connected_, so an unguarded throw (put_trigger_mode, get_serial_number,
+            // the link is open or lost, so an unguarded throw (put_trigger_mode, get_serial_number,
             // get_firmware_version, start_pull_mode all propagate) would leak the SDK
             // open — the ref-counted open never balances — and hand a stale handle to
             // the next reconnect. Guard the whole post-open configuration in one try.
@@ -942,7 +943,7 @@ public:
         if (mode < 0 || mode >= static_cast<int>(specs.size())) {
             throw AlpacaException("Readout mode index out of range", AlpacaError::InvalidValue);
         }
-        // Then the connection (handle_ and connected_ change together under mutex_),
+        // Then the connection (handle_ and the link change together under mutex_),
         // so a Normal-only camera still throws NotConnected rather than succeeding.
         if (!handle_) {
             throw AlpacaException("Camera not connected", AlpacaError::NotConnected);

@@ -2549,3 +2549,19 @@ TEST_CASE("ToupTek Camera Driver - a removal code on the thermal poller's read i
     driver->set_connected(false);
     CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
 }
+
+// The destructor of a lost camera closes the handle the loss left open (the poller had not ticked yet).
+TEST_CASE("ToupTek Camera Driver - destroying a lost camera closes its handle (#3254)",
+          "[touptek][camera][unit][link][issue3254]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    {
+        auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+        driver->set_connected(true);
+        fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
+        REQUIRE_FALSE(driver->get_connected());
+        CHECK(fake.call_count("close_camera") == 0);  // no poller tick has run
+    }
+    CHECK(fake.call_count("open_camera_by_id") == 1);
+    CHECK(fake.call_count("close_camera") == 1);
+}
