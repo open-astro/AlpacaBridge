@@ -3684,6 +3684,8 @@ TEST_CASE("Player One Camera Driver - a Disconnect of a camera lost during a pul
 
 // A loss while an exposure body is inside the SDK fails the exposure with the loss reason and keeps the open until the
 // body is out; the next Connect joins the failed body, closes the old open and reopens (decision 0009 rule 3).
+// Falsified by: playerone_camera_driver.cpp:1466 `if (!session_.busy())` becomes `if (true)` (the open closes under the
+// body); :278 the relink `session_.disconnect_and_join();` is deleted (the loss failure survives the relink).
 TEST_CASE("Player One Camera Driver - a loss during an exposure fails it and the relink joins the body (#3254)",
           "[playerone][camera][unit][link][issue3254]") {
     alpacacore::test::FakePlayerOneSDK sdk;
@@ -3718,6 +3720,8 @@ TEST_CASE("Player One Camera Driver - a loss during an exposure fails it and the
 
 // The loss fails the exposure in flight: a body still polling for the frame is cancelled and stops the SDK exposure,
 // while its open stays until the next Connect.
+// Falsified by: playerone_camera_driver.cpp:1465 the line `session_.fail(reason);` is deleted (the body is never
+// cancelled, so no SDK stop follows the loss).
 TEST_CASE("Player One Camera Driver - a loss during an exposure cancels a body polling for the frame (#3254)",
           "[playerone][camera][unit][link][issue3254]") {
     alpacacore::test::FakePlayerOneSDK sdk;
