@@ -39,6 +39,7 @@
 #include <cmath>
 #include <exception>
 #include <functional>
+#include <future>
 #include <string>
 #include <thread>
 #include <utility>
@@ -1107,6 +1108,58 @@ TEST_CASE("SkyWatcher limits - a tracking stop that times out does not hold back
     // the next poll, not after the tracking stop's 5 s wait gives up.
     CHECK(pump_until(clock, mount, [&] { return mount.stop_count(2) > dec_stops; }, std::chrono::seconds(3)));
     mount.set_stop_ramp_ms(0);
+    pumped(clock, mount, [&] { driver->set_connected(false); });
+}
+
+// A MoveAxis start lands while the guard body sits inside its Dec stop (held in the stop slot's thread factory), so
+// its next wanted stop, Tracking=false, finds the body superseded and is left to the current one. The order is
+// signalled, not timed: the old body parks in the factory, the test supersedes it, the new body's thread is held
+// back until the old one has ended, so a stop sent after the supersede can only be the old body's.
+// Falsified by: run_limit_guard()'s stop lambda not checking ctx.stop_reason() before each stop (the old body then
+// sends Tracking=false after the newer motion took over), or the current body not taking over the stops.
+TEST_CASE("SkyWatcher limits - a guard body superseded inside its Dec stop leaves the rest to the current body",
+          "[skywatcher][telescope][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg);
+    auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
+    start_guarded_move_with_slow_stops(clock, mount, *driver, 0);
+
+    std::atomic<bool> held{false};
+    std::promise<void> release_old;
+    std::shared_future<void> old_released = release_old.get_future().share();
+    std::atomic<bool> first{true};
+    sw::set_move_axis_stop_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        if (first.exchange(false)) {  // the old body's Dec stop; later stops start at once
+            held = true;
+            REQUIRE(old_released.wait_for(std::chrono::seconds(30)) == std::future_status::ready);
+        }
+        return std::thread(std::move(body));
+    });
+    std::promise<void> release_new;
+    std::shared_future<void> new_released = release_new.get_future().share();
+    sw::set_limit_guard_spawn_for_testing(*driver, [new_released](std::function<void()> body) {
+        return std::thread([new_released, body = std::move(body)] {
+            new_released.wait();
+            body();
+        });
+    });
+
+    REQUIRE(pump_until(clock, mount, [&] { return held.load(); }, std::chrono::seconds(10)));
+    pumped(clock, mount, [&] { driver->move_axis(0, kMaxMoveAxisRate / 10.0); });  // supersedes the old body
+    const int ra_stops = mount.stop_count(1);
+    release_old.set_value();
+    REQUIRE(pump_until(
+        clock, mount, [&] { return sw::detail::limit_guard_bodies_running() == 0; }, std::chrono::seconds(10)));
+    CHECK(mount.stop_count(1) == ra_stops);
+
+    // The current body owns the stops and ends the whole motion.
+    release_new.set_value();
+    CHECK(pump_until(
+        clock, mount, [&] { return !mount.axis_running(1) && !mount.axis_running(2); }, std::chrono::seconds(10)));
+    sw::set_limit_guard_spawn_for_testing(*driver, nullptr);
+    sw::set_move_axis_stop_spawn_for_testing(*driver, nullptr);
     pumped(clock, mount, [&] { driver->set_connected(false); });
 }
 
