@@ -1953,7 +1953,7 @@ std::pair<double, double> celestron_goto_ra_dec(const std::string& cmd) {
 }
 
 // #3204: the GOTO a Park sent sits at `hour_angle` hours west of the driver's sidereal time and at `dec`. That LST
-// moves with the host clock between the GOTO and this read, so RA is checked to 0.01 h (36 s).
+// moves on between the GOTO and this read, so RA is checked to 0.01 h (36 s).
 void check_park_goto(alpacacore::TelescopeDriver& driver, const std::string& cmd, double hour_angle, double dec) {
     INFO("Park GOTO: " << cmd);
     const auto [ra, goto_dec] = celestron_goto_ra_dec(cmd);
