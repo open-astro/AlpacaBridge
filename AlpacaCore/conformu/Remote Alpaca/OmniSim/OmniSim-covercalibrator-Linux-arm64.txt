@@ -1,0 +1,108 @@
+02:08:45.904 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Tue 27 October 2026 03:09:42          
+02:08:45.904                                              
+02:08:45.904 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+02:08:45.906                                              
+02:08:45.907 Alpaca device:  (localhost:6900 CoverCalibrator/0)          
+02:08:45.907                                              
+02:08:45.907 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6900, Alpaca device number: 0
+02:08:45.920 CreateDevice                        INFO     Alpaca device created OK
+02:08:45.920 CreateDevice                        INFO     Successfully created driver
+02:08:47.001 CreateDevice                        OK       Found a valid interface version: 2
+02:08:47.001 CreateDevice                        OK       Driver instance created successfully
+02:08:47.001                                              
+02:08:47.001 Pre-connect checks                           
+02:08:47.001                                              
+02:08:47.001 Connect to device                            
+02:08:47.099 Connected                           OK       Connected to device successfully using Connected = True
+02:08:47.651 Connected                           OK       Disconnected from device successfully using Connected = False
+02:08:48.155 Connect                             OK       Connected to device successfully using Connect()
+02:08:48.155                                              
+02:08:48.156 Common Driver Methods                        
+02:08:48.156 InterfaceVersion                    OK       2
+02:08:48.157 Connected                           OK       True
+02:08:48.160 Description                         OK       Alpaca CoverCalibrator Simulator
+02:08:48.161 DriverInfo                          OK       AlpacaCore Remote Alpaca CoverCalibrator Driver
+02:08:48.161 DriverVersion                       OK       5.0.2
+02:08:48.162 Name                                OK       Remote Alpaca Alpaca Cover Calibrator Simulator
+02:08:48.162                                              
+02:08:48.164 SupportedActions                    OK       Driver returned an empty action list
+02:08:48.164 Action                              INFO     Conform cannot test the Action method
+02:08:48.164                                              
+02:08:48.168 DeviceState                         OK       Received 6 operational state properties.
+02:08:48.169 DeviceState                         OK         Brightness = 0
+02:08:48.169 DeviceState                         OK         CalibratorState = Off
+02:08:48.169 DeviceState                         OK         CoverState = Closed
+02:08:48.169 DeviceState                         OK         CalibratorChanging = False
+02:08:48.169 DeviceState                         OK         CoverMoving = False
+02:08:48.169 DeviceState                         OK         TimeStamp = 29/11/2026 13:08:48
+02:08:48.171 DeviceState                         OK       Found all expected operational properties
+02:08:48.171                                              
+02:08:48.172 Properties                                   
+02:08:48.174 CalibratorState                     OK       Off
+02:08:48.174 CoverState                          OK       Closed
+02:08:48.175 MaxBrightness                       OK       100
+02:08:48.176 Brightness                          OK       0
+02:08:48.184 CalibratorChanging                  OK       False
+02:08:48.184 CoverMoving                         OK       False
+02:08:48.184                                              
+02:08:48.184 Methods                                      
+02:08:53.691 OpenCover                           OK       OpenCover was successful. The asynchronous open took 5.5 seconds
+02:08:59.697 CloseCover                          OK       CloseCover was successful. The asynchronous close took 6.0 seconds
+02:08:59.699 HaltCover                           OK       HaltCover completed successfully when called while the cover is stationary
+02:09:02.457 HaltCover                           OK       Cover is no longer moving after issuing the HaltCover command
+02:09:02.467 CalibratorOn                        OK       CalibratorOn with brightness -1 threw an InvalidValueException as expected
+02:09:05.971 CalibratorOn                        OK       CalibratorOn with brightness 0 was successful. The asynchronous operation took 3.5 seconds
+02:09:09.975 CalibratorOn                        OK       CalibratorOn with brightness 25 was successful. The asynchronous operation took 4.0 seconds
+02:09:13.982 CalibratorOn                        OK       CalibratorOn with brightness 49 was successful. The asynchronous operation took 4.0 seconds
+02:09:17.986 CalibratorOn                        OK       CalibratorOn with brightness 74 was successful. The asynchronous operation took 4.0 seconds
+02:09:21.999 CalibratorOn                        OK       CalibratorOn with brightness 100 was successful. The asynchronous operation took 4.0 seconds
+02:09:22.003 CalibratorOn                        OK       CalibratorOn with brightness 101 threw an InvalidValueException as expected
+02:09:26.010 CalibratorOff                       OK       CalibratorOff was successful. The asynchronous operation took 4.0 seconds
+02:09:26.010                                              
+02:09:26.010 Post-run Checks                              
+02:09:26.010 PostRunCheck                        INFO     Closing the cover...
+02:09:32.014 PostRunCheck                        INFO     Cover closed.
+02:09:32.014 PostRunCheck                        INFO     Turning off the calibrator...
+02:09:36.018 PostRunCheck                        INFO     Calibrator off.
+02:09:36.018                                              
+02:09:36.018 Disconnect from device                       
+02:09:36.524 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+02:09:36.524                                              
+02:09:36.524 Conformance test has finished                
+02:09:36.524                                              
+02:09:36.524 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+02:09:36.524                                     
+02:09:36.524 Timing Summary                               See Help for further information.
+02:09:36.524 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+02:09:36.524 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+02:09:36.524 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+02:09:36.524 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+02:09:36.524                                              
+02:09:36.524 Connect                                      At 02:08:47.652 Connect              0.001 seconds. ✓ (STANDARD)
+02:09:36.524 InterfaceVersion                             At 02:08:48.156 InterfaceVersion     0.000 seconds. ✓ (FAST)
+02:09:36.525 Connected                                    At 02:08:48.157 Connected            0.000 seconds. ✓ (FAST)
+02:09:36.525 Description                                  At 02:08:48.160 Description          0.003 seconds. ✓ (FAST)
+02:09:36.525 DriverInfo                                   At 02:08:48.161 DriverInfo           0.001 seconds. ✓ (FAST)
+02:09:36.525 DriverVersion                                At 02:08:48.161 DriverVersion        0.000 seconds. ✓ (FAST)
+02:09:36.525 Name                                         At 02:08:48.162 Name                 0.000 seconds. ✓ (FAST)
+02:09:36.525 SupportedActions                             At 02:08:48.164 SupportedActions     0.002 seconds. ✓ (FAST)
+02:09:36.525 DeviceState                                  At 02:08:48.168 DeviceState          0.004 seconds. ✓ (FAST)
+02:09:36.525 CalibratorState                              At 02:08:48.174 CalibratorState      0.002 seconds. ✓ (FAST)
+02:09:36.525 CoverState                                   At 02:08:48.174 CoverState           0.001 seconds. ✓ (FAST)
+02:09:36.525 MaxBrightness                                At 02:08:48.175 MaxBrightness        0.000 seconds. ✓ (FAST)
+02:09:36.525 Brightness                                   At 02:08:48.176 Brightness           0.000 seconds. ✓ (FAST)
+02:09:36.525 CalibratorChanging                           At 02:08:48.184 CalibratorChanging   0.007 seconds. ✓ (FAST)
+02:09:36.525 CoverMoving                                  At 02:08:48.184 CoverMoving          0.001 seconds. ✓ (FAST)
+02:09:36.525 OpenCover                                    At 02:08:48.188 OpenCover            0.002 seconds. ✓ (STANDARD)
+02:09:36.525 CloseCover                                   At 02:08:53.693 CloseCover           0.002 seconds. ✓ (STANDARD)
+02:09:36.525 HaltCover                                    At 02:08:59.699 HaltCover            0.003 seconds. ✓ (STANDARD)
+02:09:36.525 HaltCover                                    At 02:09:02.457 HaltCover            0.002 seconds. ✓ (STANDARD)
+02:09:36.525 CalibratorOn                                 At 02:09:02.468 CalibratorOn         0.001 seconds. ✓ (STANDARD)
+02:09:36.525 CalibratorOn                                 At 02:09:05.972 CalibratorOn         0.002 seconds. ✓ (STANDARD)
+02:09:36.525 CalibratorOn                                 At 02:09:09.978 CalibratorOn         0.002 seconds. ✓ (STANDARD)
+02:09:36.525 CalibratorOn                                 At 02:09:13.983 CalibratorOn         0.002 seconds. ✓ (STANDARD)
+02:09:36.525 CalibratorOn                                 At 02:09:17.989 CalibratorOn         0.003 seconds. ✓ (STANDARD)
+02:09:36.525 CalibratorOff                                At 02:09:22.007 CalibratorOff        0.003 seconds. ✓ (STANDARD)
+02:09:36.525 Disconnect                                   At 02:09:36.022 Disconnect           0.001 seconds. ✓ (STANDARD)
+02:09:36.525                                              
+02:09:36.525 Congratulations, all members returned within their target response times!!          

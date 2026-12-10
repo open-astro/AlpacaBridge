@@ -1,0 +1,3 @@
+### Changed
+
+- **ZWO AM stop check on the shared verified stop**, issue #2966 (rest of #2698, part of #2651). After AbortSlew, and after the `:Q` a GOTO, Park or FindHome bound sends, the ZWO AM driver now checks the stop with `util::run_verified_stop()` on a slot of its own instead of its poll-loop re-send loops. A `:GU` that reads "no motion" is no longer enough after AbortSlew: two position reads 500 ms apart must also agree, and a failed read is not "stopped". The check reads the mount itself every 250 ms, so it also runs while the poll is paused. Still a `:Q` each 1 s round and 3 stops in all; a stop that never verifies still makes Slewing raise "AbortSlew: the mount still reports motion after 3 stops".

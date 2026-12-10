@@ -1,0 +1,401 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 209,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(factory));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 214,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(iguider));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron registers iGuider and rejects an invalid capture path\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 223,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(ifr));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 229,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({{\"ioptron\", DeviceType::Telescope}, io::ioptron_mount_usb_tokens(), {}});",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 230,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({{\"ioptron\", DeviceType::Focuser}, io::ieaf_usb_tokens(), {}});",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 231,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({{\"ioptron\", DeviceType::FilterWheel}, io::iefw_usb_tokens(), {}});",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 232,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({{\"ifr\", DeviceType::Focuser}, io::ifr_usb_tokens(), {}});",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
+    "at": 233,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity({{\"ifr\", DeviceType::Rotator}, io::ifr_usb_tokens(), {}});",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing iFR catalog case because the Rotator USB identity is missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 41,
+    "mutator": "cxx_init_const",
+    "line": "int r = 0;",
+    "identity": [
+      1,
+      13,
+      0,
+      14,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The do-while body overwrites r with the ioctl result before any code reads its initial value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 150,
+    "mutator": "cxx_remove_void_call",
+    "line": "devices_.clear();",
+    "identity": [
+      1,
+      5,
+      0,
+      21,
+      "(void)(devices_)"
+    ],
+    "classification": "equivalent",
+    "reason": "The destructor stops and closes every device. Destruction of the map immediately releases the same shared pointers. The process-exit case passes with the explicit clear absent."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 171,
+    "mutator": "cxx_remove_void_call",
+    "line": "found.push_back(",
+    "identity": [
+      1,
+      13,
+      1,
+      110,
+      "((void)(found), (void)(path), (void)(reinterpret_cast<const char*>(cap.card)), (void)(reinterpret_cast<const char*>(cap.bus_info)))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the push_back call fails the ARM64 discovery case expecting all three matching V4L2 nodes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 181,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (fd < 0) throw_errno(\"open of \" + path, errno);",
+    "identity": [
+      1,
+      17,
+      0,
+      54,
+      "((void)(\"open of \" + path), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 pinned-node case expecting an open error for a missing device."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 186,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_errno(\"VIDIOC_QUERYCAP on \" + path, err);",
+    "identity": [
+      1,
+      9,
+      0,
+      55,
+      "((void)(\"VIDIOC_QUERYCAP on \" + path), (void)(err))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 pinned-node case expecting the QUERYCAP error and device-gone exception."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 221,
+    "mutator": "cxx_assign_const",
+    "line": "device->fd = -1;",
+    "identity": [
+      1,
+      16,
+      0,
+      17,
+      "= -2;"
+    ],
+    "classification": "equivalent",
+    "reason": "Close erases the map entry and closes the live descriptor before storing the sentinel. Any call still holding a reference encounters an invalid descriptor with either negative value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 231,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_errno(std::string(\"setting \") + control_name(control) + \"=\" + std::to_string(value), errno);",
+    "identity": [
+      1,
+      9,
+      0,
+      106,
+      "((void)(std::string(\"setting \") + control_name(control) + \"=\" + std::to_string(value)), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 control case expecting the rejected control name and link-loss exception."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 246,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (xioctl(device->fd, VIDIOC_S_FMT, &fmt) == -1) throw_errno(\"VIDIOC_S_FMT\", errno);",
+    "identity": [
+      1,
+      55,
+      0,
+      89,
+      "((void)(\"VIDIOC_S_FMT\"), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the S_FMT failure."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 261,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (xioctl(device->fd, VIDIOC_REQBUFS, &req) == -1) throw_errno(\"VIDIOC_REQBUFS\", errno);",
+    "identity": [
+      1,
+      57,
+      0,
+      93,
+      "((void)(\"VIDIOC_REQBUFS\"), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the REQBUFS failure."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 274,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (xioctl(device->fd, VIDIOC_QUERYBUF, &buf) == -1) throw_errno(\"VIDIOC_QUERYBUF\", errno);",
+    "identity": [
+      1,
+      66,
+      0,
+      103,
+      "((void)(\"VIDIOC_QUERYBUF\"), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the QUERYBUF failure."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 276,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (start == MAP_FAILED) throw_errno(\"mmap of a capture buffer\", errno);",
+    "identity": [
+      1,
+      38,
+      0,
+      84,
+      "((void)(\"mmap of a capture buffer\"), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the second mapping failure and release of the first mapping."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 278,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (xioctl(device->fd, VIDIOC_QBUF, &buf) == -1) throw_errno(\"VIDIOC_QBUF\", errno);",
+    "identity": [
+      1,
+      62,
+      0,
+      95,
+      "((void)(\"VIDIOC_QBUF\"), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the initial QBUF failure."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 281,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (xioctl(device->fd, VIDIOC_STREAMON, &type) == -1) throw_errno(\"VIDIOC_STREAMON\", errno);",
+    "identity": [
+      1,
+      63,
+      0,
+      100,
+      "((void)(\"VIDIOC_STREAMON\"), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the STREAMON failure."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 305,
+    "mutator": "cxx_init_const",
+    "line": "int ready = 0;",
+    "identity": [
+      1,
+      17,
+      0,
+      18,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The do-while body overwrites ready with the poll result before any code reads its initial value."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 309,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (ready == -1) throw_errno(\"poll\", errno);",
+    "identity": [
+      1,
+      22,
+      0,
+      48,
+      "((void)(\"poll\"), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 poll case expecting a kernel poll failure."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 321,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (errno != EAGAIN) throw_errno(\"VIDIOC_DQBUF\", errno);",
+    "identity": [
+      1,
+      30,
+      0,
+      64,
+      "((void)(\"VIDIOC_DQBUF\"), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 dequeue case expecting the DQBUF error and device-gone exception."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
+    "at": 341,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (xioctl(device->fd, VIDIOC_QBUF, &buf) == -1) throw_errno(\"VIDIOC_QBUF\", errno);",
+    "identity": [
+      2,
+      54,
+      0,
+      87,
+      "((void)(\"VIDIOC_QBUF\"), (void)(errno))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the errno throw fails the ARM64 dequeue case expecting the QBUF failure when a dequeued frame cannot be returned."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 57,
+    "mutator": "cxx_remove_void_call",
+    "line": "result.warnings.push_back(\"saved config has connectionType \\\"\" + type +",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay omitting this warning fails the catalog case that checks both diagnostics for an unsupported saved connection type."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 61,
+    "mutator": "cxx_remove_void_call",
+    "line": "result.config.set(kIoptronConnectionType.key, type);",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay omitting the normalized connection type fails the catalog assertion that an unsupported saved value becomes serial."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 104,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 110,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Telescope, \"iOptron Mount\", kIoptronBuildOption, ioptron_telescope_fields(),",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 112,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Switch, \"iOptron iMate PowerBox\", kIoptronBuildOption, ioptron_switch_fields(),",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing iOptron schema case because the Switch schema is missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 114,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Focuser, \"iOptron iEAF Focuser\", kIoptronBuildOption, ioptron_focuser_fields());",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing iOptron schema case because the Focuser schema is missing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 115,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::FilterWheel, \"iOptron iEFW Filter Wheel\", kIoptronBuildOption,",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 117,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Camera, \"iOptron iCAM Camera\", kIoptronCameraBuildOption, ioptron_camera_fields());",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 129,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(iguider));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing the iGuider schema fails the existing catalog normalizer case: the invalid path loses its specific rejection and /dev/video0 is rejected."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
+    "at": 145,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(ifr));",
+    "classification": "misreport",
+    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
+  }
+]

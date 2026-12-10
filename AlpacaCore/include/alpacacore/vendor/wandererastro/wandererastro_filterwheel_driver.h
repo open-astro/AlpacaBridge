@@ -16,6 +16,7 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::wandererastro {
@@ -49,5 +50,9 @@ std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel(
  */
 std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(int device_number,
                                                                              int filterwheel_index = 0);
+
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver);
 
 }  // namespace alpacacore::vendor::wandererastro

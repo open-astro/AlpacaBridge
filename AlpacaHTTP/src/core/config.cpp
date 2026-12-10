@@ -25,10 +25,13 @@ namespace alpacahttp {
 
 namespace {
 
-int count_leading_spaces(const std::string& line) {
+// A tab counts as indentation, as the config writer (update_config_values()
+// in router.cpp) reads it: a key a hand edit indented with a tab stays in its
+// section instead of ending it (#2087).
+int count_leading_indent(const std::string& line) {
     int count = 0;
     for (char ch : line) {
-        if (ch != ' ') {
+        if (ch != ' ' && ch != '\t') {
             break;
         }
         ++count;
@@ -138,8 +141,11 @@ bool parse_log_size_mb(const std::string& value, int& result) {
 
 }  // namespace
 
-std::vector<std::string> split_host_list(std::string_view value) {
-    std::vector<std::string> hosts;
+namespace {
+
+// `hosts` comes in empty, by value: a local returned by name would leave its
+// exception cleanup on the closing brace, a line no input reaches (#2897).
+std::vector<std::string> split_host_list_into(std::vector<std::string> hosts, std::string_view value) {
     std::size_t start = 0;
     while (start <= value.size()) {
         auto end = value.find(',', start);
@@ -154,6 +160,10 @@ std::vector<std::string> split_host_list(std::string_view value) {
     }
     return hosts;
 }
+
+}  // namespace
+
+std::vector<std::string> split_host_list(std::string_view value) { return split_host_list_into({}, value); }
 
 void Config::load_config_from_yaml(const std::string& config_path) {
     std::ifstream file(config_path);
@@ -170,7 +180,7 @@ void Config::load_config_from_yaml(const std::string& config_path) {
             continue;
         }
 
-        int indent = count_leading_spaces(line);
+        int indent = count_leading_indent(line);
         if (indent == 0) {
             if (!trimmed.empty() && trimmed.back() == ':') {
                 current_section = trimmed.substr(0, trimmed.size() - 1);
@@ -292,7 +302,7 @@ void Config::load_config_from_yaml(const std::string& config_path) {
                 // value here (unlike the unsigned http: keys above).
                 try {
                     set_motion_watchdog_seconds(std::stoi(value));
-                } catch (...) {  // NOLINT(bugprone-empty-catch)
+                } catch (...) {  // NOLINT(bugprone-empty-catch): unparseable keeps the default
                     // Unparseable: keep the default.
                 }
             } else if (key == "update_packages_url") {
@@ -353,15 +363,7 @@ LogLevel Config::parse_log_level(const std::string& level_str) {
     return alpacahttp::LogLevel::INFO;
 }
 
-bool Config::is_device_enabled(const std::string& device_type, std::uint32_t device_number) const {
-    std::string key = device_type + ":" + std::to_string(device_number);
-    auto it = device_enable_map_.find(key);
-    if (it != device_enable_map_.end()) {
-        return it->second;
-    }
-    // Default to enabled if not specified
-    return true;
-}
+bool Config::is_device_enabled(const std::string&, std::uint32_t) const { return true; }
 
 void Config::apply_environment_overrides() {
     const char* port_env = std::getenv("ALPACAHTTP_PORT");
@@ -451,7 +453,7 @@ void Config::apply_environment_overrides() {
     if (watchdog_env) {
         try {
             set_motion_watchdog_seconds(std::stoi(watchdog_env));
-        } catch (...) {  // NOLINT(bugprone-empty-catch)
+        } catch (...) {  // NOLINT(bugprone-empty-catch): unparseable keeps the file value
             // Unparseable: keep whatever the file (or the default) set.
         }
     }

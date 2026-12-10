@@ -38,11 +38,13 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "connect_hold_gate.h"
 #include "fake_pty_write.h"
 
 namespace alpacacore::test {
@@ -124,6 +126,16 @@ public:
         pty_write_bounded(pty_.master_fd(), &ch, 1, stop_);
     }
 
+    /// Answer the query @p cmd (VRS, MXP or NOW) with @p text from now on, in place of the firmware's reply: a
+    /// reply of the wrong shape (a short VRS, a two-byte MXP, a non-slot NOW). Muted and old firmware still win.
+    void set_reply(const std::string& cmd, const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        replies_[cmd] = text;
+    }
+
+    /// Write @p bytes to the driver now, unasked: line noise, or a late arrival byte from a move nobody waits on.
+    void send_raw(const std::string& bytes) { pty_write_bounded(pty_.master_fd(), bytes, stop_); }
+
 private:
     static char slot_char(int slot) {
         return slot < 10 ? static_cast<char>('0' + slot) : static_cast<char>('A' + slot - 10);
@@ -184,13 +196,22 @@ private:
     void handle_query(const std::string& cmd) {
         record(cmd);
         if (const int hold_ms = hold_ms_.exchange(0); hold_ms > 0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(hold_ms));
+            alpacacore::test::connect_hold(std::chrono::milliseconds(hold_ms));  // connect_hold_gate.h
         if (cmd == "RESET") {
             position_.store(0);
             reply("0");
             return;
         }
         if (old_firmware_.load()) return;
+        {
+            std::unique_lock<std::mutex> lock(mutex_);
+            if (const auto it = replies_.find(cmd); it != replies_.end()) {
+                const std::string text = it->second;
+                lock.unlock();
+                reply(text);
+                return;
+            }
+        }
         if (cmd == "VRS") reply("20181114");
         if (cmd == "MXP") reply(std::string(1, slot_char(slot_count_)));
         if (cmd == "NOW") reply(std::string(1, slot_char(position_.load())));
@@ -224,6 +245,7 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> commands_;
+    std::map<std::string, std::string> replies_;  // set_reply(), guarded by mutex_
 
     std::atomic<int> position_{0};
     std::atomic<int> travel_ms_{0};

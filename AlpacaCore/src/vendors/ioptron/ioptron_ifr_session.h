@@ -17,11 +17,15 @@
 
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 
 #include <atomic>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -29,8 +33,9 @@ namespace alpacacore::vendor::ioptron::detail {
 
 class IfrSessionHolder {
 public:
-    IfrSessionHolder(IfrConnectionConfig config, util::ConnectionResolver<IfrConnectionConfig> resolver)
-        : config_(std::move(config)), resolver_(std::move(resolver)) {}
+    IfrSessionHolder(IfrConnectionConfig config, util::ConnectionResolver<IfrConnectionConfig> resolver,
+                     util::TaskClock& clock)
+        : config_(std::move(config)), resolver_(std::move(resolver)), clock_(clock) {}
 
     /// Caller holds its driver's transition_mutex_. Drops any session it held (a lost one included), then
     /// resolves and acquires. Throws the operator-facing refusal.
@@ -61,18 +66,43 @@ public:
     /// released here, never under the driver's state lock: the last release closes the port under the
     /// session's I/O lock.
     void close() {
-        std::shared_ptr<IfrLink> old = link_.exchange(nullptr);
+        std::shared_ptr<IfrLink> old;
+        {
+            std::lock_guard<std::mutex> lock(stamp_mutex_);
+            old = link_.exchange(nullptr);
+        }
         old.reset();
     }
 
     /// The held session, possibly lost. Never waits on the wire.
     std::shared_ptr<IfrLink> current() const { return link_.load(); }
 
-    /// Held and not lost.
+    /// Held and not lost. Lock-free and never stamps: Connected reads it (decision 0016 rule 3).
     bool alive() const {
         const auto link = link_.load();
         return link && link->link_alive();
     }
+
+    /// Decision 0009 rule 3: this device's loss stamp, on the task clock, first detection wins. Each device holds
+    /// its own, so the sibling's loss of the shared session is stamped by this device too, when one of its operations
+    /// next finds the session lost. A session this holder no longer holds (a Disconnect or a relink dropped it) never
+    /// stamps: close() drops it under the same lock before the relink consumes.
+    void note_if_lost() const {
+        const auto link = link_.load();
+        if (!link || link->link_alive()) return;
+        std::lock_guard<std::mutex> lock(stamp_mutex_);
+        if (link_.load() == link) link_lost_at_.note(clock_.now());
+    }
+
+    /// The relink consumes the stamp (Connect, after the old session is dropped).
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return link_lost_at_.consume(); }
+
+    /// Runs note_if_lost() as an operation unwinds, so an exchange that loses the link stamps it at once. Declare it
+    /// before any lock the operation takes.
+    struct LossStamp {
+        const IfrSessionHolder& session;
+        ~LossStamp() { session.note_if_lost(); }
+    };
 
     /// Decision 0009 rule 5: a lost session keeps its reason until the next Connect or Disconnect drops it.
     std::string link_fault() const {
@@ -83,6 +113,10 @@ public:
 private:
     IfrConnectionConfig config_;
     util::ConnectionResolver<IfrConnectionConfig> resolver_;
+    util::TaskClock& clock_;
+    mutable util::LinkLostStamp link_lost_at_;
+    // Orders note_if_lost()'s stamp against close(); only link_lost_at_'s own mutex is taken under it, no I/O.
+    mutable std::mutex stamp_mutex_;
     bool resolved_ = false;  // under the driver's transition_mutex_
     std::atomic<std::shared_ptr<IfrLink>> link_;
 };

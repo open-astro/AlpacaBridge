@@ -15,6 +15,7 @@
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -51,5 +52,10 @@ std::unique_ptr<FilterWheelDriver> create_touptek_filterwheel_by_index(
 std::unique_ptr<FilterWheelDriver> create_touptek_filterwheel_by_id(
     int device_number, const std::string& wheel_id, ToupTekSDK& sdk,
     util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam (#2892): `hook` runs on a set_position() thread after the move passed its checks under the state
+/// lock and before it waits for the I/O lock, with no driver lock held, so a case can land a disconnect in that
+/// window. Pass an empty function to clear it; a driver that is not a ToupTek AFW ignores it.
+void set_move_io_wait_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
 
 }  // namespace alpacacore::vendor::touptek

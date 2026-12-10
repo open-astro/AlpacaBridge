@@ -36,8 +36,6 @@
 //
 // POSIX-only, like the serial scans it serves.
 
-#ifndef _WIN32
-
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
@@ -131,13 +129,13 @@ inline bool exchange_synscan_echo_on_fd(int fd, int timeout_ms) {
 inline bool port_answers_synscan_echo(const std::string& port_path, int timeout_ms = 300,
                                       const std::string& owner = "SynScan hand controller check") {
     std::string error;
-    SerialLink link = SerialLink::open(
-        port_path, SerialClaimKind::Probe, owner,
-        [](struct termios& tty) {
-            make_raw_8n1(tty, B9600);
-            tty.c_cflag &= ~static_cast<tcflag_t>(HUPCL);  // do not drop DTR on close: some adapters reset the far end
-        },
-        &error);
+    // A named local, not a lambda argument: as an argument, gcov counts the line that holds only the exception
+    // cleanup of its std::function as never run (#2896).
+    const auto configure = [](struct termios& tty) {
+        make_raw_8n1(tty, B9600);
+        tty.c_cflag &= ~static_cast<tcflag_t>(HUPCL);  // do not drop DTR on close: some adapters reset the far end
+    };
+    SerialLink link = SerialLink::open(port_path, SerialClaimKind::Probe, owner, configure, &error);
     if (!link) {
         ALPACA_LOG_DEBUG("Serial", "SynScan handset check skipped " + port_path + ": " + error);
         return false;
@@ -147,5 +145,3 @@ inline bool port_answers_synscan_echo(const std::string& port_path, int timeout_
 }
 
 }  // namespace alpacacore::util
-
-#endif  // !_WIN32

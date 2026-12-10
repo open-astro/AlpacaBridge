@@ -16,14 +16,18 @@
 // and the connected cases are deterministic. The fake camera mirrors the
 // ALTAIR178M3 the driver was validated on: mono, uncooled, ST4.
 
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/altair/altair_camera_driver.h>
 #include <alpacacore/version.h>
 
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <thread>
 
+#include "../src/catalog/builtin_descriptors.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_touptek_sdk.h"
@@ -81,6 +85,32 @@ TEST_CASE("Altair Camera Driver - Defaults", "[altair][camera][unit]") {
     CHECK(driver->get_has_shutter() == false);
 }
 
+TEST_CASE(
+    "Altair Camera Driver - The default FakeToupTekSDK camera takes every bin and refuses a TEC set point out of range",
+    "[altair][camera][unit]") {
+    // Falsified by: default_camera() listing bins 1, 2 and 4 under MaxBin 4 (bin 3 refused), or the fake TEC storing
+    // any set point (-273.25 C and 100 C accepted where the SDK answers E_INVALIDARG): the Altair row shares both.
+    FakeToupTekSDK fake;
+    fake.cameras.push_back(FakeToupTekSDK::default_camera("altair-0", "Altair One"));
+    auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake);
+    driver->set_connected(true);
+
+    REQUIRE(driver->get_max_bin_x() == 4);
+    for (int bin = 1; bin <= driver->get_max_bin_x(); ++bin) {
+        INFO("bin " << bin);
+        driver->set_bin_x(bin);
+        CHECK(driver->get_bin_x() == bin);
+    }
+    for (const double setpoint : {-273.25, 100.0}) {
+        INFO("set point " << setpoint);
+        require_alpaca_error([&] { driver->set_set_ccd_temperature(setpoint); }, alpacacore::AlpacaError::InvalidValue);
+    }
+    driver->set_set_ccd_temperature(-10.0);
+    CHECK(driver->get_set_ccd_temperature() == Catch::Approx(-10.0));
+
+    driver->set_connected(false);
+}
+
 TEST_CASE("Altair Camera Driver - Device metadata", "[altair][camera][unit]") {
     FakeToupTekSDK fake;
     auto driver = alpacacore::vendor::altair::create_altair_camera(3, 1, fake);
@@ -124,6 +154,36 @@ TEST_CASE("Altair Camera Driver - Connected identity comes from the Altair SDK",
     CHECK(fake.underflow_closes == 0);
 }
 
+// Issue #1997: Altair rides the ToupTek driver, so the web UI rows come from the same connect-time cache. Falsified
+// by: touptek_camera_driver.cpp get_device_sdk_version() reading sdk_.get_sdk_version() on every call.
+TEST_CASE("Altair Camera Driver - firmware and SDK version come from the Altair SDK at connect",
+          "[altair][camera][unit][firmware]") {
+    auto fake = make_fake_with_178m();
+    fake.sdk_version = "60.31589.20260531";
+    fake.firmware_version = "3.2.1.20140922";
+    fake.hw_version = "3.12";
+    fake.fpga_version = "1.13";
+    fake.production_date = "20150327";
+    auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake);
+    const int sdk_reads = fake.call_count("get_sdk_version");
+
+    CHECK(driver->get_device_firmware() == std::nullopt);
+    CHECK(driver->get_device_sdk_version() == std::optional<std::string>("60.31589.20260531"));
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const int firmware_reads = fake.call_count("get_firmware_version");
+    CHECK(driver->get_device_firmware() ==
+          std::optional<std::string>("3.2.1.20140922 (hardware 3.12, FPGA 1.13, production date 2015-03-27)"));
+    CHECK(driver->get_device_sdk_version() == std::optional<std::string>("60.31589.20260531"));
+    CHECK(driver->get_driver_info() == "AlpacaCore Altair Camera Driver");
+    // The getters made no SDK call: the version was read once, at construction, the firmware once, at connect.
+    CHECK(fake.call_count("get_firmware_version") == firmware_reads);
+    CHECK(fake.call_count("get_sdk_version") == sdk_reads);
+
+    driver->set_connected(false);
+    CHECK(driver->get_device_firmware() == std::nullopt);
+}
+
 TEST_CASE("Altair Camera Driver - Not connected throws", "[altair][camera][unit]") {
     FakeToupTekSDK fake;
     auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake);
@@ -158,6 +218,23 @@ TEST_CASE("Altair Camera Driver - Connect refuses a missing camera", "[altair][c
     auto second = alpacacore::vendor::altair::create_altair_camera(0, 1, fake_one);
     require_alpaca_error([&]() { second->set_connected(true); }, AlpacaError::InvalidValue);
     CHECK(fake_one.physical_opens == 0);
+}
+
+// The catalog factory hands the entry's cameraIndex to the driver: index 1 of two cameras opens the second one, where
+// a fixed 0 would open the first and any index past the two would refuse the connect.
+TEST_CASE("Altair Camera Driver - the catalog factory opens the configured cameraIndex", "[altair][camera][unit]") {
+    auto fake = make_fake_with_178m();
+    fake.cameras.push_back(altair_178m("altair-178m-1"));
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_altair_schema(catalog);
+    alpacacore::catalog::register_altair_camera_factory(catalog, fake);
+    alpacacore::catalog::DeviceConfig config;
+    config.set("cameraIndex", std::int64_t{1});
+
+    auto driver = catalog.create(alpacacore::catalog::DeviceKey{"altair", alpacacore::DeviceType::Camera}, config, 0);
+    driver->set_connected(true);
+    CHECK(fake.last_opened_id == "altair-178m-1");
+    driver->set_connected(false);
 }
 
 TEST_CASE("Altair Camera Driver - Unsupported actions", "[altair][camera][unit]") {

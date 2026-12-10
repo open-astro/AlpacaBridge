@@ -13,6 +13,7 @@
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/filterwheel_slots.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
@@ -41,11 +42,13 @@ public:
     ALPACA_EXPOSE_CONNECT_ERROR()
 
     IefwFilterWheelDriver(int device_number, std::optional<std::string> serial_port, std::optional<int> wheel_index,
-                          const std::string& model, util::TaskClock& clock)
+                          const std::string& model, util::TaskClock& clock, catalog::AttachedDeviceRoots roots = {})
         : AsyncConnectable("iOptron"),
+          clock_(clock),
           device_number_(device_number),
           serial_port_(std::move(serial_port)),
           wheel_index_(wheel_index),
+          roots_(std::move(roots)),
           connected_(false),
           protocol_(),
           model_name_(model == "iefw18" ? "iEFW-18" : "iEFW-15"),
@@ -57,7 +60,7 @@ public:
         shutdown_connection();
         if (connected_.load()) {
             try {
-                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall)
+                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall): most-derived class
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN("iOptron", "Error during iEFW destruction: " + std::string(e.what()));
             }
@@ -65,6 +68,10 @@ public:
     }
 
     int get_device_number() const override { return device_number_; }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
 
     // Name follows the user-selected model (config "model": iefw15 / iefw18),
     // fixed at construction. The slot count comes from the wheel's
@@ -114,11 +121,7 @@ public:
         return status_cache_.fault();
     }
 
-    void connect() override { start_connection_task(true); }
-
-    void disconnect() override { start_connection_task(false); }
-
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake runs
@@ -143,6 +146,7 @@ public:
             // from before the loss are still set, and Connected must not read
             // true while the reconnect is still reading the wheel.
             teardown_locked();
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 IefwConnectionConfig config;
@@ -160,10 +164,10 @@ public:
             // disconnect's reset(): it counts as a good reply and would be served for up to the TTL.
             status_cache_.reset();
             connected_.store(true);
-            std::int32_t slots = 0;
+            int slots = 0;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                slots = slot_count_;
+                slots = slots_.slot_count().value_or(0);
             }
             ALPACA_LOG_INFO("iOptron", model_name_ + " filter wheel connected (" + std::to_string(slots) + " slots)");
             return;
@@ -173,27 +177,8 @@ public:
         ALPACA_LOG_INFO("iOptron", "iEFW filter wheel disconnected");
     }
 
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
     int get_position() const override {
+        const LossStamp loss_stamp{*this};
         ensure_connected();
         // The refill runs under the cache's own mutex, then the I/O lock (lock order: cache mutex, I/O lock,
         // mutex_), so it must not take mutex_ and no caller may hold mutex_ or the I/O lock around the cache.
@@ -255,19 +240,20 @@ public:
     }
 
     void set_position(int position) override {
+        const LossStamp loss_stamp{*this};
         // Range validation precedes the connection check (ASCOM precedence):
         // a negative position is unconditionally invalid. The upper bound
         // depends on the slot count (known after connect), checked below.
         if (position < 0) {
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
-        ensure_connected();
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (slot_count_ <= 0) {
-                throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
-            }
-            if (position >= slot_count_) {
+            // Under mutex_ (issue #2553): a Disconnect clears the slot count and connected_ together under this
+            // lock, so a move racing one is NotConnected here, never a missing slot count. The connect publishes the
+            // count before it sets connected_, so a connected wheel always has one.
+            ensure_connected();
+            if (position >= slots_.slot_count().value_or(0)) {
                 throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
             }
         }
@@ -315,37 +301,39 @@ public:
 
     std::vector<int> get_focus_offsets() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        return focus_offsets_;
+        return slots_.offsets();
     }
 
     void set_focus_offsets(const std::vector<int>& offsets) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        // Config-time values are accepted at any length and resized at
-        // connect; once connected the length must match the slot count.
-        if (connected_.load()) {
-            validate_slot_count_locked(static_cast<int>(offsets.size()), "focusOffsets");
-        }
-        focus_offsets_ = offsets;
+        slots_.set_offsets(offsets);
     }
 
     std::vector<std::string> get_names() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        return filter_names_;
+        return slots_.names();
     }
 
     void set_names(const std::vector<std::string>& names) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        // Stage on a copy so a validation throw leaves filter_names_ intact.
-        std::vector<std::string> staged = names;
-        expand_shorthand_locked(staged);
-        if (connected_.load()) {
-            validate_slot_count_locked(static_cast<int>(staged.size()), "names");
-        }
-        filter_names_ = std::move(staged);
-        apply_default_names_locked();
+        slots_.set_names(names);
     }
 
 private:
+    // Decision 0009 rule 3: an operation that leaves the link lost stamps it, once, on the task clock (first call wins,
+    // a client's own Disconnect never stamps). Runs as the operation unwinds, with no driver lock held. The check and
+    // the stamp hold mutex_, which teardown_locked() clears connected_ under before the port closes and the relink
+    // consumes, so a guard that loses that race never stamps a closed or relinked wheel.
+    struct LossStamp {
+        const IefwFilterWheelDriver& driver;
+        ~LossStamp() {
+            std::lock_guard<std::mutex> lock(driver.mutex_);
+            if (driver.connected_.load() && !driver.protocol_.link_alive()) {
+                driver.link_lost_at_.note(driver.clock_.now());
+            }
+        }
+    };
+
     // NotConnected while disconnected and once the wrapper has seen the port
     // gone (decision 0009 rule 3); lock-free, and checked before the status
     // cache, so a frame from before the loss is never served.
@@ -378,23 +366,19 @@ private:
     }
 
     // Disconnect body shared by the explicit disconnect and the connect. Caller holds transition_mutex_ and no other
-    // driver lock. Driver state first, port close second (driver-lifecycle.instructions.md, issue #387): if the close
-    // throws the driver must not stay half-connected. The wrapper's disconnect() also clears the kept loss reason;
-    // after a lost link the port is already released and the close is a no-op.
+    // driver lock. Driver state first, port close second (driver-lifecycle.instructions.md, issue #387). The wrapper
+    // releases the serial claim and clears its loss text. After a lost link the port is already closed.
     void teardown_locked() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             firmware_.clear();
+            slots_.clear_slot_count();
             connected_.store(false);
         }
         status_cache_.reset();
-        try {
-            // Waits for an exchange in flight: the port is never closed under one.
-            std::lock_guard<std::mutex> io(io_mutex_);
-            protocol_.disconnect();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "iEFW disconnect error: " + std::string(e.what()));
-        }
+        // Serialize with the last exchange before the wrapper releases its SerialLink.
+        std::lock_guard<std::mutex> io(io_mutex_);
+        protocol_.disconnect();
     }
 
     // Serial mode uses the configured port; auto mode scans at connect so a
@@ -403,7 +387,7 @@ private:
         if (serial_port_.has_value() && !serial_port_->empty()) {
             return *serial_port_;
         }
-        auto ports = enumerate_iefw_ports();
+        auto ports = enumerate_iefw_ports(roots_);
         if (ports.empty()) {
             throw AlpacaException(util::serial_auto_detect_failed_message("iOptron iEFW filter wheel"),
                                   AlpacaError::NotConnected);
@@ -452,11 +436,11 @@ private:
         bool offsets_configured = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            offsets_configured = !focus_offsets_.empty();
+            offsets_configured = !slots_.offsets().empty();
         }
         std::vector<int> stored;
         if (!offsets_configured) {
-            stored = read_stored_offsets(slots);
+            read_stored_offsets(slots, stored);
         }
         // The two reads above log and carry on when they fail; a cable pulled during them lost the link (the
         // wrapper released the port), so this Connect fails rather than publishing a wheel that is gone.
@@ -464,23 +448,21 @@ private:
             throw AlpacaException(protocol_.link_fault(), AlpacaError::NotConnected);
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        slot_count_ = slots;
         firmware_ = std::move(firmware);
-        // A FocusOffsets write that landed during the :WF reads is kept (the check above ran unlocked).
-        const bool seed = !offsets_configured && focus_offsets_.empty();
-        normalize_slot_data_locked();
-        if (seed) {
-            focus_offsets_ = std::move(stored);
-        }
+        // A FocusOffsets write that landed during the :WF reads is kept (the check above ran unlocked): the seed only
+        // fills an empty field. Seed before the publish, which sizes the field to the slot count.
+        slots_.seed_offsets(std::move(stored));
+        slots_.publish_slot_count(slots, "iOptron");
         // The move latch from before a loss or a Disconnect ends here, under the I/O lock: a set_position that
         // won the lock before the teardown's connected_ flag was seen can still set it after the teardown, but
         // none can run once the handshake holds the lock. Position is not readable while disconnected.
         moving_ = false;
     }
 
-    // A failed read stops the loop; the remaining slots stay 0.
-    std::vector<int> read_stored_offsets(std::int32_t slots) {
-        std::vector<int> offsets(static_cast<std::size_t>(std::max<std::int32_t>(slots, 0)), 0);
+    // A failed read stops the loop; the remaining slots stay 0. Fills the caller's vector, so no local of this
+    // function is left for an exception to clean up.
+    void read_stored_offsets(std::int32_t slots, std::vector<int>& offsets) {
+        offsets.assign(static_cast<std::size_t>(std::max<std::int32_t>(slots, 0)), 0);
         for (std::int32_t slot = 0; slot < slots; ++slot) {
             try {
                 offsets[static_cast<std::size_t>(slot)] = protocol_.get_stored_offset(slot);
@@ -489,68 +471,6 @@ private:
                                 "iEFW stored offset read failed for slot " + std::to_string(slot) + ": " + e.what());
                 break;
             }
-        }
-        return offsets;
-    }
-
-    void normalize_slot_data_locked() {
-        if (slot_count_ <= 0) {
-            return;
-        }
-        const std::size_t slots = static_cast<std::size_t>(slot_count_);
-        expand_shorthand_locked(filter_names_);
-        if (filter_names_.empty()) {
-            filter_names_.assign(slots, std::string());
-        } else if (filter_names_.size() != slots) {
-            ALPACA_LOG_WARN("iOptron", "Configured filterNames count (" + std::to_string(filter_names_.size()) +
-                                           ") does not match wheel slot count (" + std::to_string(slots) +
-                                           "); resizing to match the wheel");
-            filter_names_.resize(slots);
-        }
-        apply_default_names_locked();
-        if (focus_offsets_.empty()) {
-            focus_offsets_.assign(slots, 0);
-        } else if (focus_offsets_.size() != slots) {
-            ALPACA_LOG_WARN("iOptron", "Configured focusOffsets count (" + std::to_string(focus_offsets_.size()) +
-                                           ") does not match wheel slot count (" + std::to_string(slots) +
-                                           "); resizing to match the wheel");
-            focus_offsets_.resize(slots);
-        }
-    }
-
-    // "LRGB" -> L,R,G,B when the lone token has no lowercase letters and its
-    // length equals the slot count (same rule as the JS parseFilterNamesInput
-    // and the ZWO/ToupTek drivers). No-op until the slot count is known.
-    void expand_shorthand_locked(std::vector<std::string>& names) const {
-        if (slot_count_ <= 0 || names.size() != 1) {
-            return;
-        }
-        const std::size_t slots = static_cast<std::size_t>(slot_count_);
-        const std::string& candidate = names[0];
-        const bool has_lowercase = candidate.find_first_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos;
-        if (candidate.size() == slots && !has_lowercase && candidate.find_first_of(",; \t") == std::string::npos) {
-            std::vector<std::string> expanded;
-            expanded.reserve(slots);
-            for (char ch : candidate) {
-                expanded.emplace_back(1, ch);
-            }
-            names = std::move(expanded);
-        }
-    }
-
-    void apply_default_names_locked() {
-        for (std::size_t i = 0; i < filter_names_.size(); ++i) {
-            if (filter_names_[i].empty()) {
-                filter_names_[i] = "Filter " + std::to_string(i + 1);
-            }
-        }
-    }
-
-    void validate_slot_count_locked(int provided_size, std::string_view field_name) const {
-        if (provided_size != slot_count_) {
-            throw AlpacaException(
-                "Invalid " + std::string(field_name) + " length: expected " + std::to_string(slot_count_),
-                AlpacaError::InvalidValue);
         }
     }
 
@@ -564,9 +484,13 @@ private:
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr const char* kCacheLabel = "iOptron iEFW";  // the status cache's label, its fault text prefix
 
+    util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     int device_number_;
     std::optional<std::string> serial_port_;
     std::optional<int> wheel_index_;
+    const catalog::AttachedDeviceRoots roots_;  // where the auto-detect scan looks
     std::atomic<bool> connected_;
     mutable IefwProtocolWrapper protocol_;  // its own mutex serialises one exchange (SDK-wrapper leaf)
 
@@ -584,12 +508,10 @@ private:
 
     // Everything below is guarded by mutex_.
     mutable std::mutex mutex_;
-    std::int32_t slot_count_ = 0;   // from the handshake model code at connect
     std::atomic<bool> unlisted_model_{false};
     const std::string model_name_;  // "iEFW-15" / "iEFW-18" from config; fixed after construction
     std::string firmware_;          // web-UI only; set at connect, cleared by the next Connect/Disconnect
-    std::vector<std::string> filter_names_;
-    std::vector<int> focus_offsets_;
+    util::FilterWheelSlots slots_;  // count from the handshake model code, published at connect, cleared at teardown
     // Position reports -1 from a commanded move until the wheel reports the
     // target. moving_ is mutable so the arrival latch can run in const get_position().
     mutable bool moving_ = false;
@@ -605,8 +527,13 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel(int device_number, co
 }
 
 std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_number, int wheel_index,
-                                                                    const std::string& model, util::TaskClock& clock) {
-    return std::make_unique<IefwFilterWheelDriver>(device_number, std::nullopt, wheel_index, model, clock);
+                                                                    const std::string& model, util::TaskClock& clock,
+                                                                    const catalog::AttachedDeviceRoots& roots) {
+    return std::make_unique<IefwFilterWheelDriver>(device_number, std::nullopt, wheel_index, model, clock, roots);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_iefw_link_lost_at_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<IefwFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::ioptron

@@ -15,7 +15,7 @@
 // One do-nothing driver per Alpaca device type, used by test_route_table and
 // test_routing to reach the router's per-type dispatchers (#646). Every pure
 // virtual of the device interface returns a value-initialised default, except
-// that FilterWheelStub returns the focus offsets last set and CameraStub exposes
+// that FilterWheelStub returns the names and focus offsets last set and CameraStub exposes
 // scripted images and LastExposure metadata/errors. If an interface gains or loses a pure virtual this
 // header stops compiling, which is the cue to update it deliberately.
 
@@ -66,7 +66,7 @@ using namespace alpacacore;
     bool command_bool(std::string_view, bool) override { return false; }                                    \
     std::string command_string(std::string_view, bool) override { return {}; }
 
-class CameraStub final : public alpacacore::CameraDriver {
+class CameraStub : public alpacacore::CameraDriver {
 public:
     explicit CameraStub(int number) : number_(number) {}
     ROUTE_TABLE_STUB_COMMON(Camera, "camera")
@@ -192,7 +192,7 @@ private:
     std::optional<alpacacore::AlpacaException> last_exposure_error_;
 };
 
-class TelescopeStub final : public alpacacore::TelescopeDriver {
+class TelescopeStub : public alpacacore::TelescopeDriver {
 public:
     explicit TelescopeStub(int number) : number_(number) {}
     ROUTE_TABLE_STUB_COMMON(Telescope, "telescope")
@@ -294,16 +294,17 @@ public:
     void set_position(int position) override {}
     std::vector<int> get_focus_offsets() const override { return focus_offsets_; }
     void set_focus_offsets(const std::vector<int>& offsets) override { focus_offsets_ = offsets; }
-    std::vector<std::string> get_names() const override { return std::vector<std::string>{}; }
-    void set_names(const std::vector<std::string>& names) override {}
+    std::vector<std::string> get_names() const override { return names_; }
+    void set_names(const std::vector<std::string>& names) override { names_ = names; }
 
 private:
     int number_;
     bool connected_ = false;
     std::vector<int> focus_offsets_;  // last set, so a test can read back what the router parsed
+    std::vector<std::string> names_;  // last set, likewise
 };
 
-class FocuserStub final : public alpacacore::FocuserDriver {
+class FocuserStub : public alpacacore::FocuserDriver {
 public:
     explicit FocuserStub(int number) : number_(number) {}
     ROUTE_TABLE_STUB_COMMON(Focuser, "focuser")
@@ -326,7 +327,7 @@ private:
     bool connected_ = false;
 };
 
-class RotatorStub final : public alpacacore::RotatorDriver {
+class RotatorStub : public alpacacore::RotatorDriver {
 public:
     explicit RotatorStub(int number) : number_(number) {}
     ROUTE_TABLE_STUB_COMMON(Rotator, "rotator")
@@ -351,7 +352,7 @@ private:
     bool connected_ = false;
 };
 
-class DomeStub final : public alpacacore::DomeDriver {
+class DomeStub : public alpacacore::DomeDriver {
 public:
     explicit DomeStub(int number) : number_(number) {}
     ROUTE_TABLE_STUB_COMMON(Dome, "dome")
@@ -437,7 +438,7 @@ private:
     bool connected_ = false;
 };
 
-class ObservingConditionsStub final : public alpacacore::ObservingConditionsDriver {
+class ObservingConditionsStub : public alpacacore::ObservingConditionsDriver {
 public:
     explicit ObservingConditionsStub(int number) : number_(number) {}
     ROUTE_TABLE_STUB_COMMON(ObservingConditions, "observingconditions")

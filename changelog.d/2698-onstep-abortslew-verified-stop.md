@@ -1,0 +1,3 @@
+### Changed
+
+- **OnStep AbortSlew stop check on the shared verified stop**, issue #2698 (part of #2651). After AbortSlew, and after the stops a GOTO bound or a far miss sends, the OnStep driver now checks the stop with `util::run_verified_stop()` on a slot of its own instead of its status-poll re-send loop. A `:GU#` that reads "no motion" is no longer enough: two position reads 500 ms apart must also agree, and a failed read is not "stopped". The stops go out again each 1 s round instead of each 2 s, still 3 stops in all, so the check takes about 3 s instead of about 6 s. A stop that never verifies still makes Slewing raise "AbortSlew: the mount still reports motion after 3 stops".

@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **OnStep per-file line coverage no longer depends on timing** (AlpacaCore tests): the `return false;` in `record_loss()` for a loss reported after another thread already marked the link lost was reached only by chance, so the merge-queue "Require full per-file line coverage" step failed now and then with `onstep_protocol_wrapper.cpp: 1147/1148 lines covered, missed 1792` (#3321, #3273). The case "a second loss report keeps the first one's reason and stamp" now reaches it every run through the existing `ReadEndedQuiet` hook: `link_alive()` on another thread records the loss while an exchange holds the port, then the exchange's own node check reports it again; the first reason and stamp must stay. No production change.

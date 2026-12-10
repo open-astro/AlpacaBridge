@@ -1,0 +1,57 @@
+// AlpacaHTTP
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaHTTP.
+//
+// AlpacaHTTP is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { WEB, readCatalogFixture } = require('./catalog_form_fields.js');
+const { controls, inputs, samples, submit } = require('./catalog_submit_form.js');
+const recorded = require('../fixtures/catalog_submit_payloads.json');
+const schema = require(path.join(WEB, 'catalog_schema.js'));
+const descriptors = readCatalogFixture();
+
+test('device form preserves the configure payload for every catalog descriptor', async () => {
+    const actual = {};
+    for (const descriptor of descriptors) {
+        const key = descriptor.vendor + '/' + descriptor.deviceType;
+        actual[key] = {};
+        for (const [sample, overrides] of samples(descriptor)) {
+            const { fields, elements } = inputs(descriptor, sample, overrides);
+            actual[key][sample] = await submit(fields, elements);
+        }
+    }
+    assert.deepEqual(actual, recorded);
+});
+
+test('catalog save assignments reproduce the hand-written payload for every generic key', () => {
+    for (const descriptor of descriptors) {
+        const key = descriptor.vendor + '/' + descriptor.deviceType;
+        const mapped = controls.filter(control =>
+            control.vendor === descriptor.vendor && control.deviceType === descriptor.deviceType);
+        const genericKeys = new Set(mapped.filter(control => {
+            const field = descriptor.fields.find(field => field.key === control.configKey);
+            return field && field.role !== 'Secret' && field.type !== 'recordList'
+                && !control.readOnly && control.save !== 'manual';
+        }).map(control => control.configKey));
+        for (const [sample, overrides] of samples(descriptor)) {
+            const { fields } = inputs(descriptor, sample, overrides);
+            const values = Object.fromEntries(mapped.map(control => [control.id,
+                control.control === 'checkbox' ? Object.hasOwn(fields, control.name) : fields[control.name] ?? null]));
+            const expected = Object.fromEntries(Object.entries(recorded[key][sample])
+                .filter(([field]) => genericKeys.has(field)));
+            // The envelope initializes connectionType even when a conditional catalog field is inactive.
+            const envelope = genericKeys.has('connectionType') ? { connectionType: fields.connectionType ?? null } : {};
+            const assignments = schema.saveAssignments(descriptor, controls, values);
+            assert.deepEqual({ ...envelope, ...assignments }, expected, key + ' ' + sample);
+        }
+    }
+});

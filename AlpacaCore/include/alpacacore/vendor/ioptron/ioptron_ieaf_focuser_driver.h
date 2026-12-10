@@ -18,6 +18,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::ioptron {
@@ -47,8 +48,10 @@ std::unique_ptr<FocuserDriver> create_ieaf_focuser_deferred(int device_number,
                                                             const std::string& model = "ieaf",
                                                             util::TaskClock& clock = util::default_task_clock());
 
-/// The serial scan behind create_ieaf_focuser_by_index(); throws when nothing answers.
-IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std::string& model);
+/// The serial scan behind create_ieaf_focuser_by_index(); throws when nothing answers. @p roots is where the scan
+/// looks (enumerate_ieaf_ports()); tests point it at a fake tree.
+IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std::string& model,
+                                                   const catalog::AttachedDeviceRoots& roots = {});
 
 /**
  * @brief Create an iOptron iEAF / iAFS2/3 focuser driver by auto-detecting the serial port.
@@ -68,5 +71,9 @@ IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std:
 std::unique_ptr<FocuserDriver> create_ieaf_focuser_by_index(int device_number, int focuser_index = 0,
                                                             const std::string& model = "ieaf",
                                                             util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam: reads and clears the focuser's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
+/// `driver` must come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_ieaf_link_lost_at_for_testing(FocuserDriver& driver);
 
 }  // namespace alpacacore::vendor::ioptron

@@ -10,16 +10,20 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/flat_number_file.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
 #include <alpacacore/util/unique_id.h>
 
 #include <cmath>
+#include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "rotator_sync_offset_test_dir.h"
 
 using alpacacore::util::RotatorSyncOffsetStore;
@@ -127,4 +131,115 @@ TEST_CASE("Rotator sync offset store - prune drops GUID keys no device holds and
     // Prune removes only GUID keys; a driver-built legacy key is left as it is.
     CHECK(RotatorSyncOffsetStore::load("WANDERERASTRO_ROTATOR_3") == 3.0);
     CHECK(RotatorSyncOffsetStore::prune_unknown_unique_ids({live}) == 0);
+}
+
+// open-astro#2896: the reader logs a WARN on a malformed file; a log sink that throws there reaches each catch.
+TEST_CASE("Rotator sync offset store - a read that throws a non-std exception is swallowed",
+          "[rotator][sync-offset][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    { std::ofstream(dir.file(), std::ios::trunc) << "not json"; }
+    const alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::NonStd, 4);
+    double loaded = 9.0;
+    bool saved = true;
+    double adopted = 9.0;
+    std::size_t pruned = 9;
+    CHECK_NOTHROW(loaded = RotatorSyncOffsetStore::load("A"));
+    CHECK_NOTHROW(saved = RotatorSyncOffsetStore::save("A", 1.5));
+    CHECK_NOTHROW(adopted = RotatorSyncOffsetStore::load_or_adopt("A", "legacy"));
+    CHECK_NOTHROW(pruned = RotatorSyncOffsetStore::prune_unknown_unique_ids({}));
+    CHECK(sink.thrown() == 4);
+    CHECK(loaded == 0.0);
+    CHECK_FALSE(saved);
+    CHECK(adopted == 0.0);
+    CHECK(pruned == 0);
+}
+
+TEST_CASE("Rotator sync offset store - a prune whose read throws logs why and removes nothing",
+          "[rotator][sync-offset][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    { std::ofstream(dir.file(), std::ios::trunc) << "not json"; }
+    const alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::StdException);
+    CHECK(RotatorSyncOffsetStore::prune_unknown_unique_ids({}) == 0);
+    const auto messages = sink.messages();
+    REQUIRE(messages.size() == 1);
+    CHECK(messages[0].find("Could not prune sync offsets") != std::string::npos);
+}
+
+TEST_CASE("Rotator sync offset store - a legacy move that cannot be written keeps the offset and warns",
+          "[rotator][sync-offset][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    { std::ofstream(dir.file(), std::ios::trunc) << R"({"legacy": 12.5})"; }
+    // A directory where the store's temp file goes: the write fails, the file keeps the legacy key.
+    std::filesystem::create_directories(dir.file().string() + ".tmp");
+    std::vector<std::string> warnings;
+    const auto previous = alpacacore::logging::get_log_sink();
+    alpacacore::logging::set_log_sink(
+        [&warnings](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn) {
+                warnings.emplace_back(message);
+            }
+        });
+    const double adopted = RotatorSyncOffsetStore::load_or_adopt("guid", "legacy");
+    alpacacore::logging::set_log_sink(previous);
+    CHECK(adopted == 12.5);
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("Could not move the sync offset of legacy to guid") != std::string::npos);
+    CHECK(RotatorSyncOffsetStore::load("legacy") == 12.5);
+}
+
+// open-astro#2896: the flat number file both stores share, read and written directly.
+namespace {
+
+std::map<std::string, double> read_flat(const std::filesystem::path& path, std::vector<std::string>& warnings) {
+    const alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::NonStd, 0);  // records
+    auto values = alpacacore::util::read_flat_number_file(path.string(), "Test", "test values");
+    warnings = sink.messages();
+    return values;
+}
+
+}  // namespace
+
+TEST_CASE("Flat number file - an empty object reads empty with no warning", "[rotator][sync-offset][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    { std::ofstream(dir.file(), std::ios::trunc) << " { } "; }
+    std::vector<std::string> warnings;
+    CHECK(read_flat(dir.file(), warnings).empty());
+    CHECK(warnings.empty());
+}
+
+TEST_CASE("Flat number file - a malformed object reads empty and warns", "[rotator][sync-offset][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    for (const char* text : {R"({1: 2})", R"({"a)", R"({"a": 1 x})", R"({"a": 1,)"}) {
+        {
+            std::ofstream(dir.file(), std::ios::trunc) << text;
+        }
+        std::vector<std::string> warnings;
+        CHECK(read_flat(dir.file(), warnings).empty());
+        REQUIRE(warnings.size() == 1);
+        CHECK(warnings[0].find("is not valid") != std::string::npos);
+    }
+}
+
+TEST_CASE("Flat number file - keys with quotes and backslashes survive a round trip", "[rotator][sync-offset][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    const std::map<std::string, double> values{{"a\"b\\c", 1.5}, {"plain", -2.0}};
+    alpacacore::util::write_flat_number_file(dir.file().string(), values);
+    std::vector<std::string> warnings;
+    CHECK(read_flat(dir.file(), warnings) == values);
+    CHECK(warnings.empty());
+}
+
+TEST_CASE("Flat number file - a file that exists but cannot be read warns", "[rotator][sync-offset][unit]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    std::filesystem::create_directories(dir.file().parent_path());
+    REQUIRE(alpacacore::test::make_unopenable_file(dir.file()));
+    std::vector<std::string> warnings;
+    CHECK(read_flat(dir.file(), warnings).empty());
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("Could not read test values") != std::string::npos);
 }

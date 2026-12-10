@@ -1,0 +1,3 @@
+### Fixed
+
+- **Remote Alpaca Telescope: SyncToTarget reads the synced position at once**, issue #1753. SyncToTarget forwarded the sync but left the polled position alone, so `RightAscension` and `Declination` read the position before the sync until the next poll, up to a poll period later. ConformU 4.6.0-rc.1 against the ASCOM Alpaca Simulators through this server found it ("Synced to sync position 3598.5 arc seconds away from RA target"). The synced position is now the targets, written through as SyncToCoordinates and SyncToAltAz write theirs. Covered by `Remote Alpaca Telescope Driver - SyncToTarget writes the targets through as the synced position` in `AlpacaCore/tests/test_remotealpaca_telescope.cpp`.

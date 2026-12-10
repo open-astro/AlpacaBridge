@@ -1,0 +1,3 @@
+### Changed
+
+- **ZWO GOTO, Park and FindHome land on the mount's status**, ZWO telescope driver, issue #3329. A GOTO, Park or FindHome that the mount finishes in under 5 s now reads `Slewing` false at the first stopped status after the mount showed motion, not when the 5 s hold window ends, and that landing clears the window (decision 0022 rules 2 and 3), so a PulseGuide or a new command right after is not refused. A stopped status before any motion is still not a landing: the window covers it until a rig shows how soon the first `:GU#` reports motion. A far miss still fails at landing. Covered by the `[hold-window]` cases in `AlpacaCore/tests/test_zwo_telescope_clock.cpp`; not tested on hardware.

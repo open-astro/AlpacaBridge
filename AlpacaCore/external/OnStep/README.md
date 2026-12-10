@@ -6,9 +6,10 @@ checked against.
 ## Files
 
 - **COMMAND_REFERENCE.md** - the OnStepX command reference, copied unmodified from
-  [hjd1964/OnStepX](https://github.com/hjd1964/OnStepX) `docs/COMMAND_REFERENCE.md`
-  - Commit: `097cc5797b4708e3787dd0b8bbbf81df66fdb5ff` (last changed upstream 2026-10-16)
-  - sha256: `d88f5541af19a8f1812d9aea836f6c311d0ac5393e239cdee61090af23786ebf`
+  [hjd1964/OnStepX](https://github.com/hjd1964/OnStepX) `docs/reference/COMMAND_REFERENCE.md`
+  (upstream moved it there from `docs/COMMAND_REFERENCE.md`, which is now a short setup page)
+  - Commit: `181e26dae21b7693122e745ec1f138301cf170c5` (last changed upstream 2026-12-04)
+  - sha256: `e5847f439c59a17b56cb48b102c5672c5766982032771bd46cdfd4dab09d2928`
   - Covers OnStepX (firmware 10.x). The older OnStep firmware (4.x, branch `release-4.24`)
     documents its commands in the comments of `Command.ino` in
     [hjd1964/OnStep](https://github.com/hjd1964/OnStep); where the two differ for the commands

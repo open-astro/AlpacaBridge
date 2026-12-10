@@ -1,0 +1,2687 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 47,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(focuser));",
+    "identity": [
+      1,
+      5,
+      0,
+      36,
+      "((void)(catalog), (void)(std::move(focuser)))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 69,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(panel));",
+    "identity": [
+      1,
+      5,
+      0,
+      34,
+      "((void)(catalog), (void)(std::move(panel)))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 90,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity(",
+    "identity": [
+      1,
+      5,
+      1,
+      101,
+      "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::Focuser}), (void)(vendor::gemini::gemini_focuser_usb_tokens()))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 92,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity(",
+    "identity": [
+      2,
+      5,
+      1,
+      111,
+      "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::CoverCalibrator}), (void)(vendor::gemini::gemini_flatpanel_usb_tokens()))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 94,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add_usb_serial_identity(",
+    "identity": [
+      3,
+      5,
+      1,
+      96,
+      "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::Switch}), (void)(vendor::gemini::gemini_pdh_usb_tokens()))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 412,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      1,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 426,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      2,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The clock-injected Lite factory writes the transport field, but the driver and wrapper never read it. The exact ARM64 replay exercised initial connection and reconnect using the original serial path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 437,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      3,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 504,
+    "mutator": "cxx_remove_void_call",
+    "line": "stop_background_operations();",
+    "identity": [
+      1,
+      9,
+      0,
+      37,
+      ""
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand on ARM64 fails the teardown test: the cover remains waiting while Connect is held and emits an open command after release. The original source passes both assertions."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1285,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      4,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1294,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      5,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1303,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      6,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1312,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      7,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1321,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      8,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1331,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = FlatPanelConnectionType::Serial;",
+    "identity": [
+      9,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "The factory writes the connection type, but neither the driver nor the wrapper reads it. The only transport is serial and the selected path and baud rate are unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 171,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return reply.size() >= 2 && reply[0] == '*' && reply[1] == 'H';",
+    "identity": [
+      1,
+      12,
+      0,
+      24,
+      "((void)(reply), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "Replacing size() with 42 leaves results unchanged for replies of length two or more. In an empty reply index zero is the string terminator. In a one-character reply either the first check fails or index one is the string terminator. Neither accepts an incomplete handshake."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 637,
+    "mutator": "cxx_init_const",
+    "line": "speed_t baud = B9600;",
+    "identity": [
+      1,
+      24,
+      0,
+      29,
+      "12"
+    ],
+    "classification": "equivalent",
+    "reason": "Every baud-rate switch branch, including default, assigns baud before the serial-open lambda captures it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 77,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      ""
+    ],
+    "classification": "misreport",
+    "reason": "gemini_focuser_driver.cpp:77 shutdown_connection() removed from the destructor. ~AsyncConnectable is defaulted (async_connectable.h:150), so a connection_thread_ that was ever spawned is still joinable when it is destroyed and std::terminate runs. 'Gemini focuser - destruction races an in-flight connect' (test_gemini_concurrency_stress.cpp:341, connect() then driver reset, 25 iterations) and 'Contract sweep tier 2 - gemini_focuser - Connecting semantics' (test_contract_sweep.cpp:3438 host, case_t2_connecting) would abort. Same pattern as the other vendors in this run: a removed call in a destructor was not applied, or the [stress] case was not selected."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 83,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      1,
+      13,
+      0,
+      30,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "gemini_focuser_driver.cpp:83 'if(connected_.load())' -> true in the destructor: when the driver is already disconnected set_connected(false) returns at :174-:176 (connected false, !connected_.load() true) after shutdown_connection() has joined any task, so nothing changes. Exceptions are caught at :86."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 168,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "identity": [
+      1,
+      66,
+      0,
+      83,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "gemini_focuser_driver.cpp:168 record_disconnect_if_connect_in_flight(true): the argument only decides the return value (!connected_now, async_connectable.h:268-290); the pending flag and cancel flag are recorded either way. The call is reached with connected_ false (it matters only then): the original returns true and set_connected returns; the mutant returns false and falls to :174, where !connected_.load() is true and it returns as well. Same state and same exit."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 174,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected ? live : !connected_.load()) {",
+    "identity": [
+      1,
+      33,
+      0,
+      50,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "gemini_focuser_driver.cpp:174 !connected_.load() -> !true: a Connected=false on an already disconnected focuser would run teardown_locked() instead of returning. That clears an empty firmware_, stores connected_=false again, stops a poll that is not running, and protocol_.disconnect() on an already closed wrapper; the only visible effect is one extra 'Focuser disconnected' Info line."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 179,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      2,
+      17,
+      0,
+      34,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "gemini_focuser_driver.cpp:179 if(connected_.load()) -> true: for a Connect on a driver that is not connected, teardown_locked() runs first on nothing (empty firmware, no poll to join, wrapper already closed), then the connect resets the same state (:222-:225). No observable difference."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 208,
+    "mutator": "cxx_remove_void_call",
+    "line": "firmware_.clear();",
+    "identity": [
+      1,
+      17,
+      0,
+      34,
+      "(void)(firmware_)"
+    ],
+    "classification": "equivalent",
+    "reason": "gemini_focuser_driver.cpp:208 clears firmware_ in the catch of the firmware query, but firmware_ is already empty there: the constructor leaves it empty, teardown_locked() clears it (:281), the failed-connect path clears it (:248), and the try body assigns it only after get_firmware_version() returns. Test case 'DeviceFirmware is the connect's firmware read, empty when that read fails' (test_gemini_focuser.cpp:702) therefore cannot tell."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 312,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "identity": [
+      2,
+      9,
+      0,
+      27,
+      ""
+    ],
+    "classification": "equivalent",
+    "reason": "get_max_increment() (:311-314) calls get_max_step(), whose own first line is ensure_connected() (:307). Removing the call at :312 throws the same NotConnected with the same message from the inner call. Disconnected test (test_gemini_focuser.cpp:118) sees identical behaviour."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 374,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (position < 0) {",
+    "identity": [
+      1,
+      22,
+      0,
+      23,
+      "<="
+    ],
+    "classification": "equivalent",
+    "reason": "move() clamp at :374: position < 0 -> 0 versus <= 0 -> 0 assigns 0 to 0 when position==0; no observable difference."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 376,
+    "mutator": "cxx_gt_to_ge",
+    "line": "} else if (position > max_step) {",
+    "identity": [
+      1,
+      29,
+      0,
+      30,
+      ">="
+    ],
+    "classification": "equivalent",
+    "reason": "move() clamp at :376: position > max_step -> max_step versus >= assigns max_step to max_step when position==max_step; no observable difference."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 453,
+    "mutator": "cxx_remove_void_call",
+    "line": "temperature_retry_at_.reset();",
+    "identity": [
+      2,
+      17,
+      0,
+      46,
+      "(void)(temperature_retry_at_)"
+    ],
+    "classification": "equivalent",
+    "reason": "temperature_retry_at_.reset() after a good read (:453) only matters if a stale retry time could still be in the future. The time is set to now+30 s only on failure and the check is `!retry || now >= *retry`; after the first good read at now>=retry the stale value stays in the past forever (the clock never goes back), so every later poll reads anyway. Connect resets it (:223)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 458,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "} else if (const auto last = state_.read(); last && last->value.temperature) {",
+    "identity": [
+      1,
+      53,
+      0,
+      57,
+      "((void)(last), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "`last` in `last && last->value.temperature` (:458): replaced by true. The else-if is only reached after a failed read set the retry, i.e. after a poll that published a frame; state_.read() is empty only before the first publish or after reset(), and the retry is cleared at connect (:223) before the first poll. So last is always engaged here and the value is identical."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 458,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "} else if (const auto last = state_.read(); last && last->value.temperature) {",
+    "identity": [
+      1,
+      61,
+      0,
+      84,
+      "((void)(last->value.temperature), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "`last->value.temperature` replaced by true (:458): with `last` engaged the branch is entered even when temperature is empty, and assigns that empty optional to frame.temperature, which is already empty. Same result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 465,
+    "mutator": "cxx_remove_void_call",
+    "line": "temp_comp_retry_at_.reset();",
+    "identity": [
+      2,
+      17,
+      0,
+      44,
+      "(void)(temp_comp_retry_at_)"
+    ],
+    "classification": "equivalent",
+    "reason": "temp_comp_retry_at_.reset() after a good :24# read (:465): same argument as :453. A stale retry time stays in the past, so `now >= *retry` is true on every later poll; connect resets it (:224)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 470,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "} else if (const auto last = state_.read(); last && last->value.temp_comp) {",
+    "identity": [
+      1,
+      53,
+      0,
+      57,
+      "((void)(last), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "`last` replaced by true (:470): state_.read() is engaged whenever this else-if is reachable (a failed :24# read implies a published frame; retry is cleared at connect :224). Same result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 470,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "} else if (const auto last = state_.read(); last && last->value.temp_comp) {",
+    "identity": [
+      1,
+      61,
+      0,
+      82,
+      "((void)(last->value.temp_comp), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "`last->value.temp_comp` replaced by true (:470): entering the branch with an empty temp_comp assigns an empty optional to an already empty frame.temp_comp. Same result."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 522,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = ConnectionType::Serial;",
+    "identity": [
+      1,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "config.type is read only at gemini_protocol_wrapper.cpp:292 to run tcflush(TCIOFLUSH) before the handshake. send_command_locked() already discards stale input before every command (discard_stale_input_locked, :684/:692) and the port was flushed at open (:620), so skipping this flush changes nothing observable."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_focuser_driver.cpp",
+    "at": 531,
+    "mutator": "cxx_assign_const",
+    "line": "config.type = ConnectionType::Serial;",
+    "identity": [
+      2,
+      17,
+      0,
+      18,
+      "= 1;"
+    ],
+    "classification": "equivalent",
+    "reason": "Same as :522 for the clock overload (:531): config.type only gates the redundant tcflush at gemini_protocol_wrapper.cpp:292, which send_command_locked's stale-input discard already covers."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 76,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tcflush(fd, TCIOFLUSH);",
+    "identity": [
+      1,
+      5,
+      0,
+      27,
+      "((void)(fd), (void)(TCIOFLUSH), 0)"
+    ],
+    "classification": "equivalent",
+    "reason": "Line 76 tcflush after open (value replaced by 0): see mutant above; the flush at line 83 supersedes it before the first :03# write."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 76,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "tcflush(fd, TCIOFLUSH);",
+    "identity": [
+      1,
+      5,
+      0,
+      27,
+      "((void)(fd), (void)(TCIOFLUSH), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "Line 76 tcflush after open: the same fd is flushed again at line 83 before the first write (attempt 0 sleeps 2 s then flushes), so anything flushed at 76 would be flushed at 83 too; nothing is written in between."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 100,
+    "mutator": "cxx_init_const",
+    "line": "int firmware = 0;",
+    "identity": [
+      1,
+      24,
+      0,
+      25,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Line 100 `int firmware = 0` to 1: the only use is `sscanf(...) > 0 && firmware > 0`, and firmware is read only when sscanf returned > 0, which means %d assigned it. A failed sscanf short-circuits before the second test."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 101,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (std::sscanf(reply.bytes.c_str(), \"F%d#\", &firmware) > 0 && firmware > 0) {",
+    "identity": [
+      1,
+      65,
+      0,
+      66,
+      ">="
+    ],
+    "classification": "equivalent",
+    "reason": "Line 101 `sscanf(...) > 0` to `>= 0`: the extra value is 0 (match failure, firmware stays 0), and the second operand `firmware > 0` is then false, so the result is the same. EOF (-1) is false in both."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 167,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({resolved, name});",
+    "identity": [
+      1,
+      13,
+      0,
+      51,
+      "((void)(candidates), (void)(resolved), (void)(name))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing `candidates.push_back({resolved, name})` (line 167) leaves by-id candidates unprobed while still in `probed`, so the raw pass skips them too. test_gemini_focuser.cpp:740 'Gemini focuser scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused' fails at line 785 REQUIRE(ports.size() == 3) (ports A and the sibling vanish), and 'Gemini focuser auto-detect - resolves the focuser at its index' (test_gemini_focuser.cpp:803, by-id link only) fails at its resolve_gemini_focuser_by_index(0) with NotConnected. docs/development.md:241 documents remove_void_call survivors killed by existing cases when applied by hand."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 186,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (canon_ec) continue;",
+    "identity": [
+      2,
+      13,
+      0,
+      21,
+      "((void)(canon_ec), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "Line 186 `if (canon_ec) continue;` forced false: reachable only when path_exists() is true yet canonical() fails (symlink loop, race). resolved is then '' and the next check, read_raw_tty_usb_descriptor('', tty_class) (serial_by_id_scan.h:164-168), looks up tty_class/''/device which does not exist, returns nullopt and the loop continues. Same outcome."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 190,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({resolved, \"\"});",
+    "identity": [
+      1,
+      9,
+      0,
+      45,
+      "((void)(candidates), (void)(resolved), (void)(\"\"))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the raw-node `candidates.push_back({resolved, \"\"})` (line 190) drops the raw focuser. test_gemini_focuser.cpp:740 'Gemini focuser scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused' expects ports[2] == found_raw (a raw node, FTDI-named by-id link not a candidate) and REQUIRE(ports.size() == 3) at line 785, and found_raw.count(\":03#\") == 1 at 798. Fails with the mutant. Mull reporting artifact for remove_void_call (docs/development.md:241)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 205,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "workers.reserve(candidates.size());",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 0)"
+    ],
+    "classification": "equivalent",
+    "reason": "Line 205 workers.reserve(0): capacity only; vector grows by itself and the join loop at 223 sees the same threads."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 205,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "workers.reserve(candidates.size());",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "Line 205 workers.reserve(42): capacity only; emplace_back reallocation would move std::thread objects safely anyway. Not observable."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 210,
+    "mutator": "cxx_assign_const",
+    "line": "skipped[i] = 1;",
+    "identity": [
+      1,
+      24,
+      0,
+      25,
+      "= 0;"
+    ],
+    "classification": "equivalent",
+    "reason": "Line 210 `skipped[i] = 1` to 0 for a HeldByOther port: the candidate then reaches the results loop (225-235) with skipped false, sibling false and firmware[i] still 0 (no worker was started because of `continue` at 212), so `if (firmware[i] <= 0) continue;` drops it. Same results; only the loop work differs."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 229,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({c.path, c.name, 0});  // firmware unknown without I/O",
+    "identity": [
+      1,
+      13,
+      0,
+      51,
+      "((void)(results), (void)(c.path), (void)(c.name), (void)(0))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing `results.push_back({c.path, c.name, 0})` for a sibling-held port (line 229) loses the counted port. test_gemini_focuser.cpp:740 'Gemini focuser scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused' requires ports[1].port_path == sibling.slave_path() with firmware 0 (lines 786-790) and size 3 (785). Fails with the mutant. Mull reporting artifact for remove_void_call (docs/development.md:241)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 234,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({c.path, c.name, firmware[i]});",
+    "identity": [
+      1,
+      9,
+      0,
+      57,
+      "((void)(results), (void)(c.path), (void)(c.name), (void)(firmware[i]))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing `results.push_back({c.path, c.name, firmware[i]})` (line 234) returns no ports at all. test_gemini_focuser.cpp:740 'Gemini focuser scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused' REQUIRE(ports.size() == 3) at line 785, and 'Gemini focuser auto-detect - resolves the focuser at its index' (test_gemini_focuser.cpp:803) expects 'Focuser index 1 out of range (detected 1)'. Both fail with the mutant. Mull reporting artifact (docs/development.md:241)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 245,
+    "mutator": "cxx_remove_void_call",
+    "line": "disconnect();",
+    "identity": [
+      1,
+      9,
+      0,
+      21,
+      ""
+    ],
+    "classification": "equivalent",
+    "reason": "~Impl line 245 disconnect(): the member `link_` (util::SerialLink) is destroyed right after and its destructor calls close() (serial_link.h:367), releasing fd and claim. The wrapper has no thread; disconnect_locked() only sets connected_=false and closes, and clear_loss() on a dying object is unobservable."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 275,
+    "mutator": "cxx_init_const",
+    "line": "int firmware = 0;",
+    "identity": [
+      2,
+      24,
+      0,
+      25,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Line 275 `int firmware = 0` to 1 in connect(): firmware is returned only when success is true, and success is set only when sscanf (line 298) returned > 0, which assigned it. Otherwise the connect throws at 307-313."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 292,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (config_.type == ConnectionType::Serial) {",
+    "identity": [
+      1,
+      30,
+      0,
+      32,
+      "!="
+    ],
+    "classification": "equivalent",
+    "reason": "Line 292 `config_.type == ConnectionType::Serial` flipped skips the tcflush at 293 for serial links. send_command_locked (297) calls discard_stale_input_locked() (680, tcflush TCIFLUSH) right before writing :03#, and connect_serial() flushed at 620, so stale input is already dropped and nothing is queued for output. No other ConnectionType is built."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 293,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tcflush(link_.fd(), TCIOFLUSH);",
+    "identity": [
+      1,
+      17,
+      0,
+      47,
+      "((void)(link_.fd()), (void)(TCIOFLUSH), 0)"
+    ],
+    "classification": "equivalent",
+    "reason": "Line 293 whole tcflush replaced by 42: equals removing it; redundant with discard_stale_input_locked() at 680 inside the following send_command_locked(\":03#\") (297). The sibling zr mutant at 293:17 was reported Killed although it is the same edit, so the kill is noise."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 293,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "tcflush(link_.fd(), TCIOFLUSH);",
+    "identity": [
+      1,
+      17,
+      0,
+      47,
+      "((void)(link_.fd()), (void)(TCIOFLUSH), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "Line 293 whole tcflush replaced by 42: equals removing it; redundant with discard_stale_input_locked() at 680 inside the following send_command_locked(\":03#\") (297). The sibling zr mutant at 293:17 was reported Killed although it is the same edit, so the kill is noise."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 324,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(\":16#\");",
+    "identity": [
+      1,
+      13,
+      0,
+      46,
+      "(void)(\":16#\")"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (CHECK(fake.count(\":16#\") == 2) at AlpacaCore/tests/test_gemini_focuser.cpp:559, one from connect; the mutant leaves 1)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 337,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(\":1502#\");",
+    "identity": [
+      1,
+      13,
+      0,
+      48,
+      "(void)(\":1502#\")"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini Focuser Driver - concurrent set_connected(true) is one transition (#333)' (CHECK(fake.connects() == 1) at AlpacaCore/tests/test_gemini_focuser.cpp:198; connects() counts ':1502#' (fake_gemini_focuser.h), which the mutant never sends so it reads 0. Also test_gemini_focuser_snapshot.cpp:769)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 372,
+    "mutator": "cxx_init_const",
+    "line": "int pos = 0;",
+    "identity": [
+      1,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 384,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      1,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 396,
+    "mutator": "cxx_init_const",
+    "line": "int ver = 0;",
+    "identity": [
+      1,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 408,
+    "mutator": "cxx_init_const",
+    "line": "double temp = 0.0;",
+    "identity": [
+      1,
+      23,
+      0,
+      26,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 420,
+    "mutator": "cxx_init_const",
+    "line": "int maxpos = 0;",
+    "identity": [
+      1,
+      22,
+      0,
+      23,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 432,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      2,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 444,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      3,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 456,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      4,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 468,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      5,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 480,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      6,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 492,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      7,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "Initial value is never read: the sscanf at the next line throws on a return <=0, and on a positive return it has already stored the parsed value into this variable, so the initializer is overwritten before every read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 505,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(cmd);",
+    "identity": [
+      1,
+      9,
+      0,
+      39,
+      "(void)(cmd)"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini Focuser Driver - connected, StepSize is PropertyNotImplemented and a Move below 0 goes to 0' (test_gemini_focuser.cpp:729-730 wait_until(count(\":05\")==1); the mutant sends no ':05' command)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 513,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(cmd);",
+    "identity": [
+      2,
+      9,
+      0,
+      39,
+      "(void)(cmd)"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":07040000#\") == 1); the mutant sends nothing)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 521,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(cmd);",
+    "identity": [
+      3,
+      9,
+      0,
+      39,
+      "(void)(cmd)"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":121#\") == 1); the mutant sends nothing)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 529,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(cmd);",
+    "identity": [
+      4,
+      9,
+      0,
+      39,
+      "(void)(cmd)"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":141#\") == 1); the mutant sends nothing)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 535,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(\":16#\");",
+    "identity": [
+      2,
+      9,
+      0,
+      42,
+      "(void)(\":16#\")"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (CHECK(fake.count(\":16#\") == 2) at AlpacaCore/tests/test_gemini_focuser.cpp:559; the mutant sends only the connect's one)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 543,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(cmd);",
+    "identity": [
+      5,
+      9,
+      0,
+      39,
+      "(void)(cmd)"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":225#\") == 1); the mutant sends nothing)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 551,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(cmd);",
+    "identity": [
+      6,
+      9,
+      0,
+      39,
+      "(void)(cmd)"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini Focuser Snapshot' case at test_gemini_focuser_snapshot.cpp:170-177 (CHECK(wire_saw(rig.fake(), \":231#\")) after driver.set_temp_comp(true); the mutant sends no ':23' command)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 557,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(\":27#\");",
+    "identity": [
+      1,
+      9,
+      0,
+      42,
+      "(void)(\":27#\")"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini Focuser Snapshot' halt case at test_gemini_focuser_snapshot.cpp:258-262 (CHECK(wire_saw(rig.fake(), \":27#\")); also CHECK(count(\":27#\") == 1) at :795)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 563,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(\":28#\");",
+    "identity": [
+      1,
+      9,
+      0,
+      42,
+      "(void)(\":28#\")"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":28#\") == 1))."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 571,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(cmd);",
+    "identity": [
+      7,
+      9,
+      0,
+      39,
+      "(void)(cmd)"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":304#\") == 1); the mutant sends nothing)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 579,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(cmd);",
+    "identity": [
+      8,
+      9,
+      0,
+      39,
+      "(void)(cmd)"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":311234#\") == 1); the mutant sends nothing)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 587,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command_blind_locked(cmd);",
+    "identity": [
+      9,
+      9,
+      0,
+      39,
+      "(void)(cmd)"
+    ],
+    "classification": "misreport",
+    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":1501#\") == 1); the mutant sends nothing)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 598,
+    "mutator": "cxx_init_const",
+    "line": "speed_t baud = B9600;",
+    "identity": [
+      1,
+      24,
+      0,
+      29,
+      "12"
+    ],
+    "classification": "equivalent",
+    "reason": "baud is assigned in every arm of the switch below (598-606, including default), before use at the lambda capture; the initial value is never read."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 620,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tcflush(link_.fd(), TCIOFLUSH);",
+    "identity": [
+      3,
+      9,
+      0,
+      39,
+      "((void)(link_.fd()), (void)(TCIOFLUSH), 0)"
+    ],
+    "classification": "equivalent",
+    "reason": "Redundant flush right after open: the first handshake exchange (send_command_locked, line 683) flushes input before it writes, and nothing is queued for output. Replacing the call or its fd (42/0) changes nothing a test can see."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 620,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "tcflush(link_.fd(), TCIOFLUSH);",
+    "identity": [
+      3,
+      9,
+      0,
+      39,
+      "((void)(link_.fd()), (void)(TCIOFLUSH), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "Redundant flush right after open: the first handshake exchange (send_command_locked, line 683) flushes input before it writes, and nothing is queued for output. Replacing the call or its fd (42/0) changes nothing a test can see."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 692,
+    "mutator": "cxx_remove_void_call",
+    "line": "discard_stale_input_locked();",
+    "identity": [
+      2,
+      9,
+      0,
+      37,
+      ""
+    ],
+    "classification": "equivalent",
+    "reason": "The flush in send_command_blind_locked is redundant: every read goes through send_command_locked, which flushes input at line 683 before its own write (read_response is called nowhere else), so a stale byte is dropped before any read either way. The test at test_gemini_focuser.cpp:429-433 would pass without it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
+    "at": 43,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "identity": [
+      1,
+      5,
+      0,
+      35,
+      "((void)(catalog), (void)(std::move(schema)))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
+    "at": 49,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Focuser, \"Gemini Focuser\", gemini_focuser_fields());",
+    "identity": [
+      1,
+      5,
+      0,
+      88,
+      "((void)(catalog), (void)(DeviceType::Focuser), (void)(\"Gemini Focuser\"), (void)(gemini_focuser_fields()))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
+    "at": 50,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::CoverCalibrator, \"Gemini Flat Panel\", gemini_flatpanel_fields());",
+    "identity": [
+      1,
+      5,
+      0,
+      101,
+      "((void)(catalog), (void)(DeviceType::CoverCalibrator), (void)(\"Gemini Flat Panel\"), (void)(gemini_flatpanel_fields()))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
+    "at": 51,
+    "mutator": "cxx_remove_void_call",
+    "line": "add_schema(catalog, DeviceType::Switch, \"Gemini Power & Data Hub\", gemini_switch_fields(), normalize_gemini_switch);",
+    "identity": [
+      1,
+      5,
+      0,
+      120,
+      "((void)(catalog), (void)(DeviceType::Switch), (void)(\"Gemini Power & Data Hub\"), (void)(gemini_switch_fields()), (void)(normalize_gemini_switch))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 89,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (text.empty()) return fallback;",
+    "identity": [
+      1,
+      9,
+      0,
+      21,
+      "((void)(text), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "For empty input strtod makes no conversion and sets end to text.c_str(), so the later check returns the same fallback. Nonempty inputs already take that path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 97,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (text.empty()) return fallback;",
+    "identity": [
+      2,
+      9,
+      0,
+      21,
+      "((void)(text), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "For empty input strtol makes no conversion and sets end to text.c_str(), so the later check returns the same fallback. Nonempty inputs already take that path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 150,
+    "mutator": "cxx_init_const",
+    "line": "char ch = 0;",
+    "identity": [
+      1,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "read_frame examines ch only when SerialLink reports a one-byte read. A successful one-byte read overwrites ch and every other return path ignores it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 499,
+    "mutator": "cxx_init_const",
+    "line": "int firmware = 0;",
+    "identity": [
+      1,
+      24,
+      0,
+      25,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The firmware request either throws or assigns the parsed reply to firmware before its first read. A different initializer is never observed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 800,
+    "mutator": "cxx_init_const",
+    "line": "bool restored = false;",
+    "identity": [
+      1,
+      33,
+      0,
+      38,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The lost-link branch returns before using restored. Every path that reaches the read first assigns health_.on_reply()."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 865,
+    "mutator": "cxx_init_const",
+    "line": "bool stale = false;",
+    "identity": [
+      1,
+      26,
+      0,
+      31,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The block under state_mutex_ always assigns stale from the last frame time before the conditional reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 947,
+    "mutator": "cxx_init_const",
+    "line": "int polls = 0;",
+    "identity": [
+      1,
+      21,
+      0,
+      22,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The state lock block always assigns polls from the consecutive failures counter before either the warning condition or the log reads it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 275,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (frame.size() < 2 || frame[0] != '*' || frame[1] != 'G') {",
+    "identity": [
+      1,
+      22,
+      0,
+      23,
+      "<="
+    ],
+    "classification": "equivalent",
+    "reason": "Changing the minimum length check affects only two-byte frames. Non-status prefixes still reject and the two-byte status prefix cannot supply the required 17 fields."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 283,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (std::size_t i = 2; i < frame.size(); ++i) {",
+    "identity": [
+      1,
+      31,
+      0,
+      32,
+      "<="
+    ],
+    "classification": "equivalent",
+    "reason": "The extra iteration reads the std::string terminator and appends it to the final field. An accepted frame already has at least 17 fields, so only the final numeric field can be affected. strtod stops at the same NUL, and fields beyond the first 17 are ignored."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 395,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({resolved, name});",
+    "identity": [
+      1,
+      13,
+      0,
+      51,
+      "((void)(candidates), (void)(resolved), (void)(name))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the by-id candidate. The scan test failed its expected port list."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 411,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({resolved, \"\"});",
+    "identity": [
+      1,
+      9,
+      0,
+      45,
+      "((void)(candidates), (void)(resolved), (void)(\"\"))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the raw-node candidate. The scan test failed its expected port list."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 445,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({candidates[i].path, candidates[i].name});",
+    "identity": [
+      1,
+      9,
+      0,
+      68,
+      "((void)(results), (void)(candidates[i].path), (void)(candidates[i].name))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed publication of a found port. The scan test failed its expected port list."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 515,
+    "mutator": "cxx_remove_void_call",
+    "line": "unlisted_model_.store(strip_frame(reply) != kPdhHandshakeReply);",
+    "identity": [
+      1,
+      25,
+      0,
+      88,
+      "((void)(unlisted_model_), (void)(strip_frame(reply) != kPdhHandshakeReply))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the unlisted model update. The generic identity test failed its device name assertion."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 639,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command((on ? \">O\" : \">C\") + std::to_string(channel) + \"#\");",
+    "identity": [
+      1,
+      9,
+      0,
+      73,
+      "(void)((on ? \">O\" : \">C\") + std::to_string(channel) + \"#\")"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the output command. The write test failed its captured wire-command assertion."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 648,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command((channel == kPdhDewChannelFirst ? \">X\" : \">Y\") + std::to_string(percent) + \"#\");",
+    "identity": [
+      1,
+      9,
+      0,
+      101,
+      "(void)((channel == kPdhDewChannelFirst ? \">X\" : \">Y\") + std::to_string(percent) + \"#\")"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the dew PWM command. The write test failed its captured wire-command assertion."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 654,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command(\">Z\" + std::to_string(channel - 5) + (on ? \"1\" : \"0\") + \"#\");",
+    "identity": [
+      1,
+      9,
+      0,
+      82,
+      "(void)(\">Z\" + std::to_string(channel - 5) + (on ? \"1\" : \"0\") + \"#\")"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the dew enable command. The write test failed its captured wire-command assertion."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 660,
+    "mutator": "cxx_remove_void_call",
+    "line": "send_command(\">M\" + std::to_string(channel - 5) + std::to_string(static_cast<int>(mode)) + \"#\");",
+    "identity": [
+      1,
+      9,
+      0,
+      104,
+      "(void)(\">M\" + std::to_string(channel - 5) + std::to_string(static_cast<int>(mode)) + \"#\")"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the dew mode command. The write test failed its captured wire-command assertion."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 663,
+    "mutator": "cxx_remove_void_call",
+    "line": "void request_status() { send_command(\">G#\"); }",
+    "identity": [
+      1,
+      29,
+      0,
+      48,
+      "(void)(\">G#\")"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the post-write status query. The test failed to observe the scripted failure after the write."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 711,
+    "mutator": "cxx_remove_void_call",
+    "line": "latch_loss_locked(lost_text(err));",
+    "identity": [
+      1,
+      13,
+      0,
+      46,
+      "(void)(lost_text(err))"
+    ],
+    "classification": "misreport",
+    "reason": "The exact ARM64 replay removed the loss latch. The test failed because the wrapper still reported a live link."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 70,
+    "mutator": "cxx_sub_to_add",
+    "line": "if (id >= kUsbA && id <= kUsbF) return 6 + (id - kUsbA);",
+    "identity": [
+      1,
+      52,
+      0,
+      53,
+      "+"
+    ],
+    "classification": "equivalent",
+    "reason": "The USB enum begins at zero. Adding kUsbA computes the same wire channel as subtracting it for every USB switch."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 515,
+    "mutator": "cxx_sub_to_add",
+    "line": "return s.usb[static_cast<std::size_t>(id - kUsbA)] ? 1.0 : 0.0;",
+    "identity": [
+      1,
+      58,
+      0,
+      59,
+      "+"
+    ],
+    "classification": "equivalent",
+    "reason": "The USB enum begins at zero. Adding kUsbA computes the same USB array index as subtracting it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 574,
+    "mutator": "cxx_div_to_mul",
+    "line": "std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, max);",
+    "identity": [
+      1,
+      65,
+      0,
+      66,
+      "*"
+    ],
+    "classification": "equivalent",
+    "reason": "Every writable switch has a unit step. Dividing the nonnegative write value by 1.0 and multiplying it by 1.0 produce the same quantisation input."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 574,
+    "mutator": "cxx_sub_to_add",
+    "line": "std::clamp(info.min + std::round((value - info.min) / info.step) * info.step, info.min, max);",
+    "identity": [
+      1,
+      53,
+      0,
+      54,
+      "+"
+    ],
+    "classification": "equivalent",
+    "reason": "Every writable switch has minimum zero. For every validated finite write value, replacing subtraction of zero with addition of zero leaves the rounded command unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
+    "at": 86,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(hub));",
+    "identity": [
+      1,
+      5,
+      0,
+      32,
+      "((void)(catalog), (void)(std::move(hub)))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the hub registration makes 'Builtin catalog - Gemini PDH connects to the configured hub index' fail on native arm64 before the fake hub can be connected."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 89,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      ""
+    ],
+    "classification": "misreport",
+    "reason": "Removing shutdown_connection aborts 'Gemini Flat Panel Lite - destruction joins a connect in flight' on native arm64 when the inherited connection thread is destroyed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 90,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      1,
+      13,
+      0,
+      30,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "While disconnected, the destructor's extra set_connected(false) returns through the disconnected guard without touching the wire. A live session already takes this path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 151,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "identity": [
+      1,
+      66,
+      0,
+      83,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "record_disconnect_if_connect_in_flight records the request regardless of the argument. If the raw flag is false, the mutated false return falls through to the already-disconnected guard."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 175,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {",
+    "identity": [
+      1,
+      17,
+      0,
+      46,
+      "((void)(effective.serial_port), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The explicit factory supplies a port with auto_detect_index left at minus one. The indexed factory supplies an index with an empty port, so the empty-port predicate does not distinguish any constructible configuration."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 475,
+    "mutator": "cxx_remove_void_call",
+    "line": "cover_op_.set_spawn_for_testing(",
+    "identity": [
+      1,
+      13,
+      1,
+      97,
+      "((void)(cover_op_), (void)([spawn](std::function<void()> body) { return spawn(\"cover\", std::move(body)); }))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the cover spawn hook fails 'Gemini Flat Panel Slots - a cover start the OS refuses rolls back and the next start runs' on native arm64."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 477,
+    "mutator": "cxx_remove_void_call",
+    "line": "calibrator_op_.set_spawn_for_testing(",
+    "identity": [
+      1,
+      13,
+      1,
+      102,
+      "((void)(calibrator_op_), (void)([spawn](std::function<void()> body) { return spawn(\"calibrator\", std::move(body)); }))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the calibrator spawn hook fails 'Gemini Flat Panel Slots - a calibrator start the OS refuses takes its command back' on native arm64."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 493,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      3,
+      13,
+      0,
+      30,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "While disconnected, the destructor's extra set_connected(false) returns through the disconnected guard without touching the wire. A live session already takes this path."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 560,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "identity": [
+      2,
+      66,
+      0,
+      83,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "record_disconnect_if_connect_in_flight records the request regardless of the argument. If the raw flag is false, the mutated false return falls through to the already-disconnected guard."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 580,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {",
+    "identity": [
+      2,
+      17,
+      0,
+      46,
+      "((void)(effective.serial_port), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The explicit Rev2 and Pro factories provide a port and leave auto_detect_index at minus one. Their indexed factories leave the port empty, so this predicate cannot reject a constructible configuration."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 857,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (cover_in_flight_.load()) {",
+    "identity": [
+      2,
+      13,
+      0,
+      36,
+      "((void)(cover_in_flight_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The halted flag is read only while a cover task is in flight. The next task clears it under the same lock before setting the in-flight flag, so writing it during idle cannot affect either getter."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 970,
+    "mutator": "cxx_assign_const",
+    "line": "cover_no_reply_ = no_reply;",
+    "identity": [
+      1,
+      37,
+      0,
+      38,
+      "= true;"
+    ],
+    "classification": "equivalent",
+    "reason": "The store runs only when failure or no_reply is set. On a real failure, get_cover_state already returns Error from the stored failure before reading no_reply. On a timeout the original already stores true."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1148,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t id = 0;",
+    "identity": [
+      1,
+      28,
+      0,
+      29,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "The local id is overwritten unconditionally under calibrator_idle_mutex_ before it is used to enqueue or roll back the command."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1151,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "id = ++calibrator_next_command_id_;",
+    "identity": [
+      1,
+      18,
+      0,
+      20,
+      "--"
+    ],
+    "classification": "equivalent",
+    "reason": "The unsigned sequence is used only for equality during rollback. Increment and decrement both assign unique IDs to outstanding commands and neither ordering nor numeric values are exposed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 94,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (pos == std::string::npos || pos + 1 >= resp.size()) {",
+    "identity": [
+      1,
+      45,
+      0,
+      47,
+      ">"
+    ],
+    "classification": "equivalent",
+    "reason": "A wire reply ends in '#' and any found S precedes the terminator, so pos + 1 is always in bounds and the greater-than comparison has the same effect."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 94,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (pos == std::string::npos || pos + 1 >= resp.size()) {",
+    "identity": [
+      1,
+      48,
+      0,
+      59,
+      "((void)(resp), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "Wire replies are capped at 32 characters and end in '#'. A found S always has a following byte, so replacing the upper bound with 42 cannot admit a reply the following digit test would reject."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 112,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (resp.size() < 7 || resp[0] != '*' || resp[1] != 'S') {",
+    "identity": [
+      1,
+      21,
+      0,
+      22,
+      "<="
+    ],
+    "classification": "equivalent",
+    "reason": "With exactly seven bytes, the final '#' is at the cover digit and the digit check already rejects the reply."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 112,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (resp.size() < 7 || resp[0] != '*' || resp[1] != 'S') {",
+    "identity": [
+      1,
+      9,
+      0,
+      20,
+      "((void)(resp), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "With the normal '*S' prefix, short terminated replies reach the '#' at one of the sequential digit checks and are rejected before proceeding. If the prefix is absent, the prefix check rejects the reply."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 115,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!std::isdigit(static_cast<unsigned char>(resp[2])) || !std::isdigit(static_cast<unsigned char>(resp[3]))) {",
+    "identity": [
+      1,
+      10,
+      0,
+      59,
+      "((void)(static_cast<unsigned char>(resp[2])), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "The second device-ID byte must still be a decimal digit and the resulting ID must equal 19 or 99. Either accepted ID requires the first byte to be a decimal '1' or '9'."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 123,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "!std::isdigit(static_cast<unsigned char>(resp[6]))) {",
+    "identity": [
+      1,
+      10,
+      0,
+      59,
+      "((void)(static_cast<unsigned char>(resp[6])), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "The subsequent cover range check accepts only values zero through three after subtracting '0', so a non-digit cover byte still cannot pass."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 144,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (resp.size() < 7 || resp[0] != '*' || resp[1] != 'S') {",
+    "identity": [
+      2,
+      21,
+      0,
+      22,
+      "<="
+    ],
+    "classification": "equivalent",
+    "reason": "With exactly seven bytes, the final '#' is at the cover digit and the digit check already rejects the reply."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 194,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "tcflush(fd, TCIOFLUSH);",
+    "identity": [
+      1,
+      5,
+      0,
+      27,
+      "((void)(fd), (void)(TCIOFLUSH), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "The first probe attempt flushes both queues after its boot wait. The probe neither reads nor writes between opening the port and that flush."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 194,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tcflush(fd, TCIOFLUSH);",
+    "identity": [
+      1,
+      5,
+      0,
+      27,
+      "((void)(fd), (void)(TCIOFLUSH), 0)"
+    ],
+    "classification": "equivalent",
+    "reason": "The first probe attempt flushes both queues after its boot wait. The probe neither reads nor writes between opening the port and that flush."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 373,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "workers.reserve(candidates.size());",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "Reserving 42 thread slots instead of the candidate count changes only the vector allocation strategy. The loop still starts and joins one worker for each candidate it probes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 373,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "workers.reserve(candidates.size());",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 0)"
+    ],
+    "classification": "equivalent",
+    "reason": "Reserving zero thread slots instead of the candidate count changes only the vector allocation strategy. The loop still starts and joins one worker for each candidate it probes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 406,
+    "mutator": "cxx_remove_void_call",
+    "line": "~Impl() { disconnect(); }",
+    "identity": [
+      1,
+      15,
+      0,
+      27,
+      ""
+    ],
+    "classification": "equivalent",
+    "reason": "SerialLink's destructor closes the descriptor and releases its serial claim even when Impl's explicit disconnect is omitted. This wrapper owns no background worker."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 479,
+    "mutator": "cxx_init_const",
+    "line": "int ver = 0;",
+    "identity": [
+      1,
+      23,
+      0,
+      24,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "parse_trailing_int assigns its output before returning true. A failed parse leaves the local firmware number unused."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 527,
+    "mutator": "cxx_init_const",
+    "line": "bool on = false;",
+    "identity": [
+      1,
+      19,
+      0,
+      24,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "parse_light_flag writes on before returning true. A failed parse throws before the local initial value can escape."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 538,
+    "mutator": "cxx_init_const",
+    "line": "int val = 0;",
+    "identity": [
+      1,
+      19,
+      0,
+      20,
+      "1"
+    ],
+    "classification": "equivalent",
+    "reason": "parse_trailing_int writes val before returning true. A failed parse throws before the local initial value can escape."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 620,
+    "mutator": "cxx_ge_to_gt",
+    "line": "return resp.size() >= 2 && resp[0] == '*' && resp[1] == exact[1];",
+    "identity": [
+      1,
+      32,
+      0,
+      34,
+      ">"
+    ],
+    "classification": "equivalent",
+    "reason": "An accepted Pro reply has a '*' and the expected letter followed by the '#' wire terminator, so it already has at least three bytes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 620,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return resp.size() >= 2 && resp[0] == '*' && resp[1] == exact[1];",
+    "identity": [
+      1,
+      20,
+      0,
+      31,
+      "((void)(resp), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "read_response always gives a nonempty '#' terminated reply. After the '*' check, reading the second byte is in bounds and the expected letter check rejects a too-short reply."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 671,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "tcflush(link_.fd(), TCIOFLUSH);",
+    "identity": [
+      2,
+      9,
+      0,
+      39,
+      "((void)(link_.fd()), (void)(TCIOFLUSH), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "The first handshake iteration flushes both queues before writing the first command, with no intervening reads or writes since connect_serial."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 671,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tcflush(link_.fd(), TCIOFLUSH);",
+    "identity": [
+      2,
+      9,
+      0,
+      39,
+      "((void)(link_.fd()), (void)(TCIOFLUSH), 0)"
+    ],
+    "classification": "equivalent",
+    "reason": "The first handshake iteration flushes both queues before writing the first command, with no intervening reads or writes since connect_serial."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 752,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (cover_ack_pending_ && cmd != \">O#\" && cmd != \">C#\" && response.size() >= 2 && response[0] == '*' &&",
+    "identity": [
+      1,
+      83,
+      0,
+      85,
+      ">"
+    ],
+    "classification": "equivalent",
+    "reason": "Every reply reaching this branch ends in '#'. A late cover acknowledgement beginning with '*O' or '*C' therefore has at least three bytes."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 752,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (cover_ack_pending_ && cmd != \">O#\" && cmd != \">C#\" && response.size() >= 2 && response[0] == '*' &&",
+    "identity": [
+      1,
+      67,
+      0,
+      82,
+      "((void)(response), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "A nonempty terminated reply that starts with '*' has a second byte. The existing letter test still rejects a short '*#' reply."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 152,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "identity": [
+      1,
+      9,
+      0,
+      30,
+      ""
+    ],
+    "classification": "misreport",
+    "reason": "Removing shutdown_connection aborts 'Gemini PDH Advanced 3 switch - destruction races an in-flight connect' on native arm64 when the inherited connection thread is destroyed."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 222,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "identity": [
+      1,
+      66,
+      0,
+      83,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "record_disconnect_if_connect_in_flight always records the request. If the raw connection flag is false, the mutated false return falls through to the already-disconnected guard."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 244,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {",
+    "identity": [
+      1,
+      17,
+      0,
+      46,
+      "((void)(effective.serial_port), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The explicit PDH factory supplies a serial port and leaves auto_detect_index at minus one. The indexed factory leaves the serial port empty."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 323,
+    "mutator": "cxx_remove_void_call",
+    "line": "c.reset();",
+    "identity": [
+      2,
+      13,
+      0,
+      22,
+      "(void)(c)"
+    ],
+    "classification": "equivalent",
+    "reason": "The disconnect clears the raw connected flag before this reset. Reads reject a disconnected session, and the next successful Connect clears every commanded value before setting Connected."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 346,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "identity": [
+      3,
+      9,
+      0,
+      27,
+      ""
+    ],
+    "classification": "equivalent",
+    "reason": "ensure_link_up invokes ensure_connected when there is a fault and get_switch_value invokes it unconditionally. Removing the first check preserves both the disconnected error and validation precedence."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 166,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      2,
+      17,
+      0,
+      34,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The added teardown runs only on a new Connect from raw-disconnected state. A completed disconnect or failed connect already released the serial claim, and the new Connect initializes the state before publication."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 575,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "identity": [
+      4,
+      17,
+      0,
+      34,
+      "((void)(connected_), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "The added teardown runs only on a new Connect from raw-disconnected state. No operation or live port is published in that state, and new Connect initializes the state before publishing it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 805,
+    "mutator": "cxx_remove_void_call",
+    "line": "start_cover_task([this] { protocol_.open_cover(); });",
+    "identity": [
+      1,
+      9,
+      0,
+      61,
+      "(void)([this] { protocol_.open_cover(); })"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the open-cover body start fails the existing cover spawn-refusal test with the exact source mutation on native arm64."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 810,
+    "mutator": "cxx_remove_void_call",
+    "line": "start_cover_task([this] { protocol_.close_cover(); });",
+    "identity": [
+      1,
+      9,
+      0,
+      62,
+      "(void)([this] { protocol_.close_cover(); })"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the close-cover body start fails the existing HaltCover-during-motion test with the exact source mutation on native arm64."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 921,
+    "mutator": "cxx_remove_void_call",
+    "line": "calibrator_idle_cv_.notify_all();",
+    "identity": [
+      2,
+      9,
+      0,
+      41,
+      "(void)(calibrator_idle_cv_)"
+    ],
+    "classification": "equivalent",
+    "reason": "This notification is after both slot families have been cancelled and joined. Only those slot bodies wait on this condition variable, so there is no remaining waiter."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 965,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (failure || no_reply) {",
+    "identity": [
+      1,
+      21,
+      0,
+      28,
+      "((void)(failure), true)"
+    ],
+    "classification": "equivalent",
+    "reason": "When the move succeeds without a timeout, both stored fields were already cleared under the same mutex before spawning the move. Storing the empty result again leaves both getters unchanged."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1090,
+    "mutator": "cxx_remove_void_call",
+    "line": "calibrator_idle_cv_.notify_all();",
+    "identity": [
+      4,
+      13,
+      0,
+      45,
+      "(void)(calibrator_idle_cv_)"
+    ],
+    "classification": "equivalent",
+    "reason": "Each waiter has a predicate that remains false until the command drain stops or finishes, or until another thread signals cancellation. The end of the drain still notifies after changing its flag, under the same mutex."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
+    "at": 1096,
+    "mutator": "cxx_remove_void_call",
+    "line": "calibrator_idle_cv_.notify_all();",
+    "identity": [
+      5,
+      9,
+      0,
+      41,
+      "(void)(calibrator_idle_cv_)"
+    ],
+    "classification": "equivalent",
+    "reason": "Every iteration notifies while holding the mutex, which remains locked until the drain clears its active flag. An empty drain never releases that mutex while its flag is set. The final notification therefore cannot wake an additional observer of the active drain."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 144,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (resp.size() < 7 || resp[0] != '*' || resp[1] != 'S') {",
+    "identity": [
+      2,
+      9,
+      0,
+      20,
+      "((void)(resp), 42)"
+    ],
+    "classification": "equivalent",
+    "reason": "The remaining digit checks on the motor, light and cover positions reject short replies. When a tagged digit position equals the string size the const string subscript supplies the terminating zero, which is not a digit."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 319,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({resolved, name});",
+    "identity": [
+      1,
+      13,
+      0,
+      51,
+      "((void)(candidates), (void)(resolved), (void)(name))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the by-id candidate insertion fails the existing by-id and raw scan test with the exact source mutation on native arm64."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 355,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (canon_ec) continue;",
+    "identity": [
+      2,
+      17,
+      0,
+      25,
+      "((void)(canon_ec), false)"
+    ],
+    "classification": "equivalent",
+    "reason": "Canonicalization failure yields an empty path. With the Linux tty class layout, its descriptor lookup cannot pass and the scan still skips the node."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 359,
+    "mutator": "cxx_remove_void_call",
+    "line": "candidates.push_back({port, \"\"});",
+    "identity": [
+      1,
+      13,
+      0,
+      45,
+      "((void)(candidates), (void)(port), (void)(\"\"))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing the raw candidate insertion fails the existing by-id and raw scan test with the exact source mutation on native arm64."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 396,
+    "mutator": "cxx_remove_void_call",
+    "line": "results.push_back({candidates[i].path, candidates[i].name});",
+    "identity": [
+      1,
+      9,
+      0,
+      68,
+      "((void)(results), (void)(candidates[i].path), (void)(candidates[i].name))"
+    ],
+    "classification": "misreport",
+    "reason": "Removing a found candidate from the returned list fails the existing by-id and raw scan test with the exact source mutation on native arm64."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 156,
+    "mutator": "cxx_remove_void_call",
+    "line": "connected_.store(false);",
+    "identity": [
+      1,
+      17,
+      0,
+      40,
+      "((void)(connected_), (void)(false))"
+    ],
+    "classification": "equivalent",
+    "reason": "After shutdown_connection, the destructor closes the protocol either way. The connection flag is only read by the driver that is being destroyed, not by the protocol reader."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
+    "at": 347,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_link_up();",
+    "identity": [
+      1,
+      9,
+      0,
+      25,
+      ""
+    ],
+    "classification": "equivalent",
+    "reason": "get_switch_value repeats the link-fault check before reading commanded or live state. The first ensure_connected is still present, so loss still reports NotConnected."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "carry.clear();",
+    "identity": [
+      1,
+      5,
+      0,
+      18,
+      "(void)(carry)"
+    ],
+    "at": 147,
+    "classification": "equivalent",
+    "reason": "Moving the standard-allocator string into frame empties carry with the supported libstdc++ implementation. Every exit returning no frame also moves its partial frame back into carry."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "tcflush(fd, TCIOFLUSH);",
+    "identity": [
+      1,
+      5,
+      0,
+      27,
+      "((void)(fd), (void)(TCIOFLUSH), 42)"
+    ],
+    "at": 208,
+    "classification": "equivalent",
+    "reason": "The probe reads and writes nothing after opening the port until the first retry iteration flushes both queues again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tcflush(fd, TCIOFLUSH);",
+    "identity": [
+      1,
+      5,
+      0,
+      27,
+      "((void)(fd), (void)(TCIOFLUSH), 0)"
+    ],
+    "at": 208,
+    "classification": "equivalent",
+    "reason": "The probe reads and writes nothing after opening the port until the first retry iteration flushes both queues again."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (frame.size() < 2 || frame[0] != '*' || frame[1] != 'G') {",
+    "identity": [
+      1,
+      9,
+      0,
+      21,
+      "((void)(frame), 42)"
+    ],
+    "at": 275,
+    "classification": "equivalent",
+    "reason": "The remaining start and command marker checks already reject empty and short frames. Reading a const string at its size returns the terminating zero."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (ec) continue;",
+    "identity": [
+      1,
+      13,
+      0,
+      15,
+      "((void)(ec), false)"
+    ],
+    "at": 407,
+    "classification": "equivalent",
+    "reason": "Canonicalization failure returns an empty path. It has no USB descriptor in the Linux tty class tree, so the remaining raw-device filter still skips it."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "workers.reserve(candidates.size());",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 42)"
+    ],
+    "at": 423,
+    "classification": "equivalent",
+    "reason": "Reserving 42 thread entries changes vector capacity only. The loop starts and joins a worker for each free candidate regardless of the reserved count."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "workers.reserve(candidates.size());",
+    "identity": [
+      1,
+      21,
+      0,
+      38,
+      "((void)(candidates), 0)"
+    ],
+    "at": 423,
+    "classification": "equivalent",
+    "reason": "Omitting thread capacity preallocation changes vector growth only. The loop starts and joins a worker for each free candidate."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "lost_reason_.clear();",
+    "identity": [
+      1,
+      13,
+      0,
+      33,
+      "(void)(lost_reason_)"
+    ],
+    "at": 489,
+    "classification": "equivalent",
+    "reason": "The same transition already ran teardown_locked_free, which clears the stored reason under the state mutex before opening the new port. Its new reader has not started yet."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "connect_hangup_errno_.store(0);",
+    "identity": [
+      1,
+      9,
+      0,
+      39,
+      "((void)(connect_hangup_errno_), (void)(0))"
+    ],
+    "at": 491,
+    "classification": "equivalent",
+    "reason": "The current transition already cleared the handshake errno during teardown and the new reader does not start until after this second clear."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "reader_running_.store(false);",
+    "identity": [
+      1,
+      9,
+      0,
+      37,
+      "((void)(reader_running_), (void)(false))"
+    ],
+    "at": 742,
+    "classification": "equivalent",
+    "reason": "All calls that release the lost link immediately return from the reader loop. No caller reads this flag outside that loop, and teardown clears it again before joining."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_reply_.reset();",
+    "identity": [
+      2,
+      9,
+      0,
+      31,
+      "(void)(pending_reply_)"
+    ],
+    "at": 779,
+    "classification": "equivalent",
+    "reason": "The moved-from optional remains inaccessible while pending_active is false. Every later request resets it before publishing its pending flag."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!got || !reply.has_value()) {",
+    "identity": [
+      1,
+      22,
+      0,
+      39,
+      "((void)(reply), true)"
+    ],
+    "at": 784,
+    "classification": "equivalent",
+    "reason": "The wait can succeed without a reply only when a connect hangup errno is set. The existing earlier throw handles that case. A normal timeout still reaches the same exception."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_ && link_.is_open()) {",
+    "identity": [
+      1,
+      39,
+      0,
+      54,
+      "((void)(link_), true)"
+    ],
+    "at": 876,
+    "classification": "equivalent",
+    "reason": "Under the IO lock a live connected flag implies the owned fd is open. Loss and normal teardown both clear the connected flag before releasing that fd."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_reply_.reset();",
+    "identity": [
+      3,
+      13,
+      0,
+      35,
+      "(void)(pending_reply_)"
+    ],
+    "at": 1004,
+    "classification": "equivalent",
+    "reason": "Teardown joins the reader and disables pending requests before this reset. A future request resets the optional before permitting a response."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "pending_cv_.notify_all();",
+    "identity": [
+      3,
+      13,
+      0,
+      37,
+      "(void)(pending_cv_)"
+    ],
+    "at": 1005,
+    "classification": "equivalent",
+    "reason": "Only synchronous connect waits on this condition variable and it holds the transition mutex through every request. Teardown running under that same mutex cannot find a waiter."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "connect_hangup_errno_.store(0);",
+    "identity": [
+      2,
+      9,
+      0,
+      39,
+      "((void)(connect_hangup_errno_), (void)(0))"
+    ],
+    "at": 1017,
+    "classification": "equivalent",
+    "reason": "The reader has already joined and the only consumer of the errno is a Connect request. A new Connect clears it again before starting the new reader."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "mutator": "cxx_remove_void_call",
+    "line": "link_.clear_loss();  // the link's own verdict too (#2262)",
+    "identity": [
+      1,
+      9,
+      0,
+      27,
+      "(void)(link_)"
+    ],
+    "at": 1019,
+    "classification": "equivalent",
+    "reason": "Teardown closes the fd and the published link status is cleared separately. A new open moves in a fresh SerialLink before any code can consult its local loss flag."
+  }
+]

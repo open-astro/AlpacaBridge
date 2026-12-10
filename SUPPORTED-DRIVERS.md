@@ -23,7 +23,7 @@ This document lists all hardware vendors and device types that are verified to w
 
 - **ConformU Verification**: All drivers listed below have been tested and verified using the ConformU tool to ensure full compliance with the ASCOM Alpaca API specification.
 - **Driver Status**: Only drivers that have been verified with ConformU are listed. Additional drivers may be in development but are not included until they pass ConformU verification.
-- **Fake-only report**: The `ConformU fake Sky-Watcher` workflow (`.github/workflows/conformu-fake.yml`, artifact `conformu-fake-skywatcher`; it runs on PRs that touch the Sky-Watcher driver, the fake mount or the telescope and HTTP layers, nightly on `main` and on demand, not on every PR) runs ConformU against a simulated Sky-Watcher mount (`FakeSkyWatcherMount`); the report is committed under `AlpacaCore/conformu/Sky-Watcher/Fake/`. It checks the driver and the HTTP layer with no hardware and is not hardware validation; no row below depends on it.
+- **Fake-only report**: The `ConformU fake` workflow (`.github/workflows/conformu-fake.yml`, artifact `conformu-fake-skywatcher`; it runs on PRs that touch a run row's driver or fake, the fake server, the device interfaces or the HTTP layer, and then only the rows those files reach, nightly on `main` and on demand, not on every PR) runs ConformU against a simulated Sky-Watcher mount, over UDP (`FakeSkyWatcherMount`) and over a serial motor board (`FakeSkyWatcherSerialBoard`, artifact `conformu-fake-skywatcher-telescope-fake_skywatcher_serial_board`), the iOptron HAE16 mount (`FakeIoptronMount` in its ConformU mode, whose GOTO, Park, tracking and pulses come from the shared `FakeMountMotionModel`), the ZWO EAF, OnStepX, iOptron iEAF and iFR, QHY Q-Focuser, Celestron focus motor, Astroasis Oasis and ToupTek AAF focusers, the ZWO EFW, QHYCFW3, QHY integrated CFW (on the camera's handle), Player One Phoenix, iOptron iEFW, WandererAstro SFW and ToupTek AFW filter wheels, the ZWO ASI, ToupTek and Altair, QHY, Player One, SVBONY, iOptron iCAM (the Player One driver), iOptron iGuider and GPhoto (Nikon D5300) cameras, the ZWO CAA, OnStepX, iOptron iFR and WandererRotator Mini rotators, the Deep Sky Dad FP2, the Gemini Cover Lite, v2 and Pro flat panels, the PrimaLuceLab GIOTTO and WandererCover V4 Pro, the OnStepX auxiliary-feature, iOptron iMate PowerBox, Gemini Power & Data Hub, ToupTek StellaVita, ToupTek camera thermal, Player One thermal, ZWO dew heater, ASIAIR Pro and ASIAIR Plus (RK3568) switches, and the Remote Alpaca, WeeWX and OpenWeather ObservingConditions over their fakes (the Remote Alpaca one over a scripted upstream, `AlpacaUpstreamScript`, and the WeeWX and OpenWeather ones over a scripted JSON reply through `FakeHttpClient`); the reports are committed under each vendor's `AlpacaCore/conformu/<Vendor>/Fake/`. It checks the driver and the HTTP layer with no hardware and is not hardware validation; no row below depends on it.
 - **Adding New Drivers**: New driver support can be added by implementing the appropriate driver interface. See the [Development Guide](docs/development.md) for details. All drivers must pass ConformU verification before being added to this list.
 
 - **Connection Types**:
@@ -31,7 +31,7 @@ This document lists all hardware vendors and device types that are verified to w
   - **USB/Serial**: USB-to-serial adapter or direct serial connection
 
 - **Linux Notes**:
-  - **Debian 13 (Trixie) on arm64**: AlpacaBridge is built and validated on arm64 only (Raspberry Pi 3B+/4/5, Rockchip SBCs, OrangePi, iOptron iMate). All drivers have been tested using Debian 13 on arm64 with ConformU v4.2.1 (original drivers), v4.3.0, v4.4.0, v4.5.0 (see the timing caveat below — treat its timing records as suspect), v4.5.1, v4.5.2-rc.1, v4.5.2, v4.5.3 or v4.6.0-rc.1 (newer drivers). Four reports were instead run from an x86-64 ConformU client over the LAN: Celestron Focus Motor 94155 and 94155-A (Windows 11), and Gemini Astro Automatic FlatPanel v2 and ZWO ASI585MC Pro (Linux Mint 22.3, ConformU 4.5.0). As new ConformU versions are released this will be adjusted.
+  - **Debian 13 (Trixie) on arm64**: AlpacaBridge is built and validated on arm64 only (Raspberry Pi 3B+/4/5, Rockchip SBCs, OrangePi, iOptron iMate). All drivers have been tested using Debian 13 on arm64 with ConformU v4.2.1 (original drivers), v4.3.0, v4.4.0, v4.5.0 (see the timing caveat below — treat its timing records as suspect), v4.5.1, v4.5.2-rc.1, v4.5.2, v4.5.3, v4.6.0-rc.1 or v4.6.0 (newer drivers). Four reports were instead run from an x86-64 ConformU client over the LAN: Celestron Focus Motor 94155 and 94155-A (Windows 11), and Gemini Astro Automatic FlatPanel v2 and ZWO ASI585MC Pro (Linux Mint 22.3, ConformU 4.5.0). As new ConformU versions are released this will be adjusted.
   - **Avoid ConformU 4.5.0 on arm64**: that release was published without `PublishReadyToRun`, causing spurious "OUTSIDE FAST RESPONSE TIME TARGET" failures on the first Camera-device member of each response type (`CameraState`, `CameraXSize`, `SensorType`) — reproducible on this rig with every vendor's camera driver tried (ToupTek and ZWO), not a real regression. Treat **every** 4.5.0 timing record in this file as suspect -- there are a dozen and more, across cameras, wheels, focusers and mounts, so no list here would stay honest. They all predate the JIT cost being understood, and a clean timing result on 4.5.0 is not evidence of a real pass -- it usually means the first-use penalty had already been paid earlier in the same process, and for some member types (the enum-typed mount members) a warm re-run does not clear it at all. Their error and issue counts stand; only the timing verdicts are in doubt, and re-validation on 4.5.1 is what settles one. Fixed upstream in 4.5.1 ([ConformU#31](https://github.com/ASCOMInitiative/ConformU/issues/31)). The project standard is now 4.6.0-rc.1 (build 56430, a GitHub pre-release; its rig runs are recorded here). Its camera run is the ZWO ASI6200MM Pro and its dew heater switch, 2026-11-01, and its telescope run the iOptron HAE29C EQ, 2026-11-04 (USB, 0 errors / 0 issues / 0 timing violations), so the rig check is complete. The previous standard, 4.5.3 (build 56334), had its camera run on the ToupTek ATR2600M and GPCMOS01200KPF, 2026-10-25, and its telescope run on the TeSeek HM-17, 2026-10-25. Install it from the release asset and check its sha256, as `/conformu` does. Reports made with 4.5.3, 4.5.2 (build 56139), 4.5.2-rc.1 (build 56111) and 4.5.1 stay valid.
   - **Kernel 6.12.75-v8-16+ or higher.**: Note: kernel 6.12.75-v8-16+ is required to ensure ZWO EAF/EFW hardware compatibility. Without it, devices besides ZWO may or may not be recognized. Please check the kernel version.
 
@@ -39,6 +39,8 @@ This document lists all hardware vendors and device types that are verified to w
   - **Debian 13 (Trixie)**: Wi-Fi has been tested from Raspberry Pi to the mount. Due to the limited Wi-Fi power management on the Raspberry Pi, it is highly recommended to disable low power mode if you opt to connect via Wi-Fi to the mount. A USB connection to the mount is recommended when possible, as commands are much quicker and more reliable.
 
 ## Camera Drivers
+
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device of another Alpaca server through this one. `CameraState`, `ImageReady`, the temperatures and `CoolerPower` are the values of the last poll of the other server; `StartExposure` reads `CameraState` Exposing at once, and the image is downloaded from the other server as ImageBytes when a client reads `ImageArray` (an other server that serves `ImageArray` only as JSON is not supported). `AbortExposure` and `StopExposure` are sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-camera-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### Altair
 
@@ -96,7 +98,7 @@ This document lists all hardware vendors and device types that are verified to w
 <details>
 <summary><strong>iOptron Camera Driver Notes</strong></summary>
 
-- **Backend**: the iCAM cameras are rebadged Player One cameras (iCAM178M = USB `a0a0:178b`, iCAM462C = `a0a0:462a`, iCAM464C = `a0a0:464a`; the Player One SDK enumerates them by their iCAM names). It is served by the Player One camera driver (Player One Camera SDK v3.10.1) and needs the `ALPACACORE_ENABLE_PLAYERONE` build flag; iOptron publishes no camera SDK.
+- **Backend**: the iCAM cameras are rebadged Player One cameras (iCAM178M = USB `a0a0:178b`, iCAM462C = `a0a0:462a`, iCAM464C = `a0a0:464a`; the Player One SDK enumerates them by their iCAM names). It is served by the Player One camera driver (Player One Camera SDK v3.11.0) and needs the `ALPACACORE_ENABLE_PLAYERONE` build flag; iOptron publishes no camera SDK.
 - **Configuration**: select vendor iOptron, device type Camera, and the Player One SDK camera index. The index is shared with any Player One-branded cameras on the same system.
 - **Behavior**: identical to the Player One camera driver (see Player One Driver Notes below), including dew heater and fan Actions on cooled models.
 - **Validated**: ConformU 4.5.0 on iCAM178M (mono), iCAM462C (color, RGGB) and iCAM464C (color) hardware (Raspberry Pi, Linux arm64, 2026-08-26): 0 errors, 0 issues, all members within timing targets on all three.
@@ -118,7 +120,7 @@ This document lists all hardware vendors and device types that are verified to w
 <details>
 <summary><strong>Player One Driver Notes</strong></summary>
 
-- **SDK**: Player One Camera SDK v3.10.1 (build target)
+- **SDK**: Player One Camera SDK v3.11.0 (build target)
 - **Connection**: USB (requires udev rules `99-player_one_astronomy.rules`)
 - **Tested models**: Ceres 462M (uncooled), Mars-C II (uncooled guide camera, IMX290), and Uranus-C PRO (cooled, IMX585) on Linux arm64.
 - **Uranus-C PRO ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, AlpacaBridge 6.0.0-beta.6 on the ASIAIR Pro (Raspberry Pi 4, Debian 13 trixie arm64, localhost, USB 3), 2026-11-28; this is the linked report. On that rig a bare USB pull left `Connected` true (Player One has no decision 0009 loss state yet, #2717), and `CCDTemperature` read `-300.0` with no error until the camera was reopened; one Disconnect and Connect from every client recovered it after the replug.
@@ -144,8 +146,8 @@ This document lists all hardware vendors and device types that are verified to w
 - **SDK**: QHY CCD SDK 26.07.28.10 (build target)
 - **Connection**: USB (requires udev rules and firmware; see below)
 - **Cooler power**: `CanGetCoolerPower` returns false; cooler power reporting is not implemented to avoid SDK timeouts.
-- **PulseGuide**: runs the SDK guide call on a detached thread so the initiator returns immediately (ControlQHYCCDGuide blocks for the full pulse duration on real hardware).
-- **Cooler/temp SDK calls**: `ControlQHYCCDTemp` and `SetQHYCCDParam` have no SDK-side timeout and can occasionally run well past their typical duration on real hardware. The driver bounds how long disconnect waits on their background workers and detaches rather than blocking indefinitely; the QHY SDK handle is reference-counted so a detached worker can never use a handle after it's been closed.
+- **PulseGuide**: runs the SDK guide call in the driver's pulse slot (joined by the destructor) so the initiator returns immediately (ControlQHYCCDGuide blocks for the full pulse duration on real hardware).
+- **Cooler/temp SDK calls**: `ControlQHYCCDTemp` and `SetQHYCCDParam` have no SDK-side timeout and can occasionally run well past their typical duration on real hardware. Disconnect waits at most 2 s for the background work that makes these calls, then goes on and leaves that work cancelled (never detached); removing the camera or stopping the server waits until a stuck call returns. The QHY SDK handle is reference-counted, so the close never invalidates a handle that a call in flight still uses.
 - **Fixed — Readout mode "Linearity HDR" (index 1) used to take ~60-75s per frame regardless of exposure duration; now completes in under a second, same as "Full Resolution".** Root cause (found 2026-08-12, confirmed A/B/A across three back-to-back runs on real miniCam8M hardware): `SetQHYCCDReadMode()` must be called **before** `InitQHYCCD()` for the slow-mode download to run at full speed — QHY's own official `VS2022_Basic_Single` Windows sample does exactly this (`SetQHYCCDReadMode` is the very first call after `OpenQHYCCD`, ahead of `SetQHYCCDStreamMode`/`InitQHYCCD`), but every client examined during the investigation (this driver, standalone repros, and INDIGO's independent `ccd_qhy`/`ccd_qhy2` driver on both its current and historical 2.0.0.23 release) calls `SetQHYCCDReadMode` well after the handle's initial `InitQHYCCD`, since the read mode is a client-driven property set after connect, not a fixed startup choice. The fix does not require closing/reopening the handle (which is unsafe here — it's shared with the CFW driver via ref-counting): `QHYSDKWrapper::set_readout_mode()` simply re-invokes `InitQHYCCD()` on the same already-open handle immediately after `SetQHYCCDReadMode()`, which reproduces the fast path exactly. Before landing on this, the investigation ruled out SDK version (3 builds), `CONTROL_USBTRAFFIC`/`CONTROL_SPEED`, a background warm-up capture, and `GetQHYCCDEffectiveArea` — none of those made any difference, confirming the pacing was never actually about the download itself, only about the ordering of the mode switch relative to `InitQHYCCD`.
 - **Known SDK/firmware limitation — Gain and Offset cannot be changed while readout mode "Linearity HDR" (index 1) is active.** `SetQHYCCDParam(CONTROL_GAIN/OFFSET, ...)` returns success but the value silently never changes (confirmed stuck at fixed values, e.g. Gain 9 / Offset 100, regardless of what's requested) while in this mode — likely because HDR combines multiple internal capture stages that need fixed gain/offset, and the SDK doesn't surface that as an error. This is pre-existing behavior, not caused by the `InitQHYCCD` re-run above: confirmed identically with the driver's original single-`InitQHYCCD` call order (no re-init involved) and with a full `CloseQHYCCD`+`OpenQHYCCD` cycle, so no available driver-side workaround changes it. `set_readout_mode()` re-pushes the client's last-set Gain/Offset after every mode switch on a best-effort basis (correctly restores them when switching between modes that DO honor the write; harmlessly no-ops while landing in/staying in HDR mode, matching the SDK's own silent-ignore behavior).
 - **Filter wheel calls block for up to ~64s during a concurrent camera exposure/download (intentional trade-off).** `move_cfw()`/`get_cfw_position()` share the same per-handle `call_mutex` that a camera download holds for its whole duration on the miniCam8M's integrated CFW (they're the same physical USB handle). Un-serializing them would restore fast CFW polling during an exposure, but would also reopen the exact hang the shared mutex exists to prevent — a concurrent CFW call on a wedged handle hanging forever instead of queuing behind a bounded (if slow) download. A physically desirable filter move never happens mid-exposure anyway; a `Position` poll during a long download stalling instead of returning instantly is the accepted cost. The same `call_mutex` hold also covers `set_readout_mode()`'s re-`InitQHYCCD()` (complete mode writes measured about 1.9s on the miniCam8M/SDK 26.07.28.10 issue #1634 rig run), so a live CFW call issued during a readout-mode switch queues behind it too; this overlap was not separately reproduced against a physical CFW move in flight. The camera's cached getters no longer share that wait (issue #1634).
@@ -168,6 +170,7 @@ This document lists all hardware vendors and device types that are verified to w
 | SV905C2 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SV905C2/) |
 | SC715C | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SC715C/) |
 | SC571CC | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SC571CC/) |
+| SV241 Pro | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SV241%20Pro/) |
 
 <details>
 <summary><strong>SVBONY Driver Notes</strong></summary>
@@ -178,6 +181,18 @@ This document lists all hardware vendors and device types that are verified to w
 - **SC715C validated**: ConformU 4.5.1 on Linux arm64, 2026-09-11: 0 errors, 0 issues, 0 timing issues. (Note: ConformU 4.5.0 on arm64 has a known timing-report bug unrelated to any driver — see General Notes above.)
 - **SC571CC backend**: the SC571CC is a rebadged **ToupTek ATR2600C** (cooled color, IMX571 — the color counterpart of the ATR2600M below, same sensor/hardware) and is NOT recognized by the SVBONY SDK. It is served by the ToupTek camera driver and needs the `ALPACACORE_ENABLE_TOUPTEK` build flag — select vendor **ToupTek**, not SVBONY, in the web UI. Unlike the SC715C, the ToupTek SDK enumerates this one under its SVBONY badge name `SC571CC`, not as `ATR2600C`. Same rebadge pattern as the SC715C above.
 - **SC571CC validated**: ConformU 4.5.1 on Linux arm64, 2026-09-13: 0 errors, 0 issues, 0 timing issues.
+
+</details>
+
+<details>
+<summary><strong>SVBONY SV241 Pro Switch Driver Notes</strong></summary>
+
+- **Build**: its own option, `ALPACACORE_ENABLE_SVBONY_POWER` (no SDK; the camera option needs the arm64 SVBONY SDK).
+- **Connection**: the USB SV241 Pro (an ESP32 behind a CH340 USB serial bridge, 115200 8N1). Opening the port restarts the box when Linux raises DTR and RTS, which it does unless the port's saved speed is B0; the driver keeps the port at B0, so only the first Connect after the box is plugged in (or after another program used its port) restarts it, and that restart is logged as a warning. After a restart the outputs are at the box's power-on state (all on, on the tested box) and the Connect waits up to about 15 s for the sensors. Auto-detect probes CH340 ports (`1a86`, the box's own bridge behind its built-in USB hub) with the input-voltage read; `sv241Index` counts SV241 boxes only.
+- **Switches**: 0-4 DC1..DC5, 5 USB-C with USB1-2, 6 USB3-5 (on/off); 7 the adjustable output (0..15.3 V in 0.1 V steps; SetSwitch true sets 15.3 V); 8 the dew heater PWM1 (0..253, read-only: the box runs it as its automatic dew heater and ignores writes); 9 the dew heater PWM2 (0..253); 10-15 read-only: input voltage, power, ambient temperature, humidity, dew point (computed) and lens temperature.
+- **Safety**: connecting only reads the box. A write sends the target value and is read back from the box; a box that does not apply it fails the write with `DriverException`. The vendor driver's all-on/all-off toggle is not offered.
+- **Protocol**: `AlpacaCore/external/SVBONY-SV241/SV241-protocol.md` (from the frames in issue #3349).
+- **SV241 Pro validated**: ConformU 4.6.0 on Linux arm64, 2026-12-09 (firmware V1.3 2025-12-18): 0 errors, 0 issues, 0 timing issues.
 
 </details>
 
@@ -248,6 +263,26 @@ This document lists all hardware vendors and device types that are verified to w
 
 ## CoverCalibrator Drivers
 
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrator device of another Alpaca server through this one. `CoverState`, `CalibratorState` and `Brightness` are the values of the last poll of the other server; an open or close reads `CoverState` `Moving` at once, `CalibratorOn` and `CalibratorOff` read `CalibratorState` `NotReady` until the next poll, and `HaltCover` is sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-covercalibrator-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
+
+### Deep Sky Dad
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| FP2 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/DeepSkyDad/FP2/) |
+
+<details>
+<summary><strong>Deep Sky Dad CoverCalibrator Driver Notes</strong></summary>
+
+- **Protocol**: from INDI's open-source `deepskydad_fp` driver (`indilib/indi`, `drivers/auxiliary/deepskydad_fp.cpp`). Commands are `[XXXX]` and replies are framed `(...)`; `[GFRM]` identifies the panel (`DeepSkyDad.FP2`).
+- **Connection**: native USB CDC port (`/dev/ttyACM*`), 115200 8N1. An explicit port is recommended; auto-detect probes only ports whose USB descriptor names Deep Sky Dad.
+- **Cover**: `OpenCover`/`CloseCover` start the flap and return at once; `CoverState` reads `Moving` until a poll shows the flap stopped at the wanted end (11 s each way on the FP2). A flap that stops part-way or is still moving after 90 s reads `Error` until the next cover command. `HaltCover` has no hardware equivalent (the protocol has no stop command): it stops the driver reporting the move.
+- **Calibrator**: brightness 0-4096; `CalibratorOn` and `CalibratorOff` are synchronous: `CalibratorState` reads `Ready` when `CalibratorOn` returns and `Off` when `CalibratorOff` returns.
+- **Tested model**: Deep Sky Dad FP2 on Linux arm64 (Raspberry Pi, Debian 13). The FP1 code path is from INDI and not run on hardware.
+- **ConformU**: 4.6.0 — 0 errors, 0 issues, 0 timing issues. Start ConformU with the flap closed: from an open flap ConformU 4.5.3 runs `HaltCover` before it has classified the cover as asynchronous and reports a spurious issue.
+
+</details>
+
 ### Gemini
 
 | Model Series | Connection | Linux<br>(arm64) | Status |
@@ -261,7 +296,7 @@ This document lists all hardware vendors and device types that are verified to w
 
 - **Protocol**: reverse-engineered from the vendor's Windows control app (no SDK or published spec). ASCII commands `">X#"`/`">Xnnn#"`, 9600 baud 8N1. Replies are `"*"` + echoed command letter + payload + `"#"` (e.g. `>V#` → `*V206#`); `>S#` is the exception, replying three single-digit flags (`*S111#`) rather than one combined number.
 - **Connection**: USB. The panel's controller is an ESP32-class board using Espressif's native USB-serial/JTAG stack (by-id name `usb-Espressif_USB_JTAG_serial_debug_unit_...`), not a CH340/CH341 adapter. Auto-detection scans `/dev/serial/by-id/` for CH340/CH341/generic USB-serial names as well as `Espressif`, then probes with the `>H#` identity handshake. Falls back to `/dev/ttyUSB0`–`/dev/ttyUSB9`.
-- **Cover**: no motorized cover on this model — `OpenCover`/`CloseCover`/`HaltCover` throw `MethodNotImplemented` unconditionally and `CoverState` always reports `NotPresent`.
+- **Cover**: no motorized cover on this model — `OpenCover`/`CloseCover`/`HaltCover` check the connection first (`NotConnected` while disconnected), then throw `MethodNotImplemented`, and `CoverState` always reports `NotPresent`.
 - **Tested model**: Gemini Astro Flat Panel Cover Lite (firmware 206) on Linux arm64.
 - **ConformU**: 4.4.0 — 0 errors, 0 issues, 0 timing issues.
 
@@ -291,6 +326,33 @@ This document lists all hardware vendors and device types that are verified to w
 
 </details>
 
+### PrimaLuceLab
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| ALTO-1 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ALTO-1/) |
+| ALTO-2 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ALTO-2/) |
+| ALTO-3, ALTO-3L | USB |  | untested (same driver) |
+| GIOTTO 120 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/GIOTTO%20120/) |
+| GIOTTO 150 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/GIOTTO%20150/) |
+| GIOTTO 220 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/GIOTTO%20220/) |
+| GIOTTO 255 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/GIOTTO%20255/) |
+| GIOTTO 320 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/GIOTTO%20320/) |
+
+<details>
+<summary><strong>PrimaLuceLab CoverCalibrator Driver Notes</strong></summary>
+
+- **Protocol**: PrimaLuceLab JSON serial protocol at 115200 8N1 over the ALTO's CP2102N bridge (no SDK), the focuser's framing; commands from INDI's `alto.cpp`, summary in `AlpacaCore/external/PrimaLuceLab/ALTO-protocol.md`. One driver for ALTO-1, ALTO-2, ALTO-3 and ALTO-3L; the ALTO-3 and ALTO-3L are untested.
+- **Connection**: the ALTO's own USB port, explicit or auto-detect by ALTO index. A GIOTTO flat panel plugged through the ALTO's USB and 12 V passthrough is a separate USB serial device on its own port; this driver never talks to it.
+- **Cover**: `OpenCover` moves to the calibrated open position (100), `CloseCover` to the closed one (0); both return at once and `CoverState` reads `Moving` until a poll shows the motor stopped at the wanted end. A cover that stops part-way, or is still moving after 120 s, reads `Error` until the next cover command. `HaltCover` sends the ALTO's stop. The ALTO is calibrated in PrimaLuceLab's software; this driver never sends calibration.
+- **Calibrator**: not present (`CalibratorState` `NotPresent`; the brightness members are not implemented). Add the GIOTTO as its own device.
+- **Tested models**: ALTO-1 (`MODNAME` `ALTO1`) and ALTO-2 (`ALTO2`), firmware 1.03.11, each with a GIOTTO behind its USB hub. A full travel takes about 35 s and 36 s.
+- **ConformU**: 4.6.0 (build 56430) on a Raspberry Pi (Debian 13, arm64) over localhost, 2026-12-07: 0 errors, 0 issues, 0 timing issues on both units (OpenCover 35.0 s and CloseCover 34.6 s on the ALTO-1; 36.5 s and 36.1 s on the ALTO-2).
+- **GIOTTO flat field panel**: `primaluceCoverModel` `giotto`, on the panel's own USB port; commands from INDI's `giotto.cpp`, summary in `AlpacaCore/external/PrimaLuceLab/GIOTTO-protocol.md`. `CalibratorOn(b)` sets the level, then the light; `CalibratorState` is `NotReady` while the panel fades (about 0.5 s). `MaxBrightness` is the unit's own (114 on every size tested). The cover is not present.
+- **GIOTTO ConformU**: 4.6.0 (build 56430) on the same Raspberry Pi, every GIOTTO size: the 120, 150 and 255 on 2026-12-08, the 220 and 320 on 2026-12-09 (all firmware 1.03.09, `MaxBrightness` 114): 0 errors, 0 warnings, 0 issues, 0 timing issues on each (`CalibratorOn` 0.6 s or 1.1 s per level, the fade; `CalibratorOff` at once).
+
+</details>
+
 ### WandererAstro
 
 | Model Series | Connection | Linux<br>(arm64) | Status |
@@ -314,11 +376,13 @@ This document lists all hardware vendors and device types that are verified to w
 
 ## Dome Drivers
 
-*No drivers currently available.*
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Dome device of another Alpaca server through this one. `Slewing`, `Azimuth` and `ShutterStatus` are the values of the last poll of the other server; a slew or shutter command sets `Slewing` true immediately, and a shutter command also sets `ShutterStatus` to Opening or Closing. Subsequent polls replace those values with the upstream readings. `AbortSlew` is sent even while the polls fail. ConformU 4.6.0-rc.1 ran it against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30); the simulators report `Slewing` false while their shutter moves, which ConformU also flags when run directly against the simulators. The proxy serves that false value after its next poll, so the simulator run still has no passing report. A simulator is not hardware, so it has no row here yet.
 
 [↑ Back to top](#alpacabridge-supported-drivers)
 
 ## FilterWheel Drivers
+
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel device of another Alpaca server through this one. `Position` is the value of the last poll of the other server, -1 while its wheel turns, and a `Position` write reads -1 at once; the filter names and focus offsets are the other server's, read at each Connect. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-filterwheel-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### iOptron
 
@@ -445,6 +509,8 @@ This document lists all hardware vendors and device types that are verified to w
 
 ## Focuser Drivers
 
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device of another Alpaca server through this one. `IsMoving` and `Position` are the values of the last poll of the other server; a `Move` reads `IsMoving` true at once, and `Halt` is sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-focuser-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
+
 ### Astroasis
 
 | Model Series | Connection | Linux<br>(arm64) | Status |
@@ -514,8 +580,31 @@ This document lists all hardware vendors and device types that are verified to w
 - **Tested models**: iEAF (model code 2, firmware 100) and iAFS2 (model code 3) on Raspberry Pi, Linux arm64, ConformU 4.5.0: 0 errors, 0 issues, all members within timing targets for both
 - **Not supported**: `StepSize` (hardware does not expose microns), temperature compensation
 - **Protocol quirks**: `:FM`/`:FQ`/`:FZ` reply with a single `1` ack byte (no `#`), which the wrapper consumes so it cannot prefix the next `:FI#` frame. Status reads are served from a 100 ms cache so `DeviceState` costs one serial round trip.
+- **`SetZero` action**: `Action("SetZero", "")` makes the current position 0 without moving the focuser (`:FZ#`); refused with `InvalidOperation` while the focuser is moving. ConformU does not test actions.
 - **iFR focuser-rotator**: its own web UI vendor, "iOptron iFR", which adds a Focuser and a Rotator for the one unit; both share its single USB link (either Type-C port; plug in one). Model selector iFR 2"/3"/4" names the unit and sets `MaxStep` (62,500 steps of 0.4 um on the 2"/3", 65,000 on the 4"). `StepSize` 0.4 um and the internal temperature are reported; no temperature compensation. Handshake model code 05; see the Rotator section for the rotator half and `AlpacaCore/external/iOptron/iFR-protocol.md` for the protocol.
 - **iFR tested model**: iFR 3" (model code 05, focuser and CAA firmware 260324), USB through VMware Fusion passthrough to a Debian 13 arm64 VM on Apple Silicon, ConformU 4.6.0-rc.1 run in the VM against localhost: 0 errors, 0 issues, 0 timing issues. Zeroed at the inner end of its travel first (the unit arrived reading outside the firmware's 0..99999 range, where every move is refused). The focuser report was replaced on 2026-11-04 by a run on a Raspberry Pi (Debian 13 arm64, the unit on the Pi's USB) with a linux-arm64 build of ConformU `main` (`4.6.0-rc.1+56718.f9ae65c`, the upstream publish flags): 0 errors, 0 issues, 0 timing issues, with the focuser range sweep and halt-while-moving that every ConformU release up to 4.6.0-rc.1 skips for a focuser without temperature compensation (ConformU `a226f298`; issue #2028, which made the five non-clamping focusers stop at the limit).
+
+</details>
+
+### PrimaLuceLab
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| ESATTO 2" | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ESATTO%202/) |
+| ESATTO 2" LP | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ESATTO%202%20LP/) |
+| SESTO SENSO 3 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/SESTO%20SENSO%203/) |
+| SESTO SENSO 3 SC | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/SESTO%20SENSO%203%20SC/) |
+
+<details>
+<summary><strong>PrimaLuceLab Focuser Driver Notes</strong></summary>
+
+- **Protocol**: PrimaLuceLab JSON serial protocol at 115200 8N1 over the unit's CP210x bridge (no SDK); summary in `AlpacaCore/external/PrimaLuceLab/ESATTO-ARCO-protocol.md`. ESATTO and SESTO SENSO 3 share the driver; one USB link per unit, shared with an ARCO plugged into it (see the Rotator section).
+- **Capabilities**: absolute moves within the calibrated travel (`MaxStep` is the unit's calibrated maximum; a connect is refused on an uncalibrated unit), halt, temperature (external probe when plugged in, else the internal sensor). No temperature compensation; `StepSize` is not reported for the ESATTO 2" LP or the SESTO SENSO 3 (PrimaLuceLab publishes none for them).
+- **Two-stage finish**: the ESATTO stops a few hundred steps short of the target, pauses under 0.2 s, then makes its final approach; the driver reads a stop short of the target as that pause for 1.5 s before it ends the move.
+- **Tested models**: ESATTO 2" LP and ESATTO 2" (firmware 3.05.28, external temperature probe plugged in) on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 81 ms and 80 ms against the 100 ms FAST target).
+- **SESTO SENSO 3 and SESTO SENSO 3 SC**: identify themselves as `SESTOSENSO3` (firmware 1.0.9) and `SESTOSENSO3SC` (firmware 1.0.3) over the same CP2102N bridge as the ESATTO; each needs its 12 V supply plugged in (without it the SC refused its travel, and the connect says to plug it in). PrimaLuceLab publishes no step size for either, so `StepSize` is not implemented. Both validated on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 87 ms each).
+- **Late replies**: a reply that names none of the values asked for (the late answer to a request already asked again) is skipped.
+- **Lost and garbled replies**: the tested ESATTO 2" once answered a status read with the first 65 bytes missing and once left one unanswered during a move; a read whose reply is not JSON, or that has no reply within 400 ms, is asked once more. The same unit later stopped answering altogether until its 12 V was power-cycled.
 
 </details>
 
@@ -554,6 +643,7 @@ This document lists all hardware vendors and device types that are verified to w
 - **Configuration**: `focuserIndex` (0-based among AAF devices) or `focuserId` (opaque SDK id; overrides index).
 - **Capabilities**: Absolute positioning, halt, max-step query, on-board temperature (tenths of °C), backlash and reverse direction supported by the firmware. `StepSize` is not exposed because the AAF firmware does not report mechanically-valid microns-per-step for arbitrary focuser setups.
 - **Temperature compensation**: Not implemented — the AAF action set does not expose a temp-comp control.
+- **`SetZero` action**: `Action("SetZero", "")` makes the current position 0 without moving the focuser (`Toupcam_AAF(SETZERO)`); refused with `InvalidOperation` while the focuser is moving. ConformU does not test actions.
 - **ConformU**: validated with ConformU 4.3.0 (0 errors, 0 issues on Linux arm64) and re-validated with ConformU 4.5.3 on SDK 60.31488.20260519 (ToupTek StellaVita, Raspberry Pi CM4, PR #1147, 2026-10-25: 0 errors, 0 issues, 0 timing issues). A linux-arm64 build of ConformU `main` (`4.6.0-rc.1+56718.f9ae65c`) on a Raspberry Pi, 2026-11-04, after issue #2028, ran the focuser range sweep and halt-while-moving on this focuser without temperature compensation: 0 errors, 0 issues, 0 timing issues. Its legs are at most half the range (12500 steps, about 39 s at the AAF's ~325 steps/s), inside ConformU's default 60 s `FocuserTimeout`; a full 25000-step move takes about 77 s. 4.6.0-rc.1 (build 56430) — re-validated at 6.0.0-beta.8 on the StellaVita and SDK 60.31488.20260519 (#2132, 2026-12-05): 0 errors, 0 issues, 0 timing issues; the report replaces the `main`-build run. The released build skips the range sweep on a focuser without temperature compensation, so the clamps are proven by the rig check below.
 - **6.0 rig check (#2132)**: `Move(26000)` and `Move(-1000)` returned OK, the driver sent `SETPOSITION 25000` and `SETPOSITION 0` to the AAF, and the focuser stopped at both limits (#2028). During a 37 s move, nine clients made 3,336 `IsMoving`, `Position` and `Temperature` requests and the AAF saw 286 status refills, each one burst of `ISMOVING`, `GETPOSITION` and `GETTEMP`, at least 114 ms apart (#294).
 
@@ -572,15 +662,53 @@ This document lists all hardware vendors and device types that are verified to w
 - **SDK**: ZWO EAF Focuser SDK Version 1.8.1 (build target)
 - **Connection**: USB (requires libusb-1.0)
 - **EAF Pro Bluetooth**: The ZWO EAF Pro Bluetooth version will only currently work with USB connection. Bluetooth support is not yet implemented.
-- **EAF and EAFN**: the EAFN (EAF Robotic Focuser, SKU ZWO-EAFN) is served by the same driver with the same configuration as the EAF; there is no model selector. `Name` is whatever the EAF SDK reports for the unit; both validated units report `EAF`.
+- **EAF and EAFN**: the EAFN (EAF Robotic Focuser, SKU ZWO-EAFN) is served by the same driver with the same configuration as the EAF; there is no model selector. `Name` is `ZWO ` plus the model `EAFGetType()` reads at connect (`ZWO EAFN` on the rig's EAFN, whose `EAF_INFO` name reads `EAF`), falling back to the `EAF_INFO` name (decision 0024).
 - **EAF ConformU run needs `FocuserTimeout` above its default 60 s**: the EAF moves about 260 steps/s, so the range sweep's leg to 0 or to MaxStep (60000 steps, about 4 min) overruns ConformU's default and cascades into dozens of "already moving" Issues; the committed report (a linux-arm64 build of ConformU `main`, `4.6.0-rc.1+56718.f9ae65c`, on a Raspberry Pi, 2026-11-04, after issue #2028; the first ConformU build that runs the focuser range sweep on a focuser without temperature compensation) used `FocuserTimeout` 360 s in `conform.settings`: 0 errors, 0 issues, 0 timing issues.
 - **Max Step**: the EAF stops a move at the max step stored in the unit and does so silently, and `MaxStep` reports that stored value. The optional `maxStep` setting (1 to the unit's own step range; blank = leave the stored value alone) is written to the unit at connect with `EAFSetMaxStep` when it differs from the stored one, and `MaxStep` then reports it. A value above the unit's step range is clamped to it, with a warning in the log. A unit that stores max step 0 with no `maxStep` set still connects, as before the setting existed: `MaxStep` reads 0 and each `Move` is refused until Max Step is set.
+- **`SetZero` action**: `Action("SetZero", "")` makes the current position 0 without moving the focuser (`EAFResetPostion`); refused with `InvalidOperation` while the focuser is moving. ConformU does not test actions.
 
 </details>
 
 [↑ Back to top](#alpacabridge-supported-drivers)
 
 ## ObservingConditions Drivers
+
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera devices of another Alpaca server through this one (a SafetyMonitor reads unsafe once the link to the other one is lost; see SafetyMonitor Drivers). It has no hardware evidence: unit tests against a scripted upstream, a fake ConformU run for ObservingConditions (`AlpacaCore/conformu/Remote Alpaca/Fake/`), and ConformU 4.6.0-rc.1 runs against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, one report per device type that passed with no errors, warnings, issues or timing misses, in `AlpacaCore/conformu/Remote Alpaca/OmniSim/`). The Telescope has no report: its extended rate-offset tests read the rate 12-16 % short at the default 2 s poll and 5-7 % at 1 s, because the position is served from the poll (#2923). A simulator is not hardware, so it has no row here yet.
+
+### OpenWeather
+
+| Source | Connection | Linux<br>(arm64) | Status |
+|--------|------------|------------------|--------|
+| OpenWeather Current Weather API | HTTPS | ✓ | [ConformU Validation](AlpacaCore/conformu/OpenWeather/) |
+
+<details>
+<summary><strong>OpenWeather ObservingConditions Driver Notes</strong></summary>
+
+- **Source**: OpenWeather's Current Weather API (`api.openweathermap.org/data/2.5/weather`) for a configured site: temperature, humidity, ground-level pressure (`main.grnd_level`, not the sea-level value), wind speed, direction and gust, the model's cloud cover and the last hour's rain. DewPoint is computed from temperature and humidity.
+- **Configuration**: `apiKey` (required; a free key from openweathermap.org), `latitude`, `longitude`, optional `pollIntervalSeconds` (120-3600 s, default 600; the free plan allows 1000 calls a day) and `timeoutMs` (1-60000 ms).
+- **The API key** is kept in `config/secrets.json` (mode 0600), never in `registered_devices.json`, and no response returns it. The web form shows it as set or not set; leave the box empty to keep it. Removing the device deletes the key; moving it to another number needs the key entered again. Any host on the LAN can still replace it, since Alpaca has no login (decision 0007).
+- **Not served**: SkyBrightness, SkyQuality, SkyTemperature and StarFWHM. A value OpenWeather leaves out (a gust on a calm day) reads `ValueNotSet`; a sensor is supported from its first value.
+- **Fake ConformU run**: a fake report over a scripted reply (`AlpacaCore/conformu/OpenWeather/Fake/`) is fake evidence only; the table row rests on the report against the live service.
+
+</details>
+
+### PrimaLuceLab
+
+| Model | Connection | Linux<br>(arm64) | Status |
+|-------|------------|------------------|--------|
+| ECCO2 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ECCO2/) |
+
+<details>
+<summary><strong>PrimaLuceLab ECCO2 ObservingConditions Driver Notes</strong></summary>
+
+- **Connection**: the ECCO2's own USB port (FTDI FT-X, 9600 8N1), not the focuser's. Auto-detect probes FTDI and PrimaLuceLab-named ports with the module's read command; `primaluceIndex` counts ECCO modules only.
+- **Sensors**: Temperature, Humidity, Pressure (station pressure, not reduced to sea level) and DewPoint (computed from the first two). The rest answer `PropertyNotImplemented`. `AveragePeriod` is 0 only.
+- **Probes**: the Action `eccoprobes` returns the temperatures and states (ok, missing, uncalibrated) of the three probe ports, 5 to 7. AlpacaBridge only reads the module: calibrate the probes and set the LED in PrimaLuceLab's software.
+- **Read spacing**: the module reads its temperature 1.23 °C low for each read sent within about 1 s of the last one, so the driver keeps reads at least 1.5 s apart: a Refresh or a poll sooner than that serves the last reading.
+- **ConformU**: 4.6.0-rc.1 (build 56430) on a Raspberry Pi (Debian 13, arm64) over localhost, 2026-12-07, an ECCO2 with firmware 2.0 and three probes: 0 errors, 0 issues, 0 timing issues (interface version 2; DeviceState 20 ms).
+- **Protocol**: `AlpacaCore/external/PrimaLuceLab/ECCO-protocol.md`.
+
+</details>
 
 ### WeeWX
 
@@ -596,12 +724,15 @@ This document lists all hardware vendors and device types that are verified to w
 - **Configuration**: `weewxUrl` (required), optional `pollIntervalSeconds`, `timeoutMs` (1-60000 ms). A response body over 1 MiB fails the fetch.
 - **ConformU**: 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against the `v6.0.0-beta.8` release `.deb`, 2026-12-05, reading a public WeeWX station over https: 0 errors, 0 issues, 0 timing issues (interface version 2). That feed carries temperature, humidity, dew point, pressure and wind speed; the other sensors answer not implemented. It has no `dateTime` or `generation_time`, so `TimeSinceLastUpdate` counts from the last fetch.
 - **6.0 rig check (#2144)**: while disconnected `TimeSinceLastUpdate` answers `NotConnected` (#1016). The https URL connects; the station only serves https (its http address redirects there), so a plain-http feed was not tried on hardware. Refusing other schemes and the 1 MiB cap (#1718) are covered by the fake tests in `test_weewx_observingconditions.cpp` and `test_catalog_builtins.cpp`.
+- **Fake ConformU run**: a fake report over a scripted feed (`AlpacaCore/conformu/WeeWX/Fake/`) is fake evidence only; the table row rests on the hardware report.
 
 </details>
 
 [↑ Back to top](#alpacabridge-supported-drivers)
 
 ## Rotator Drivers
+
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device of another Alpaca server through this one. `IsMoving`, `Position` and `MechanicalPosition` are the values of the last poll of the other server; a move reads `IsMoving` true at once, and `Halt` is sent even while the polls fail. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-rotator-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
 
 ### iOptron
 
@@ -617,6 +748,22 @@ This document lists all hardware vendors and device types that are verified to w
 - **Capabilities**: absolute, relative and mechanical moves, Halt, hardware Reverse, IRotatorV4 Sync stored in the unit (survives a power cycle). StepSize 0.004 deg.
 - **Moves never cross 0/360**: the firmware turns the long way rather than through 0 (360 deg in about 82 s at 4.4 deg/s), so a client's move timeout must allow about 90 s. The ConformU runs here used `RotatorTimeout` 120 s; at the 60 s default, `MoveAbsolute 405` (315 to 45 deg, the long way) times out at 61 s.
 - **Tested model**: iFR 3" (model code 05, CAA firmware 260324), USB through VMware Fusion passthrough to a Debian 13 arm64 VM on Apple Silicon, ConformU 4.6.0-rc.1 run in the VM against localhost: 0 errors, 0 issues, 0 timing issues.
+
+</details>
+
+### PrimaLuceLab
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| ARCO 2 | USB (via ESATTO / SESTO SENSO 3) | ✓ | [ConformU Validation](AlpacaCore/conformu/PrimaLuceLab/ARCO%202/) |
+
+<details>
+<summary><strong>PrimaLuceLab Rotator Driver Notes</strong></summary>
+
+- **Connection**: the ARCO has no USB port of its own; it plugs into an ESATTO or SESTO SENSO 3 and shares that unit's USB link with the focuser. A connect is refused while the host unit reports its ARCO port disabled.
+- **Capabilities**: absolute/relative/mechanical moves, halt, Reverse and IRotatorV4 Sync done in the driver (the ARCO's own frame is never moved). The ARCO turns within -180..+180 degrees, so a move across 180 degrees goes the long way round.
+- **Speed**: about 1.3 degrees/s on the tested unit, so a 90 degree move takes about 70 s and a move across 180 degrees up to about 270 s. ConformU's default 60 s rotator timeout (`RotatorTimeout` in `conform.settings`) is too short; the validation run used 300 s.
+- **Tested model**: ARCO 2 on an ESATTO 2" LP, Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1 with `RotatorTimeout` 300: 0 errors, 0 issues, 0 timing issues.
 
 </details>
 
@@ -661,11 +808,52 @@ This document lists all hardware vendors and device types that are verified to w
 
 ## SafetyMonitor Drivers
 
-*No drivers currently available.*
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the SafetyMonitor device of another Alpaca server through this one. `IsSafe` reads `false` once the link is lost: at once when the other server refuses the connection, otherwise after `max(30 s, 3 x poll period)` with no answer. Before that it serves the last answer, which can be `true`, and once three polls in a row have failed it reports an error instead. ConformU 4.6.0-rc.1 passes it with no errors, warnings or issues against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30, `AlpacaCore/conformu/Remote Alpaca/OmniSim/OmniSim-safetymonitor-Linux-arm64.txt`); a simulator is not hardware, so it has no row here yet.
+
+The Jackery vendor (`jackery`, issue #3345) reads a Jackery Explorer 1000 v2 power station over Bluetooth LE through BlueZ (decision 0028). Its SafetyMonitor reads unsafe below a battery charge threshold (20 % by default) and safe again a few points higher (25 % by default); the first reading after Connect needs the higher mark, so it fails closed. `IsSafe` reads `false` once the Bluetooth link is lost, and nothing reconnects until the client connects again. The SafetyMonitor and the Switch of one unit share one Bluetooth session, so give both the same serial. On a Raspberry Pi, unblock Bluetooth once as root (`sudo rfkill unblock bluetooth`); a Pi 4 running the Wi-Fi hotspot may fail to connect, and a USB Bluetooth adapter helps.
+
+### Jackery
+
+| Device Type | Model Series | Connection | Linux<br>(arm64) | Status |
+|-------------|--------------|------------|------------------|--------|
+| Power station (battery charge threshold) | Explorer 1000 v2 | Bluetooth LE (BlueZ) | ✓ | [ConformU Validation](AlpacaCore/conformu/Jackery/Explorer%201000%20v2%20Safety%20Monitor/) |
+
+<details>
+<summary><strong>Jackery SafetyMonitor Driver Notes</strong></summary>
+
+- **Explorer 1000 v2** (Model JE-1000D; `vendor: jackery`, `deviceType: safetymonitor`) — reads unsafe below `unsafeBelowPercent` (20 % by default) and safe again at that plus `hysteresisPercent` (5 by default). Read-only: the only frame ever written to the unit is its status query.
+  - **Protocol**: the unit's own Bluetooth LE protocol (no SDK, no cloud account, no app pairing); the session key comes from the unit's own advertisement. See `.github/instructions/jackery.instructions.md` and decision 0028.
+  - **Connection**: Bluetooth LE through BlueZ on the system D-Bus, found by its 15-character serial. A cold connect takes 15 to 60 s (14 to 45 low-level attempts on the rig), so connect it before a client that waits only 5 s on a synchronous `Connected=true`; ConformU's client is one (a cold run stops at "Alpaca client timeout after: 5 seconds"). Clients using `Connect()` and `Connecting`, and Ara, are not affected.
+  - **Tested model**: Explorer 1000 v2 (JE-1000D) on the StellaVita (Raspberry Pi CM4, Debian 13 trixie arm64, BlueZ 5.82, on-board radio with the Wi-Fi hotspot on). With nothing drawing power the unit switches itself off about 10 minutes after it wakes; the link is then lost and `IsSafe` reads `false` until a client connects again.
+  - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-08, AlpacaBridge built from commit `dc36481dd` (package label 5.0.2), ConformU on the StellaVita over localhost with the device connected before the run. [Report](AlpacaCore/conformu/Jackery/Explorer%201000%20v2%20Safety%20Monitor/Linux-arm64.txt).
+
+</details>
 
 [↑ Back to top](#alpacabridge-supported-drivers)
 
 ## Switch Drivers
+
+The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Switch device of another Alpaca server through this one. The number of switches and each switch's name, range and `CanWrite` are read once at Connect; the values are those of the last poll of the other server, and a write reads back at once. ConformU 4.6.0-rc.1 ran it against the ASCOM Alpaca Simulators 0.4.0 through this server on the Raspberry Pi 5 rig (2026-11-30); it passes with no errors, warnings or issues, but notes two timing misses, `SetSwitch` and `SetSwitchValue` on the simulators' switch 0, which takes 3 s by its own settings and gives the same two straight against the simulators. The report gate refuses a timing miss, so no report is committed. A simulator is not hardware, so it has no row here yet.
+
+The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jackery Explorer 1000 v2 power station over Bluetooth LE: battery %, input and output watts, battery temperature, and hours to empty and to full (99.9 when not discharging or not charging). Every write is refused. It shares the unit's one Bluetooth session with the Jackery SafetyMonitor (see SafetyMonitor Drivers).
+
+### Celestron
+
+| Device Type | Model Series | Connection | Linux<br>(arm64) | Status |
+|-------------|--------------|------------|------------------|--------|
+| Dew Heater | Smart DewHeater Controller 2x | USB (CDC-ACM) | ✓ | [ConformU Validation](AlpacaCore/conformu/Celestron/Smart%20DewHeater%20Controller%202x/) |
+
+<details>
+<summary><strong>Celestron Switch Driver Notes</strong></summary>
+
+- **Smart DewHeater Controller 2x** (item 94035; `vendor: celestron`, `deviceType: switch`) — two dew heater outputs as 20 fixed Alpaca switches. Per heater: Power 0–100 % (sets Manual), Aggression 0–10 (sets Auto), Mode (read-only), Output W and Ring Temperature °C (-127 without a thermistor). Then the 12V Output, ambient temperature, humidity, dew point, and input voltage and current. Aggression 0 also sends Manual 0, because Auto 0 keeps heating. Opt-in **dew-point regulation** (ids 16-19, per heater a Regulate switch and a Dew Margin 0-10 °C): Regulate on captures the heater's setting, then the driver drives Manual power from the 2 s poll (PI, deadband ±0.5 °C) to hold the ring Dew Margin above the dew point; the X2's own Auto mode drew about 18 W at aggression 0/1/3 at 73–75 % RH indoors (verified on hardware), regulation needs a few watts. Regulate off, a clean Disconnect or destruction restores the captured setting; invalid inputs (no thermistor, no ambient sensor, a dew point above ambient, shorted port, failed poll) restore it too and regulation resumes when they are valid. While regulating, Output (W) is the live indicator; Power shows the Manual level Regulate off returns to (when the captured setting is Manual). It runs only while an Alpaca client is connected; after a lost link, an AlpacaBridge crash or a Pi power loss the controller keeps the last regulated level (the controller's own power-cycle behaviour is untested) and a reconnect starts with Regulate off. The 4x model is refused (untested).
+  - **Protocol**: Celestron AUX frames over USB CDC-ACM (no SDK). Identity at AUX address 0xBB (GET_VERSION), port controller at 0x17.
+  - **Connection**: auto-detect scans USB descriptors for vendor `15a2` / "Celestron" and confirms by the AUX identity reply, since the CGX mount shares that USB ID. An explicit `portPath` (Connection Manual) overrides it; Manual with no `portPath` refuses Connect instead of scanning.
+  - **Tested model**: Celestron Smart DewHeater Controller 2x (controller firmware 1.1.1270, model 1) on Linux arm64 (Raspberry Pi 4, Debian 13), 20 switches; for the ConformU run the heater cables were unplugged and nothing was on the 12V output, thermistor on heater 1.
+  - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-03, AlpacaBridge 6.1.0~nightly202612032048.g9d52bd6 built from commit `9d52bd6`; all members returned within their target response times. [Report](AlpacaCore/conformu/Celestron/Smart%20DewHeater%20Controller%202x/Linux-arm64.txt).
+  - **Regulation, live**: checked on the same controller with the EdgeHD ring on heater 1 (2026-12-03): Dew Margin 8 °C held the ring within ±0.15 °C of target on about 1.9 W; below-ambient targets drew 0 W.
+
+</details>
 
 ### Gemini
 
@@ -696,6 +884,22 @@ This document lists all hardware vendors and device types that are verified to w
 - **iMate PowerBox** (`vendor: ioptron`, `deviceType: switch`) — the iMate's on-board DC power ports via libgpiod v2 on `/dev/gpiochip1` (override with `gpioChip`). Exposes three switches: `DC3 (always on)` — the hardwired pass-through jack, read-only; `DC1` — GPIO line 118 (PD22); `DC2` — GPIO line 114 (PD18). Ports default to boolean on/off; DC1/DC2 can each opt into 0–100% soft-PWM dimming (per-port `pwm` flag, `pwmFrequencyHz` default 50 Hz) for dew heaters and flat panels — 50 Hz dims panels, confirmed on iMate hardware. Local GPIO only — independent of the iOptron mount RS-232 protocol; runs on the iMate itself under the [OpenAstro](https://github.com/open-astro/aw-flashtool) Armbian image (mainline kernel, Debian 13), which already ships libgpiod v2 plus a `gpio`-group udev rule for `/dev/gpiochip*`. A connect reads DC1/DC2 and changes neither (on the OpenAstro image they boot off); disconnecting does not power them off. What the ports do when AlpacaBridge starts is the `powerOnState` setting (leave, restore or off; decision 0021). Setup: [PowerPorts.md](AlpacaCore/PowerPorts.md#ioptron-imate).
   - **ConformU** 4.4.0 — ✓ validated on iMate hardware (Linux arm64; OpenAstro Armbian / mainline kernel, `/dev/gpiochip1`): 0 errors, 0 issues, 0 timing issues. Run against a mixed config (DC1 PWM with the full 0–100% sweep, DC2 boolean, DC3 read-only pass-through) so all three port types were exercised in one pass. Re-validated on the shared `SwitchDriver` base `DeviceState` (issue #107): all per-id properties + TimeStamp present and GET-consistent; slowest member 12 ms (report replaced by the 4.6.0-rc.1 run below).
   - **ConformU** 4.6.0-rc.1 (build 56430), 6.0 sweep (#2145), 2026-12-06: 0 errors, 0 warnings, 0 issues, 0 timing issues on the iMate (OrangePi 3 LTS, OpenAstro Armbian, kernel 6.18.44-current-sunxi64), 6.0.0~beta8 code, ConformU on the iMate over localhost, the same mixed config. The image has no libicu, so ConformU ran with `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`. While disconnected the port state members and writes answer `NotConnected` and DeviceState is empty; a write to DC3 is refused as read-only. DC1 and DC2 booted off and a port a client turned off stayed off (GPIO line low) through a Disconnect, a Connect and a service restart: Connect writes nothing ([decision 0021](docs/decisions/0021-power-port-power-on-state.md), #300). The iMate's saved 5.0.0 config loaded on the upgrade with no failed device, and a saved `pwmFrequencyHz` of 50.5 left the PowerBox unloaded and listed under failed devices while the other devices loaded (#1017). [Report](AlpacaCore/conformu/iOptron/iMate%20PowerBox/Linux-arm64.txt).
+
+</details>
+
+### Jackery
+
+| Device Type | Model Series | Connection | Linux<br>(arm64) | Status |
+|-------------|--------------|------------|------------------|--------|
+| Power station gauges (read-only) | Explorer 1000 v2 | Bluetooth LE (BlueZ) | ✓ | [ConformU Validation](AlpacaCore/conformu/Jackery/Explorer%201000%20v2%20Switch/) |
+
+<details>
+<summary><strong>Jackery Switch Driver Notes</strong></summary>
+
+- **Explorer 1000 v2** (Model JE-1000D; `vendor: jackery`, `deviceType: switch`) — six read-only gauges: Battery (%), Input Power and Output Power (W), Battery Temperature (deg C), Hours To Empty and Hours To Full (h; 99.9 when not discharging or not charging, as the Jackery app shows it). Every write is refused and the names are fixed. The names carry the unit because an Alpaca Switch has no unit field.
+  - **Connection**: shares the unit's one Bluetooth session with the Jackery SafetyMonitor, so give both the same serial; the second to connect joins the open link at once. The cold-connect note under the SafetyMonitor applies.
+  - **Tested model**: the same Explorer 1000 v2 on the StellaVita; on the rig the gauges matched the unit (75 %, 8 W out, 22.5 deg C, 57 h to empty).
+  - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-08, AlpacaBridge built from commit `dc36481dd`, ConformU on the StellaVita over localhost with the device connected before the run. [Report](AlpacaCore/conformu/Jackery/Explorer%201000%20v2%20Switch/Linux-arm64.txt).
 
 </details>
 
@@ -760,7 +964,7 @@ This document lists all hardware vendors and device types that are verified to w
 | Dew Heater | ASI2600MM Pro | USB (via Camera) | ✓ | [ConformU Validation](AlpacaCore/conformu/ZWO/Dew%20Heater%20Switch/) |
 | ASIAIR Pro 12V Power | ASIAIR Pro (Pi 4) | Local GPIO (libgpiod v2) | ✓ | [ConformU Validation](AlpacaCore/conformu/ZWO/ASIair%20Pro/) |
 | ASIAIR Plus 12V Power | ASIAIR Plus (Pi CM4) | Local GPIO (libgpiod v2) | ✓ | [ConformU Validation](AlpacaCore/conformu/ZWO/ASIair%20Plus%20(Pi%20CM4)/) |
-| ASIAIR Plus 12V Power | ASIAIR Plus (RK3568) | ZWO `pwm_gpio.ko` ioctl | ✓ | [ConformU Validation](AlpacaCore/conformu/ZWO/ASIair%20Plus%20(RK3568)/) |
+| ASIAIR Plus 12V Power | ASIAIR Plus (RK3568) | `/dev/pwm-gpio-misc` ioctl (ZWO `pwm_gpio.ko` or `pwm_gpio_compat`) | ✓ | [ConformU Validation](AlpacaCore/conformu/ZWO/ASIair%20Plus%20(RK3568)/) |
 
 <details>
 <summary><strong>ZWO Switch Driver Notes</strong></summary>
@@ -772,7 +976,7 @@ This document lists all hardware vendors and device types that are verified to w
   - **ConformU** 4.4.0 — 0 errors / 0 issues / 0 timing, Linux arm64 (Raspberry Pi 4, Debian 13 Trixie). Mixed 2 PWM (full 0–100% sweeps) + 2 boolean config. Re-validated on the shared `SwitchDriver` base `DeviceState` (issue #107): all 4 ids × per-id properties + TimeStamp, GET-consistent in 11 ms. (4.4.0 report replaced by the 2026-11-29 run.)
 - **ASIAIR Plus 12V Power — Pi CM4** (`switchType: asiair-plus-picm4`) — the CM4 ASIAIR Plus (Raspberry Pi Compute Module 4, BCM2711) shares the Pro's wiring exactly (GPIO 12/13/26/18 on `/dev/gpiochip0`, active-high, default-on), verified against live hardware (GPIO13 read back at 59%, GPIO26 at 34%). Reuses the `asiair` driver and `default_asiair_pro_config()` unchanged — `asiair-plus-picm4` is a thin router/UI alias, not a separate driver. Same arm64 / disable-stock-daemons constraints as the Pro. Setup: [PowerPorts.md](AlpacaCore/PowerPorts.md).
   - **ConformU** 4.4.0 — 0 errors / 0 issues / 0 timing, Linux arm64 (Raspberry Pi CM4, Debian 13 Trixie). Mixed 2 PWM (full 0–100% sweeps) + 2 boolean config. Re-validated on the shared `SwitchDriver` base `DeviceState` (issue #107): all 4 ids × per-id properties + TimeStamp, GET-consistent in 9 ms.
-- **ASIAIR Plus 12V Power — RK3568** (`switchType: asiair-plus-rk3568`) — Rockchip RK3568 ASIAIR Plus via ZWO's `pwm_gpio.ko` kernel module on `/dev/pwm-gpio-misc` (reverse-engineered header at `AlpacaCore/src/vendors/zwo/pwm_gpio.h`). Wrapper indices 0–3 → kernel ioctl indices 4–7 (DC1–DC4). `SET_LEVEL` polarity is inverted (`level=0` ⇒ port ON); the wrapper hides this so ASCOM `value=1` = on. PWM is userspace soft-PWM (default **50 Hz**, matching the stock daemon's `period_ns = 20,000,000`); the module's own hardware-PWM path is unreachable and GPIO bank 4 has no PWM mux. Requires the stock ZWO kernel (4.19.219) to keep `pwm_gpio.ko` loaded, plus the `99-zwo-asiair-plus.rules` udev rule and `gpio`-group membership. Setup: [PowerPorts.md](AlpacaCore/PowerPorts.md).
+- **ASIAIR Plus 12V Power — RK3568** (`switchType: asiair-plus-rk3568`) — Rockchip RK3568 ASIAIR Plus via the kernel module on `/dev/pwm-gpio-misc` (reverse-engineered header at `AlpacaCore/src/vendors/zwo/pwm_gpio.h`): ZWO's `pwm_gpio.ko` on the stock kernel (4.19.219), or the clean-room `pwm_gpio_compat` on the OpenAstro mainline image (Armbian 6.18, built by `rk-flashtool`). `PwmGpioMiscBackend` tells them apart from the device's sysfs driver at open and logs which one it found. Port lines 0–3 → kernel ioctl indices 4–7 (DC1–DC4). On stock it keeps the original, shifted decode of ZWO's ioctl numbers, the field-validated path: there the raw `SET_LEVEL` is inverted (`level=0` ⇒ port ON), an artifact of that decode, and the backend hides it. On `pwm_gpio_compat` it uses the corrected numbering, `SET_LEVEL` 1 = ON; that image is not yet field-validated. Either way ASCOM `value=1` = on. PWM is userspace soft-PWM (default **50 Hz**, matching the stock daemon's `period_ns = 20,000,000`); the module's own PWM looked unreachable under the shifted decode, is not used, and GPIO bank 4 has no hardware PWM mux. Needs one of the two modules loaded, plus the `99-zwo-asiair-plus.rules` udev rule and `gpio`-group membership. Setup: [PowerPorts.md](AlpacaCore/PowerPorts.md).
   - **ConformU** 4.4.0 — 0 errors / 0 issues / 0 timing, Linux arm64 (kernel 4.19.219 + stock `pwm_gpio.ko`). Mixed 1 PWM (full 0–100% sweep through the ioctl soft-PWM) + 3 boolean config. Re-validated on the shared `SwitchDriver` base `DeviceState` (issue #107): all 4 ids × per-id properties + TimeStamp, GET-consistent in 14 ms. This run also proved the fixed `.deb` packaging end-to-end on a stock-kernel box (bundled `99-zwo-asiair-plus.rules` + postinst `gpio` group creation — previously the device was EACCES-dead unless the shell installers had run).
 
 </details>
@@ -786,7 +990,7 @@ This document lists all hardware vendors and device types that are verified to w
 | Model Series | Connection | Linux<br>(arm64) | Status |
 |--------------|------------|------------------|--------|
 | CGX-L | USB/Serial (hand controller) | ✓ | [ConformU Validation](AlpacaCore/conformu/Celestron/) |
-| CGX | USB (direct AUX) | ✓ | [ConformU Validation](AlpacaCore/conformu/Celestron/CGX/) |
+| CGX | USB (direct AUX) or WiFi (SkyPortal adapter) | ✓ | [ConformU Validation](AlpacaCore/conformu/Celestron/CGX/) |
 
 <details>
 <summary><strong>Celestron Driver Notes</strong></summary>
@@ -802,14 +1006,25 @@ This document lists all hardware vendors and device types that are verified to w
 - **Post-slew tracking**: Tracking is re-asserted via the top-level `T` set-tracking-mode command after each slew completes; CGX-L fw 7.18 does not auto-resume tracking after goto.
 - **Pulse guiding**: Uses native MC_AUX_GUIDE (0x26) hardware command via the autoguider port. The firmware times the pulse internally — no software sleep or encoder math required. Position hold/correction pattern bridges the gap between the low-level firmware command and ASCOM coordinate expectations.
 - **Pier side**: `SideOfPier` reports actual pier side via the HC `p` command (`W` = pierWest, `E` = pierEast).
+- **Park position**: `Park` goes to the `SetPark` position when one was set since the server started. Otherwise it goes to a default, computed at each Park: Az 0, Alt 0 (level, pointing north) on an Alt-Az mount, and the visible celestial pole with the counterweights down on an equatorial mount or an unknown model. The handset GoTo takes RA and Dec, so the default needs the site; with no site known, Park parks at the current position and logs a warning (#3204). Covered on the fake mount only.
 - **GPS status**: when the connect finds the GPS module on the AUX bus, `Action("gps_status")` (listed in `SupportedActions`) returns `{"fix":<bool>,"latitude":<deg|null>,"longitude":<deg|null>,"elevation":null}` read from the module itself, so a client can tell the site came from GPS. Coordinates are `null` without a link; the mount does not report elevation. Covered on the fake mount only (no rig run).
 - **Fork mounts on a wedge (not hardware-validated)**: with the device's Alignment Mode setting at `equatorial`, a fork model reports `AlignmentMode` Polar and `Tracking=true` selects EQ tracking (mode 2 north, 3 south). This is covered by unit tests on the fake mount only; there is no ConformU run on a wedged fork mount yet, so `SideOfPier` and `DestinationSideOfPier` on a wedge are unchecked. The default (`auto`) keeps the nominal Alt-Az classification for forks.
 
 #### Direct USB backend
 
-- **Validated hardware/scope**: bare northern CGX, native Linux arm64 (OPi6-class SBC, Armbian 26.8.3 trixie, CGX on `cdc_acm`), 2026-11-11, the v6.0.0-beta.2 release package, binary `18688a0e` (`stable/6.0` `61cade85`), motor firmware not read on this run. ConformU **4.6.0.56430** (4.6.0-rc.1): **0 errors, 0 warnings, 0 issues**, **0** timing misses, all **97** timing rows passed, with both guide rates at the 0.5x sidereal default; `UTCDate` answers from the host clock and its write returns `PropertyNotImplemented` on the NTP-disciplined rig (#2166). It replaces the 2026-11-06 pass on the same host (motor firmware RA/Dec 7.18.2214, binary `27bfa9b7`, `stable/6.0` `04e01159` plus the #2166 fix, guide rates 0.25x). [Privacy-scrubbed report](AlpacaCore/conformu/Celestron/CGX/Linux-arm64-usb.txt); [earlier lab evidence (run 5)](docs/celestron-cgx-usb-motion.md#run-5-passing-qualification-and-final-software-verification).
-- **Configuration/reference**: select `protocol="cgx-aux"`, serial transport, explicit USB `portPath`, `siteLatitude` and `siteLongitude`; the AUX link is 115200 baud. No HC startup/alignment sequence is required for this backend. Connect does not home or write labels: explicitly FindHome to establish the encoder reference, then Sync as needed. Reference retention is limited to a verified, exclusively owned logical reconnect; it is not persistence across restart or proof against controller resets/HC interference.
-- **Qualification limits**: this pass covers this CGX at a northern site, not direct-USB CGX-L, southern operation or optical pointing accuracy. On this mount the first Dec guide pulse after a North-to-South reversal moves more than commanded: typically 0.2-0.7", and intermittently 1.7-2.7". The driver sends identical AUX guide commands for reversal and same-direction pulses, and the motor controllers' anti-backlash reads 0, so the extra motion is mount-side. It fails ConformU's 1.0" PulseGuide tolerance on some runs: eight runs of the 2026-11-06 build stopped on it (+1.3-2.1"), across two operator Dec gear adjustments, and three runs of v6.0.0-beta.2 (+1.2-2.0"); the published runs stayed within it. The 2026-10-31 0.5x PulseGuide North ISSUE (+39.2" measured, +37.6" expected) fits the same effect. Site, site-derived coordinates and time values in the published report are redacted.
+- **Validated hardware/scope**: bare northern CGX, native Linux arm64 (OPi6-class SBC, Armbian 26.8.3 trixie, CGX on `cdc_acm`), 2026-11-24, a development build of branch `fix/issue-2640-cgx-goto-reach` at `f170a7cb` (PR #2662, Dec home labelled a quarter turn; version file 5.0.2), binary `597a8f26`, motor firmware not read on this run. ConformU **4.6.0.56430** (4.6.0-rc.1): **0 errors, 0 warnings, 0 issues**, **0** timing misses, all **97** timing rows passed, with both guide rates at the 0.5x sidereal default; `UTCDate` answers from the host clock and its write returns `PropertyNotImplemented` on the NTP-disciplined rig (#2166). It was attempt 4 on that build: attempts 1 to 3 each stopped on a Dec PulseGuide 1.3-2.1" long (the reversal take-up under Qualification limits). It replaces the 2026-11-22 pass on the same host (branch `feat/cgx-aux-tcp-transport` at `2a5b3f81`, binary `d4a5630b`). [Privacy-scrubbed report](AlpacaCore/conformu/Celestron/CGX/Linux-arm64-usb.txt); [earlier lab evidence (run 5)](docs/celestron-cgx-usb-motion.md#run-5-passing-qualification-and-final-software-verification).
+- **Configuration/reference**: select `protocol="cgx-aux"`, serial transport, explicit USB `portPath`, `siteLatitude` and `siteLongitude`; the AUX link is 115200 baud. No HC startup/alignment sequence is required for this backend. Connect does not home or write labels: explicitly FindHome to establish the encoder reference, then Sync as needed. A Sync more than 5 degrees on the sky from the current position is refused with `InvalidValue`, and after FindHome the mount points at the pole, so slew near the target first, then Sync (this applies over WiFi too). Reference retention is limited to a verified, exclusively owned logical reconnect; it is not persistence across restart or proof against controller resets/HC interference.
+- **Raspberry Pi 5 (issue #2234)**: on a Pi 5 the stock `cdc_acm` driver kills the whole RP1 USB controller ("HC died") when it binds the CGX (`15a2:a50f`): its probe sends `SET_LINE_CODING`, which the CGX never completes. AlpacaBridge does not need to open the port for it to happen, and every other device on that controller drops too until a reboot. The workaround is an opt-in host step, not part of `host_setup.sh`: a guard script, a udev rule and a modprobe.d file keep `cdc_acm` off the CGX's control interface and bind its data interface to the generic `usbserial` driver; then set `portPath` to `/dev/serial/by-id/usb-Celestron_CGX__CGX_v1-if01-port0`. The files, the undo steps and the trade-off (every USB interface then gets its driver through the udev rule) are in [docs/celestron-cgx-pi5-usb.md](docs/celestron-cgx-pi5-usb.md). The same mount works on `cdc_acm` on the OPi6-class host of the report above.
+- **Qualification limits**: this pass covers this CGX at a northern site, not direct-USB CGX-L, southern operation or optical pointing accuracy. CGX-L motors (model `0x18xx`) are accepted but not qualified on hardware. On this mount the first Dec guide pulse after a reversal, in either direction, reads +0.5 to +0.8" long, occasionally up to +1.9" (the [2026-11-22 diagnosis](docs/celestron-cgx-usb-motion.md#2026-11-22-dec-reversal-take-up-diagnosis); earlier runs saw up to 2.8"). It is a fixed distance taken up by the first motion after the Dec motor reverses, whatever the pulse length; the AUX guide commands are identical apart from the sign. `MC_GET_POS_BACKLASH` and `MC_GET_NEG_BACKLASH` return 0, so the controller's anti-backlash is off and the take-up is mechanical. RA is not affected while tracking. ConformU's 1.0" PulseGuide Dec tolerance can fail now and then on such a pulse: eight runs of the 2026-11-06 build stopped on it (+1.3-2.1"), across two operator Dec gear adjustments, and three runs of v6.0.0-beta.2 (+1.2-2.0"); the published runs stayed within it. The 2026-10-31 0.5x PulseGuide North ISSUE (+39.2" measured, +37.6" expected) fits the same effect. Users should use the guider's Dec backlash compensation (PHD2) or guide Dec in one direction only. Site, site-derived coordinates and time values in the published report are redacted.
+
+#### SkyPortal WiFi backend
+
+- **Validated hardware/scope**: the same bare northern CGX and OPi6-class SBC, 2026-11-22, over the SkyPortal WiFi adapter (Gen4, Telit WE310G4) in its own access-point mode, the same build and binary as the USB report. ConformU **4.6.0.56430** (4.6.0-rc.1): **0 errors, 0 warnings, 0 issues**, **0** timing misses, all **97** timing rows passed, guide rates at the 0.5x default. [Privacy-scrubbed report](AlpacaCore/conformu/Celestron/CGX/Linux-arm64-wifi.txt).
+- **Configuration**: `protocol="cgx-aux"`, `connectionType="network"`, the adapter's `host` (its address or a host name) and `tcpPort` 2000, plus `siteLatitude` and `siteLongitude`. **Find adapter** on the device form listens 5 s for the adapter's UDP beacon on port 55555 and fills in its address.
+- **Adapter modes**: both work. Either this board joins the adapter's own network (`Celestron-XXXX`, where ConformU was run), or the adapter is in station mode on this board's own AlpacaBridge hotspot (2.4 GHz). Station mode was checked by hand with FindHome, GOTOs including a meridian cross, AbortSlew and Park: 0 lost replies, about 22 ms per exchange.
+- **Reconnect**: every Disconnect closes the socket and drops the home reference, so run FindHome again after each Connect ([decision 0011](docs/decisions/0011-cgx-logical-reference-continuity.md): the encoder reference is not trusted across a session).
+- **Lost replies**: the adapter sometimes drops a request. Over WiFi only, a lost reply is re-sent for reads and absolute tracking-rate writes, never for a GOTO or other motion; a lost motion reply is checked against the axis status instead.
+- **Qualification limits**: northern CGX only; no CGX-L and no southern site. CGX-L motors (model `0x18xx`) are accepted, over WiFi and USB, but not qualified on hardware.
 
 </details>
 
@@ -849,11 +1064,16 @@ This document lists all hardware vendors and device types that are verified to w
 <summary><strong>OnStep Driver Notes</strong></summary>
 
 - **Protocol**: LX200-derived serial protocol, per the firmware's own OnStepX command reference (a copy is in `AlpacaCore/external/OnStep/`) and the firmware source; no vendor SDK. OnStep is open-source firmware for DIY/retrofit mounts, commonly run on Arduino Mega/Due, Teensy, or ESP32 boards.
-- **Connection**: USB/Serial only in this project (no Wi-Fi/network config exposed). Default 9600 baud, 8N1. Auto-detection scans `/dev/serial/by-id/` (common USB-serial chip vendor IDs plus `Arduino`/`Teensy` substrings) falling back to `/dev/ttyUSB0`–`9` **and** `/dev/ttyACM0`–`9` (OnStep boards commonly enumerate as ttyACM), probing each with the `:GVP#` identity command.
-- **Tested model (TeSeek HM-17)**: OnStepX 10.23a (TeSeek build), CH340 USB-serial adapter at 9600 baud, ConformU 4.5.3 (build 56334) run on the ASIAIR Plus (RK3568) against localhost with chrony, bare mount, 2026-10-28, on the #1783 build (state served from a snapshot): 0 errors, 0 warnings, 0 issues, all members within timing targets; nothing else connected to the mount when the run starts.
+- **Connection**: USB/Serial, or Network for a Wi-Fi or Ethernet OnStepX (ESP32, or the Smart Web Server add-on; #2220, fake-tested, the rig check is tracked in #2126): the host and TCP port are typed in (default port 9998, a persistent command channel; OnStepX closes a client of the standard channel, 9999, 2 s after it connects), nothing scans the network, an unreachable controller fails Connect within the response timeout with the host and port in the message, and a TCP hangup is a lost link at once (decision 0009), with the same relink and park rules as a pulled USB cable. Serial: default 9600 baud, 8N1. Auto-detection (serial only) scans `/dev/serial/by-id/` (common USB-serial chip vendor IDs plus `Arduino`/`Teensy` substrings) falling back to `/dev/ttyUSB0`–`9` **and** `/dev/ttyACM0`–`9` (OnStep boards commonly enumerate as ttyACM), probing each with the `:GVP#` identity command.
+- **Tested model (TeSeek HM-17)**: OnStepX 10.23a (TeSeek build), CH340 USB-serial adapter at 9600 baud, ConformU 4.6.0-rc.1 (build 56430) run on the ASIAIR Plus (RK3568) against localhost with chrony, bare mount, 2026-11-07, on the #2179 build (SideOfPier from the `:GU#` letter, `CanSetPierSide` true; ConformU's SideOfPier write test flipped the mount from pierWest to pierEast): 0 errors, 0 warnings, 0 issues, all members within timing targets; nothing else connected to the mount when the run starts.
 - **Pulse guiding**: Native hardware pulse guide with mount-side timing (`:Mgn####`/`:Mgs####`/`:Mge####`/`:Mgw####`, milliseconds) — no software-timed stop thread required.
-- **SideOfPier**: Always computed from hour angle (same convention as iOptron/SynScan/Celestron) — `:GU#`'s `E`/`W` flag reports the mount's *physical* pier orientation, not ASCOM's hour-angle-defined pointing state, and using it directly failed ConformU's SideofPier check on real hardware (see `.github/instructions/onstep.instructions.md`).
-- **ConformU**: the TeSeek HM-17 report above is the OnStep validation (arm64, ConformU 4.5.3). PulseGuide ±9 East-West movement occasionally lands 1-2 residual issues right at the 0.07 s tolerance boundary on older runs — documented in `.github/instructions/onstep.instructions.md` as inherent hardware noise, root-caused via 4 independent tests, not a driver bug — accepted rather than chased with a tolerance/behavior change.
+- **SideOfPier**: On an OnStepX German mount, the side the mount is on, from `:GU#`'s pier-side letter (`T`/`W`); the hour-angle rule when the mount reports no side (parked or at home), and on fork or alt-az mounts and OnStep 4.x. OnStepX's default preferred side (Best) keeps the mount on its side past the meridian, so the hour-angle sign was wrong there and NINA skipped its flip (#2179). `DestinationSideOfPier` models the firmware's side choice, and on an OnStepX German mount `CanSetPierSide` is true: setting `SideOfPier` flips the mount with `:MNe#`/`:MNw#` (see `.github/instructions/onstep.instructions.md`).
+- **AlignmentMode**: from the mount type letter in `:GU#` (fork: Polar; alt-az and alt-alt: AltAz); OnStep 4.x sends the letter too; GermanPolar while disconnected; a status with no letter throws `DriverException` (no supported firmware omits it); connected with no `:GU#` answer since the connect it throws `DriverException`, and a latched fault throws. Not hardware-validated on a fork or alt-az mount (the HM-17 is a German mount).
+- **Tracking rates, rate offsets, guide rate, SyncToAltAz** (#2214, fake-tested; the rig check is pending): on OnStepX `TrackingRates` are sidereal, lunar, solar and King (`:TQ#`/`:TL#`/`:TS#`/`:TK#`; `TrackingRate` reads the `:GU#` rate letter, or the last known rate while tracking compensation hides it; `DriverException` before the first `:GU#` answer; a rate change zeroes the rate offsets), and turning Tracking on uses `:Te#` so a lunar, solar or King rate is kept. `RightAscensionRate` and `DeclinationRate` are settable (`:SXTR`/`:SXTD`, refused beyond the firmware's +/-1800 arcsec per sidereal second, read as 0 and refused while the rate is not sidereal). `GuideRate` is the mount's pulse-guide rate (`:GX90#`, both firmwares); `CanSetGuideRates` stays false. `SyncToAltAz` converts to RA/Dec and syncs, also while tracking. OnStep 4.x keeps sidereal only and no rate offsets (see `.github/instructions/onstep.instructions.md`).
+- **Focuser** (#2223, fake-tested; no OnStepX focuser on a rig yet, so the ConformU Focuser check is tracked in the OnStep test plan, #2126): add an **OnStep** device of type Focuser and pick the focuser number (1-6) on the controller. It shares the telescope's link (the same serial port or network address; one link per controller, whichever device connects first), and each device connects and disconnects on its own; a lost link reaches both. OnStepX only: OnStep 4.x is refused with "requires OnStepX firmware", and a focuser the firmware does not have with "OnStepX reports no focuser N". `Position` and `MaxStep` count steps from the focuser's minimum, `StepSize` is the firmware's microns per step, `Temperature` is the focuser's probe (not implemented without one), and temperature compensation is offered only with a probe. Only the addressed `:F<n>...#` commands are sent, so the controller's active focuser (used by the handset and the OnStepX web page) is never changed (see `.github/instructions/onstep.instructions.md`).
+- **Rotator** (#2221, fake-tested; no OnStepX rotator on a rig yet, so the ConformU Rotator check is tracked in the OnStep test plan, #2126): add an **OnStep** device of type Rotator. It shares the telescope's link like the focuser, and connects and disconnects on its own. OnStepX only: OnStep 4.x is refused with "requires OnStepX firmware", and a controller built without a rotator (`:GX98#` not `R` or `D`) with "OnStepX reports no rotator". `MechanicalPosition` is the firmware's angle (`:rG#`, whole arcminutes) in 0-360, a move goes to the angle inside the firmware's travel (`:rI#`/`:rM#`) and a target outside it is refused with `InvalidValue`, `IsMoving` follows the polled `:rT#`, `StepSize` is `:rD#`, and `Sync` keeps its offset across restarts like the other rotators (decision 0008). A move while the firmware's derotation is on is refused with `InvalidOperation`; the driver never turns derotation on or off. `Reverse` is the driver's own (IRotatorV4 requires `CanReverse` true; the firmware's `:rR#` reverses only its derotator): it mirrors the angle and is kept until the service restarts (see `.github/instructions/onstep.instructions.md`).
+- **Switch** (#2222, fake-tested; no OnStepX auxiliary features on a rig yet, so the ConformU Switch check is tracked in the OnStep test plan, #2126): add an **OnStep** device of type Switch. It shares the telescope's link like the focuser and the rotator, and connects and disconnects on its own. OnStepX only (OnStep 4.x is refused with "requires OnStepX firmware"). At each connect it reads the controller's auxiliary feature slots (`:GXY0#`, `:GXY<n>#`): switch ids 0..N-1 are the included slots in slot order, under the firmware's names. An on/off output is a 0/1 switch, a PWM output 0-255, a dew heater a 0/1 enable; intervalometers and hidden switches are left out, and a controller with none of the three is refused. Values are polled (`:GXX<n>#`, the first field only; power telemetry is not read), so a change in the OnStepX web page shows in the client. Every switch is writable (`:SXX<n>,V<v>#`); a value outside its range is refused with `InvalidValue` before anything is sent, and none is async (see `.github/instructions/onstep.instructions.md`).
+- **ConformU**: the TeSeek HM-17 report above is the OnStep validation (arm64, ConformU 4.6.0-rc.1). PulseGuide ±9 East-West movement occasionally lands 1-2 residual issues right at the 0.07 s tolerance boundary on older runs — documented in `.github/instructions/onstep.instructions.md` as inherent hardware noise, root-caused via 4 independent tests, not a driver bug — accepted rather than chased with a tolerance/behavior change.
 
 </details>
 
@@ -899,6 +1119,7 @@ This document lists all hardware vendors and device types that are verified to w
 - **Hand controller setup**: the driver reads pointing and `SideOfPier` from the hand controller's own model, so set the handset's date, time, time zone and site correctly, and power the mount on at its home position (counterweight bar down, pointing at the pole). On an EQM-35 Pro at a southern site with a wrong handset date, time and site and a board powered on away from home, `SideOfPier` read `pierWest` on both sides of the meridian. With the handset set up correctly, the same driver passed ConformU's SideOfPier checks (issue #243).
 - **If the handset stops answering** (connect fails the echo test, or every query times out): the SBC powers the handset over its USB cable, so power-cycling the mount with the USB still plugged in does not restart it. Unplug the handset's USB from the SBC, power-cycle the mount, bring the handset to its main screen, wait 30 s, then plug the USB back in (issue #881).
 - **Sky-Watcher HEQ5 PRO Firmware**: Hand controller firmware 4.42.00, motor controller firmware 3.46
+- **Park position**: the SynScan protocol has no park command, so `Park` is a GoTo. It goes to the `SetPark` position when one was set since the server started. Otherwise it goes to a default, computed at each Park: Az 0, Alt 0 (level, pointing north) on an Alt-Az mount, and the visible celestial pole with the counterweights down on an equatorial mount or a mount whose alignment the handset does not report. With no site known, the hemisphere is unknown, so Park parks at the current position and logs a warning (#3204). Covered on the fake mount only.
 - **Pulse guiding**: Software-timed variable-rate slew (SynScan has no hardware pulse guide command). A variable-rate slew is the motor's own speed and replaces tracking on the handset, so an RA pulse runs the motor westward at the sidereal rate plus or minus the guide rate and, while tracking, ends with the tracking command, which resumes sidereal without a stop; a Dec pulse moves at the guide rate and stops. The westward direction code follows the site's hemisphere (measured south of the equator on the EQM-35 Pro; taken from INDI's SynScan driver for the north).
 - **AZ-EQ mounts (model IDs 5/6, not hardware-validated)**: with the device's Alignment Mode setting at `altaz` or `equatorial`, `AlignmentMode`, the tracking mode (1 for Alt-Az; 2 for equatorial in either hemisphere, since 3 is PEC mode in the SynScan protocol) and the park position follow the setting. This is covered by unit tests on the fake mount only; there is no ConformU run on an AZ-EQ mount yet. Unset (`auto`) keeps today's behaviour: `AlignmentMode` and `Tracking=true` throw `DriverException`, because the hand controller does not report the active geometry.
 - **ConformU**: HEQ5 PRO validated with ConformU 4.3.0 — 0 errors, 0 issues (pulse guide tested across N/S/E/W at declinations -9, +9, -3, +3).
@@ -920,7 +1141,7 @@ This document lists all hardware vendors and device types that are verified to w
 <summary><strong>ZWO Telescope (ASI Mount) Driver Notes</strong></summary>
 
 - **Protocol**: ZWO Mount Serial Communication Protocol (see `AlpacaCore/external/ZWO/AM/ZWO_Mount_Protocol.md`)
-- **Connection**: Serial over USB, network (TCP), or **auto-detect**. **Tested and working with USB and WiFi**. PulseGuide and slew behavior validated over both USB and WiFi; timing tuned for high-latency (WiFi) connections. `connectionType: auto` probes USB serial ports and the mount's WiFi AP (`192.168.4.1:4030`) at connect time. A fresh connection must return a `:GVP#` model and a valid twelve-hex mount serial before enabling writes or reporting Connected; the serial is what refuses a foreign device. An unlisted model connects as `ZWO Mount` with a warning quoting it, and is unvalidated. Firmware must support the serial query, which has been checked on AM5 firmware 1.8.6 and 1.8.8; the paired #1523 reports below qualified 1.8.8 (the #2113 6.0 runs did not read the firmware).
+- **Connection**: Serial over USB, network (TCP), or **auto-detect**. **Tested and working with USB and WiFi**. PulseGuide and slew behavior validated over both USB and WiFi; timing tuned for high-latency (WiFi) connections. `connectionType: auto` probes USB serial ports and the mount's WiFi AP (`192.168.4.1:4030`) at connect time. A fresh connection must return a `:GVP#` model and a valid twelve-hex mount serial before enabling writes or reporting Connected; the serial is what refuses a foreign device. An unlisted model connects as `ZWO Telescope` with a warning quoting it, and is unvalidated. Firmware must support the serial query, which has been checked on AM5 firmware 1.8.6 and 1.8.8; the paired #1523 reports below qualified 1.8.8 (the #2113 6.0 runs did not read the firmware).
 - **Duplicate-mount protection** (#1523): a process-wide serial claim refuses the connection when a sibling holds the same mount and either entry uses Auto, including USB/WiFi aliases and simultaneous connects. A duplicate Auto candidate fails that attempt; it does not select another mount. Release the owner's connection before retrying. Two explicitly configured entries retain the existing policy and can still target one mount; use distinct endpoints for distinct mounts. The serial is runtime-only, not persisted or used as the ASCOM UniqueID. Fresh USB and handset WiFi serials matched on AM5 firmware 1.8.6 and after this unit's update to 1.8.8. Factory uniqueness across two units, stability across other firmware updates and other model/firmware combinations remain unverified.
 - **Tested firmware**: Earlier testing covered ZWO **firmware 1.8.8\***; the AM5 telemetry baseline used **1.8.6**, and the paired verified-identity reports used independently read mount firmware **1.8.8**. The user updated the HC too; its exact revision was not independently read. The #1681 USB refresh did not re-query firmware. The AM5 results do not requalify other models or firmware versions.
 - **AM5 telemetry baseline validated** (ConformU 4.5.2, firmware 1.8.6, Linux arm64, 2026-10-22): earlier separate USB and native handset Wi-Fi runs on the identical final-code binary each passed with 0 errors, 0 warnings, 0 issues and 0 timing issues (production build `e1e6899b`, code unchanged through `d0a21ae3`). Both bare-mount runs cover the telemetry and subsequent review fixes (#1432, #1433); USB used the mount's serial device, while Wi-Fi used the Pi's USB Wi-Fi dongle with the mount's USB cable physically disconnected. ConformU ran on localhost. Separate 40 s and queued 5 s guide checks retained Connected and resumed telemetry; 1,000 stationary CanSetPark HTTP reads took at most 3.82 ms. One earlier review run had an unexplained 0.776 s CanSetPark timing outlier, retained in the PR evidence rather than counted as clean qualification. Separate stationary tests over a local TCP-to-serial proxy on `a6124fe2` verified faulted getter/write refusal, safety-stop traffic, recovery before loss, the 30 s loss bound, positive TCP-close loss and explicit reconnect without motion replay.

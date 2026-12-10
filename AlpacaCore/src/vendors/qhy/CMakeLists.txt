@@ -8,7 +8,7 @@ if(ALPACACORE_ENABLE_QHY)
     if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
         message(FATAL_ERROR "Unsupported architecture for QHY SDK: ${CMAKE_SYSTEM_PROCESSOR}. AlpacaBridge is arm64-only.")
     endif()
-    set(QHY_SDK_ROOT "${ALPACACORE_ROOT}/external/QHY/sdk_linux_arm64_26.07.28")
+    set(QHY_SDK_ROOT "${ALPACACORE_ROOT}/external/QHY/sdk_linux_arm64")
 
     set(QHY_SDK_INCLUDE  "${QHY_SDK_ROOT}/usr/local/include")
     set(QHY_SDK_LIB_DIR  "${QHY_SDK_ROOT}/usr/local/lib")
@@ -37,6 +37,12 @@ if(ALPACACORE_ENABLE_QHY)
     )
 
     add_library(alpacacore_qhy STATIC ${QHY_SOURCES})
+
+    # The source that calls the vendor C API and the SDK header, for the fake C library tests, which compile it again
+    # against a fake in place of libqhyccd (testing instructions, #2878, #2899).
+    set_target_properties(alpacacore_qhy PROPERTIES
+        ALPACACORE_SDK_WRAPPER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/qhy_sdk_wrapper.cpp"
+        ALPACACORE_SDK_INCLUDE_DIRS "${QHY_SDK_INCLUDE}")
 
     target_include_directories(alpacacore_qhy PRIVATE
         ${CMAKE_SOURCE_DIR}/include

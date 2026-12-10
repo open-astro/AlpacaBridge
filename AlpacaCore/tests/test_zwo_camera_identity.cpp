@@ -10,13 +10,16 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/vendor/zwo/zwo_camera_driver.h>
 #include <alpacacore/vendor/zwo/zwo_camera_identity.h>
 
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "catch2_compat.h"
+#include "fake_zwo_sdk.h"
 
 using alpacacore::vendor::zwo::resolve_zwo_camera;
 using alpacacore::vendor::zwo::ZwoConfiguredIdentity;
@@ -279,4 +282,34 @@ TEST_CASE("ZWO camera identity - the unbound-entry warning names the hint and ev
     const std::string text = describe_unbound_zwo_camera(by_id, "ZWO camera ID 7 not found", &none);
     CHECK(text.find("cameraId 7 matched no attached camera") != std::string::npos);
     CHECK(text.find("The SDK enumerated no ZWO camera.") != std::string::npos);
+}
+
+TEST_CASE("ZWO camera identity - a failed save is retried on reconnect until the learned identity is stored",
+          "[zwo][camera][identity][unit]") {
+    alpacacore::test::FakeZWOSDK sdk;
+    alpacacore::vendor::zwo::ZwoCameraBinding binding;
+    binding.identity.camera_id = sdk.camera.camera_id;
+    std::vector<std::string> serials;
+    std::vector<std::string> models;
+    binding.on_identity_learned = [&](const std::string& serial, const std::string& model) {
+        serials.push_back(serial);
+        models.push_back(model);
+        if (serials.size() == 1) throw std::runtime_error("config write failed");
+    };
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera_bound(0, binding, sdk);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        camera->set_connected(true);
+        REQUIRE(camera->get_connected());
+        camera->set_connected(false);
+    }
+    CHECK(serials == std::vector<std::string>{sdk.serial, sdk.serial});
+    CHECK(models == std::vector<std::string>{sdk.camera.name, sdk.camera.name});
+}
+
+TEST_CASE("ZWO camera identity - an unconfigured entry cannot bind an attached camera",
+          "[zwo][camera][identity][unit]") {
+    const auto result = resolve_zwo_camera({}, {pro(0)}, {});
+    CHECK_FALSE(result.camera.has_value());
+    CHECK(result.failure == ZwoResolveFailure::NotFound);
+    CHECK(result.message == "Camera ID not specified");
 }

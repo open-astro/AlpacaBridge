@@ -15,6 +15,7 @@
 #include <alpacacore/util/logging.h>
 
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -113,7 +114,7 @@ void set_log_max_total_bytes(std::uintmax_t bytes);
 // before today, unless two logged days are further apart than the retention
 // (a clock jump, or a rig left off that long): then the days logged since the
 // gap count as if they had followed the last day logged before it, so the
-// earlier files stay until that many days of newer logs exist (#2292); then
+// earlier files stay until that many days of newer logs exist (#2292). Then
 // delete the oldest files until the directory fits the total size cap
 // (set_log_max_total_bytes). Safe to call repeatedly; each step is a no-op
 // when its limit is disabled. Returns the number of files removed by both.
@@ -140,5 +141,20 @@ void save_runtime_log_level(alpacacore::logging::LogLevel level);
 // Read the persisted log level, if any. Returns nullopt when the state file
 // is missing, unreadable, or contains an unrecognized level.
 std::optional<alpacacore::logging::LogLevel> load_runtime_log_level();
+
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+// Test-only (issue #2897): while installed, the file sink reads the time from
+// `clock` instead of the system clock, for the date that names today's file,
+// the retention cutoff and each line's timestamp. A case steps it across local
+// midnight to see the sink start the next day's file. One at a time.
+class ScopedLogClockForTest {
+public:
+    explicit ScopedLogClockForTest(std::function<std::chrono::system_clock::time_point()> clock);
+    ~ScopedLogClockForTest();
+
+    ScopedLogClockForTest(const ScopedLogClockForTest&) = delete;
+    ScopedLogClockForTest& operator=(const ScopedLogClockForTest&) = delete;
+};
+#endif  // ALPACAHTTP_ENABLE_TEST_HOOKS
 
 } // namespace alpacahttp::util

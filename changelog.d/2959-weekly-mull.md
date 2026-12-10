@@ -1,0 +1,3 @@
+### Added (tooling)
+
+- **Weekly mutation testing**, CI, issue #2959. `.github/workflows/mutation-weekly.yml` ("Mutation testing (weekly)") runs Mull 0.39.1 every Saturday, and on manual dispatch, on the WeeWX and Astroasis drivers on the arm64 runner. `scripts/mutation_survivors.py` compares each run's survivors with the driver's triaged baseline in `scripts/mutation_baselines/` (keyed by file, mutator and source line text, so a moved line keeps its key) and fails only on a new survivor; baseline entries that no longer survive are listed for pruning. `scheduled-failure.yml` watches the workflow, so a new survivor opens one tracked issue. `docs/development.md` says how to read the issue, add a driver and prune a baseline.

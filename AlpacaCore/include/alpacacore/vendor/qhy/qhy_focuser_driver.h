@@ -18,6 +18,7 @@
 #include <alpacacore/vendor/qhy/qhy_qfocuser_protocol_wrapper.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::qhy {
@@ -56,14 +57,20 @@ std::unique_ptr<FocuserDriver> create_qhy_focuser(int device_number, const std::
 std::unique_ptr<FocuserDriver> create_qhy_focuser(int device_number, const std::string& serial_port,
                                                   const QFocuserSettings& settings, util::TaskClock& clock);
 
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the Q-Focuser factories (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
+
 /// Port resolved at connect time by `resolver` (#659); the by-index factory
 /// below wraps it, tests inject a fake's pty path.
 std::unique_ptr<FocuserDriver> create_qhy_focuser_deferred(int device_number,
                                                            util::ConnectionResolver<QFocuserConnectionConfig> resolver,
                                                            const QFocuserSettings& settings = {});
 
-/// The serial scan behind create_qhy_focuser_by_index(); throws when nothing answers.
-QFocuserConnectionConfig resolve_qhy_focuser_by_index(int focuser_index);
+/// The serial scan behind create_qhy_focuser_by_index(); throws when nothing answers. @p roots is the scan's
+/// (enumerate_qfocuser_ports()).
+QFocuserConnectionConfig resolve_qhy_focuser_by_index(int focuser_index,
+                                                      const catalog::AttachedDeviceRoots& roots = {});
 
 /**
  * @brief Create a QHY Q-Focuser driver by auto-detecting its serial port.
@@ -73,9 +80,11 @@ QFocuserConnectionConfig resolve_qhy_focuser_by_index(int focuser_index);
  * use (0-based).
  *
  * Auto-detect by enumeration index. The scan runs at connect time, so
- * construction succeeds while the focuser is absent (#659).
+ * construction succeeds while the focuser is absent (#659). @p roots is the
+ * scan's (enumerate_qfocuser_ports()).
  */
 std::unique_ptr<FocuserDriver> create_qhy_focuser_by_index(int device_number, int focuser_index = 0,
-                                                           const QFocuserSettings& settings = {});
+                                                           const QFocuserSettings& settings = {},
+                                                           const catalog::AttachedDeviceRoots& roots = {});
 
 }  // namespace alpacacore::vendor::qhy

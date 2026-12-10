@@ -97,6 +97,14 @@ std::unique_ptr<TelescopeDriver> create_ioptron_telescope_auto_network(
     std::optional<double> site_longitude_deg = std::nullopt, std::optional<double> site_elevation_m = std::nullopt,
     std::optional<bool> sync_time_on_connect = std::nullopt, util::TaskClock& clock = util::default_task_clock());
 
+/// Issue #2766: the device's "Accept a low altitude limit" setting (config key acceptLowAltitudeLimit, default false).
+/// On, a GOTO (equatorial or Alt/Az) is no longer refused for a :GAL# altitude limit at or below -30 degrees or one
+/// that could not be read. Set it before connecting. A driver not from the factories above is ignored.
+void set_accept_low_altitude_limit(TelescopeDriver& driver, bool accept);
+
+/// The setting above; false for a driver not from the factories above.
+bool accept_low_altitude_limit(const TelescopeDriver& driver);
+
 /// Test seam: replaces the thread factory of the driver's slew slot, so a case
 /// can make a body's start fail. Call only while no start is in flight.
 /// `driver` must come from the factories above; anything else is ignored.
@@ -107,19 +115,45 @@ void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thre
 void set_zero_search_watchdog_spawn_for_testing(TelescopeDriver& driver,
                                                 std::function<std::thread(std::function<void()>)> spawn);
 
-/// Test seam (issue #2396): replaces the thread factory of the motion bound watchdog slot (the MoveAxis dead-man and
-/// the async GOTO bound), so a case can find its thread. A driver not from the factories is ignored.
+/// Replaces the stop verifier's thread factory. Install while no verification starts.
+void set_stop_verify_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam (issue #2396): replaces the thread factory of the motion bound watchdog slot (the async GOTO bound), so a
+/// case can find its thread. A driver not from the factories is ignored.
 void set_motion_bound_watchdog_spawn_for_testing(TelescopeDriver& driver,
                                                  std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam (issue #2651): replaces the thread factory of both MoveAxis cap slots (one per axis), so a case can find
+/// a cap body's thread. A driver not from the factories is ignored.
+void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
+                                         std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam (issue #2770): `hook` runs on a MoveAxis cap body each time it wakes, before its altitude floor check,
+/// with no driver lock held (it may block). Set it before the jog starts. A driver not from the factories is ignored.
+void set_jog_floor_check_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
 /// Test seam (issue #2396): whether the motion bound watchdog has a body running. False for a driver not from the
 /// factories.
 bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver);
 
-/// Test seam: turns the zero search watchdog's 1 s status reads (until a search shows motion) off or on. Off, the
-/// watchdog waits only for the 120 s bound, so a case about client reads runs with no second reader. On by default.
-/// Set it before FindHome. A driver not from the factories is ignored.
-void set_zero_search_poll_for_testing(TelescopeDriver& driver, bool enabled);
+/// Test seam (decision 0010, #2491): pauses or resumes the state poll. A paused poll keeps waiting its ticks on the
+/// task clock and probes nothing, so a case that scripts the mount's replies, or advances the clock while it counts the
+/// commands sent, does not have the poll consume them. A driver not from the factories is ignored.
+void set_state_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
+
+/// Set the clock synchronization thread factory while the slot is idle.
+void set_clock_sync_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
+/// Set the status poll thread factory on a disconnected iOptron telescope.
+void set_state_poll_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
+/// Probe the operation-lock guard of an iOptron telescope with a read-only status request (decision 0016).
+void read_status_on_calling_thread_for_testing(TelescopeDriver& driver);
+
+/// Test seam (decision 0010, #2491): one full poll tick on the calling thread, paused or not, with the effects it
+/// applies. A driver not from the factories is ignored.
+void poll_state_now_for_testing(TelescopeDriver& driver);
 
 /// Test seam: `hook` runs on the clock-sync body after its start delay (it may block or throw).
 /// Set it before connecting. A driver not from the factories above is ignored.
@@ -162,7 +196,16 @@ void set_connected_exit_hook_for_testing(TelescopeDriver& driver, std::function<
 /// runs. A driver not from the factories is ignored.
 void set_clock_sync_before_utc_exchange_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
+/// Test seam: whether the clock-sync slot has a body that has not returned. The body calls the UTC hook with true
+/// before it publishes the pass, so a case that waits on that hook waits on this too before a re-sync supersedes it.
+/// False for a driver not from the factories.
+bool clock_sync_running_for_testing(TelescopeDriver& driver);
+
 /// Test seam: the kept failure of the clock-sync slot, until its next start.
 std::optional<std::string> clock_sync_failure_for_testing(const TelescopeDriver& driver);
+
+/// Test seam: reads and clears the mount's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
+/// `driver` must come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_mount_link_lost_at_for_testing(TelescopeDriver& driver);
 
 } // namespace alpacacore::vendor::ioptron

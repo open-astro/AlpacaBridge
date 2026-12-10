@@ -16,11 +16,11 @@
 // power-cycle recovers it (EQM-35 Pro rig, 2026-09). A pty stands in for the
 // handset so the three outcomes - exact echo, silence, and a non-echo reply -
 // are exercised hardware-free.
-#ifndef _WIN32
 
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/synscan_handset_probe.h>
 #include <termios.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <string>
@@ -92,4 +92,13 @@ TEST_CASE("SynScan handset probe - a port a connected device holds is never open
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(handset.slave_path()));
 }
 
-#endif  // !_WIN32
+// open-astro#2896
+TEST_CASE("SynScan handset probe - an fd the echo cannot be written to is not a handset",
+          "[util][synscan_handset_probe]") {
+    int fds[2];
+    REQUIRE(::pipe(fds) == 0);
+    ::close(fds[1]);
+    // The read end of a pipe: the write fails (EBADF) before any read is tried.
+    CHECK_FALSE(alpacacore::util::exchange_synscan_echo_on_fd(fds[0], 200));
+    ::close(fds[0]);
+}

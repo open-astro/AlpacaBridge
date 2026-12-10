@@ -20,31 +20,42 @@
 
 #include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_iefw_protocol_wrapper.h>
+#include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
 #include "device_location_test_dir.h"
+#include "driver_rig.h"
 #include "fake_ioptron_ieaf.h"
+#include "fake_ioptron_ifr.h"
+#include "fake_ioptron_mount.h"
 #include "fake_pty_write.h"
+#include "fake_usb_serial_tree.h"
 
 namespace {
 
@@ -198,6 +209,230 @@ ioptron::ConnectionInfo mount_serial(const std::string& path) {
 
 // --- Mount (serial path of the shared protocol wrapper) ---
 
+TEST_CASE("iOptron serial discovery releases the probe claim when the model request cannot be written",
+          "[ioptron][telescope][serial][probe-write]") {
+    alpacacore::test::PtyIoptronMount mount("0025");
+    {
+        auto& syscall = alpacacore::util::tty_write_syscall_for_testing();
+        const auto previous = syscall.exchange([](int, const void*, std::size_t) -> ssize_t {
+            errno = EIO;
+            return -1;
+        });
+        struct Restore {
+            alpacacore::util::TtyWriteFn previous;
+            ~Restore() { alpacacore::util::tty_write_syscall_for_testing().store(previous); }
+        } restore{previous};
+        CHECK(ioptron::probe_ioptron_serial_port(mount.slave_path()).empty());
+    }
+    CHECK(mount.model().count(":MountInfo#") == 0);
+    CHECK_FALSE(is_serial_port_in_use(mount.slave_path()));
+    CHECK(ioptron::probe_ioptron_serial_port(mount.slave_path()) == "0025");
+    CHECK(mount.model().count(":MountInfo#") == 1);
+}
+
+TEST_CASE("iOptron serial discovery discards stale model bytes before probing", "[ioptron][telescope][serial]") {
+    FakeIoptronSerial mount("0025", 0);
+    constexpr char stale_model[] = "0036";
+    constexpr int stale_length = sizeof(stale_model) - 1;
+    REQUIRE(::write(mount.master_fd(), stale_model, stale_length) == stale_length);
+    REQUIRE(alpacacore::test::wait_until([&] {
+        int queued = 0;
+        return ::ioctl(mount.keepalive_fd(), FIONREAD, &queued) == 0 && queued == stale_length;
+    }));
+
+    CHECK(ioptron::probe_ioptron_serial_port(mount.slave_path()) == "0025");
+}
+
+// Falsified by: skipping the iEAF probe's receive flush and accepting an earlier identity.
+TEST_CASE("iOptron iEAF discovery discards an old identity already queued on the serial port",
+          "[ioptron][focuser][serial]") {
+    FakeIoptronSerial mount("", 2);
+    constexpr char stale_identity[] = "+01234020999#";
+    constexpr int stale_length = sizeof(stale_identity) - 1;
+    REQUIRE(::write(mount.master_fd(), stale_identity, stale_length) == stale_length);
+    REQUIRE(alpacacore::test::wait_until([&] {
+        int queued = 0;
+        return ::ioctl(mount.keepalive_fd(), FIONREAD, &queued) == 0 && queued == stale_length;
+    }));
+
+    ioptron::IeafDeviceInfo info;
+    REQUIRE(ioptron::probe_ieaf_port(mount.slave_path(), info));
+    CHECK(info.position == 0);
+    CHECK(info.model == 2);
+    CHECK(info.firmware == 100);
+}
+
+namespace {
+
+std::chrono::steady_clock::duration probe_retry_delay(const std::function<void()>& probe, bool fail_first) {
+    static std::atomic<int> write_attempts{0};
+    static std::chrono::steady_clock::time_point first_write;
+    static std::chrono::steady_clock::time_point retry_write;
+    static bool fail_first_write;
+    fail_first_write = fail_first;
+    write_attempts.store(0);
+    auto& syscall = alpacacore::util::tty_write_syscall_for_testing();
+    const auto previous = syscall.exchange([](int fd, const void* data, std::size_t size) -> ssize_t {
+        if (write_attempts.fetch_add(1) == 0) {
+            first_write = std::chrono::steady_clock::now();
+            if (fail_first_write) {
+                errno = EIO;
+                return -1;
+            }
+        } else {
+            retry_write = std::chrono::steady_clock::now();
+        }
+        return ::write(fd, data, size);
+    });
+    struct Restore {
+        alpacacore::util::TtyWriteFn previous;
+        ~Restore() { alpacacore::util::tty_write_syscall_for_testing().store(previous); }
+    } restore{previous};
+
+    probe();
+    REQUIRE(write_attempts.load() == 2);
+    return retry_write - first_write;
+}
+
+}  // namespace
+
+// Falsified by: dropping the discovery write or reversing the first and retry delays.
+TEST_CASE("iOptron iEAF discovery retries after its first identity request cannot be written",
+          "[ioptron][focuser][serial][probe-write]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    ioptron::IeafDeviceInfo info;
+    const auto delay = probe_retry_delay([&] { REQUIRE(ioptron::probe_ieaf_port(fake.slave_path(), info)); }, true);
+    CHECK(delay >= std::chrono::milliseconds(750));
+    CHECK(fake.connects() == 1);
+    CHECK(info.model == 2);
+    CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
+// Falsified by: dropping the write, reversing retry delays, or waiting for byte 33 of a discovery reply.
+TEST_CASE("iOptron iFR discovery retries a failed write or a full unterminated reply",
+          "[ioptron][ifr][serial][probe-write]") {
+    const bool fail_first = GENERATE(false, true);
+    CAPTURE(fail_first);
+    alpacacore::test::FakeIoptronIfr fake;
+    if (!fail_first) fake.override_reply(":DeviceInfo#", std::string(32, '0'));
+    ioptron::IfrDeviceInfo info;
+    const auto delay =
+        probe_retry_delay([&] { REQUIRE(ioptron::probe_ifr_port(fake.slave_path(), info)); }, fail_first);
+    CHECK(delay >= std::chrono::milliseconds(750));
+    CHECK(delay < std::chrono::milliseconds(2500));  // the 32-byte cap ends the read before its 2-second timeout
+    CHECK(fake.handshakes() == (fail_first ? 1 : 2));
+    CHECK(info.model == 5);
+    CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
+namespace {
+
+void check_preserves_input_on_other_tty(int fd, const std::function<void()>& connect) {
+    alpacacore::test::PtyPair unrelated("unrelated tty");
+    const int original_flags = fcntl(fd, F_GETFD);
+    const int saved_fd = original_flags >= 0 ? fcntl(fd, F_DUPFD_CLOEXEC, 43) : -1;
+    REQUIRE((original_flags >= 0 ? saved_fd >= 0 : errno == EBADF));
+    struct RestoreFd {
+        int target;
+        int backup;
+        int flags;
+
+        ~RestoreFd() {
+            if (backup >= 0) {
+                (void)dup2(backup, target);
+                (void)fcntl(target, F_SETFD, flags);
+                close(backup);
+            } else {
+                close(target);
+            }
+        }
+    } restore{fd, saved_fd, original_flags};
+    REQUIRE(dup2(unrelated.keepalive_fd(), fd) == fd);
+
+    constexpr std::string_view queued = "unrelated reply";
+    const int queued_size = static_cast<int>(queued.size());
+    const int master = unrelated.master_fd() == fd ? saved_fd : unrelated.master_fd();
+    const std::atomic<bool> stop{false};
+    REQUIRE(alpacacore::test::pty_write_bounded(master, queued.data(), queued.size(), stop) == queued.size());
+    int ready = 0;
+    REQUIRE(alpacacore::test::wait_until([&] { return ioctl(fd, FIONREAD, &ready) == 0 && ready == queued_size; }));
+
+    connect();
+    REQUIRE(ioctl(fd, FIONREAD, &ready) == 0);
+    CHECK(ready == queued_size);
+}
+
+}  // namespace
+
+// Falsified by: flushing a different descriptor when the iEAF serial link is opened.
+TEST_CASE("iOptron iEAF serial connect preserves queued input on another tty", "[ioptron][focuser][serial][fake]") {
+    const int fd = GENERATE(0, 42);
+    CAPTURE(fd);
+    alpacacore::test::FakeIoptronIeaf fake;
+    check_preserves_input_on_other_tty(fd, [&] {
+        ioptron::IeafProtocolWrapper wrapper;
+        ioptron::IeafConnectionConfig config;
+        config.serial_port = fake.slave_path();
+        REQUIRE(wrapper.connect(config).model == 2);
+    });
+    CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
+// Falsified by: leaving the port at its previous baud or flushing a descriptor other than the iFR link.
+TEST_CASE("iOptron iFR serial connect configures its port and preserves input on another tty",
+          "[ioptron][ifr][serial][fake]") {
+    const int fd = GENERATE(0, 42);
+    CAPTURE(fd);
+    FakeIoptronSerial fake("", 5);
+    set_line_speed(fake.keepalive_fd(), B9600);
+    check_preserves_input_on_other_tty(fd, [&] {
+        const auto link = ioptron::IfrLink::acquire({fake.slave_path()});
+        REQUIRE(link->info().model == 5);
+        CHECK(line_speed(fake.keepalive_fd()) == B115200);
+        CHECK(is_serial_port_in_use(fake.slave_path()));
+    });
+    CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
+// Falsified by: skipping the receive flush before a regular serial status request.
+TEST_CASE("iOptron mount serial discards a queued reply before the next query",
+          "[ioptron][telescope][serial][late-reply]") {
+    alpacacore::test::PtyIoptronMount mount("0036");
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(mount_serial(mount.slave_path())));
+
+    const std::string position_reply = "+0000000000000000001#";
+    mount.model().set_position_reply(position_reply + position_reply);
+    CHECK_NOTHROW((void)wrapper.get_position());
+    CHECK(alpacacore::test::wait_until([&] {
+        int queued = 0;
+        return ::ioctl(mount.keepalive_fd(), FIONREAD, &queued) == 0 &&
+               queued == static_cast<int>(position_reply.size());
+    }));
+
+    CHECK(wrapper.get_status().is_tracking);
+    CHECK(mount.model().count(":GLS#") == 1);
+    wrapper.disconnect();
+}
+
+// Falsified by: treating '#' as the end of the serial blind-command drain.
+TEST_CASE("iOptron mount serial drains a blind reply past a hash until the line is idle",
+          "[ioptron][telescope][serial][late-reply]") {
+    alpacacore::test::PtyIoptronMount mount("0036");
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(mount_serial(mount.slave_path())));
+
+    // Use a harmless read command to simulate a terminated reply followed by a stray
+    // acknowledgment. Inspect the queue before a later query can flush it.
+    mount.model().set_position_reply("1#1");
+    CHECK_NOTHROW(wrapper.send_command_blind(":GEP"));
+    CHECK(mount.model().count(":GEP#") == 1);
+    int queued = -1;
+    CHECK(::ioctl(mount.keepalive_fd(), FIONREAD, &queued) == 0);
+    CHECK(queued == 0);
+    wrapper.disconnect();
+}
+
 TEST_CASE("iOptron mount serial - a port another connected device holds is refused with its name",
           "[ioptron][serial][issue1202]") {
     alpacacore::test::PtyPair pty("ioptron-mount-refuse");
@@ -342,6 +577,28 @@ TEST_CASE("iOptron iEFW serial - a position read on a port retuned to VMIN=1 tim
     CHECK(line_speed(fake.keepalive_fd()) == B115200);
     CHECK(finishes_within([&] { wrapper.disconnect(); }, std::chrono::seconds(3), fake.master_fd()));
     CHECK_FALSE(is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("iOptron accessory probes release the port when the USB cable is pulled before a retry",
+          "[ioptron][serial][fake]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    const std::string path = fake.slave_path();
+    fake.set_silent(true);
+    const bool wheel = GENERATE(false, true);
+    auto probe = std::async(std::launch::async, [&] {
+        if (wheel) {
+            ioptron::IefwDeviceInfo info;
+            return ioptron::probe_iefw_port(path, info);
+        }
+        ioptron::IeafDeviceInfo info;
+        return ioptron::probe_ieaf_port(path, info);
+    });
+    const bool handshake_on_wire = alpacacore::test::wait_until([&] { return fake.connects() == 1; });
+    fake.unplug();  // the first read hangs up, and the retry cannot write another handshake
+    CHECK_FALSE(probe.get());
+    REQUIRE(handshake_on_wire);
+    CHECK(fake.connects() == 1);
+    CHECK_FALSE(is_serial_port_in_use(path));
 }
 
 // --- The three probes share the Prolific chip class ---
@@ -515,4 +772,233 @@ TEST_CASE("iOptron serial auto-detect - a changed mount index ignores the port r
     CHECK(counts.probes == 1);
     CHECK(counts.scans == 1);
     again->set_connected(false);
+}
+
+TEST_CASE("iOptron mount serial scan - finds mounts by by-id name and raw node and counts the connected mount's port",
+          "[ioptron][serial][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeIoptronSerial by_id_mount("0036", 0);
+    FakeIoptronSerial raw_mount("0012", 0);
+    alpacacore::test::PtyPair connected_port("ioptron-mount-scan-sibling");  // the connected mount: counted
+    alpacacore::test::PtyPair held_port("ioptron-mount-scan-held");          // another device's link: skipped
+    const char* by_id = "usb-FTDI_FT232R_USB_UART_A10K-if00-port0";
+    tree.add_linked_port("ttyUSB4", by_id_mount.slave_path(), "0403", "FTDI", "FT232R USB UART", by_id);
+    tree.add_linked_port("ttyUSB1", raw_mount.slave_path(), "067b", "Prolific Technology Inc.",
+                         "USB-Serial Controller");
+    tree.add_linked_port("ttyUSB2", connected_port.slave_path(), "067b", "Prolific Technology Inc.",
+                         "USB-Serial Controller");
+    tree.add_linked_port("ttyUSB3", held_port.slave_path(), "10c4", "Silicon_Labs", "CP2102 USB to UART");
+    tree.add_port("ttyUSB0", "1a86", "", "USB2.0-Ser!");  // a CH340: not a mount adapter, never opened
+    tree.add_port("ttyUSB6", "067b", "Prolific Technology Inc.", "USB-Serial Controller",
+                  "usb-Prolific_Technology_Inc._USB-Serial_Controller_F-if00-port0");  // a plain file: open fails
+    tree.add_by_id_link("usb-Prolific_Technology_Inc._USB-Serial_Controller_gone-if00-port0",
+                        (tree.dev() / "ttyUSB9").string());                             // unplugged mid-scan
+    tree.add_by_id_link("usb-Arduino_Mega_2560_75-if00", connected_port.slave_path());  // not a mount adapter
+
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(mount_serial(connected_port.slave_path())));
+    auto other = SerialPortClaim::acquire(held_port.slave_path(), SerialClaimKind::Link, "Other device");
+    REQUIRE(other);
+
+    const auto ports = ioptron::enumerate_ioptron_ports(tree.roots());
+    wrapper.disconnect();
+
+    const auto canonical = [](const std::string& path) { return std::filesystem::canonical(path).string(); };
+    REQUIRE(ports.size() == 3);
+    CHECK(ports[0].port_path == canonical(by_id_mount.slave_path()));
+    CHECK(ports[0].device_id == by_id);
+    CHECK(ports[0].model_code == "0036");
+    CHECK(ports[1].port_path == canonical(raw_mount.slave_path()));
+    CHECK(ports[1].device_id.empty());
+    CHECK(ports[1].model_code == "0012");
+    CHECK(ports[2].port_path == canonical(connected_port.slave_path()));
+    CHECK(ports[2].model_code.empty());  // counted without a probe
+}
+
+TEST_CASE("iOptron mount wrapper rejects an unterminated 64 KiB reply without losing its TCP link",
+          "[ioptron][telescope][unit][fake][reply-limit]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    ioptron::ConnectionInfo info;
+    info.type = ioptron::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = mount.port();
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(info));
+    mount.set_position_reply(std::string(65536, '0'));
+    CHECK(thrown_message([&] { (void)wrapper.send_command(":GEP", true, 15000); }) ==
+          "iOptron mount response too long");
+    CHECK(wrapper.is_connected());
+    mount.set_position_reply("");
+    CHECK_FALSE(wrapper.send_command(":GEP").empty());
+    wrapper.disconnect();
+}
+
+TEST_CASE("iOptron mount wrapper - out-of-range arguments are refused before the wire and in-range ones are sent",
+          "[ioptron][telescope][unit]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    ioptron::ConnectionInfo info;
+    info.type = ioptron::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = mount.port();
+    info.response_timeout_ms = 0;  // unset: a command waits the 5 s default
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(info));
+    const int before = static_cast<int>(mount.commands().size());
+
+    CHECK_THROWS_AS(wrapper.pulse_guide(0, -1), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(wrapper.pulse_guide(0, 100000), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(wrapper.pulse_guide(4, 100), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(wrapper.set_timezone_offset(-721), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(wrapper.set_timezone_offset(781), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(wrapper.set_tracking_rate(5), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(wrapper.set_custom_tracking_rate(0.05), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(wrapper.set_custom_tracking_rate(1.95), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(wrapper.set_guide_rates(0.005, 0.5), alpacacore::AlpacaException);
+    CHECK_THROWS_AS(wrapper.set_guide_rates(0.5, 0.05), alpacacore::AlpacaException);
+    CHECK(static_cast<int>(mount.commands().size()) == before);  // nothing reached the mount
+
+    wrapper.set_target_ra(-1.0);  // clamped to 0
+    wrapper.set_target_ra(25.0);  // clamped to 24 h
+    wrapper.set_target_dec(-95.0);
+    wrapper.set_target_dec(95.0);
+    wrapper.pulse_guide(1, 250);
+    wrapper.pulse_guide(2, 250);
+    wrapper.pulse_guide(3, 250);
+    wrapper.set_timezone_offset(-300);
+    wrapper.set_dst_observed(true);
+    wrapper.set_dst_observed(false);
+    wrapper.set_tracking_rate(2);
+    wrapper.set_custom_tracking_rate(1.2);
+    wrapper.stop_tracking();
+    wrapper.sync_to_coordinates();
+    wrapper.send_command_blind(":RT0");  // the wrapper adds the terminator
+    wrapper.disconnect();
+
+    CHECK(mount.count(":SRA000000000#") == 1);
+    CHECK(mount.count(":SRA129600000#") == 1);
+    CHECK(mount.count(":Sd-32400000#") == 1);
+    CHECK(mount.count(":Sd+32400000#") == 1);
+    CHECK(mount.count(":ZC00250#") == 1);
+    CHECK(mount.count(":ZS00250#") == 1);
+    CHECK(mount.count(":ZQ00250#") == 1);
+    CHECK(mount.count(":SG-300#") == 1);
+    CHECK(mount.count(":SDS1#") == 1);
+    CHECK(mount.count(":SDS0#") == 1);
+    CHECK(mount.count(":RT2#") == 1);
+    CHECK(mount.count(":RR12000#") == 1);
+    CHECK(mount.count(":ST0#") == 1);
+    CHECK(mount.count(":CM#") == 1);
+    CHECK(mount.count(":RT0#") == 1);
+}
+
+TEST_CASE("iOptron mount protocol - custom tracking accepts and encodes both endpoint rates",
+          "[ioptron][telescope][unit]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    ioptron::ConnectionInfo info;
+    info.type = ioptron::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = mount.port();
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(info));
+
+    CHECK_NOTHROW(wrapper.set_custom_tracking_rate(0.1000));
+    CHECK_NOTHROW(wrapper.set_custom_tracking_rate(1.9000));
+    wrapper.disconnect();
+
+    CHECK(mount.count(":RR01000#") == 1);
+    CHECK(mount.count(":RR19000#") == 1);
+}
+
+TEST_CASE("iOptron mount protocol - Park finalizes only a confirmed zero-distance park", "[ioptron][telescope][unit]") {
+    struct ParkCase {
+        const char* name;
+        double altitude;
+        double azimuth;
+        const char* park_reply;
+        bool workaround;
+        bool finalize;
+    };
+    constexpr auto park_at_10_20 =
+        "03600000"
+        "007200000"
+        "#";
+    constexpr auto park_at_10_0 =
+        "03600000"
+        "000000000"
+        "#";
+    constexpr auto park_at_0_0 =
+        "00000000"
+        "000000000"
+        "#";
+    const ParkCase cases[] = {
+        {"same nonzero position", 10.0, 20.0, park_at_10_20, true, true},
+        {"azimuth wraps through north", 10.0, 359.995, park_at_10_0, true, true},
+        {"altitude differs", 10.1, 20.0, park_at_10_20, true, false},
+        {"azimuth differs", 10.0, 20.1, park_at_10_20, true, false},
+        {"altitude at the tolerance limit", 0.01, 0.0, park_at_0_0, true, false},
+        {"azimuth at the tolerance limit", 0.0, 0.01, park_at_0_0, true, false},
+        {"park position unavailable", 10.0, 20.0, "0#", true, false},
+        {"workaround disabled", 10.0, 20.0, park_at_10_20, false, false},
+    };
+    for (const auto& scenario : cases) {
+        CAPTURE(scenario.name);
+        alpacacore::test::FakeIoptronMount mount("0036", 0.0);
+        mount.set_alt_az(scenario.altitude, scenario.azimuth);
+        mount.set_park_position_reply(scenario.park_reply);
+
+        ioptron::ConnectionInfo info;
+        info.type = ioptron::ConnectionType::Network;
+        info.host = "127.0.0.1";
+        info.tcp_port = mount.port();
+        auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+        REQUIRE(wrapper.connect(info));
+        CHECK(wrapper.park(scenario.workaround));
+        wrapper.disconnect();
+
+        CHECK(mount.count(":MP1#") == 1);
+        CHECK(mount.count(":ST0#") == (scenario.finalize ? 1 : 0));
+        if (scenario.finalize) {
+            const auto commands = mount.commands();
+            CHECK(std::find(commands.begin(), commands.end(), ":MP1#") <
+                  std::find(commands.begin(), commands.end(), ":ST0#"));
+        }
+    }
+}
+
+TEST_CASE("iOptron mount protocol - site coordinates preserve sign and hundredths of arcseconds",
+          "[ioptron][telescope][unit]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    ioptron::ConnectionInfo info;
+    info.type = ioptron::ConnectionType::Network;
+    info.host = "127.0.0.1";
+    info.tcp_port = mount.port();
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    REQUIRE(wrapper.connect(info));
+
+    wrapper.set_longitude(-73.25);
+    wrapper.set_latitude(1.25001);
+    wrapper.set_longitude(0.0);
+    wrapper.set_latitude(0.0);
+    wrapper.disconnect();
+
+    CHECK(mount.count(":SLO-26370000#") == 1);
+    CHECK(mount.count(":SLA+00450004#") == 1);
+    CHECK(mount.count(":SLO+00000000#") == 1);
+    CHECK(mount.count(":SLA+00000000#") == 1);
+}
+
+TEST_CASE("iOptron mount serial - each configured baud rate sets its line speed and an unknown one falls back to 9600",
+          "[ioptron][serial][unit]") {
+    const std::pair<int, speed_t> rates[] = {{9600, B9600},   {19200, B19200},   {38400, B38400},
+                                             {57600, B57600}, {115200, B115200}, {4800, B9600}};
+    auto& wrapper = ioptron::iOptronProtocolWrapper::instance();
+    for (const auto& [baud, speed] : rates) {
+        alpacacore::test::PtyPair pty("ioptron-mount-baud");
+        auto info = mount_serial(pty.slave_path());
+        info.baud_rate = baud;
+        REQUIRE(wrapper.connect(info));
+        CHECK(line_speed(pty.keepalive_fd()) == speed);
+        wrapper.disconnect();
+    }
 }

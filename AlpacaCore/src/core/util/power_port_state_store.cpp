@@ -24,6 +24,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 namespace alpacacore::util {
 
@@ -52,6 +53,11 @@ std::string& boot_id_override() {
     return id;
 }
 
+std::string& kernel_boot_id_path_override() {
+    static std::string p;
+    return p;
+}
+
 std::string effective_path_locked() {
     return path_override().empty() ? PowerPortStateStore::default_path() : path_override();
 }
@@ -60,11 +66,7 @@ std::string effective_boot_id_path_locked() {
     return boot_id_path_override().empty() ? PowerPortStateStore::default_boot_id_path() : boot_id_path_override();
 }
 
-std::string replace(std::string& slot, const std::string& value) {
-    std::string previous = slot;
-    slot = value;
-    return previous;
-}
+std::string replace(std::string& slot, const std::string& value) { return std::exchange(slot, value); }
 
 std::map<std::string, double> read_all(const std::string& path) {
     return read_flat_number_file(path, kTag, "power port states");
@@ -111,12 +113,13 @@ std::optional<PowerOnState> parse_power_on_state(std::string_view name) {
     return std::nullopt;
 }
 
-std::vector<std::optional<int>> plan_power_on(PowerOnState state, bool new_boot, const std::vector<PowerOnPort>& ports,
-                                              const std::map<int, double>& saved_percent) {
-    std::vector<std::optional<int>> plan(ports.size());
-    if (state == PowerOnState::Leave) {
-        return plan;
-    }
+namespace {
+
+// Fills @p plan, one entry per port. The plan is taken by value and returned: a local returned by NRVO leaves its
+// exception cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
+std::vector<std::optional<int>> fill_power_on_plan(std::vector<std::optional<int>> plan, PowerOnState state,
+                                                   bool new_boot, const std::vector<PowerOnPort>& ports,
+                                                   const std::map<int, double>& saved_percent) {
     for (std::size_t i = 0; i < ports.size(); ++i) {
         if (!ports[i].writable) {
             continue;
@@ -133,6 +136,16 @@ std::vector<std::optional<int>> plan_power_on(PowerOnState state, bool new_boot,
         plan[i] = ports[i].pwm ? static_cast<int>(std::lround(percent)) : (percent > 0.0 ? 1 : 0);
     }
     return plan;
+}
+
+}  // namespace
+
+std::vector<std::optional<int>> plan_power_on(PowerOnState state, bool new_boot, const std::vector<PowerOnPort>& ports,
+                                              const std::map<int, double>& saved_percent) {
+    if (state == PowerOnState::Leave) {
+        return std::vector<std::optional<int>>(ports.size());
+    }
+    return fill_power_on_plan(std::vector<std::optional<int>>(ports.size()), state, new_boot, ports, saved_percent);
 }
 
 std::string PowerPortStateStore::default_path() { return "config/power_port_states.json"; }
@@ -152,6 +165,11 @@ std::string PowerPortStateStore::set_boot_id_path(const std::string& path) {
 std::string PowerPortStateStore::set_current_boot_id_for_testing(const std::string& boot_id) {
     std::lock_guard<std::mutex> lock(store_mutex());
     return replace(boot_id_override(), boot_id);
+}
+
+std::string PowerPortStateStore::set_kernel_boot_id_path_for_testing(const std::string& path) {
+    std::lock_guard<std::mutex> lock(store_mutex());
+    return replace(kernel_boot_id_path_override(), path);
 }
 
 std::map<int, double> PowerPortStateStore::load(const std::string& unique_id) {
@@ -221,9 +239,11 @@ std::size_t PowerPortStateStore::prune_unknown_unique_ids(const std::set<std::st
 
 bool PowerPortStateStore::begin_server_start() {
     std::lock_guard<std::mutex> lock(store_mutex());
-    const std::string current = boot_id_override().empty() ? read_first_line(kKernelBootIdPath) : boot_id_override();
+    const std::string kernel_path =
+        kernel_boot_id_path_override().empty() ? std::string(kKernelBootIdPath) : kernel_boot_id_path_override();
+    const std::string current = boot_id_override().empty() ? read_first_line(kernel_path) : boot_id_override();
     if (current.empty()) {
-        ALPACA_LOG_WARN(kTag, std::string("Could not read the boot ID from ") + kKernelBootIdPath +
+        ALPACA_LOG_WARN(kTag, std::string("Could not read the boot ID from ") + kernel_path +
                                   "; treating this start as a service restart");
         return false;
     }

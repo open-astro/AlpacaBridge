@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
+#include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/thermal_camera_choice.h>
@@ -40,11 +41,11 @@ constexpr int kMaxThermalElements = 3;
 
 enum class ThermalElementKind : std::uint8_t { DewHeater, Fan, TailLight };
 
+// Every element (heater, fan, tail light) is writable.
 struct ThermalElement {
     ThermalElementKind kind{};
     std::string name;
     std::string description;
-    bool writable{};
     long min_value{};
     long max_value{};
 };
@@ -55,8 +56,10 @@ constexpr util::ThermalSwitchLabels kThermalLabels{"ToupTek", "dew heater or fan
 // enumerate_cameras(), which is what cameraIndex has always meant. The tail
 // light has no flag, so a camera with only that is listed without controls
 // (Auto skips it; a pinned index still binds it and the probe decides).
-std::vector<util::ThermalCameraCandidate> thermal_candidates(const std::vector<ToupCameraInfo>& cameras) {
-    std::vector<util::ThermalCameraCandidate> candidates;
+// `candidates` is a parameter, not a local, so the caller owns its cleanup if a copy throws: the function has no
+// line that only an exception reaches (#2892).
+std::vector<util::ThermalCameraCandidate> thermal_candidates(
+    const std::vector<ToupCameraInfo>& cameras, std::vector<util::ThermalCameraCandidate> candidates = {}) {
     candidates.reserve(cameras.size());
     for (std::size_t i = 0; i < cameras.size(); ++i) {
         util::ThermalCameraCandidate candidate;
@@ -74,6 +77,9 @@ class ToupTekThermalSwitchDriver : public SwitchDriver, protected alpacacore::As
 public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
+
+    // Decision 0009 rule 5: the one fault text, the status cache's latched fault, empty while healthy.
+    std::string get_link_fault() const override { return status_cache_.fault(); }
 
     ToupTekThermalSwitchDriver(int device_number, int camera_index, ToupTekSDK& sdk)
         : AsyncConnectable(kLogTag),
@@ -99,7 +105,13 @@ public:
 
     int get_device_number() const override { return device_number_; }
 
-    std::string get_name() const override { return "ToupTek Thermal Switch"; }
+    // Camera model + function (decision 0024), so two cameras' switches are told apart; "ToupTek Thermal Switch"
+    // until a connect names the camera.
+    std::string get_name() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camera_name_ == "ToupTek Camera") return "ToupTek Thermal Switch";
+        return util::branded_name("ToupTek", camera_name_) + " Thermal Switch";
+    }
 
     DeviceType get_device_type() const override { return DeviceType::Switch; }
 
@@ -121,9 +133,7 @@ public:
 
     bool get_connected() const override { return connected_.load(); }
 
-    void connect() override { start_connection_task(true); }
-    void disconnect() override { start_connection_task(false); }
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
@@ -208,26 +218,6 @@ public:
         }
     }
 
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("CommandBlind not supported", AlpacaError::NotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("CommandBool not supported", AlpacaError::NotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("CommandString not supported", AlpacaError::NotImplemented);
-    }
-
     int get_max_switch() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         if (connected_.load()) {
@@ -242,7 +232,8 @@ public:
     bool get_can_write(int id) const override {
         validate_switch_id(id);
         ensure_connected();
-        return element_copy(id).writable;
+        (void)element_copy(id);  // NotConnected / InvalidValue
+        return true;
     }
 
     bool get_can_async(int id) const override {
@@ -264,9 +255,6 @@ public:
         // Resolve the target level (max for on / min for off) from one element copy and write it
         // against that copy, so the level always belongs to the element it is written to.
         const ThermalElement element = element_copy(id);
-        if (!element.writable) {
-            throw AlpacaException(element.name + " is read-only", AlpacaError::InvalidOperation);
-        }
         // The element's own min_value/max_value are trivially in range, so no
         // separate bounds check is needed (unlike the free-value set path).
         write_element_value(id, element, state ? element.max_value : element.min_value);
@@ -343,9 +331,6 @@ public:
         validate_switch_id(id);
         ensure_connected();
         const ThermalElement element = element_copy(id);
-        if (!element.writable) {
-            throw AlpacaException(element.name + " is read-only", AlpacaError::InvalidOperation);
-        }
         // std::lround on NaN/Inf is undefined behaviour; reject non-finite
         // values from the HTTP API as InvalidValue first.
         if (!std::isfinite(value)) {
@@ -451,11 +436,10 @@ private:
             }
             return fresh;
         });
-        if (status.closed) {
+        // closed: a disconnect won the I/O lock. A frame without element `id`: a reconnect to another model
+        // replaced the elements since the caller's element_copy(), which the write path refuses the same way.
+        if (status.closed || static_cast<std::size_t>(id) >= status.values.size()) {
             throw AlpacaException("Camera handle not available", AlpacaError::NotConnected);
-        }
-        if (id < 0 || static_cast<std::size_t>(id) >= status.values.size()) {
-            throw AlpacaException("Switch ID out of range", AlpacaError::InvalidValue);
         }
         return status.values[static_cast<std::size_t>(id)];
     }
@@ -464,15 +448,9 @@ private:
     // non-null (so the read is serialised against a concurrent disconnect/close).
     int read_element_value(const ThermalElement& element) const {
         auto& sdk = sdk_;
-        switch (element.kind) {
-            case ThermalElementKind::DewHeater:
-                return sdk.get_heat(handle_);
-            case ThermalElementKind::Fan:
-                return sdk.get_fan(handle_);
-            case ThermalElementKind::TailLight:
-                return sdk.get_taillight(handle_);
-        }
-        return 0;
+        if (element.kind == ThermalElementKind::DewHeater) return sdk.get_heat(handle_);
+        if (element.kind == ThermalElementKind::Fan) return sdk.get_fan(handle_);
+        return sdk.get_taillight(handle_);
     }
 
     void ensure_connected() const {
@@ -526,7 +504,6 @@ private:
                 e.kind = ThermalElementKind::DewHeater;
                 e.name = "DewHeater";
                 e.description = "ToupTek camera anti-fog dew heater level";
-                e.writable = true;
                 e.min_value = 0;
                 e.max_value = heat_max;
                 elements.push_back(std::move(e));
@@ -537,7 +514,6 @@ private:
             e.kind = ThermalElementKind::Fan;
             e.name = "Fan";
             e.description = "ToupTek camera radiator fan speed; it cannot be turned off while the cooler is on";
-            e.writable = true;
             e.min_value = 0;
             e.max_value = static_cast<long>(info.max_fan_speed);
             elements.push_back(std::move(e));
@@ -551,11 +527,10 @@ private:
             e.kind = ThermalElementKind::TailLight;
             e.name = "TailLight";
             e.description = "ToupTek camera tail indicator LED (turn off to avoid light leaks)";
-            e.writable = true;
             e.min_value = 0;
             e.max_value = 1;
             elements.push_back(std::move(e));
-        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): no tail light, skipped
             // Camera doesn't support the tail-light option; skip it.
         }
         if (elements.empty()) {

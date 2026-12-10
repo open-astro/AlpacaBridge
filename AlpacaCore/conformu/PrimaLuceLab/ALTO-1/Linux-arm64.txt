@@ -1,0 +1,91 @@
+22:03:53.117 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42
+22:03:53.117
+22:03:53.118 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.
+22:03:53.118
+22:03:53.119 Alpaca device:  (localhost:6801 CoverCalibrator/0)
+22:03:53.119
+22:03:53.120 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6801, Alpaca device number: 0
+22:03:53.180 CreateDevice                        INFO     Alpaca device created OK
+22:03:53.180 CreateDevice                        INFO     Successfully created driver
+22:03:54.490 CreateDevice                        OK       Found a valid interface version: 2
+22:03:54.490 CreateDevice                        OK       Driver instance created successfully
+22:03:54.490
+22:03:54.490 Pre-connect checks
+22:03:54.490
+22:03:54.491 Connect to device
+22:03:54.944 Connected                           OK       Connected to device successfully using Connected = True
+22:03:55.504 Connected                           OK       Disconnected from device successfully using Connected = False
+22:03:56.020 Connect                             OK       Connected to device successfully using Connect()
+22:03:56.021
+22:03:56.024 Common Driver Methods
+22:03:56.024 InterfaceVersion                    OK       2
+22:03:56.027 Connected                           OK       True
+22:03:56.043 Description                         OK       PrimaLuceLab ALTO telescope cover motor over USB serial on /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_3486f9070dfaea119335ea1c6beb32a7-if00-port0, SN ALTO100009
+22:03:56.047 DriverInfo                          OK       AlpacaCore PrimaLuceLab ALTO CoverCalibrator Driver
+22:03:56.049 DriverVersion                       OK       5.0.2
+22:03:56.052 Name                                OK       PrimaLuceLab ALTO1
+22:03:56.052
+22:03:56.067 SupportedActions                    OK       Driver returned an empty action list
+22:03:56.067 Action                              INFO     Conform cannot test the Action method
+22:03:56.067
+22:03:56.089 DeviceState                         OK       Received 5 operational state properties.
+22:03:56.091 DeviceState                         OK         CalibratorState = NotPresent
+22:03:56.092 DeviceState                         OK         CoverState = Closed
+22:03:56.092 DeviceState                         OK         CalibratorChanging = False
+22:03:56.093 DeviceState                         OK         CoverMoving = False
+22:03:56.094 DeviceState                         OK         TimeStamp = 12/07/2026 22:03:56
+22:03:56.120 DeviceState                         INFO     Operational property Brightness was not included in the DeviceState response.
+22:03:56.120
+22:03:56.120 Properties
+22:03:56.129 CalibratorState                     OK       NotPresent
+22:03:56.132 CoverState                          OK       Closed
+22:03:56.182 MaxBrightness                       OK       CalibratorStatus is 'NotPresent' and a NotImplementedException error was generated as expected
+22:03:56.194 Brightness                          OK       CalibratorStatus is 'NotPresent' and a NotImplementedException error was generated as expected
+22:03:56.227 CalibratorChanging                  OK       False
+22:03:56.230 CoverMoving                         OK       False
+22:03:56.230
+22:03:56.230 Methods
+22:04:31.273 OpenCover                           OK       OpenCover was successful. The asynchronous open took 35.0 seconds
+22:05:05.834 CloseCover                          OK       CloseCover was successful. The asynchronous close took 34.6 seconds
+22:05:05.851 HaltCover                           OK       HaltCover completed successfully when called while the cover is stationary
+22:05:23.436 HaltCover                           OK       Cover is no longer moving after issuing the HaltCover command
+22:05:23.444 CalibratorOn                        OK       CalibratorStatus is 'NotPresent' and a NotImplementedException error was generated as expected
+22:05:23.448 CalibratorOff                       OK       CalibratorStatus is 'NotPresent' and a NotImplementedException error was generated as expected
+22:05:23.448
+22:05:23.448 Post-run Checks
+22:05:23.451 PostRunCheck                        INFO     Closing the cover...
+22:05:41.980 PostRunCheck                        INFO     Cover closed.
+22:05:41.983
+22:05:41.983 Disconnect from device
+22:05:42.503 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+22:05:42.503
+22:05:42.503 Conformance test has finished
+22:05:42.504
+22:05:42.504 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!
+22:05:42.504
+22:05:42.504 Timing Summary                               See Help for further information.
+22:05:42.504 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+22:05:42.504 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+22:05:42.505 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+22:05:42.505 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+22:05:42.505
+22:05:42.505 Connect                                      At 22:03:55.511 Connect              0.005 seconds. ✓ (STANDARD)
+22:05:42.506 InterfaceVersion                             At 22:03:56.024 InterfaceVersion     0.000 seconds. ✓ (FAST)
+22:05:42.506 Connected                                    At 22:03:56.027 Connected            0.002 seconds. ✓ (FAST)
+22:05:42.523 Description                                  At 22:03:56.043 Description          0.014 seconds. ✓ (FAST)
+22:05:42.523 DriverInfo                                   At 22:03:56.046 DriverInfo           0.002 seconds. ✓ (FAST)
+22:05:42.523 DriverVersion                                At 22:03:56.049 DriverVersion        0.003 seconds. ✓ (FAST)
+22:05:42.524 Name                                         At 22:03:56.052 Name                 0.002 seconds. ✓ (FAST)
+22:05:42.524 SupportedActions                             At 22:03:56.066 SupportedActions     0.014 seconds. ✓ (FAST)
+22:05:42.524 DeviceState                                  At 22:03:56.089 DeviceState          0.022 seconds. ✓ (FAST)
+22:05:42.524 CalibratorState                              At 22:03:56.129 CalibratorState      0.007 seconds. ✓ (FAST)
+22:05:42.524 CoverState                                   At 22:03:56.132 CoverState           0.003 seconds. ✓ (FAST)
+22:05:42.524 CalibratorChanging                           At 22:03:56.227 CalibratorChanging   0.015 seconds. ✓ (FAST)
+22:05:42.524 CoverMoving                                  At 22:03:56.230 CoverMoving          0.003 seconds. ✓ (FAST)
+22:05:42.524 OpenCover                                    At 22:03:56.255 OpenCover            0.020 seconds. ✓ (STANDARD)
+22:05:42.525 CloseCover                                   At 22:04:31.318 CloseCover           0.044 seconds. ✓ (STANDARD)
+22:05:42.525 HaltCover                                    At 22:05:05.850 HaltCover            0.015 seconds. ✓ (STANDARD)
+22:05:42.525 HaltCover                                    At 22:05:23.432 HaltCover            0.015 seconds. ✓ (STANDARD)
+22:05:42.525 Disconnect                                   At 22:05:41.988 Disconnect           0.002 seconds. ✓ (STANDARD)
+22:05:42.525
+22:05:42.525 Congratulations, all members returned within their target response times!!

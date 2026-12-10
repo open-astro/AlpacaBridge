@@ -19,8 +19,12 @@ namespace alpacacore::catalog {
 void register_builtin_schemas(DeviceCatalog& catalog) {
     register_altair_schema(catalog);
     register_astroasis_schema(catalog);
+    register_deepskydad_schema(catalog);
+    register_primalucelab_schema(catalog);
     register_skywatcher_schema(catalog);
     register_weewx_schema(catalog);
+    register_openweather_schema(catalog);
+    register_remotealpaca_schema(catalog);
     register_svbony_schema(catalog);
     register_gphoto_schema(catalog);
     register_playerone_schema(catalog);
@@ -34,6 +38,7 @@ void register_builtin_schemas(DeviceCatalog& catalog) {
     register_wandererastro_schema(catalog);
     register_zwo_schema(catalog);
     register_ioptron_schema(catalog);
+    register_jackery_schema(catalog);
 }
 
 void register_builtin_factories([[maybe_unused]] DeviceCatalog& catalog) {
@@ -43,14 +48,29 @@ void register_builtin_factories([[maybe_unused]] DeviceCatalog& catalog) {
 #ifdef ALPACACORE_ENABLE_ASTROASIS
     register_astroasis_factory(catalog);
 #endif
+#ifdef ALPACACORE_ENABLE_DEEPSKYDAD
+    register_deepskydad_factory(catalog);
+#endif
+#ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+    register_primalucelab_factory(catalog);
+#endif
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
     register_skywatcher_factory(catalog);
 #endif
 #ifdef ALPACACORE_ENABLE_WEEWX
     register_weewx_factory(catalog);
 #endif
+#ifdef ALPACACORE_ENABLE_OPENWEATHER
+    register_openweather_factory(catalog);
+#endif
+#ifdef ALPACACORE_ENABLE_REMOTEALPACA
+    register_remotealpaca_factory(catalog);
+#endif
 #ifdef ALPACACORE_ENABLE_SVBONY
     register_svbony_factory(catalog);
+#endif
+#ifdef ALPACACORE_ENABLE_SVBONY_POWER
+    register_svbony_power_factory(catalog);
 #endif
 #ifdef ALPACACORE_ENABLE_GPHOTO
     register_gphoto_factory(catalog);
@@ -88,6 +108,9 @@ void register_builtin_factories([[maybe_unused]] DeviceCatalog& catalog) {
 #endif
 #ifdef ALPACACORE_ENABLE_IOPTRON
     register_ioptron_factory(catalog);
+#endif
+#ifdef ALPACACORE_ENABLE_JACKERY
+    register_jackery_factory(catalog);
 #endif
 #ifdef ALPACACORE_ENABLE_ZWO
     register_zwo_thermal_camera_lister(catalog);

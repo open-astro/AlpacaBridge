@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <atomic>
@@ -82,9 +83,16 @@ std::optional<int> cfw3_parse_slot(char reply);
  * device behind it: every CP2102 on the machine that is not a CFW3 is reset
  * too, and a wheel costs its ~17 s boot. Prefer an explicit port when the
  * machine has other CP210x adapters. Ports held open by another connected
- * device are skipped.
+ * device are skipped. @p roots names the by-id, raw node and sysfs tty
+ * directories the scan reads; tests point them at a fake tree.
  */
-std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms = 25000);
+std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms = 25000,
+                                               const catalog::AttachedDeviceRoots& roots = {});
+
+/// The USB descriptor tokens of a QHY CFW3 adapter: the raw-node filter of the scan above
+/// matches them, and the catalog registers them as the device's USB identity
+/// for the attacheddevices listing (#2312), so the two read one list.
+const std::vector<std::string>& cfw3_usb_tokens();
 
 /**
  * @brief Protocol wrapper for the QHYCFW3 USB serial protocol.
@@ -130,7 +138,8 @@ public:
 
     /**
      * @brief False once a transaction has seen the port die since the last
-     * connect(): POLLHUP, EOF, or EIO/ENXIO/ENODEV/EBADF (the #445 shape).
+     * connect(): POLLHUP, EOF, or EIO/ENXIO/ENODEV/EBADF (the #445 shape; the
+     * util::SerialLink verdict since #2262).
      * The fd is released at that moment and every later command throws
      * NotConnected until a new connect(). Lock-free.
      */

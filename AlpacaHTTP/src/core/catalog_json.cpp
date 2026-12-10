@@ -26,6 +26,8 @@
 #include <variant>
 #include <vector>
 
+#include "../http/device_call.h"  // to_lower_copy
+
 namespace alpacahttp::catalog_json {
 
 namespace {
@@ -189,14 +191,12 @@ const char* role_to_string(Role role) {
     return "Plain";
 }
 
+// field_to_json calls this for string and record lists.
 bool default_is_empty_list(const FieldRef& f) {
     if (f.kind == FieldRef::Kind::StringList) {
         return std::get<std::vector<std::string>>(f.default_value).empty();
     }
-    if (f.kind == FieldRef::Kind::RecordList) {
-        return std::get<std::vector<DeviceConfig>>(f.default_value).empty();
-    }
-    return false;
+    return std::get<std::vector<DeviceConfig>>(f.default_value).empty();
 }
 
 nlohmann::json field_to_json(const FieldRef& f) {
@@ -235,12 +235,6 @@ nlohmann::json field_to_json(const FieldRef& f) {
         j["fields"] = std::move(nested);
     }
     return j;
-}
-
-std::string to_lower(std::string_view s) {
-    std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return std::tolower(c); });
-    return out;
 }
 
 }  // namespace
@@ -310,27 +304,36 @@ int get_int(const nlohmann::json& config, const char* key, int fallback) {
     throw_wrong_type(key, *it);
 }
 
-nlohmann::json json_from_config(const alpacacore::catalog::DeviceConfig& config) {
-    nlohmann::json out = nlohmann::json::object();
+namespace {
+
+// `out` comes in as an empty object, by value: a local returned by name would
+// leave its exception cleanup on the closing brace, a line no input reaches (#2897).
+nlohmann::json json_from_config_into(nlohmann::json out, const alpacacore::catalog::DeviceConfig& config) {
     for (const auto& [key, value] : config.entries()) {
         out[key] = value_to_json(value);
     }
     return out;
 }
 
+}  // namespace
+
+nlohmann::json json_from_config(const alpacacore::catalog::DeviceConfig& config) {
+    return json_from_config_into(nlohmann::json::object(), config);
+}
+
 nlohmann::json describe_json(const alpacacore::catalog::DeviceCatalog& catalog) {
     auto views = catalog.describe();
     std::sort(views.begin(), views.end(), [](const auto& a, const auto& b) {
         if (a.key.vendor != b.key.vendor) return a.key.vendor < b.key.vendor;
-        return to_lower(alpacacore::device_type_to_string(a.key.type)) <
-               to_lower(alpacacore::device_type_to_string(b.key.type));
+        return to_lower_copy(std::string(alpacacore::device_type_to_string(a.key.type))) <
+               to_lower_copy(std::string(alpacacore::device_type_to_string(b.key.type)));
     });
 
     nlohmann::json out = nlohmann::json::array();
     for (const auto& view : views) {
         nlohmann::json descriptor;
         descriptor["vendor"] = view.key.vendor;
-        descriptor["deviceType"] = to_lower(alpacacore::device_type_to_string(view.key.type));
+        descriptor["deviceType"] = to_lower_copy(std::string(alpacacore::device_type_to_string(view.key.type)));
         descriptor["displayName"] = std::string(view.display_name);
         if (!view.vendor_label.empty()) descriptor["vendorLabel"] = std::string(view.vendor_label);
         descriptor["available"] = view.available;

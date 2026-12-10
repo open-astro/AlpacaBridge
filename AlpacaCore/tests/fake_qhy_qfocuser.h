@@ -37,12 +37,14 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "connect_hold_gate.h"
 #include "fake_pty_write.h"
 
 namespace alpacacore::test {
@@ -144,6 +146,15 @@ public:
     void set_garbage(bool on) { garbage_.store(on); }
     int kicks() const { return kicks_.load(); }
 
+    /// True once the fake has read and acted on every byte the driver wrote: nothing unread on the master and no
+    /// batch still being handled. A command's reply goes out from inside its batch, before the newline kick that
+    /// follows it is counted, so kicks() and count() are complete only once this holds.
+    bool quiescent() const {
+        int unread = 0;
+        if (ioctl(pty_.master_fd(), FIONREAD, &unread) != 0) return false;
+        return unread == 0 && !handling_.load();
+    }
+
     /// Stay silent: every command is recorded and none is answered, the shape
     /// of a hung MCU behind a healthy port. The link stays alive, so the driver
     /// sees timeouts, never a vanished node. Each unanswered exchange costs the
@@ -169,6 +180,15 @@ public:
     std::chrono::steady_clock::time_point last_duplicate_frame_at() const {
         return std::chrono::steady_clock::time_point(std::chrono::nanoseconds(duplicate_frame_at_ns_.load()));
     }
+
+    /// Answer every command with id @p cmd_id with @p text from now on, in place of the firmware's reply: a reply
+    /// missing a field, or several objects in one write. An empty @p text leaves that command unanswered.
+    void set_reply(int cmd_id, const std::string& text) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        replies_[cmd_id] = text;
+    }
+
+    void send_raw(const std::string& bytes) { pty_write_bounded(pty_.master_fd(), bytes, stop_); }
 
 private:
     // The rig's frame: the reading fields carry INT_MIN/INT_MAX and an unquoted key of raw bytes ends it, so it does
@@ -223,8 +243,14 @@ private:
             pfd.fd = pty_.master_fd();
             pfd.events = POLLIN;
             if (poll(&pfd, 1, 20) <= 0) continue;
+            // Raised before the read so quiescent() never sees the bytes neither unread nor in hand; lowered once
+            // the whole batch is handled.
+            handling_.store(true);
             const ssize_t n = read(pty_.master_fd(), buf, sizeof(buf));
-            if (n <= 0) continue;
+            if (n <= 0) {
+                handling_.store(false);
+                continue;
+            }
             for (ssize_t i = 0; i < n; ++i) {
                 if (pending.empty() && buf[i] != '{') {
                     if (buf[i] == '\n') {
@@ -255,6 +281,7 @@ private:
                 }
             }
             swallow_outs_ = false;  // only the bytes that arrived during a quiet window
+            handling_.store(false);
         }
     }
 
@@ -280,7 +307,7 @@ private:
         if (hold_id == 0 || hold_id == id) {
             if (const int hold_ms = hold_ms_.exchange(0); hold_ms > 0) {
                 hold_id_.store(0);
-                std::this_thread::sleep_for(std::chrono::milliseconds(hold_ms));
+                alpacacore::test::connect_hold(std::chrono::milliseconds(hold_ms));  // connect_hold_gate.h
             }
         }
 
@@ -327,6 +354,11 @@ private:
             default:
                 return;  // unknown command: the firmware stays silent
         }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (const auto it = replies_.find(id); it != replies_.end()) reply = it->second;
+        }
+        if (reply.empty()) return;  // set_reply(id, ""): silent
         if (garbage_.load()) {
             pty_write_bounded(pty_.master_fd(), std::string(300, '{'), stop_);
             return;
@@ -356,7 +388,8 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> commands_;
-    std::vector<std::string> wire_;  // commands and kicks in wire order, guarded by mutex_
+    std::vector<std::string> wire_;       // commands and kicks in wire order, guarded by mutex_
+    std::map<int, std::string> replies_;  // set_reply(), guarded by mutex_
 
     std::atomic<int> position_{1000};
     std::atomic<int> target_{1000};
@@ -385,6 +418,7 @@ private:
     std::optional<std::chrono::steady_clock::time_point> quiet_until_;
     bool held_is_fresh_telemetry_ = false;
     bool swallow_outs_ = false;
+    std::atomic<bool> handling_{false};
 };
 
 }  // namespace alpacacore::test

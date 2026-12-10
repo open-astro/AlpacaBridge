@@ -1,5 +1,5 @@
 # Altair Astro vendor support
-# Uses vendored SDK in external/Altair/altaircamsdk.20260531
+# Uses vendored SDK in external/Altair/altaircamsdk
 #
 # Altair cameras are ToupTek OEM hardware and altaircam is the ToupTek SDK
 # renamed, so this target holds only the Altair SDK wrapper (the shared
@@ -16,7 +16,7 @@ if(ALPACACORE_ENABLE_ALTAIR)
     endif()
 
     get_filename_component(ALPACACORE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-    set(ALTAIR_SDK_ROOT "${ALPACACORE_ROOT}/external/Altair/altaircamsdk.20260531")
+    set(ALTAIR_SDK_ROOT "${ALPACACORE_ROOT}/external/Altair/altaircamsdk")
     set(ALTAIR_SDK_INCLUDE "${ALTAIR_SDK_ROOT}/inc")
 
     if(NOT EXISTS "${ALTAIR_SDK_INCLUDE}/altaircam.h")
@@ -42,6 +42,12 @@ if(ALPACACORE_ENABLE_ALTAIR)
         altair_camera_driver.cpp
         altair_catalog.cpp
     )
+
+    # The source that calls the vendor C API and the SDK header, for the fake C library tests, which compile it again
+    # against a fake in place of libaltaircam.so (testing instructions, #2878, #2903).
+    set_target_properties(alpacacore_altair PROPERTIES
+        ALPACACORE_SDK_WRAPPER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/altair_sdk_wrapper.cpp"
+        ALPACACORE_SDK_INCLUDE_DIRS "${ALTAIR_SDK_INCLUDE}")
 
     target_include_directories(alpacacore_altair PRIVATE
         ${CMAKE_SOURCE_DIR}/include

@@ -12,9 +12,13 @@
 
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
+#include <alpacacore/util/camera_frame_request.h>
 #include <alpacacore/util/capture_session.h>
+#include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/frame_layout.h>
 #include <alpacacore/util/image_validation.h>
+#include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/playerone/playerone_camera_driver.h>
@@ -30,11 +34,13 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace alpacacore::vendor::playerone {
@@ -66,32 +72,20 @@ SensorType bayer_to_sensor_type(PlayerOneBayerPattern pattern) {
     return SensorType::RGGB;
 }
 
-std::size_t bytes_per_pixel(PlayerOneImageFormat format) {
+// The buffer layout of a Player One pixel format; Player One RGB24 is B,G,R per pixel, and Alpaca planes are R,G,B.
+util::FrameFormat frame_format(PlayerOneImageFormat format) {
     switch (format) {
         case PlayerOneImageFormat::Raw16:
-            return 2;
+            return util::FrameFormat::Mono16;
         case PlayerOneImageFormat::Raw8:
         case PlayerOneImageFormat::Mono8:
-            return 1;
+            return util::FrameFormat::Mono8;
         case PlayerOneImageFormat::Rgb24:
-            return 3;
+            return util::FrameFormat::Bgr24;
         case PlayerOneImageFormat::Unknown:
             break;
     }
     alpacacore::util::throw_invalid_camera_image("unsupported Player One pixel format");
-}
-
-std::size_t checked_frame_bytes(int width, int height, std::size_t pixel_bytes) {
-    if (width <= 0 || height <= 0) {
-        alpacacore::util::throw_invalid_camera_image("frame dimensions must be positive");
-    }
-    const auto w = static_cast<std::size_t>(width);
-    const auto h = static_cast<std::size_t>(height);
-    constexpr auto max_size = std::numeric_limits<std::size_t>::max();
-    if (w > max_size / h || w * h > max_size / pixel_bytes) {
-        alpacacore::util::throw_invalid_camera_image("frame dimensions overflow the buffer size");
-    }
-    return w * h * pixel_bytes;
 }
 
 bool format_is_supported(const std::vector<PlayerOneImageFormat>& supported, PlayerOneImageFormat candidate) {
@@ -141,6 +135,16 @@ PlayerOneImageFormat choose_default_format(const PlayerOneCameraInfo& info) {
     return PlayerOneImageFormat::Raw16;
 }
 
+// The frame-request texts (#2261) in Player One's words.
+constexpr util::CameraRequestTexts kRequestTexts = [] {
+    util::CameraRequestTexts texts;
+    texts.duration_invalid = "Exposure duration must be non-negative";
+    texts.duration_overflow = "Exposure duration must be non-negative";
+    texts.frame_start_off_sensor = "ROI extends beyond sensor bounds";
+    return texts;
+}();
+static_assert(util::all_texts_set(kRequestTexts), "every frame-request text is set");
+
 }  // namespace
 
 class PlayerOneCameraDriver : public CameraDriver, protected alpacacore::AsyncConnectable {
@@ -171,20 +175,16 @@ public:
             ALPACA_LOG_WARN("PlayerOne", "Error stopping the exposure during destruction: " + stop_error);
         }
         session_.disconnect_and_join();
-        if (connected_.load()) {
+        if (link_.is_open() || !link_.reason().empty()) {
             try {
                 apply_connected(false);
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN("PlayerOne", "Error during destruction: " + std::string(e.what()));
                 force_release_camera();
             }
-        } else {
-            try {
-                stop_pulse_guide_thread();
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("PlayerOne", "Error stopping pulse guide during destruction: " + std::string(e.what()));
-            }
         }
+        // Disconnected, no pulse body runs (the disconnect joined it) and none is kept failing (the disconnect cleared
+        // it); pulse_slot_ joins anything else as it is destroyed.
     }
 
     int get_device_number() const override { return device_number_; }
@@ -194,7 +194,7 @@ public:
         // survives a disconnect.
         std::lock_guard<std::mutex> lock(mutex_);
         if (!cached_name_.empty()) {
-            return cached_name_;
+            return util::branded_name("Player One", cached_name_);
         }
         return "Player One Camera";
     }
@@ -224,11 +224,17 @@ public:
 
     int get_interface_version() const override { return 4; }  // ICameraV4 (Platform 7)
 
-    bool get_connected() const override { return connected_.load(); }
+    // Lock-free: one atomic load of the link word (check_docs_drift.py classifies get_connected() by its body).
+    bool get_connected() const override { return util::LinkEpoch::is_open(link_.load()); }
 
-    void connect() override { start_connection_task(true); }
-    void disconnect() override { start_connection_task(false); }
-    bool get_connecting() const override { return connection_task_active(); }
+    // Decision 0009 rule 5: the loss reason, kept until the next Connect or Disconnect.
+    std::string get_link_fault() const override { return link_.reason(); }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_.consume_lost_at();
+    }
+
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override { apply_connected(connected); }
 
@@ -236,21 +242,6 @@ public:
     void apply_connected(bool connected) {
         std::lock_guard<std::mutex> transition_lock(transition_mutex_);
         std::unique_lock<std::mutex> pulse_lifecycle_lock(pulse_guide_lifecycle_mutex_, std::defer_lock);
-        // A disconnect that leaves the camera connected (a gate below, a pulse stop that throws) must not
-        // leave the session closed: a StartExposure would raise NotConnected on a connected camera.
-        struct ReopenIfConnected {
-            PlayerOneCameraDriver& driver;
-            bool closed = false;
-            ~ReopenIfConnected() {
-                if (closed && driver.connected_.load()) {
-                    try {
-                        driver.session_.open();
-                    } catch (const std::exception& e) {
-                        ALPACA_LOG_WARN("PlayerOne", "Could not reopen the exposure session: " + std::string(e.what()));
-                    }
-                }
-            }
-        } reopen{*this};
         std::string exposure_stop_error;
         if (!connected) {
             // Stop the SDK exposure, then join the body BEFORE taking mutex_ and closing the camera, so the
@@ -275,26 +266,34 @@ public:
             // join clears the Ready frame, the kept failure and LastExposure*.
             pulse_lifecycle_lock.lock();
             stop_pulse_guide_thread_locked();
+            // A disconnect that leaves the camera connected (a failed SDK or pulse stop) returns or throws before
+            // this close, so a StartExposure never meets a closed session on a connected camera: past it, every
+            // path below publishes connected_ false (a connect in flight records the disconnect only while
+            // connected_ is already false).
             if (exposure_stop_error.empty()) {
-                reopen.closed = true;
                 session_.disconnect_and_join();
             }
+        } else if (!link_.reason().empty()) {
+            // A relink after a loss: the failed body is joined before the open it may still use is closed.
+            session_.disconnect_and_join();
         }
         std::unique_lock<std::mutex> lock(mutex_);
         // Base gates BEFORE the idempotency check: a sync disconnect during an
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
         // newer pending disconnect by staying down.
-        if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+        if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        if (connected && consume_pending_disconnect(link_.is_open())) {
             return;
         }
         if (!connected && !exposure_stop_error.empty()) {
             throw AlpacaException(exposure_stop_error, AlpacaError::DriverException);
         }
-        if (connected == connected_.load()) {
+        // A Disconnect of a lost link (Connected already reads false) still tears down: it drops the kept loss reason
+        // (decision 0009 rule 5) and closes an open the loss left behind.
+        if (connected == link_.is_open() && (connected || link_.reason().empty())) {
             // Idempotent (ASCOM): a redundant Connect/Disconnect is a no-op and must
             // NOT reset exposure state. The Platform-7 `connect` endpoint calls
             // connect() unconditionally, so wiping here would abort an in-flight
@@ -308,6 +307,10 @@ public:
             // Decision 0016 rule 4: the handshake runs under transition_mutex_ with mutex_
             // released, so Name and the other identity getters answer while the SDK opens.
             // Everything it learns lands in locals and is published under mutex_ at the end.
+            // A new epoch first, the loss reason cleared with it: a call that captured the lost link cannot drop this
+            // one. The relink consumes the loss stamp (decision 0009 rule 3) and closes an open the loss left.
+            (void)link_.begin_connect();
+            release_open_locked();
             connect_in_flight_.store(true);
             const std::optional<bool> session_cooler_on = session_cooler_on_;
             const std::optional<int> session_target_c = session_target_c_;
@@ -372,7 +375,7 @@ public:
                 }
                 bool format_verified = false;
                 try {
-                    static_cast<void>(bytes_per_pixel(format));
+                    static_cast<void>(frame_format(format));
                     format_verified = sdk.get_image_format(camera_id) == format;
                 } catch (const std::exception& e) {
                     ALPACA_LOG_DEBUG("PlayerOne", "image format readback failed: " + std::string(e.what()));
@@ -439,6 +442,7 @@ public:
                 restore_session_cooler(camera_id, info, caps, session_cooler_on, session_target_c);
 
                 lock.lock();
+                open_id_ = camera_id;
                 camera_info_ = info;
                 camera_info_valid_ = true;
                 if (!info.name.empty()) cached_name_ = info.name;
@@ -464,7 +468,7 @@ public:
 
             reset_exposure_state_locked();
             session_.open();
-            connected_.store(true);
+            link_.publish_open();
             return;
         }
 
@@ -474,15 +478,12 @@ public:
         // throwing close can't trap the driver half-connected — same order as
         // the switch/EFW siblings, per the driver-lifecycle.instructions.md disconnect rule (#116).
         // The exposure body is already joined (disconnect_and_join() above).
-        const int close_id = (camera_info_valid_ && camera_info_.camera_id >= 0) ? camera_info_.camera_id : -1;
         camera_info_ = {};
         camera_info_valid_ = false;
         caps_ = {};
         reset_exposure_state_locked();
-        connected_.store(false);
-        if (close_id >= 0) {
-            sdk.close_camera(close_id);
-        }
+        link_.begin_disconnect();  // the loss stamp stays for the next Connect (decision 0009 Alternative E)
+        release_open_locked();
     }
 
     std::vector<std::string> get_supported_actions() const override {
@@ -524,15 +525,6 @@ public:
         const std::string name = to_lower_copy(action_name);
         return name == "getheaterpower" || name == "setheaterpower" || name == "getfanpower" || name == "setfanpower";
     }
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
 
     int get_bayer_offset_x() const override {
         ensure_connected();
@@ -555,12 +547,12 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return bin_;
     }
-    void set_bin_x(int bin_x) override { set_bin_common(bin_x, bin_x); }
+    void set_bin_x(int bin_x) override { set_bin_common(bin_x); }
     int get_bin_y() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         return bin_;
     }
-    void set_bin_y(int bin_y) override { set_bin_common(bin_y, bin_y); }
+    void set_bin_y(int bin_y) override { set_bin_common(bin_y); }
 
     CameraState get_camera_state() const override {
         ensure_connected();
@@ -599,7 +591,16 @@ public:
 
     double get_ccd_temperature() const override {
         ensure_connected();
-        return with_camera([this](int id) { return sdk_.get_temperature_c(id); });
+        return with_camera([this](int id) {
+            const double celsius = sdk_.get_temperature_c(id);
+            // A pulled camera answers -300 with POA_OK (rig, #2717): loss evidence, never a reading (issue #3254).
+            if (celsius < kAbsoluteZeroC) {
+                throw AlpacaException(
+                    "Player One camera gone: the SDK reported a CCD temperature of " + std::to_string(celsius) + " C",
+                    AlpacaError::NotConnected);
+            }
+            return celsius;
+        });
     }
 
     bool get_cooler_on() const override {
@@ -865,8 +866,9 @@ public:
 
     int get_readout_mode() const override { return 0; }
     void set_readout_mode(int mode) override {
+        // ReadoutModes is {"Normal"}: any other index is out of range, InvalidValue even while disconnected.
         if (mode != 0) {
-            throw AlpacaException("Readout mode not supported", AlpacaError::NotImplemented);
+            throw AlpacaException("Invalid readout mode", AlpacaError::InvalidValue);
         }
     }
     std::vector<std::string> get_readout_modes() const override { return {"Normal"}; }
@@ -892,12 +894,10 @@ public:
         return static_cast<double>(with_camera([this](int id) { return sdk_.get_target_temp_c(id); }));
     }
     void set_set_ccd_temperature(double temperature) override {
+        util::check_ccd_setpoint(temperature);
         ensure_connected();
         if (!get_can_set_ccd_temperature()) {
             throw AlpacaException("Set CCD temperature not supported", AlpacaError::NotImplemented);
-        }
-        if (!std::isfinite(temperature)) {
-            throw AlpacaException("Target temperature must be finite", AlpacaError::InvalidValue);
         }
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -942,8 +942,17 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected_locked();
+            // A StartExposure between its settings snapshot and Exposing: the session records the abort and that
+            // start stops the exposure once it runs (decision 0020 rule 9). Recorded before the state is read: a
+            // start that publishes Exposing in between makes record_abort() false and the read below sees that
+            // exposure, where a read first saw Idle and the abort was dropped.
+            if (session_.record_abort()) {
+                return;
+            }
             const CameraState state = session_.camera_state();
-            if (state != CameraState::Exposing && state != CameraState::Download) return;
+            if (state != CameraState::Exposing && state != CameraState::Download) {
+                return;  // nothing runs
+            }
             if (state == CameraState::Download || (sdk_exposure_started_ && sdk_.image_ready(camera_info_.camera_id))) {
                 throw AlpacaException("AbortExposure is not possible while the image is being downloaded",
                                       AlpacaError::InvalidOperation);
@@ -968,15 +977,19 @@ public:
     }
 
     void pulse_guide(int direction, int duration) override {
-        ensure_connected();
-        if (!get_can_pulse_guide()) {
-            throw AlpacaException("Pulse guide not supported", AlpacaError::NotImplemented);
-        }
         if (direction < 0 || direction > 3) {
             throw AlpacaException("Invalid pulse guide direction", AlpacaError::InvalidValue);
         }
         if (duration <= 0) {
             throw AlpacaException("Invalid pulse guide duration", AlpacaError::InvalidValue);
+        }
+        if (duration > kDefaultMaxPulseGuideMs) {  // #2292
+            throw AlpacaException("Pulse guide duration must be <= " + std::to_string(kDefaultMaxPulseGuideMs) + " ms",
+                                  AlpacaError::InvalidValue);
+        }
+        ensure_connected();
+        if (!get_can_pulse_guide()) {
+            throw AlpacaException("Pulse guide not supported", AlpacaError::NotImplemented);
         }
         PlayerOneGuideDirection dir = PlayerOneGuideDirection::North;
         switch (direction) {
@@ -1007,9 +1020,6 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             if (!camera_info_valid_ || camera_info_.camera_id < 0) {
                 throw AlpacaException("Camera ID not available", AlpacaError::NotConnected);
-            }
-            if (pulse_guiding_.load()) {
-                throw AlpacaException("A pulse guide is already in progress", AlpacaError::InvalidOperation);
             }
             const int id = camera_info_.camera_id;
             sdk_.pulse_guide_on(id, dir);
@@ -1069,17 +1079,15 @@ public:
     }
 
     void start_exposure(double duration, bool light) override {
-        ensure_connected();
         (void)light;  // Player One has no mechanical shutter; dark zero-duration frames use ExposureMin.
 
         // The session's start() turns a NaN, an infinite or a huge duration into an undefined duration_cast, so
-        // none of them may reach it. A finite duration below this bound is range-checked against ExposureMax.
-        if (!std::isfinite(duration) || duration < 0.0 ||
-            duration >= static_cast<double>(std::numeric_limits<long>::max()) / 1'000'000.0) {
-            throw AlpacaException("Exposure duration must be non-negative", AlpacaError::InvalidValue);
-        }
+        // none of them may reach it: check_exposure_duration() refuses them (util/camera_frame_request.h). They are
+        // invalid whatever the camera is, so they precede the connection check (#2259).
+        const double requested_us = util::check_exposure_duration(duration, kRequestTexts);
+        ensure_connected();
 
-        long exposure_us_long = static_cast<long>(std::lround(duration * 1'000'000.0));
+        long exposure_us_long = 0;
         int id = 0;
         int active_bin = 0;
         int active_start_x = 0;
@@ -1091,14 +1099,14 @@ public:
         bool dirty_format = false;
         bool dirty_roi = false;
         PlayerOneImageFormat active_format = PlayerOneImageFormat::Raw16;
+        // Decision 0020 rule 9: reserved under mutex_ with the settings snapshot, so a gain/offset/geometry write
+        // cannot slip in before session_.start() has published Exposing (M15). A refused or throwing start releases
+        // it; an exposure running or starting refuses the reservation with InvalidOperation.
+        util::CaptureReservation reservation;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            validate_exposure_request_locked(exposure_us_long);
-            const CameraState state = session_.camera_state();
-            if (exposure_starting_ || state == CameraState::Exposing || state == CameraState::Download) {
-                throw AlpacaException("Camera is finishing a previous exposure; try again shortly",
-                                      AlpacaError::InvalidOperation);
-            }
+            exposure_us_long = validate_exposure_request_locked(requested_us);
+            reservation = session_.reserve();
             // Retries the stop a failed earlier exposure left running.
             const std::string exposure_stop_error = stop_sdk_exposure_locked();
             if (!exposure_stop_error.empty()) {
@@ -1115,17 +1123,7 @@ public:
             dirty_format = format_dirty_;
             dirty_roi = roi_dirty_;
             active_format = active_format_;
-            // Holds the settings (ensure_not_exposing_locked) from this snapshot until session_.start() has
-            // published Exposing, so a gain/offset/geometry write cannot slip in between (M15).
-            exposure_starting_ = true;
         }
-        struct StartingDone {
-            PlayerOneCameraDriver& driver;
-            ~StartingDone() {
-                std::lock_guard<std::mutex> lock(driver.mutex_);
-                driver.exposure_starting_ = false;
-            }
-        } starting_done{*this};
 
         auto body = [this, id, exposure_us_long, active_bin, active_start_x, active_start_y, active_num_x, active_num_y,
                      sensor_width, sensor_height, dirty_format, dirty_roi, active_format](util::CaptureControl& c) {
@@ -1246,7 +1244,7 @@ public:
                     alpacacore::util::throw_invalid_camera_image(
                         "camera pixel format does not match the selected decoder");
                 }
-                const std::size_t bytes_per_pixel_value = bytes_per_pixel(active_format);
+                const util::FrameFormat layout_format = frame_format(active_format);
                 if (sdk_frame_w < sdk_w || sdk_frame_h < sdk_h || sdk_frame_w < minimum_sdk_w ||
                     sdk_frame_h < minimum_sdk_h) {
                     alpacacore::util::throw_invalid_camera_image("frame dimensions are smaller than the aligned ROI");
@@ -1257,7 +1255,12 @@ public:
                     alpacacore::util::throw_invalid_camera_image("frame dimensions exceed the binned sensor bounds");
                 }
 
-                const std::size_t buffer_bytes = checked_frame_bytes(sdk_frame_w, sdk_frame_h, bytes_per_pixel_value);
+                // At least the aligned ROI (4 x 2, checked above) and at most INT_MAX x INT_MAX x 3 bytes: a 64-bit
+                // size_t holds it.
+                static_assert(sizeof(std::size_t) >= 8, "the frame byte count needs a 64-bit size_t");
+                const std::size_t buffer_bytes = static_cast<std::size_t>(sdk_frame_w) *
+                                                 static_cast<std::size_t>(sdk_frame_h) *
+                                                 util::frame_format_bytes_per_pixel(layout_format);
 
                 // Poll for image readiness so a cancel short-circuits without a long blocking get_image_data.
                 bool ready = false;
@@ -1301,8 +1304,7 @@ public:
                     std::lock_guard<std::mutex> lock(mutex_);
                     sdk_exposure_started_ = false;
                 }
-                ImageArray img =
-                    build_image_array(raw, sdk_frame_w, sdk_frame_h, active_num_x, active_num_y, active_format);
+                ImageArray img = frame_image(raw, sdk_frame_w, sdk_frame_h, active_num_x, active_num_y, layout_format);
                 static_cast<void>(c.image_ready(std::make_shared<const ImageArray>(std::move(img))));
             } catch (const std::exception& e) {
                 stop_running_exposure();
@@ -1320,13 +1322,22 @@ public:
                                       AlpacaError::DriverException);
             }
         };
-        session_.start(static_cast<double>(exposure_us_long) / 1'000'000.0, std::move(body));
+        // An AbortExposure that arrived while this start was reserved was recorded, not dropped (rule 9): the session
+        // applies it as it publishes the exposure, so the body never runs and no SDK exposure starts.
+        if (session_.start(std::move(reservation), static_cast<double>(exposure_us_long) / 1'000'000.0,
+                           std::move(body))) {
+            ALPACA_LOG_DEBUG("PlayerOne", "StartExposure ended by an AbortExposure that arrived while it started");
+        }
     }
 
     void stop_exposure() override {
         ensure_connected();
         throw AlpacaException("StopExposure is not supported (CanStopExposure is false); use AbortExposure",
                               AlpacaError::MethodNotImplemented);
+    }
+
+    void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        pulse_slot_.set_spawn_for_testing(std::move(spawn));
     }
 
 private:
@@ -1336,6 +1347,7 @@ private:
     const std::chrono::steady_clock::duration completion_grace_;
     util::TaskClock& clock_;
     static constexpr int kDownloadTimeoutMs = 5000;  // one get_image_data call; the session watchdog bounds the rest
+    static constexpr double kAbsoluteZeroC = -273.15;
     PlayerOneCameraInfo camera_info_{};
     bool camera_info_valid_{false};
     // Under mutex_: the last name the SDK reported (start-up or connect), kept across disconnect.
@@ -1346,7 +1358,12 @@ private:
     std::optional<bool> session_cooler_on_;
     std::optional<int> session_target_c_;
 
-    std::atomic<bool> connected_{false};
+    // Connected, the loss reason and the loss stamp as one value (decision 0009, issue #3254).
+    mutable util::LostLinkLatch link_;
+    // Under mutex_: the camera id this driver holds open in the SDK wrapper's ref-counted table, -1 when none. A loss
+    // closes it at once unless an exposure body may still be inside an SDK call; then the next Connect or Disconnect
+    // closes it.
+    mutable int open_id_{-1};
     // True while set_connected(true) runs its SDK handshake with mutex_ released.
     std::atomic<bool> connect_in_flight_{false};
     std::mutex transition_mutex_;
@@ -1361,8 +1378,6 @@ private:
     bool format_dirty_{false};
     PlayerOneImageFormat active_format_{PlayerOneImageFormat::Raw16};
 
-    // True from a StartExposure's settings snapshot until session_.start() has published Exposing.
-    bool exposure_starting_{false};
     // An SDK exposure is running that the SDK has not yet been told to stop.
     bool sdk_exposure_started_{false};
 
@@ -1374,71 +1389,45 @@ private:
     util::AsyncOperation pulse_slot_;  // the pulse-off timer body; destroyed (joined) before the members it uses
 
     // Declared after every member the exposure body touches: destroyed first, so the body is joined before they die.
-    util::CaptureSession session_;
+    mutable util::CaptureSession session_;
 
     void ensure_connected() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
+        if (!link_.is_open()) {
+            link_.throw_not_connected("Camera not connected");
         }
     }
 
-    void ensure_connected_locked() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-        }
-    }
+    void ensure_connected_locked() const { ensure_connected(); }
 
     // Reject runtime sensor-register / geometry writes while a frame is
     // integrating: the exposure body polls/downloads holding no lock, so a
     // mid-exposure write would race the live integration. Requires mutex_
-    // held — the same lock start_exposure sets exposure_starting_ under,
-    // closing the check/publish TOCTOU (M15; driver-lifecycle.instructions.md rule, matching
-    // the ToupTek driver's ensure_not_exposing).
-    // A cancelled or failed body can still be configuring the camera (ROI, format, start position), so
-    // the settings stay locked while the session is busy, except once the frame is Ready (the body is
-    // only returning then).
+    // held — the same lock start_exposure reserves its start under (M15;
+    // decision 0020 rule 9). The session answers for the reservation, Exposing,
+    // Download and a cancelled or failed body still returning with no frame ready;
+    // Player One adds its own SDK term: an SDK exposure not yet told to stop.
     void ensure_not_exposing_locked() const {
-        const CameraState state = session_.camera_state();
-        bool frame_ready = false;
-        try {
-            frame_ready = session_.image_ready();
-        } catch (const AlpacaException&) {
-            frame_ready = false;  // a kept failure: not ready
+        if (sdk_exposure_started_) {  // the session's own refusal text, so every path reads the same
+            throw AlpacaException("PlayerOne: cannot change camera settings during an exposure",
+                                  AlpacaError::InvalidOperation);
         }
-        if (exposure_starting_ || sdk_exposure_started_ || state == CameraState::Exposing ||
-            state == CameraState::Download || (session_.busy() && !frame_ready)) {
-            throw AlpacaException("Cannot change camera settings during an exposure", AlpacaError::InvalidOperation);
-        }
+        session_.ensure_settings_unlocked();
     }
 
-    void validate_exposure_request_locked(long& exposure_us) const {
-        ensure_connected_locked();
-        if (!camera_info_valid_) {
-            throw AlpacaException("Camera info not valid", AlpacaError::DriverException);
-        }
+    // StartExposure's device stage (#2259 steps 3 and 4): the exposure range, then the frame against the sensor.
+    // Returns the microseconds the SDK gets.
+    long validate_exposure_request_locked(double requested_us) const {
+        ensure_connected_locked();  // connected under mutex_: camera_info_ is the validated connect geometry
         if (!caps_.has_exposure) {
             throw AlpacaException("Exposure not supported", AlpacaError::NotImplemented);
         }
-        if (exposure_us < caps_.exposure_min_us) exposure_us = caps_.exposure_min_us;
-        if (exposure_us > caps_.exposure_max_us) {
-            throw AlpacaException("Exposure duration out of range", AlpacaError::InvalidValue);
-        }
+        const long exposure_us =
+            util::exposure_microseconds(requested_us, caps_.exposure_min_us, caps_.exposure_max_us, kRequestTexts);
 
-        const int bin = bin_;
-        if (bin <= 0 || camera_info_.max_width <= 0 || camera_info_.max_height <= 0) {
-            throw AlpacaException("Camera returned invalid sensor geometry", AlpacaError::DriverException);
-        }
-        const int max_w = camera_info_.max_width / bin;
-        const int max_h = camera_info_.max_height / bin;
-        if (num_x_ <= 0 || num_y_ <= 0) {
-            throw AlpacaException("ROI not valid", AlpacaError::InvalidValue);
-        }
-        if (num_x_ > max_w || num_y_ > max_h) {
-            throw AlpacaException("ROI size exceeds sensor dimensions", AlpacaError::InvalidValue);
-        }
-        if (start_x_ < 0 || start_y_ < 0 || start_x_ > max_w - num_x_ || start_y_ > max_h - num_y_) {
-            throw AlpacaException("ROI extends beyond sensor bounds", AlpacaError::InvalidValue);
-        }
+        const int bin = bin_;  // a supported bin, 1 or more (connect and set_bin_common check it)
+        util::check_frame_on_sensor(util::CameraFrame{bin, bin, num_x_, num_y_, start_x_, start_y_},
+                                    camera_info_.max_width / bin, camera_info_.max_height / bin, kRequestTexts);
+        return exposure_us;
     }
 
     // Runs fn(camera_id) while holding mutex_, so a concurrent disconnect
@@ -1446,13 +1435,46 @@ private:
     // Fast register/control calls only — the exposure body keeps its bare
     // id snapshot because it must not hold mutex_ across the blocking image
     // wait. Must NOT be called with mutex_ already held (non-recursive).
+    //
+    // Decision 0009 rule 2a: NotConnected from the call (the wrapper's POA_ERROR_NOT_OPENED, DEVICE_NOT_FOUND or
+    // ACCESS_DENIED, or the -300 temperature sentinel) is a lost link at once (issue #3254).
     template <typename Fn>
     auto with_camera(Fn&& fn) const -> decltype(fn(0)) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_.load() || !camera_info_valid_ || camera_info_.camera_id < 0) {
-            throw AlpacaException("Camera ID not available", AlpacaError::NotConnected);
+        if (!link_.is_open() || !camera_info_valid_ || camera_info_.camera_id < 0) {
+            link_.throw_not_connected("Camera ID not available");
         }
-        return fn(camera_info_.camera_id);
+        const auto captured = link_.load();
+        try {
+            return fn(camera_info_.camera_id);
+        } catch (const std::exception& e) {
+            if (!util::is_link_loss(e)) {
+                throw;
+            }
+            note_loss_locked(captured, e.what());
+            link_.throw_not_connected("Camera not connected");
+        }
+    }
+
+    // Decision 0009 rule 3: Connected reads false, members refuse with the reason, one WARN, the loss stamped once on
+    // the task clock, an exposure in flight fails with the reason, and the dead handle is closed. A link a Disconnect,
+    // a relink or another call closed first is left alone. Requires mutex_.
+    void note_loss_locked(util::LostLinkLatch::Word captured, const std::string& reason) const {
+        if (link_.mark_lost(captured, reason, clock_.now())) {
+            ALPACA_LOG_WARN("PlayerOne", "Camera " + camera_info_.serial_number + " lost: " + reason);
+            session_.fail(reason);  // a no-op when nothing is exposing
+            if (!session_.busy()) {
+                release_open_locked();  // a body still inside an SDK call keeps it until the next Connect or Disconnect
+            }
+        }
+    }
+
+    // Closes the open this driver holds, if any. The wrapper's close never throws. Requires mutex_.
+    void release_open_locked() const {
+        const int id = std::exchange(open_id_, -1);
+        if (id >= 0) {
+            sdk_.close_camera(id);
+        }
     }
 
     // Issue #1998: on the Uranus-C PRO the open after a Disconnect runs POAInitCamera, which restores the camera's
@@ -1556,7 +1578,7 @@ private:
     }
 
     std::string stop_sdk_exposure_locked() {
-        if (!connected_.load() || !camera_info_valid_ || camera_info_.camera_id < 0 || !sdk_exposure_started_) {
+        if (!link_.is_open() || !camera_info_valid_ || camera_info_.camera_id < 0 || !sdk_exposure_started_) {
             return {};
         }
         std::string stop_error;
@@ -1573,17 +1595,17 @@ private:
         return stop_error;
     }
 
-    void stop_pulse_guide_thread() {
-        std::lock_guard<std::mutex> lifecycle_lock(pulse_guide_lifecycle_mutex_);
-        stop_pulse_guide_thread_locked();
-    }
-
     void stop_pulse_guide_thread_locked() {
         pulse_slot_.cancel_all_and_join();
         int camera_id = -1;
         std::optional<PlayerOneGuideDirection> direction;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (!link_.is_open()) {
+                // A lost camera has no guide output left to stop: its Disconnect completes (decision 0009 rule 4).
+                reset_exposure_state_locked();
+                return;
+            }
             if (pulse_guide_failure_.empty() || !active_pulse_direction_) return;
             camera_id = camera_info_.camera_id;
             direction = active_pulse_direction_;
@@ -1617,13 +1639,12 @@ private:
         std::lock_guard<std::mutex> transition_lock(transition_mutex_);
         std::lock_guard<std::mutex> pulse_lock(pulse_guide_lifecycle_mutex_);
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_.load()) return;
-        const int camera_id = camera_info_valid_ ? camera_info_.camera_id : -1;
         camera_info_ = {};
         camera_info_valid_ = false;
         caps_ = {};
         reset_exposure_state_locked();
-        connected_.store(false);
+        link_.begin_disconnect();
+        const int camera_id = std::exchange(open_id_, -1);
         if (camera_id >= 0) {
             try {
                 sdk_.close_camera(camera_id);
@@ -1651,28 +1672,20 @@ private:
         }
     }
 
-    void set_bin_common(int bin_x, int bin_y) {
+    // #2259 canonical order for the geometry setters: the static value check, the connection, the camera's
+    // supported values, then the exposing check.
+    // BinX and BinY both come here with the one value (CanAsymmetricBin is false).
+    void set_bin_common(int bin) {
+        util::check_bin(bin, kRequestTexts);
         ensure_connected();
-        if (bin_x != bin_y) {
-            throw AlpacaException("Asymmetric binning not supported", AlpacaError::InvalidValue);
-        }
         std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected_locked();
-        if (!camera_info_valid_) {
-            throw AlpacaException("Camera info not valid", AlpacaError::DriverException);
-        }
-        if (bin_x <= 0) {
-            throw AlpacaException("Bin value must be positive", AlpacaError::InvalidValue);
-        }
-        if (std::find(camera_info_.supported_bins.begin(), camera_info_.supported_bins.end(), bin_x) ==
-            camera_info_.supported_bins.end()) {
-            throw AlpacaException("Bin value not supported", AlpacaError::InvalidValue);
-        }
+        ensure_connected_locked();  // connected under mutex_: camera_info_ is valid
+        util::check_bin_supported(bin, camera_info_.supported_bins, kRequestTexts);
         // Geometry write: rejected mid-exposure, checked under the same
-        // mutex_ hold that start_exposure sets exposure_starting_ (M15).
+        // mutex_ hold that start_exposure reserves its start under (M15; decision 0020 rule 9).
         ensure_not_exposing_locked();
-        if (bin_ == bin_x) return;
-        bin_ = bin_x;
+        if (bin_ == bin) return;
+        bin_ = bin;
         // Binning in the Player One SDK resets size/start — mirror that in
         // our cache so the driver's next set_num_x/y uses the right base.
         // Align to SDK requirements (width%4==0, height%2==0).
@@ -1692,6 +1705,8 @@ private:
     // concurrent setter for the other axis can no longer be clobbered by a stale
     // pre-lock get_num_x()/get_num_y() snapshot (lost-update TOCTOU).
     void set_roi_size_common(std::optional<int> width_opt, std::optional<int> height_opt) {
+        if (width_opt) util::check_frame_size(*width_opt, kRequestTexts);
+        if (height_opt) util::check_frame_size(*height_opt, kRequestTexts);
         ensure_connected();
         // ASCOM convention: setters are lenient, StartExposure does the
         // sensor-bounds validation. ConformU's "Reject Bad XSize/YSize" tests
@@ -1701,9 +1716,8 @@ private:
         ensure_connected_locked();
         const int width = width_opt.value_or(num_x_);
         const int height = height_opt.value_or(num_y_);
-        if (width <= 0 || height <= 0) {
-            throw AlpacaException("ROI size must be positive", AlpacaError::InvalidValue);
-        }
+        util::check_frame_size(width, kRequestTexts);
+        util::check_frame_size(height, kRequestTexts);
         ensure_not_exposing_locked();  // M15 — see set_bin_common
         if (num_x_ == width && num_y_ == height) return;
         num_x_ = width;
@@ -1713,15 +1727,16 @@ private:
     }
 
     void set_start_pos_common(std::optional<int> sx_opt, std::optional<int> sy_opt) {
+        if (sx_opt) util::check_frame_start(*sx_opt, kRequestTexts);
+        if (sy_opt) util::check_frame_start(*sy_opt, kRequestTexts);
         ensure_connected();
         // ASCOM convention: setters are lenient, StartExposure validates.
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
         const int sx = sx_opt.value_or(start_x_);
         const int sy = sy_opt.value_or(start_y_);
-        if (sx < 0 || sy < 0) {
-            throw AlpacaException("Start position must be non-negative", AlpacaError::InvalidValue);
-        }
+        util::check_frame_start(sx, kRequestTexts);
+        util::check_frame_start(sy, kRequestTexts);
         ensure_not_exposing_locked();  // M15 — see set_bin_common
         if (start_x_ == sx && start_y_ == sy) return;
         start_x_ = sx;
@@ -1730,67 +1745,25 @@ private:
         session_.discard_image();
     }
 
-    ImageArray build_image_array(const std::vector<std::uint8_t>& buffer, int src_w, int src_h, int out_w, int out_h,
-                                 PlayerOneImageFormat format) const {
-        ImageArray image;
-        image.width = out_w;
-        image.height = out_h;
-        image.rank = format == PlayerOneImageFormat::Rgb24 ? 3 : 2;
-        const auto output_shape = alpacacore::util::validate_image_shape(image);
-        // The SDK buffer is src_w × src_h (aligned). The returned ImageArray is
-        // out_w × out_h (what the client requested). Copy the overlapping
-        // region; any trailing row/col is left zeroed.
-        const int copy_w = std::min(src_w, out_w);
-        const int copy_h = std::min(src_h, out_h);
-        const std::size_t out_pixels = output_shape.width * output_shape.height;
-
-        if (format == PlayerOneImageFormat::Raw16) {
-            image.data.assign(out_pixels, 0);
-            const std::size_t src_stride = static_cast<std::size_t>(src_w) * 2;
-            for (int y = 0; y < copy_h; ++y) {
-                const std::size_t row_off = static_cast<std::size_t>(y) * src_stride;
-                for (int x = 0; x < copy_w; ++x) {
-                    const std::size_t j = row_off + static_cast<std::size_t>(x) * 2;
-                    std::uint16_t px =
-                        static_cast<std::uint16_t>(buffer[j]) | (static_cast<std::uint16_t>(buffer[j + 1]) << 8);
-                    image.data[static_cast<std::size_t>(y) * out_w + x] = static_cast<std::int32_t>(px);
-                }
-            }
-        } else if (format == PlayerOneImageFormat::Raw8 || format == PlayerOneImageFormat::Mono8) {
-            image.data.assign(out_pixels, 0);
-            const std::size_t src_stride = static_cast<std::size_t>(src_w);
-            for (int y = 0; y < copy_h; ++y) {
-                const std::size_t row_off = static_cast<std::size_t>(y) * src_stride;
-                for (int x = 0; x < copy_w; ++x) {
-                    const std::size_t j = row_off + static_cast<std::size_t>(x);
-                    image.data[static_cast<std::size_t>(y) * out_w + x] = static_cast<std::int32_t>(buffer[j]);
-                }
-            }
-        } else if (format == PlayerOneImageFormat::Rgb24) {
-            // Present RGB24 as rank-3 (H x W x 3). Pack each channel into its
-            // plane as ASCOM clients expect.
-            image.data.assign(output_shape.element_count, 0);
-            const std::size_t src_stride = static_cast<std::size_t>(src_w) * 3;
-            for (int y = 0; y < copy_h; ++y) {
-                const std::size_t row_off = static_cast<std::size_t>(y) * src_stride;
-                for (int x = 0; x < copy_w; ++x) {
-                    const std::size_t j = row_off + static_cast<std::size_t>(x) * 3;
-                    // Player One RGB24 is stored as B,G,R per pixel; transpose
-                    // to R,G,B for Alpaca clients.
-                    std::int32_t b = buffer[j];
-                    std::int32_t g = buffer[j + 1];
-                    std::int32_t r = buffer[j + 2];
-                    const std::size_t out_i = (static_cast<std::size_t>(y) * out_w + x) * 3;
-                    image.data[out_i + 0] = r;
-                    image.data[out_i + 1] = g;
-                    image.data[out_i + 2] = b;
-                }
-            }
-        }
-        alpacacore::util::validate_image_array(image);
-        return image;
+    // The SDK buffer is src_w x src_h (aligned); the client gets out_w x out_h from its top-left corner. Any
+    // trailing row or column the buffer lacks reads 0.
+    static ImageArray frame_image(const std::vector<std::uint8_t>& buffer, int src_w, int src_h, int out_w, int out_h,
+                                  util::FrameFormat layout_format) {
+        const util::FrameLayout layout{layout_format, static_cast<std::size_t>(std::max(src_w, 0)), src_w, src_h};
+        const util::FrameWindow window{0, 0, out_w, out_h};
+        return util::build_frame_image(buffer, layout, window, util::FrameEdgeRule::ZeroFill, "Player One");
     }
 };
+
+void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* playerone = dynamic_cast<PlayerOneCameraDriver*>(&driver)) {
+        playerone->set_pulse_spawn_for_testing(std::move(spawn));
+    }
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
+    return dynamic_cast<PlayerOneCameraDriver&>(driver).consume_link_lost_at_for_testing();
+}
 
 std::unique_ptr<CameraDriver> create_playerone_camera(int device_number, int camera_index) {
     return create_playerone_camera(device_number, camera_index, PlayerOneSDKWrapper::instance());

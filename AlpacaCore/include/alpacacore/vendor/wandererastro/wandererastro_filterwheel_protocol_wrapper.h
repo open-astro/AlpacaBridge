@@ -12,9 +12,11 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -87,6 +89,15 @@ struct FilterWheelStatus {
  */
 std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports();
 
+/// Test seam for enumerate_wanderer_filterwheel_ports(): @p roots is where the scan looks. A default-constructed
+/// value restores the real paths.
+void set_wanderer_filterwheel_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+
+/// The USB descriptor tokens of a Wanderer filter wheel adapter: the raw-node filter of the scan above
+/// matches them, and the catalog registers them as the device's USB identity
+/// for the attacheddevices listing (#2312), so the two read one list.
+const std::vector<std::string>& wanderer_filterwheel_usb_tokens();
+
 /**
  * @brief Protocol wrapper for the Wanderer filter wheels (SFW50 / SFW50S / SFW36S).
  *
@@ -131,7 +142,7 @@ public:
     FilterWheelStatus get_status() const;
 
     /**
-     * @brief Why the serial link is currently considered dead, if it is.
+     * @brief Why the serial link is faulted or lost, if it is.
      *
      * The wheel streams its status frame unprompted, so silence is the
      * fault signal: after 10 s without a frame (issue #237 -- USB
@@ -142,9 +153,26 @@ public:
      * faulted, the cache is invalidated (`valid` cleared) and this returns
      * the reason; the driver turns that into a DriverException on Position
      * reads and moves rather than reporting a slot the wheel may no longer
-     * be at. Clears on its own when frames resume. Connected stays true.
+     * be at. Clears on its own when frames resume. Once the link is lost
+     * (link_alive() false) this returns the loss reason and keeps it until
+     * the next connect() or disconnect() (decision 0009 point 5).
      */
     std::optional<std::string> link_fault() const;
+
+    /**
+     * @brief False once the link is lost (decision 0009, issue #1988).
+     *
+     * A hangup (EIO, ENXIO or ENODEV on a read or a write) loses the link at
+     * once, and so does a silence fault that has stood for
+     * util::kLinkStalenessBound. The wrapper then clears its cached status
+     * and firmware date, releases the port and stops reading. Lock-free.
+     * Cleared by the next connect() or disconnect().
+     */
+    bool link_alive() const;
+
+    /// Reads and clears the loss stamp (decision 0009 rule 3): when the link was lost, on the task clock; nullopt when
+    /// none was stamped. A Disconnect keeps it; the next connect() clears it.
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at();
 
     /**
      * @brief Get the device firmware date (YYYY-MM-DD), if known.
@@ -166,6 +194,11 @@ public:
      * homes itself; progress is visible via the streamed position.
      */
     void calibrate();
+
+    /// Test seam: @p hook runs with each byte read, on the handshake's thread and then on the reader thread, before the
+    /// link checks and the cache, with no lock held, so a test can latch a loss in that window. Set it before
+    /// connect(); null clears it.
+    void set_byte_hook_for_testing(std::function<void(char)> hook);
 
 private:
     class Impl;

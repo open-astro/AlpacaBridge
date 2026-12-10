@@ -46,15 +46,22 @@ namespace {
 // "throw on the next N calls, then stop", 0 means "never throw".
 class WatchdogUnitStubDriver final : public alpacacore::TelescopeDriver {
 public:
+    using TelescopeDriver::stop_motion_if_client_silent_impl;
+
     int get_device_number() const override { return 1; }
-    std::string get_name() const override { return "Watchdog Unit Stub"; }
+    std::function<void()> on_get_name;
+    std::string get_name() const override {
+        if (on_get_name) on_get_name();
+        return "Watchdog Unit Stub";
+    }
     alpacacore::DeviceType get_device_type() const override { return alpacacore::DeviceType::Telescope; }
     std::string fallback_unique_id() const override { return "watchdog-unit-stub"; }
     std::string get_description() const override { return "unit-test stub"; }
     std::string get_driver_info() const override { return "unit-test stub driver"; }
     std::string get_driver_version() const override { return "0.0.1"; }
     int get_interface_version() const override { return 4; }
-    bool get_connected() const override { return true; }
+    std::atomic<bool> connected{true};
+    bool get_connected() const override { return connected.load(); }
     void set_connected(bool) override {}
     std::vector<std::string> get_supported_actions() const override { return {}; }
     std::string action(std::string_view, std::string_view) override { return ""; }
@@ -143,7 +150,9 @@ public:
     // --- The fields the watchdog actually probes --------------------------
     std::atomic<bool> slewing{false};
     std::atomic<int> get_slewing_throw_countdown{0};
+    std::function<void()> on_get_slewing;
     bool get_slewing() const override {
+        if (on_get_slewing) on_get_slewing();
         if (get_slewing_throw_countdown.load() > 0) {
             const_cast<std::atomic<int>&>(get_slewing_throw_countdown).fetch_sub(1);
             throw std::runtime_error("simulated transient link fault");
@@ -153,8 +162,12 @@ public:
 
     std::atomic<int> aborts{0};
     std::atomic<int> abort_throw_countdown{0};
+    std::function<void()> on_abort_slew;  // runs inside the watchdog's stop, before its lease clear (#2922)
     void abort_slew() override {
         ++aborts;
+        if (on_abort_slew) {
+            on_abort_slew();
+        }
         if (abort_throw_countdown.load() > 0) {
             abort_throw_countdown.fetch_sub(1);
             throw std::runtime_error("simulated abort_slew failure");
@@ -164,8 +177,12 @@ public:
 
     std::atomic<int> move_axis_calls{0};
     std::atomic<int> move_axis_throw_countdown{0};
-    void move_axis(int, double) override {
+    std::vector<std::pair<int, double>> moves;  // every move_axis() call, in order (#2771)
+    std::function<void(int)> on_move_axis;
+    void move_axis(int axis, double rate) override {
+        moves.emplace_back(axis, rate);
         ++move_axis_calls;
+        if (on_move_axis) on_move_axis(axis);
         if (move_axis_throw_countdown.load() > 0) {
             move_axis_throw_countdown.fetch_sub(1);
             throw std::runtime_error("simulated move_axis failure");
@@ -190,7 +207,12 @@ public:
     void sync_to_coordinates(double, double) override {}
     void sync_to_target() override {}
     void unpark() override {}
-    bool get_can_move_axis(int) const override { return true; }
+    std::function<void(int)> on_get_can_move_axis;
+    bool get_can_move_axis(int axis) const override {
+        if (on_get_can_move_axis) on_get_can_move_axis(axis);
+        return axis != fixed_axis.load();
+    }
+    std::atomic<int> fixed_axis{-1};  ///< an axis get_can_move_axis() reports as unable to move
     std::pair<double, double> get_axis_rate_range(int) const override { return {0.0, 0.0}; }
     void slew_to_alt_az(double, double) override {}
     void slew_to_alt_az_async(double, double) override {}
@@ -307,6 +329,122 @@ TEST_CASE("TelescopeDriver watchdog - a stop where every call throws re-arms for
     CHECK(driver.aborts.load() == 2);
 }
 
+TEST_CASE("TelescopeDriver watchdog - an unarmed silence check sends no stop", "[telescope][watchdog][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+
+    const auto now = std::chrono::steady_clock::time_point{} + 31s;
+    CHECK_FALSE(driver.stop_motion_if_client_silent(now, 30s));
+    CHECK(driver.aborts.load() == 0);
+    CHECK(driver.moves.empty());
+}
+
+TEST_CASE("TelescopeDriver watchdog - a non-standard probe failure retries until it can stop",
+          "[telescope][watchdog][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    driver.on_get_slewing = [failures = 2]() mutable {
+        if (failures > 0) {
+            --failures;
+            throw 1;
+        }
+    };
+
+    const auto now = std::chrono::steady_clock::time_point{} + 1s;
+    driver.note_client_activity(now);
+    CHECK_FALSE(driver.stop_motion_if_client_silent(now + 30s, 30s));
+    CHECK_FALSE(driver.stop_motion_if_client_silent(now + 31s, 30s));
+    CHECK(driver.aborts.load() == 0);
+    CHECK(driver.stop_motion_if_client_silent(now + 32s, 30s));
+    CHECK(driver.aborts.load() == 1);
+}
+
+TEST_CASE("TelescopeDriver watchdog - a throwing axis capability check skips that axis and still stops the other",
+          "[telescope][watchdog][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    driver.abort_throw_countdown.store(1);
+
+    SECTION("standard exception") {
+        driver.on_get_can_move_axis = [](int axis) {
+            if (axis == 0) throw std::runtime_error("simulated capability failure");
+        };
+    }
+    SECTION("non-standard exception") {
+        driver.on_get_can_move_axis = [](int axis) {
+            if (axis == 0) throw 1;
+        };
+    }
+
+    const auto now = std::chrono::steady_clock::time_point{} + 1s;
+    driver.note_client_activity(now);
+    CHECK(driver.stop_motion_if_client_silent(now + 30s, 30s));
+    CHECK(driver.aborts.load() == 1);
+    REQUIRE(driver.moves.size() == 1);
+    CHECK(driver.moves.front() == std::make_pair(1, 0.0));
+}
+
+TEST_CASE("TelescopeDriver watchdog - an axis the mount cannot move gets no stop", "[telescope][watchdog][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    driver.fixed_axis.store(0);
+
+    const auto now = std::chrono::steady_clock::time_point{} + 1s;
+    driver.note_client_activity(now);
+    CHECK(driver.stop_motion_if_client_silent(now + 30s, 30s));
+    CHECK(driver.aborts.load() == 1);
+    REQUIRE(driver.moves.size() == 1);
+    CHECK(driver.moves.front() == std::make_pair(1, 0.0));
+}
+
+TEST_CASE("TelescopeDriver watchdog - a non-standard stop failure still allows the next axis to stop",
+          "[telescope][watchdog][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    driver.on_abort_slew = [] { throw 1; };
+    driver.on_move_axis = [](int axis) {
+        if (axis == 0) throw 1;
+    };
+
+    const auto now = std::chrono::steady_clock::time_point{} + 1s;
+    driver.note_client_activity(now);
+    CHECK(driver.stop_motion_if_client_silent(now + 30s, 30s));
+    CHECK(driver.aborts.load() == 1);
+    REQUIRE(driver.moves.size() == 2);
+    CHECK(driver.moves.front() == std::make_pair(0, 0.0));
+    CHECK(driver.moves.back() == std::make_pair(1, 0.0));
+}
+
+TEST_CASE("TelescopeDriver watchdog - activity during the pending flag clear keeps the check armed",
+          "[telescope][watchdog][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    const auto last_activity = std::chrono::steady_clock::time_point{} + 1s;
+    const auto check_at = last_activity + 30s;
+    driver.note_client_activity(last_activity);
+
+    SECTION("a new client activity stamp arrives") {
+        CHECK_FALSE(driver.stop_motion_if_client_silent_impl(
+            check_at, 30s, [&]() noexcept { driver.note_client_activity(check_at); }));
+    }
+    SECTION("a client request starts") {
+        CHECK_FALSE(
+            driver.stop_motion_if_client_silent_impl(check_at, 30s, [&]() noexcept { driver.begin_client_request(); }));
+        driver.end_client_request();
+    }
+
+    CHECK(driver.aborts.load() == 0);
+    CHECK(driver.moves.empty());
+    CHECK(driver.stop_motion_if_client_silent(check_at + 30s, 30s));
+    CHECK(driver.aborts.load() == 1);
+}
+
 // Finding 1's mechanism, at the base-class level: a request the router
 // marked "in flight" (begin_client_request()) must be treated as activity
 // for as long as it stays in flight, even with no further
@@ -364,4 +502,213 @@ TEST_CASE("TelescopeDriver - concurrent per-axis guide rate writes keep both axe
     const auto rate = driver.get_guide_rate();
     CHECK(rate.ra == 0.004);
     CHECK(rate.dec == 0.005);
+}
+
+// open-astro#2771: the MoveAxis lease's expiry stop and the shorter MoveAxis silence interval, at the base class.
+
+TEST_CASE("TelescopeDriver lease - an expired MoveAxis lease sends exactly one axis stop",
+          "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    WatchdogUnitStubDriver driver;
+    auto& book = driver.move_axis_leases();
+    REQUIRE(book.set_lease("client-1", 3));
+    const auto t0 = std::chrono::steady_clock::now();
+    book.note_move_axis("client-1", 1, 2.0, t0, book.generation());
+
+    CHECK(driver.stop_expired_move_axis_leases(t0 + std::chrono::milliseconds(2999)) == 0);
+    CHECK(driver.moves.empty());
+    // The 1 s timer tick that first sees the deadline stops the axis, with the driver's own axis stop.
+    CHECK(driver.stop_expired_move_axis_leases(t0 + std::chrono::seconds(3)) == 1);
+    REQUIRE(driver.moves.size() == 1);
+    CHECK(driver.moves.front() == std::make_pair(1, 0.0));
+    CHECK(driver.stop_expired_move_axis_leases(t0 + std::chrono::seconds(4)) == 0);
+    CHECK(driver.moves.size() == 1);
+    CHECK(driver.aborts.load() == 0);
+}
+
+TEST_CASE("TelescopeDriver lease - a failing expiry stop is logged and does not escape the timer thread",
+          "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    struct ErrorCounter {
+        std::atomic<int> failed_lines{0};
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        ErrorCounter() {
+            alpacacore::logging::set_log_sink(
+                [this](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
+                    if (level == alpacacore::logging::LogLevel::Error &&
+                        message.find("MoveAxis lease stop failed") != std::string_view::npos &&
+                        message.find("simulated move_axis failure") != std::string_view::npos) {
+                        ++failed_lines;
+                    }
+                });
+        }
+        ~ErrorCounter() { alpacacore::logging::set_log_sink(previous); }
+    } counter;
+    WatchdogUnitStubDriver driver;
+    driver.move_axis_throw_countdown.store(1);
+    auto& book = driver.move_axis_leases();
+    REQUIRE(book.set_lease("client-1", 1));
+    const auto t0 = std::chrono::steady_clock::now();
+    book.note_move_axis("client-1", 0, 1.0, t0, book.generation());
+    CHECK(driver.stop_expired_move_axis_leases(t0 + std::chrono::seconds(1)) == 0);
+    CHECK(driver.move_axis_calls.load() == 1);
+    CHECK(counter.failed_lines.load() == 1);
+}
+
+TEST_CASE("TelescopeDriver lease - a non-standard stop failure leaves the other expired axis eligible",
+          "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.on_move_axis = [](int axis) {
+        if (axis == 0) throw 1;
+    };
+    auto& book = driver.move_axis_leases();
+    REQUIRE(book.set_lease("client-1", 1));
+    const auto now = std::chrono::steady_clock::time_point{} + 1s;
+    book.note_move_axis("client-1", 0, 1.0, now, book.generation());
+    book.note_move_axis("client-1", 1, 1.0, now, book.generation());
+
+    CHECK(driver.stop_expired_move_axis_leases(now + 1s) == 1);
+    REQUIRE(driver.moves.size() == 2);
+    CHECK(driver.moves.front() == std::make_pair(0, 0.0));
+    CHECK(driver.moves.back() == std::make_pair(1, 0.0));
+}
+
+TEST_CASE("TelescopeDriver lease - an exception naming the telescope leaves nothing stopped on that tick",
+          "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    using namespace std::chrono_literals;
+    WatchdogUnitStubDriver driver;
+    driver.on_get_name = [] { throw std::runtime_error("simulated name failure"); };
+    auto& book = driver.move_axis_leases();
+    REQUIRE(book.set_lease("client-1", 1));
+    const auto now = std::chrono::steady_clock::time_point{} + 1s;
+    book.note_move_axis("client-1", 0, 1.0, now, book.generation());
+
+    CHECK(driver.stop_expired_move_axis_leases(now + 1s) == 0);
+    CHECK(driver.moves.empty());
+}
+
+TEST_CASE("TelescopeDriver lease - a disconnected telescope drops its MoveAxis entries and stops nothing",
+          "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    WatchdogUnitStubDriver driver;
+    auto& book = driver.move_axis_leases();
+    REQUIRE(book.set_lease("client-1", 2));
+    const auto t0 = std::chrono::steady_clock::now();
+    book.note_move_axis("client-1", 0, 1.0, t0, book.generation());
+    driver.connected.store(false);
+    CHECK(driver.stop_expired_move_axis_leases(t0 + std::chrono::seconds(5)) == 0);
+    CHECK(driver.moves.empty());
+    CHECK_FALSE(book.move_axis_running());
+    // Reconnected: the old entry is gone, so a later tick sends nothing either.
+    driver.connected.store(true);
+    CHECK(driver.stop_expired_move_axis_leases(t0 + std::chrono::seconds(6)) == 0);
+    CHECK(driver.moves.empty());
+}
+
+TEST_CASE("TelescopeDriver watchdog - a MoveAxis gets the MoveAxis silence interval and a GoTo the configured one",
+          "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    using std::chrono::seconds;
+    constexpr auto kConfigured = std::chrono::milliseconds(seconds(30));
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    auto& book = driver.move_axis_leases();
+
+    // An unleased MoveAxis: stopped after kMoveAxisSilenceStopInterval of silence, not the configured 30 s.
+    const auto t0 = std::chrono::steady_clock::now();
+    driver.note_client_activity(t0);
+    book.note_move_axis("client-1", 0, 1.0, t0, book.generation());
+    CHECK_FALSE(driver.stop_motion_if_client_silent(t0 + alpacacore::util::kMoveAxisSilenceStopInterval - seconds(1),
+                                                    kConfigured));
+    CHECK(driver.stop_motion_if_client_silent(t0 + alpacacore::util::kMoveAxisSilenceStopInterval, kConfigured));
+    CHECK(driver.aborts.load() == 1);
+
+    // A GoTo ended the MoveAxis: the configured interval again.
+    driver.slewing.store(true);
+    const auto t1 = t0 + seconds(100);
+    driver.note_client_activity(t1);
+    book.note_motion_ended();
+    CHECK_FALSE(driver.stop_motion_if_client_silent(t1 + seconds(29), kConfigured));
+    CHECK(driver.stop_motion_if_client_silent(t1 + seconds(30), kConfigured));
+    CHECK(driver.aborts.load() == 2);
+
+    // A configured interval shorter than the MoveAxis one is kept for a MoveAxis too.
+    driver.slewing.store(true);
+    const auto t2 = t1 + seconds(100);
+    driver.note_client_activity(t2);
+    book.note_move_axis("client-1", 0, 1.0, t2, book.generation());
+    CHECK(driver.stop_motion_if_client_silent(t2 + seconds(5), seconds(5)));
+}
+
+TEST_CASE("TelescopeDriver watchdog - a MoveAxis noted late after an AbortSlew gets the MoveAxis silence interval",
+          "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    // open-astro#2855: the AbortSlew lands while the MoveAxis is in the driver, so the note is late. The axis still
+    // runs on the mount: no lease, but the 10 s silence stop, not the configured 30 s.
+    using std::chrono::seconds;
+    constexpr auto kConfigured = std::chrono::milliseconds(seconds(30));
+    WatchdogUnitStubDriver driver;
+    driver.slewing.store(true);
+    auto& book = driver.move_axis_leases();
+    REQUIRE(book.set_lease("client-1", 2));
+    const auto t0 = std::chrono::steady_clock::now();
+    driver.note_client_activity(t0);
+    const auto before = book.generation();  // the moveaxis route reads it, then calls move_axis()
+    book.note_motion_ended();               // another client's AbortSlew
+    book.note_move_axis("client-1", 0, 1.0, t0, before);
+    CHECK(book.move_axis_running());
+    CHECK(driver.stop_expired_move_axis_leases(t0 + seconds(5)) == 0);  // the late note got no lease
+    CHECK(driver.moves.empty());
+    CHECK_FALSE(driver.stop_motion_if_client_silent(t0 + alpacacore::util::kMoveAxisSilenceStopInterval - seconds(1),
+                                                    kConfigured));
+    CHECK(driver.stop_motion_if_client_silent(t0 + alpacacore::util::kMoveAxisSilenceStopInterval, kConfigured));
+    CHECK(driver.aborts.load() == 1);
+}
+
+// open-astro#2856: the watchdog's own stop ends the MoveAxis it stopped, so a later slew that no telescope route
+// started (a driver Action, a relink) gets the configured interval, not the MoveAxis one.
+TEST_CASE(
+    "TelescopeDriver watchdog - its own MoveAxis stop leaves a later slew no route started the configured interval",
+    "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    using std::chrono::seconds;
+    constexpr auto kConfigured = std::chrono::milliseconds(seconds(30));
+    WatchdogUnitStubDriver driver;
+    auto& book = driver.move_axis_leases();
+    driver.slewing.store(true);
+    const auto t0 = std::chrono::steady_clock::now();
+    driver.note_client_activity(t0);
+    book.note_move_axis("client-1", 0, 1.0, t0, book.generation());
+    REQUIRE(driver.stop_motion_if_client_silent(t0 + alpacacore::util::kMoveAxisSilenceStopInterval, kConfigured));
+    CHECK_FALSE(book.move_axis_running());
+
+    driver.slewing.store(true);  // a slew no route noted
+    const auto t1 = t0 + seconds(100);
+    driver.note_client_activity(t1);
+    CHECK_FALSE(driver.stop_motion_if_client_silent(t1 + seconds(29), kConfigured));
+    CHECK(driver.aborts.load() == 1);
+    CHECK(driver.stop_motion_if_client_silent(t1 + seconds(30), kConfigured));
+}
+
+// open-astro#2922: a client MoveAxis that the driver finishes and the route notes while the watchdog's stop runs is
+// not one the stop ended, so it keeps its running flag and its lease entry.
+TEST_CASE("TelescopeDriver watchdog - a MoveAxis noted during its own stop keeps its running flag and lease",
+          "[telescope][motion-watchdog][move-axis-lease][unit]") {
+    using std::chrono::seconds;
+    constexpr auto kConfigured = std::chrono::milliseconds(seconds(30));
+    WatchdogUnitStubDriver driver;
+    auto& book = driver.move_axis_leases();
+    REQUIRE(book.set_lease("client-1", 2));
+    driver.slewing.store(true);
+    const auto t0 = std::chrono::steady_clock::now();
+    driver.note_client_activity(t0);
+    book.note_move_axis("client-1", 0, 1.0, t0, book.generation());
+    const auto stop_at = t0 + alpacacore::util::kMoveAxisSilenceStopInterval;
+    driver.on_abort_slew = [&] {
+        // The client resumes after the silence re-check: its MoveAxis reads the generation, runs and is noted.
+        book.note_move_axis("client-1", 1, 1.0, stop_at, book.generation());
+    };
+    REQUIRE(driver.stop_motion_if_client_silent(stop_at, kConfigured));
+    CHECK(book.move_axis_running());
+    // The lease entry is still there: the axis is stopped when the client does not renew it within 2 s.
+    driver.moves.clear();
+    CHECK(driver.stop_expired_move_axis_leases(stop_at + seconds(1)) == 0);
+    CHECK(driver.stop_expired_move_axis_leases(stop_at + seconds(2)) == 1);
+    REQUIRE(driver.moves.size() == 1);
+    CHECK(driver.moves[0] == std::pair<int, double>(1, 0.0));
 }

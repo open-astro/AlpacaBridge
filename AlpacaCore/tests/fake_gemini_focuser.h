@@ -42,11 +42,15 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <functional>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "connect_hold_gate.h"
 #include "fake_pty_write.h"
 
 namespace alpacacore::test {
@@ -133,11 +137,39 @@ public:
     /// ":24#" answers a frame the temperature compensation parser rejects ("Qx#"), the other queries stay good.
     void set_garbage_temp_comp(bool on) { garbage_temp_comp_.store(on); }
     void set_moving(bool moving) { moving_.store(moving); }
+    /// One shot, then spent: the focuser arrives at @p position just after the next ":00#" reply is composed, so that
+    /// reply carries the position from before the arrival and every later ":01#" reports it stopped.
+    void arrive_after_position_reply(int position) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        arrive_at_ = position;
+    }
     void set_temperature(double celsius) { temperature_.store(celsius); }
     void set_position(int position) { position_.store(position); }
+    /// What ":08#" reports from now on, as a focuser reconfigured behind the driver's back would.
+    void set_max_position(int max_position) { max_position_.store(max_position); }
+    /// ":08#" answers a frame the max position parser rejects ("Mx#"), the other queries stay good.
+    void set_garbage_max_position(bool on) { garbage_max_position_.store(on); }
 
     int position() const { return position_.load(); }
     int max_position() const { return max_position_.load(); }
+
+    /// Answer exactly @p cmd (e.g. ":11#") with @p reply from now on, whatever the state says: a frame a parser
+    /// rejects, or more than the wrapper's 32-byte reply cap. An empty @p reply restores the normal answer.
+    void set_reply_override(const std::string& cmd, const std::string& reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (reply.empty()) {
+            overrides_.erase(cmd);
+        } else {
+            overrides_[cmd] = reply;
+        }
+    }
+
+    /// One shot, then spent: @p fn runs on the fake's thread when @p cmd next arrives, before its reply goes out.
+    void before_reply_to(const std::string& cmd, std::function<void()> fn) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        before_cmd_ = cmd;
+        before_fn_ = std::move(fn);
+    }
 
     /// Put `bytes` in the driver's receive queue as an unsolicited reply, the
     /// way a late answer to a timed-out command lands.
@@ -204,15 +236,27 @@ private:
     }
 
     void handle(const std::string& cmd) {
+        std::function<void()> before;
+        std::optional<std::string> forced;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             commands_.push_back(cmd);
+            if (const auto it = overrides_.find(cmd); it != overrides_.end()) forced = it->second;
+            if (before_fn_ && cmd == before_cmd_) {
+                before = std::move(before_fn_);
+                before_fn_ = nullptr;
+            }
+        }
+        if (before) before();
+        if (forced) {
+            pty_write_bounded(pty_.master_fd(), *forced, stop_);
+            return;
         }
         std::string reply;
         if (cmd == ":03#") {
             const auto delay = handshake_delay_ms_.load();
             if (delay > 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+                alpacacore::test::connect_hold(std::chrono::milliseconds(delay));  // connect_hold_gate.h
             }
             reply = "F" + std::to_string(kFirmware) + "#";
         } else if (silent_state_.load() && (cmd == ":00#" || cmd == ":01#" || cmd == ":06#")) {
@@ -223,6 +267,12 @@ private:
             reply = "Zx#";
         } else if (cmd == ":00#") {
             reply = "P" + std::to_string(position_.load()) + "#";
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (arrive_at_) {
+                position_.store(*arrive_at_);
+                moving_.store(false);
+                arrive_at_.reset();
+            }
         } else if (cmd == ":01#") {
             reply = moving_.load() ? "I1#" : "I0#";
         } else if (cmd == ":06#") {
@@ -230,7 +280,8 @@ private:
             std::snprintf(buf, sizeof(buf), "Z%.1f#", temperature_.load());
             reply = buf;
         } else if (cmd == ":08#") {
-            reply = "M" + std::to_string(max_position_.load()) + "#";
+            reply =
+                garbage_max_position_.load() ? std::string("Mx#") : "M" + std::to_string(max_position_.load()) + "#";
         } else if (cmd == ":11#") {
             reply = "O1#";
         } else if (cmd == ":13#") {
@@ -295,11 +346,16 @@ private:
     std::vector<std::string> commands_;
     std::string hold_cmd_;  // hold_reply_to(), guarded by mutex_
     int hold_cmd_ms_ = 0;
+    std::optional<int> arrive_at_;  // arrive_after_position_reply(), guarded by mutex_
+    std::map<std::string, std::string> overrides_;  // set_reply_override(), guarded by mutex_
+    std::string before_cmd_;                        // before_reply_to(), guarded by mutex_
+    std::function<void()> before_fn_;
 
     std::atomic<bool> silent_state_{false};
     std::atomic<bool> garbage_state_{false};
     std::atomic<bool> garbage_temperature_{false};
     std::atomic<bool> garbage_temp_comp_{false};
+    std::atomic<bool> garbage_max_position_{false};
     std::atomic<bool> moving_{false};
     std::atomic<double> temperature_{12.5};
     std::atomic<int> position_{1000};

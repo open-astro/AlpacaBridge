@@ -11,7 +11,9 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/host_clock.h>
+#include <alpacacore/util/host_clock_trust.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/serial_io.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/rtc.h>
@@ -43,10 +45,16 @@ enum class Probe : std::uint8_t { NoDevice, Implausible, Ok };
 
 std::mutex g_root_mutex;
 std::string g_sysfs_root = "/sys/class/rtc";  // tests point it at a temp tree
+std::string g_dev_root = "/dev";              // tests point it at a temp tree
 
 std::string sysfs_root() {
     const std::lock_guard<std::mutex> lock(g_root_mutex);
     return g_sysfs_root;
+}
+
+std::string dev_root() {
+    const std::lock_guard<std::mutex> lock(g_root_mutex);
+    return g_dev_root;
 }
 
 // The rtcN name of the device with hctosys = 1, or "" when there is none.
@@ -103,6 +111,11 @@ void HostClock::set_sysfs_root_for_test(const std::string& root) {
     g_sysfs_root = root.empty() ? "/sys/class/rtc" : root;
 }
 
+void HostClock::set_rtc_dev_root_for_test(const std::string& root) {
+    const std::lock_guard<std::mutex> lock(g_root_mutex);
+    g_dev_root = root.empty() ? "/dev" : root;
+}
+
 void HostClock::invalidate_rtc_probe() {
     const std::lock_guard<std::mutex> lock(g_probe_mutex);
     g_settled = false;
@@ -110,44 +123,51 @@ void HostClock::invalidate_rtc_probe() {
 }
 
 HostClock::RtcWrite HostClock::kernel_write_rtc(std::string& device, std::string& error) {
-    try {
-        const std::string name = boot_rtc_name();
-        if (name.empty()) {
-            return RtcWrite::NoDevice;
-        }
-        device = "/dev/" + name;
-        const int fd = ::open(device.c_str(), O_WRONLY | O_CLOEXEC);
-        if (fd < 0) {
-            error = std::string("open failed: ") + std::strerror(errno) + " (errno " + std::to_string(errno) + ")";
-            return RtcWrite::Failed;
-        }
-        // Nearest second: time() truncates, which would leave the RTC up to 999 ms slow.
-        timespec ts{};
-        ::clock_gettime(CLOCK_REALTIME, &ts);
-        const std::time_t now = ts.tv_sec + (ts.tv_nsec >= 500000000 ? 1 : 0);
-        struct tm utc {};
-        gmtime_r(&now, &utc);
-        struct rtc_time rt {};
-        rt.tm_sec = utc.tm_sec;
-        rt.tm_min = utc.tm_min;
-        rt.tm_hour = utc.tm_hour;
-        rt.tm_mday = utc.tm_mday;
-        rt.tm_mon = utc.tm_mon;
-        rt.tm_year = utc.tm_year;
-        const int rc = ::ioctl(fd, RTC_SET_TIME, &rt);
-        const int saved = errno;
-        ::close(fd);
-        if (rc != 0) {
-            error =
-                std::string("RTC_SET_TIME failed: ") + std::strerror(saved) + " (errno " + std::to_string(saved) + ")";
-            return RtcWrite::Failed;
-        }
-        return RtcWrite::Written;
-    } catch (const std::exception& e) {
-        error = e.what();
+    const std::string name = boot_rtc_name();
+    if (name.empty()) {
+        return RtcWrite::NoDevice;
+    }
+    device = dev_root() + "/" + name;
+    const int fd = ::open(device.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        error = std::string("open failed: ") + std::strerror(errno) + " (errno " + std::to_string(errno) + ")";
         return RtcWrite::Failed;
     }
+    // Nearest second: time() truncates, which would leave the RTC up to 999 ms slow.
+    timespec ts{};
+    ::clock_gettime(CLOCK_REALTIME, &ts);
+    const std::time_t now = ts.tv_sec + (ts.tv_nsec >= 500000000 ? 1 : 0);
+    struct tm utc {};
+    gmtime_r(&now, &utc);
+    struct rtc_time rt {};
+    rt.tm_sec = utc.tm_sec;
+    rt.tm_min = utc.tm_min;
+    rt.tm_hour = utc.tm_hour;
+    rt.tm_mday = utc.tm_mday;
+    rt.tm_mon = utc.tm_mon;
+    rt.tm_year = utc.tm_year;
+    const int rc = ::ioctl(fd, RTC_SET_TIME, &rt);
+    const int saved = errno;
+    ::close(fd);
+    if (rc != 0) {
+        error = std::string("RTC_SET_TIME failed: ") + std::strerror(saved) + " (errno " + std::to_string(saved) + ")";
+    }
+    return rc == 0 ? RtcWrite::Written : RtcWrite::Failed;
 }
+
+bool HostClock::kernel_set_time(std::chrono::system_clock::time_point tp, std::string& error) {
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(tp.time_since_epoch()).count();
+    struct timespec ts {};
+    ts.tv_sec = static_cast<time_t>(ns / 1000000000LL);
+    ts.tv_nsec = static_cast<long>(ns % 1000000000LL);
+    const bool set = clock_settime(CLOCK_REALTIME, &ts) == 0;
+    if (!set) {
+        error = std::string("clock_settime failed (requires CAP_SYS_TIME): ") + errno_string(errno);
+    }
+    return set;
+}
+
+void HostClock::mark_trusted(const char* why) noexcept { HostClockTrust::mark_set(why); }
 
 void HostClock::write_rtc_after_step(const Hooks& hooks, std::optional<std::chrono::milliseconds> delta) {
     {

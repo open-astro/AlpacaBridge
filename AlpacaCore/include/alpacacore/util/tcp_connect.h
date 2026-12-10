@@ -12,13 +12,11 @@
 
 #pragma once
 
-// The bounded outbound TCP connect for mount wrappers (#2711; ZWO and OnStep use it, the others move to it in #2712):
+// The bounded outbound TCP connect for mount wrappers (#2711; every mount wrapper's connect uses it since #2712):
 // a host name lookup and a non-blocking connect that both end by one deadline, or earlier when a cancel flag is set,
 // with a reason text for every failure. A bare blocking connect() to a host that never answers waits for the kernel's
 // TCP timeout (~127 s) while the wrapper holds its lock. The result is a plain file descriptor: the caller owns it and
 // does its own I/O (decision 0013 section 7).
-
-#ifndef _WIN32
 
 #include <alpacacore/util/serial_io.h>
 #include <arpa/inet.h>
@@ -252,5 +250,3 @@ inline TcpConnectResult connect_tcp(const std::string& host, int port, int timeo
 }
 
 }  // namespace alpacacore::util
-
-#endif  // !_WIN32

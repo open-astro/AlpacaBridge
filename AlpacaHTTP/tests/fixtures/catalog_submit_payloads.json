@@ -1,0 +1,312 @@
+{
+  "altair/camera": {
+    "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 0},
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 27.5}
+  },
+  "astroasis/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "astroasis", "connectionType": null, "focuserIndex": 0},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "astroasis", "connectionType": null, "hidPath": "Example"}
+  },
+  "bisque/telescope": {
+    "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "bisque", "connectionType": null, "host": "localhost", "tcpPort": 3040},
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "bisque", "connectionType": null, "host": "  Example  ", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5}
+  },
+  "celestron/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "celestron", "connectionType": null, "portPath": "/dev/ttyUSB0"},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "celestron", "connectionType": null, "portPath": "/dev/ttyUSB0"}
+  },
+  "celestron/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "celestron", "connectionType": "auto"},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "celestron", "connectionType": "auto"},
+    "connectionType=serial": {"deviceType": "switch", "deviceNumber": 2, "vendor": "celestron", "connectionType": "serial", "portPath": "Example"}
+  },
+  "celestron/telescope": {
+    "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "auto", "protocol": "nexstar", "alignmentMode": "auto", "allowRawMotionCommands": false},
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "auto", "protocol": "nexstar", "alignmentMode": "auto", "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
+    "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "serial", "protocol": "nexstar", "alignmentMode": "auto", "portPath": "  Example  ", "baudRate": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
+    "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "network", "protocol": "nexstar", "alignmentMode": "auto", "host": "Example", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
+    "protocol=nexstar": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "auto", "protocol": "nexstar", "alignmentMode": "auto", "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5}
+  },
+  "deepskydad/covercalibrator": {
+    "defaults": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "deepskydad", "connectionType": "auto", "panelIndex": 0},
+    "filled": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "deepskydad", "connectionType": "auto", "panelIndex": 27.5},
+    "connectionType=serial": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "deepskydad", "connectionType": "serial", "portPath": "Example"}
+  },
+  "gemini/covercalibrator": {
+    "defaults": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "gemini", "connectionType": "auto", "flatPanelModel": "lite", "panelIndex": 0},
+    "filled": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "gemini", "connectionType": "auto", "flatPanelModel": "lite", "panelIndex": 27.5},
+    "connectionType=serial": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "gemini", "connectionType": "serial", "flatPanelModel": "lite", "portPath": "  Example  ", "baudRate": 9600}
+  },
+  "gemini/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "gemini", "connectionType": "auto", "focuserIndex": 0},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "gemini", "connectionType": "auto", "focuserIndex": 27.5},
+    "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "gemini", "connectionType": "serial", "portPath": "  Example  ", "baudRate": 9600}
+  },
+  "gemini/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "gemini", "connectionType": "auto", "switchType": "pdh-adv3", "hubIndex": 0},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "gemini", "connectionType": "auto", "switchType": "pdh-adv3", "hubIndex": 27.5},
+    "connectionType=serial": {"deviceType": "switch", "deviceNumber": 2, "vendor": "gemini", "connectionType": "serial", "switchType": "pdh-adv3", "portPath": "  Example  ", "baudRate": 19200}
+  },
+  "gphoto/camera": {
+    "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "gphoto", "connectionType": null, "cameraIndex": 0, "mirrorLockupSettleMs": 2000, "longExposureNR": "camera"},
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "gphoto", "connectionType": null, "cameraIndex": 27.5, "mirrorLockupSettleMs": 27.5, "longExposureNR": "camera"}
+  },
+  "ifr/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "ifr", "connectionType": "auto", "model": "ifr3", "ifrIndex": 0},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "ifr", "connectionType": "auto", "model": "ifr3", "ifrIndex": 27.5},
+    "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "ifr", "connectionType": "serial", "model": "ifr3", "portPath": "Example"}
+  },
+  "ifr/rotator": {
+    "defaults": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "ifr", "connectionType": "auto", "model": "ifr3", "ifrIndex": 0},
+    "filled": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "ifr", "connectionType": "auto", "model": "ifr3", "ifrIndex": 27.5},
+    "connectionType=serial": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "ifr", "connectionType": "serial", "model": "ifr3", "portPath": "Example"}
+  },
+  "iguider/camera": {
+    "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "iguider", "connectionType": null},
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "iguider", "connectionType": null, "devicePath": "Example"}
+  },
+  "ioptron/camera": {
+    "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "ioptron", "connectionType": null, "cameraIndex": 0},
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "ioptron", "connectionType": null, "cameraIndex": 27}
+  },
+  "ioptron/filterwheel": {
+    "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "auto", "model": "iefw15", "filterwheelIndex": 0},
+    "filled": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "auto", "model": "iefw15", "filterwheelIndex": 27.5, "filterNames": ["Example"]},
+    "connectionType=serial": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "serial", "model": "iefw15", "portPath": "  Example  ", "filterNames": ["Example"]}
+  },
+  "ioptron/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "auto", "model": "ieaf", "focuserIndex": 0},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "auto", "model": "ieaf", "focuserIndex": 27},
+    "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "serial", "model": "ieaf", "portPath": "  Example  "}
+  },
+  "ioptron/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "ioptron", "connectionType": null, "pwmFrequencyHz": 50, "ports": [{}, {"pwm": false}, {"pwm": false}], "powerOnState": "leave"},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "ioptron", "connectionType": null, "gpioChip": "Example", "pwmFrequencyHz": 27, "ports": [{}, {"pwm": true}, {"pwm": true}], "powerOnState": "leave"}
+  },
+  "ioptron/telescope": {
+    "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "auto", "allowRawMotionCommands": false, "acceptLowAltitudeLimit": false},
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "auto", "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "acceptLowAltitudeLimit": true},
+    "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "serial", "portPath": "  Example  ", "baudRate": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "acceptLowAltitudeLimit": true},
+    "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "ioptron", "connectionType": "network", "host": "Example", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "acceptLowAltitudeLimit": true}
+  },
+  "jackery/safetymonitor": {
+    "defaults": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "jackery", "connectionType": null, "unsafeBelowPercent": 20, "hysteresisPercent": 5},
+    "filled": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "jackery", "connectionType": null, "serialNumber": "Example", "unsafeBelowPercent": 27.5, "hysteresisPercent": 27.5}
+  },
+  "jackery/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "jackery", "connectionType": null},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "jackery", "connectionType": null, "serialNumber": "Example"}
+  },
+  "onstep/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "onstep", "connectionType": "auto", "focuserNumber": 1},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "onstep", "connectionType": "auto", "focuserNumber": 27.5},
+    "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "onstep", "connectionType": "serial", "portPath": "Example", "baudRate": 27, "focuserNumber": 27.5},
+    "connectionType=network": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "onstep", "connectionType": "network", "host": "Example", "tcpPort": 27, "focuserNumber": 27.5}
+  },
+  "onstep/rotator": {
+    "defaults": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "onstep", "connectionType": "auto"},
+    "filled": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "onstep", "connectionType": "auto"},
+    "connectionType=serial": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "onstep", "connectionType": "serial", "portPath": "Example", "baudRate": 27},
+    "connectionType=network": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "onstep", "connectionType": "network", "host": "Example", "tcpPort": 27}
+  },
+  "onstep/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "onstep", "connectionType": "auto"},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "onstep", "connectionType": "auto"},
+    "connectionType=serial": {"deviceType": "switch", "deviceNumber": 2, "vendor": "onstep", "connectionType": "serial", "portPath": "Example", "baudRate": 27},
+    "connectionType=network": {"deviceType": "switch", "deviceNumber": 2, "vendor": "onstep", "connectionType": "network", "host": "Example", "tcpPort": 27}
+  },
+  "onstep/telescope": {
+    "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "onstep", "connectionType": "auto", "allowRawMotionCommands": false},
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "onstep", "connectionType": "auto", "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
+    "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "onstep", "connectionType": "serial", "portPath": "  Example  ", "baudRate": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
+    "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "onstep", "connectionType": "network", "host": "Example", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5}
+  },
+  "openweather/observingconditions": {
+    "defaults": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "openweather", "connectionType": null, "apiKey": "", "latitude": 0, "longitude": 0, "pollIntervalSeconds": 600, "timeoutMs": 5000},
+    "filled": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "openweather", "connectionType": null, "apiKey": "  Example  ", "latitude": 27.5, "longitude": 27.5, "pollIntervalSeconds": 27.5, "timeoutMs": 27.5}
+  },
+  "playerone/camera": {
+    "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 0},
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 27.5}
+  },
+  "playerone/filterwheel": {
+    "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "filterwheelIndex": 0},
+    "filled": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "filterwheelIndex": 27.5, "filterNames": ["Example"]}
+  },
+  "playerone/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 5},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "playerone", "connectionType": null, "cameraIndex": 5}
+  },
+  "primalucelab/covercalibrator": {
+    "defaults": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceCoverModel": "alto", "primaluceIndex": 0},
+    "filled": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceCoverModel": "alto", "primaluceIndex": 27.5},
+    "connectionType=serial": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "serial", "primaluceCoverModel": "alto", "portPath": "Example"}
+  },
+  "primalucelab/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 0},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 27.5},
+    "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "serial", "portPath": "Example"}
+  },
+  "primalucelab/observingconditions": {
+    "defaults": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 0},
+    "filled": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 27.5},
+    "connectionType=serial": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "serial", "portPath": "Example"}
+  },
+  "primalucelab/rotator": {
+    "defaults": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 0},
+    "filled": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "auto", "primaluceIndex": 27.5},
+    "connectionType=serial": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "primalucelab", "connectionType": "serial", "portPath": "Example"}
+  },
+  "qhy/camera": {
+    "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "qhy", "connectionType": null, "cameraIndex": 0},
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "qhy", "connectionType": null, "cameraIndex": 27.5}
+  },
+  "qhy/filterwheel": {
+    "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "qhy", "connectionType": null, "wheelType": "integrated", "cameraIndex": 0},
+    "filled": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "qhy", "connectionType": null, "wheelType": "integrated", "cameraId": "Example", "filterNames": ["Example"]},
+    "wheelType=cfw3-usb": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "qhy", "connectionType": "auto", "wheelType": "cfw3-usb", "filterwheelIndex": 27.5, "filterNames": ["Example"]},
+    "connectionType=serial,wheelType=cfw3-usb": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "qhy", "connectionType": "serial", "wheelType": "cfw3-usb", "portPath": "  Example  ", "filterNames": ["Example"]}
+  },
+  "qhy/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "qhy", "connectionType": "auto", "focuserIndex": 0, "maxStep": 64000, "speed": 1, "reverse": false, "temperatureSource": "external", "holdForce": false, "holdIhold": 4, "holdIrun": 8},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "qhy", "connectionType": "auto", "focuserIndex": 27, "maxStep": 27, "speed": 1, "reverse": true, "temperatureSource": "external", "holdForce": true, "holdIhold": 27.5, "holdIrun": 27.5},
+    "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "qhy", "connectionType": "serial", "portPath": "  Example  ", "maxStep": 27, "speed": 1, "reverse": true, "temperatureSource": "external", "holdForce": true, "holdIhold": 27.5, "holdIrun": 27.5}
+  },
+  "remotealpaca/camera": {
+    "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "remotealpaca/covercalibrator": {
+    "defaults": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
+    "filled": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "remotealpaca/dome": {
+    "defaults": {"deviceType": "dome", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
+    "filled": {"deviceType": "dome", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "remotealpaca/filterwheel": {
+    "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
+    "filled": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "remotealpaca/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "remotealpaca/observingconditions": {
+    "defaults": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
+    "filled": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "remotealpaca/rotator": {
+    "defaults": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
+    "filled": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "remotealpaca/safetymonitor": {
+    "defaults": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
+    "filled": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "remotealpaca/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "remotealpaca/telescope": {
+    "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}
+  },
+  "skywatcher/telescope": {
+    "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "skywatcher", "connectionType": "auto", "siteLatitude": 45, "siteLongitude": 5, "minAltitudeDeg": null, "meridianLimitMinutes": null, "decAxisSense": "auto", "backlashStepsRA": 0, "backlashStepsDec": 0, "backlashEnabledRA": false, "backlashEnabledDec": false, "learnSiteFromClient": true, "allowRawMotionCommands": false},
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "skywatcher", "connectionType": "auto", "apertureDiameter": 0.0275, "focalLength": 0.0275, "siteLatitude": 45, "siteLongitude": 5, "siteElevation": 27.5, "minAltitudeDeg": 27.5, "meridianLimitMinutes": 27.5, "decAxisSense": "auto", "backlashStepsRA": 27, "backlashStepsDec": 27, "backlashEnabledRA": true, "backlashEnabledDec": true, "learnSiteFromClient": false, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
+    "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "skywatcher", "connectionType": "serial", "portPath": "  Example  ", "baudRate": 9600, "apertureDiameter": 0.0275, "focalLength": 0.0275, "siteLatitude": 45, "siteLongitude": 5, "siteElevation": 27.5, "minAltitudeDeg": 27.5, "meridianLimitMinutes": 27.5, "decAxisSense": "auto", "backlashStepsRA": 27, "backlashStepsDec": 27, "backlashEnabledRA": true, "backlashEnabledDec": true, "learnSiteFromClient": false, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
+    "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "skywatcher", "connectionType": "network", "host": "  Example  ", "udpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "siteLatitude": 45, "siteLongitude": 5, "siteElevation": 27.5, "minAltitudeDeg": 27.5, "meridianLimitMinutes": 27.5, "decAxisSense": "auto", "backlashStepsRA": 27, "backlashStepsDec": 27, "backlashEnabledRA": true, "backlashEnabledDec": true, "learnSiteFromClient": false, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5}
+  },
+  "svbony/camera": {
+    "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "svbony", "connectionType": null, "cameraIndex": 0},
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "svbony", "connectionType": null, "cameraIndex": 27.5}
+  },
+  "svbony/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "svbony", "connectionType": "auto", "sv241Index": 0},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "svbony", "connectionType": "auto", "sv241Index": 27.5},
+    "connectionType=serial": {"deviceType": "switch", "deviceNumber": 2, "vendor": "svbony", "connectionType": "serial", "portPath": "Example"}
+  },
+  "synscan/telescope": {
+    "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "synscan", "connectionType": "auto", "synscanVersion": "auto", "alignmentMode": "auto", "allowRawMotionCommands": false},
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "synscan", "connectionType": "auto", "synscanVersion": "auto", "alignmentMode": "auto", "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
+    "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "synscan", "connectionType": "serial", "synscanVersion": "auto", "alignmentMode": "auto", "portPath": "  Example  ", "baudRate": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
+    "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "synscan", "connectionType": "network", "synscanVersion": "auto", "alignmentMode": "auto", "host": "  Example  ", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5}
+  },
+  "touptek/camera": {
+    "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "cameraIndex": 0},
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "cameraIndex": 27.5}
+  },
+  "touptek/filterwheel": {
+    "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "filterwheelIndex": 0},
+    "filled": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "filterwheelId": "Example", "filterNames": ["Example"]}
+  },
+  "touptek/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "focuserIndex": 0},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "focuserId": "Example"}
+  },
+  "touptek/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "switchType": "thermal", "cameraIndex": 6},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "switchType": "thermal", "cameraIndex": 6},
+    "switchType=thermal": {"deviceType": "switch", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "switchType": "thermal", "cameraIndex": 6},
+    "switchType=stellavita": {"deviceType": "switch", "deviceNumber": 2, "vendor": "touptek", "connectionType": null, "switchType": "stellavita", "gpioChip": "Example", "pwmFrequencyHz": 27, "ports": [{"pwm": true}, {"pwm": true}, {"pwm": true}, {"pwm": true}], "powerOnState": "leave"}
+  },
+  "wandererastro/covercalibrator": {
+    "defaults": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "auto", "coverIndex": 0},
+    "filled": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "auto", "coverIndex": 27.5},
+    "connectionType=serial": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "serial", "portPath": "  Example  ", "baudRate": 19200}
+  },
+  "wandererastro/filterwheel": {
+    "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "auto", "wandererFilterwheelIndex": 0},
+    "filled": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "auto", "wandererFilterwheelIndex": 27.5, "filterNames": ["Example"]},
+    "connectionType=serial": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "serial", "portPath": "  Example  ", "baudRate": 19200, "filterNames": ["Example"]}
+  },
+  "wandererastro/rotator": {
+    "defaults": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "auto", "rotatorIndex": 0},
+    "filled": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "auto", "rotatorIndex": 27.5},
+    "connectionType=serial": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "serial", "portPath": "  Example  ", "baudRate": 19200}
+  },
+  "wandererastro/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "auto", "switchType": "wandererbox-pro-v3", "boxIndex": 0},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "auto", "switchType": "wandererbox-pro-v3", "boxIndex": 27.5},
+    "connectionType=serial": {"deviceType": "switch", "deviceNumber": 2, "vendor": "wandererastro", "connectionType": "serial", "switchType": "wandererbox-pro-v3", "portPath": "  Example  ", "baudRate": 19200}
+  },
+  "weewx/observingconditions": {
+    "defaults": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "weewx", "connectionType": null, "weewxUrl": "", "pollIntervalSeconds": 900, "timeoutMs": 5000},
+    "filled": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "weewx", "connectionType": null, "weewxUrl": "  Example  ", "pollIntervalSeconds": 27.5, "timeoutMs": 27.5}
+  },
+  "zwo/camera": {
+    "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "cameraIndex": 3},
+    "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "cameraIndex": 3, "usbBandwidth": 65}
+  },
+  "zwo/filterwheel": {
+    "defaults": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "filterwheelIndex": 0},
+    "filled": {"deviceType": "filterwheel", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "filterwheelIndex": 27, "filterwheelId": 27, "filterNames": ["Example"]}
+  },
+  "zwo/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "focuserIndex": 0},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "focuserIndex": 27, "focuserId": 27, "maxStep": 27}
+  },
+  "zwo/rotator": {
+    "defaults": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "rotatorIndex": 0},
+    "filled": {"deviceType": "rotator", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "rotatorIndex": 27, "rotatorId": 27}
+  },
+  "zwo/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "switchType": "dewheater", "cameraIndex": 4},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "switchType": "dewheater", "cameraIndex": 4},
+    "switchType=dewheater": {"deviceType": "switch", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "switchType": "dewheater", "cameraIndex": 4},
+    "switchType=asiair": {"deviceType": "switch", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "switchType": "asiair", "gpioChip": "  Example  ", "pwmFrequencyHz": 27, "ports": [{"name": "  Example  ", "gpio": 12, "pwm": true}, {"name": "  Example  ", "gpio": 13, "pwm": true}, {"name": "  Example  ", "gpio": 26, "pwm": true}, {"name": "  Example  ", "gpio": 18, "pwm": true}], "powerOnState": "leave"},
+    "switchType=asiair-plus-rk3568": {"deviceType": "switch", "deviceNumber": 2, "vendor": "zwo", "connectionType": null, "switchType": "asiair-plus-rk3568", "devicePath": "  Example  ", "ports": [{"name": "  Example  ", "pwm": true}, {"name": "  Example  ", "pwm": true}, {"name": "  Example  ", "pwm": true}, {"name": "  Example  ", "pwm": true}], "powerOnState": "leave"}
+  },
+  "zwo/telescope": {
+    "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "zwo", "connectionType": "auto", "host": "", "tcpPort": 4030, "allowRawMotionCommands": false, "syncTimeOnConnect": true, "learnSiteFromClient": true},
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "zwo", "connectionType": "auto", "host": "  Example  ", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "siteLatitude": 27.5, "siteLongitude": 27.5, "siteElevation": 27.5, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "syncTimeOnConnect": false, "learnSiteFromClient": false},
+    "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "zwo", "connectionType": "serial", "portPath": "  Example  ", "baudRate": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "siteLatitude": 27.5, "siteLongitude": 27.5, "siteElevation": 27.5, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "syncTimeOnConnect": false, "learnSiteFromClient": false},
+    "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "zwo", "connectionType": "network", "host": "  Example  ", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "siteLatitude": 27.5, "siteLongitude": 27.5, "siteElevation": 27.5, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "syncTimeOnConnect": false, "learnSiteFromClient": false}
+  },
+  "zzz/focuser": {
+    "defaults": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "zzz", "connectionType": null},
+    "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "zzz", "connectionType": null},
+    "mode=b": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "zzz", "connectionType": null}
+  }
+}

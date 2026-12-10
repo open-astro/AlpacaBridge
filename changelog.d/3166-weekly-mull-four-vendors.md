@@ -1,0 +1,3 @@
+### Changed (tooling)
+
+- **Weekly Mull run gains OnStep, Celestron, Sky-Watcher and ZWO**, CI, issue #3166. `.github/workflows/mutation-weekly.yml` has 45 more shard rows (9, 13, 10 and 13), each mutating at most 1250 source lines (1100 with a protocol wrapper), so a manual run on GitHub can produce the baseline reports the home VM never finished. The four drivers have no file in `scripts/mutation_baselines/` yet, so `compare` skips them and their reports stay as `mull-report-<vendor>-<shard>` artifacts. A manual run takes a `vendors` input (space-separated, empty runs every row); a row of another vendor does nothing. `docs/development.md` ("Sharding a driver") and the CI gates instructions describe it.

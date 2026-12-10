@@ -160,8 +160,7 @@ std::string Response::to_header_string() const {
 std::string Response::to_string() const {
     std::string response = to_header_string();
     response.append(body_);
-    response.append(body_tail());
-    return response;
+    return std::move(response.append(body_tail()));
 }
 
 const std::string& Response::get_header(const std::string& key) const {

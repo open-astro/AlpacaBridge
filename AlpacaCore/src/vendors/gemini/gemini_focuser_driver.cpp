@@ -15,6 +15,7 @@
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
@@ -34,15 +35,15 @@ namespace alpacacore::vendor::gemini {
 namespace {
 
 // State poll (open-astro#1229, decision 0010), start to start. One poll is
-// three request/response exchanges at 9600 baud, so the period leaves the wire
+// four request/response exchanges at 9600 baud, so the period leaves the wire
 // mostly free for Move/Halt. The freshness bound is two periods; a stale frame
 // is still served. The cadence, the #237 fault latch (kFaultThreshold failed
 // polls in a row) and the link-loss rule live in util::PolledState.
 constexpr auto kStatePollPeriod = std::chrono::milliseconds(250);
 constexpr int kConnectProbeTimeoutS = 1;  // per-exchange timeout of the connect-time first poll (#2064)
 constexpr int kFaultThreshold = 3;
-// A failed temperature read can cost the whole serial timeout while holding the
-// wrapper, which Move and Halt would queue behind; ask again after this.
+// A failed temperature or TempComp read can cost the whole serial timeout while holding the
+// wrapper, which Move and Halt would queue behind; ask that read again after this.
 constexpr auto kTemperatureRetry = std::chrono::seconds(30);
 
 }  // namespace
@@ -68,6 +69,8 @@ public:
               // A port the wrapper saw gone is already released, and its disconnect() would clear the loss
               // reason that get_link_fault() keeps until the client's Connect or Disconnect (decision 0009 rule 5).
               [this] {
+                  // Decision 0009 rule 3: stamped once, on the task clock, by the poll that latched the loss.
+                  link_lost_at_.note(clock_.now());
                   if (protocol_.link_alive()) protocol_.disconnect();
               }) {}
 
@@ -136,22 +139,11 @@ public:
     // (decision 0009 rule 2), and Connected reads false without a reconnect.
     bool get_connected() const override { return connected_.load() && link_up(); }
 
-    void connect() override {
-        start_connection_task(true);
-    }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
-    void disconnect() override {
-        // Disconnect synchronously — the operation is trivial (close fd + set flag)
-        // and ASCOM clients expect Connected to be false immediately after.
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("Gemini", "Focuser disconnect error: " + std::string(e.what()));
-        }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
     }
-
-    bool get_connecting() const override { return connection_task_active(); }
 
     void set_connected(bool connected) override {
         // open-astro#333: the idempotency check below and the protocol_ call
@@ -195,6 +187,7 @@ public:
                 // Stale connection over a lost link: start from a clean driver.
                 teardown_locked();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             // An auto-detected focuser resolves its port here, not in the factory (#659).
             util::connect_resolved(
                 config_, connection_resolved_, connection_resolver_,
@@ -236,12 +229,23 @@ public:
             // reason reaches the client in this error.
             state_.reset();
             temperature_retry_at_.reset();
+            temp_comp_retry_at_.reset();
             poll_cancelled_.store(false);
             // A port that goes silent after the handshake costs one short timeout per exchange, not the
             // full serial timeout: Connect stays inside the 5 s Connecting budget and a Disconnect waits
             // behind at most two short exchanges (#2064). Normal polls keep the full timeout.
             protocol_.set_exchange_timeout_s(kConnectProbeTimeoutS);
-            const bool started = state_.start();
+            // MaxStep (and MaxIncrement, and the Move clamp) is a limit, read
+            // once here and published with the connect (decision 0016 rule 3,
+            // #1840): a getter never sends :08#. A failed read fails the
+            // connect, like a first poll that never answers.
+            std::optional<int> max_step;
+            try {
+                max_step = protocol_.get_max_position();
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN("Gemini", "Focuser maximum position query failed: " + std::string(e.what()));
+            }
+            const bool started = max_step.has_value() && state_.start();
             protocol_.set_exchange_timeout_s(0);
             const bool lost = !protocol_.link_alive();
             if (!started) {
@@ -255,9 +259,14 @@ public:
                 if (lost) {
                     throw AlpacaException("Gemini focuser link lost during connect", AlpacaError::NotConnected);
                 }
+                if (!max_step.has_value()) {
+                    throw AlpacaException("Gemini focuser did not report its maximum position",
+                                          AlpacaError::DriverException);
+                }
                 throw AlpacaException("Gemini focuser did not answer the first state poll",
                                       AlpacaError::DriverException);
             }
+            max_step_.store(*max_step);
             connected_.store(true);
             ALPACA_LOG_INFO("Gemini", "Focuser connected");
         } else {
@@ -280,6 +289,9 @@ public:
             firmware_.clear();
         }
         connected_.store(false);
+        // max_step_ keeps its value: every reader checks Connected first, and a
+        // Move that passed that check just before this store must clamp against
+        // the real limit, never 0 (the next connect publishes a fresh one).
         poll_cancelled_.store(true);  // the poll in flight ends after its current exchange
         // Join the poll before the transport closes; its body takes no
         // lock this thread holds (transition_mutex_, firmware_mutex_).
@@ -290,31 +302,6 @@ public:
         protocol_.disconnect();
     }
 
-    std::vector<std::string> get_supported_actions() const override {
-        return {};
-    }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name),
-                              AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override {
-        return false;
-    }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
     // --- Focuser interface ---
 
     bool get_absolute() const override {
@@ -323,9 +310,10 @@ public:
 
     bool get_is_moving() const override { return served_frame().moving; }
 
+    // Published at connect (decision 0016 rule 3, #1840); never waits on the wire.
     int get_max_step() const override {
         ensure_connected();
-        return const_cast<GeminiFocuserDriver*>(this)->protocol_.get_max_position();
+        return max_step_.load();
     }
 
     int get_max_increment() const override {
@@ -355,15 +343,20 @@ public:
     }
 
     bool get_temp_comp() const override {
-        // A failed read raises (the wrapper throws DriverException on a reply it cannot parse, NotConnected
-        // on a lost link); reporting "off" would answer a property the driver could not read (issue #1478).
-        ensure_connected();
-        return const_cast<GeminiFocuserDriver*>(this)->protocol_.get_temp_comp_enabled();
+        // Served from the polled frame (#2695, decision 0016). A poll whose :24# read failed has no value, and
+        // reporting "off" would answer a property the driver could not read (issue #1478): it raises.
+        const auto frame = served_frame();
+        if (!frame.temp_comp.has_value()) {
+            throw AlpacaException("Focuser temperature compensation not available", AlpacaError::DriverException);
+        }
+        return *frame.temp_comp;
     }
 
     void set_temp_comp(bool temp_comp) override {
         ensure_connected();
         protocol_.set_temp_comp_enabled(temp_comp);
+        // Write-through, like Move: the next read returns the new value, not the one before the write.
+        state_.write([temp_comp](StateFrame& frame) { frame.temp_comp = temp_comp; });
     }
 
     double get_temperature() const override {
@@ -384,7 +377,7 @@ public:
 
     void move(int position) override {
         (void)served_frame();  // refused while the link is faulted or lost
-        int max_step = protocol_.get_max_position();
+        const int max_step = max_step_.load();  // the limit published at connect (#1840)
         // ConformU requires graceful clamping, not exceptions
         if (position < 0) {
             position = 0;
@@ -398,11 +391,12 @@ public:
     }
 
 private:
-    // What one poll measured; position, motion and temperature only.
+    // What one poll measured; position, motion, temperature and temperature compensation.
     struct StateFrame {
         int position = 0;
         bool moving = false;
         std::optional<double> temperature;  // empty: the probe did not answer
+        std::optional<bool> temp_comp;      // empty: the :24# read did not parse
     };
 
     // The single fault text (decision 0009, point 5): the reason a pulled
@@ -427,10 +421,10 @@ private:
         return state_.served().value;
     }
 
-    // One poll: three exchanges on the poll thread with no driver lock held
-    // (the protocol wrapper serialises them). The temperature is optional: a
+    // One poll: four exchanges on the poll thread with no driver lock held
+    // (the protocol wrapper serialises them). The temperature and TempComp are optional: a
     // failed read leaves it empty (the getter reports it) without costing
-    // Position and IsMoving, and is not retried for kTemperatureRetry.
+    // Position and IsMoving, and is not retried for kTemperatureRetry. A failed :24# is not a link fault.
     StateFrame probe() {
         try {
             StateFrame frame = measure();
@@ -454,9 +448,11 @@ private:
         StateFrame frame;
         // A disconnect waits for one exchange, not three: once it has started, the partial frame is
         // returned (published, then dropped by the state_.reset() after the join).
-        frame.position = protocol_.get_position();
-        if (poll_cancelled_.load()) return frame;
+        // IsMoving before position (#2580): a frame that says stopped then carries a position read after the
+        // arrival, never one from mid-travel.
         frame.moving = protocol_.is_moving();
+        if (poll_cancelled_.load()) return frame;
+        frame.position = protocol_.get_position();
         if (poll_cancelled_.load()) return frame;
         const auto now = clock_.now();
         if (!temperature_retry_at_ || now >= *temperature_retry_at_) {
@@ -469,6 +465,18 @@ private:
             }
         } else if (const auto last = state_.read(); last && last->value.temperature) {
             frame.temperature = last->value.temperature;  // keep the last good value meanwhile
+        }
+        if (poll_cancelled_.load()) return frame;
+        if (!temp_comp_retry_at_ || now >= *temp_comp_retry_at_) {
+            try {
+                frame.temp_comp = protocol_.get_temp_comp_enabled();
+                temp_comp_retry_at_.reset();
+            } catch (const std::exception&) {
+                temp_comp_retry_at_ = now + kTemperatureRetry;
+                ALPACA_LOG_DEBUG("Gemini", "Focuser TempComp read failed; retrying in 30 s");
+            }
+        } else if (const auto last = state_.read(); last && last->value.temp_comp) {
+            frame.temp_comp = last->value.temp_comp;  // keep the last value (a write-through) meanwhile
         }
         return frame;
     }
@@ -495,12 +503,16 @@ private:
     util::ConnectionResolver<ConnectionConfig> connection_resolver_;
     bool connection_resolved_ = false;
     std::atomic<bool> connected_;
+    std::atomic<int> max_step_{0};             // :08# read at each connect, served by MaxStep/MaxIncrement/Move (#1840)
     std::atomic<bool> poll_cancelled_{false};  // set by teardown before the poll join; probe() stops between exchanges
     GeminiProtocolWrapper protocol_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    util::LinkLostStamp link_lost_at_;
     // Poll thread, and connect before it starts; never concurrent.
     std::optional<util::TaskClock::clock::time_point> temperature_retry_at_;
+    std::optional<util::TaskClock::clock::time_point> temp_comp_retry_at_;
     util::OperationGeneration state_poll_generation_;
-    // Position, motion and temperature served to the getters (open-astro#1229).
+    // Position, motion, temperature and TempComp served to the getters (open-astro#1229).
     // Declared after clock_ and protocol_: it is destroyed first and joins its
     // poll body while both are still alive.
     util::PolledState<StateFrame> state_;
@@ -572,6 +584,10 @@ std::unique_ptr<FocuserDriver> create_gemini_focuser_by_index(int device_number,
     // The serial scan runs at connect time (#659), not here.
     return create_gemini_focuser_deferred(device_number,
                                           [focuser_index] { return resolve_gemini_focuser_by_index(focuser_index); });
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<GeminiFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::gemini

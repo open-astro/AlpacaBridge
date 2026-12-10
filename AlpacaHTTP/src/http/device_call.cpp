@@ -18,8 +18,6 @@
 #include <alpacahttp/util/logging_adapter.h>
 #include <alpacahttp/util/url_decode.h>
 
-#include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <istream>
 #include <limits>
@@ -35,12 +33,6 @@ using catalog_json::whole_json_int;
 
 void throw_bad_request(const std::string& message) {
     throw RequestNotInterpretable(message, alpacacore::AlpacaError::InvalidValue);
-}
-
-std::string to_lower_copy(std::string value) {
-    std::transform(value.begin(), value.end(), value.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return value;
 }
 
 using util::url_decode;
@@ -317,11 +309,41 @@ std::string DeviceCall::get_string(const std::string& name) const {
     throw_bad_request("Missing parameter: " + name);
 }
 
-Response DeviceCall::ok_void() const {
-    Response response;
-    response.set_body(AlpacaResponse(client_tx_id_, server_tx_id_));
-    return response;
+DeviceCall::CommandParameters DeviceCall::command_parameters() const {
+    std::string command;
+    bool raw = false;
+
+    if (const auto* val = json_field("Command")) {
+        if (!val->is_string()) {
+            throw_bad_request("Invalid JSON value for parameter: Command");
+        }
+        command = val->get<std::string>();
+    }
+    if (const auto* val = json_field("Raw")) {
+        if (val->is_boolean()) {
+            raw = val->get<bool>();
+        } else if (val->is_string()) {
+            raw = parse_bool_value(val->get<std::string>(), "Raw");
+        } else {
+            throw_bad_request("Invalid JSON value for parameter: Raw");
+        }
+    }
+    if (command.empty()) {
+        if (auto value = form_field("Command")) {
+            command = *value;
+        }
+    }
+    if (auto value = form_field("Raw")) {
+        raw = parse_bool_value(*value, "Raw");
+    }
+    if (command.empty()) {
+        throw_bad_request("Missing parameter: Command");
+    }
+    refuse_over_long("Command", command, kMaxCommandBytes);
+    return {std::move(command), raw};
 }
+
+Response DeviceCall::ok_void() const { return Response(AlpacaResponse(client_tx_id_, server_tx_id_)); }
 
 std::string DeviceCall::success_head() const {
     return "{\"ClientTransactionID\":" + std::to_string(client_tx_id_) +
@@ -329,9 +351,7 @@ std::string DeviceCall::success_head() const {
 }
 
 Response DeviceCall::error(std::int32_t error_number, const std::string& message) const {
-    Response response;
-    response.set_body(make_error_response(client_tx_id_, server_tx_id_, error_number, message));
-    return response;
+    return Response(make_error_response(client_tx_id_, server_tx_id_, error_number, message));
 }
 
 Response DeviceCall::run(std::string_view label, const std::function<Response()>& body) const {
