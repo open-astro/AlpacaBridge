@@ -351,6 +351,10 @@ if(TARGET alpacacore_svbony)
     # run under the sanitizers-tsan CI job (issue #101).
     list(APPEND TEST_SOURCES test_svbony_concurrency_stress.cpp)
 endif()
+if(TARGET alpacacore_svbony_power)
+    list(APPEND TEST_SOURCES test_svbony_sv241_protocol.cpp test_svbony_sv241_switch.cpp
+         test_svbony_sv241_concurrency_stress.cpp)
+endif()
 if(TARGET alpacacore_gphoto)
     list(APPEND TEST_SOURCES test_gphoto_camera.cpp)
     # Fault-injectable GPhotoSDK/RawDecoder seam (issue #489): connect,
@@ -475,7 +479,7 @@ endif()
 if(TARGET alpacacore_ioptron)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_ioptron)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_IOPTRON)
-    # The iGuider test pauses image conversion after the worker snapshots the exposure token.
+    # The iGuider test pauses image conversion between on_frame's request check and its re-check.
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_Znwm")
     # The iFR test pauses an old session's loss check before it can stamp the replacement session.
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZNK10alpacacore6vendor7ioptron7IfrLink10link_aliveEv")
@@ -523,6 +527,10 @@ endif()
 if(TARGET alpacacore_svbony)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_svbony)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_SVBONY)
+endif()
+if(TARGET alpacacore_svbony_power)
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_svbony_power)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_SVBONY_POWER)
 endif()
 if(TARGET alpacacore_gphoto)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_gphoto)

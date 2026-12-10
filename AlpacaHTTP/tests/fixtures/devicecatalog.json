@@ -693,6 +693,18 @@
     ]
   },
   {
+    "vendor": "svbony",
+    "deviceType": "switch",
+    "displayName": "SVBONY SV241 Pro Power Box",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_SVBONY_POWER",
+    "fields": [
+      {"key": "connectionType", "type": "string", "default": "auto", "required": false, "secret": false, "role": "Discriminator"},
+      {"key": "portPath", "type": "string", "default": "", "required": false, "secret": false, "role": "PortPath", "appliesWhen": {"key": "connectionType", "value": "serial"}},
+      {"key": "sv241Index", "type": "int", "default": 0, "required": false, "secret": false, "role": "EnumerationIndex", "range": {"min": 0, "max": 2147483647}}
+    ]
+  },
+  {
     "vendor": "synscan",
     "deviceType": "telescope",
     "displayName": "Sky-Watcher (SynScan hand controller)",

@@ -222,6 +222,11 @@
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "svbony", "connectionType": null, "cameraIndex": 0},
     "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "svbony", "connectionType": null, "cameraIndex": 27.5}
   },
+  "svbony/switch": {
+    "defaults": {"deviceType": "switch", "deviceNumber": 2, "vendor": "svbony", "connectionType": "auto", "sv241Index": 0},
+    "filled": {"deviceType": "switch", "deviceNumber": 2, "vendor": "svbony", "connectionType": "auto", "sv241Index": 27.5},
+    "connectionType=serial": {"deviceType": "switch", "deviceNumber": 2, "vendor": "svbony", "connectionType": "serial", "portPath": "Example"}
+  },
   "synscan/telescope": {
     "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "synscan", "connectionType": "auto", "synscanVersion": "auto", "alignmentMode": "auto", "allowRawMotionCommands": false},
     "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "synscan", "connectionType": "auto", "synscanVersion": "auto", "alignmentMode": "auto", "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},

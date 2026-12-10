@@ -5753,6 +5753,95 @@ TEST_CASE("iOptron async landing gate - a GOTO that came to rest far from the ta
     driver->set_connected(false);
 }
 
+// Decision 0022 rules 2 and 3 (#3328): the mount, not the 5 s window, ends the GOTO. Once a status showed the mount
+// moving, the first stopped status lands it and clears the window, so a PulseGuide right after is not refused. A
+// stopped status before any motion still waits for the window ("the GOTO's window runs 5 s from its :MS1#").
+TEST_CASE("iOptron hold window - a GOTO lands on the mount's stopped status before the 5 s hold ends",
+          "[ioptron][telescope][unit][fake][hold-window]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);  // HEM27: no GOTO trim
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);
+    poll_ticks(clock, 4);
+    CHECK(driver->get_slewing());
+    mount.set_system_status(1);  // landed on the target, tracking: 1.25 s after the GOTO
+    poll_ticks(clock, 1);
+    CHECK_FALSE(driver->get_slewing());
+    REQUIRE_NOTHROW(driver->pulse_guide(0, 500));  // no window left to refuse it
+    CHECK(driver->get_is_pulse_guiding());
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+// The same for a Park: it lands on the parked status (6) after a status showed it moving, not when the window ends.
+TEST_CASE("iOptron hold window - a Park lands on the mount's parked status before the 5 s hold ends",
+          "[ioptron][telescope][unit][fake][hold-window]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    driver->park();
+    REQUIRE(mount.count(":MP1#") == 1);
+    mount.set_system_status(2);
+    poll_ticks(clock, 4);
+    CHECK(driver->get_slewing());
+    mount.set_system_status(6);
+    poll_ticks(clock, 1);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(driver->get_at_park());
+    driver->set_connected(false);
+}
+
+// A GOTO that landed after the last poll: the PulseGuide gate reads the mount inside the window once a status showed
+// motion, so the pulse sees the stopped status and is accepted instead of being refused until the window ends.
+TEST_CASE("iOptron hold window - a PulseGuide after an unpolled landing inside the hold reads the mount",
+          "[ioptron][telescope][unit][fake][hold-window]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);  // HEM27: no GOTO trim
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);
+    poll_ticks(clock, 1);
+    mount.set_system_status(1);  // landed after the last poll, 250 ms after the GOTO
+    REQUIRE_NOTHROW(driver->pulse_guide(0, 500));
+    CHECK(driver->get_is_pulse_guiding());
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+// An early landing still goes through the landing gate: a mount that stopped far from its target is a failure, not a
+// landing, and it is raised before the 5 s window would have ended.
+TEST_CASE("iOptron hold window - a GOTO that stops far from its target inside the hold is a failure",
+          "[ioptron][telescope][unit][fake][hold-window][goto-safety]") {
+    FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/3600.0);  // lands 1 degree of RA east
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    driver->slew_to_coordinates_async(12.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);
+    poll_ticks(clock, 2);
+    mount.set_system_status(1);
+    poll_ticks(clock, 3);  // two position samples 500 ms apart: they agree, far off, 1.25 s after the GOTO
+    CHECK(contains(slewing_failure(*driver), "from the target"));
+    CHECK(mount.count(":Q#") == 0);  // at rest: no stop
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
 namespace {
 
 // Runs @p call (a slew initiator) and returns the error_code() it throws, or 0 when it is accepted. A synchronous slew

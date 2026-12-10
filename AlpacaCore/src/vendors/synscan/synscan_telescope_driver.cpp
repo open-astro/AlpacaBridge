@@ -169,6 +169,9 @@ constexpr double kFarMissRepeatCapArcsec = 3600.0;
 constexpr auto kSlewTimeout = std::chrono::seconds(120);
 // How long a refinement GOTO forces Slewing true while the handset starts moving (the first GOTO uses 8 s).
 constexpr auto kRefineStartForce = std::chrono::seconds(2);
+// How long after a GOTO goes out a stopped `L` the handset sent before it ever reported the GOTO is not a landing
+// (#3330): no rig run has shown how soon `L` reports a GOTO. A landing re-GOTO uses kRefineStartForce.
+constexpr auto kGotoUnreportedGrace = std::chrono::seconds(8);
 // open-astro#1030: the handset computes RA from a local sidereal time it advances once a second, so after a GOTO
 // its RA readback is a sawtooth: exact right after the handset's tick, one second of RA (15") low just before the
 // next (EQM-35 Pro on HC 06.03.00, raw capture 2026-10-13: 194 counts, 1.00 s period, steady for the 125 s
@@ -1178,7 +1181,7 @@ public:
             check_connected();
             // Still not parked or parking: only a Park sets either, and initiator_mutex_ keeps every other one out.
             if (!park_position_set_) {
-                store_park_position(lock);
+                store_default_park_position(lock);
             }
             park_altaz = park_alignment_mode_ == AlignmentMode::AltAz;
             if (park_altaz) {
@@ -1246,7 +1249,12 @@ public:
                         parking_ = false;
                     }
                 };
+                // Since the last dispatch: the pre-motion guard in poll_slewing.
+                bool park_goto_reported = false;
+                auto park_dispatched_at = clock_.now();
                 const auto dispatch = [&] {
+                    park_goto_reported = false;
+                    park_dispatched_at = clock_.now();
                     if (park_altaz) {
                         do_slew_to_altaz_locked(park_target_second, park_target_first, lock,
                                                 [&ctx] { return !slot_stopped(&ctx); });
@@ -1255,9 +1263,15 @@ public:
                             park_target_first, park_target_second, lock, [&ctx] { return !slot_stopped(&ctx); }, false);
                     }
                 };
+                // Lands on the handset's stopped status once it reported the park GOTO, as the slew wait does
+                // (decision 0022 rule 3, #3330).
                 const auto poll_slewing = [&] {
-                    return poll_hardware_slewing_locked(lock, true, std::nullopt,
-                                                        [&ctx] { return slot_stopped(&ctx); });
+                    bool answered = false;
+                    const bool reported = poll_hardware_slewing_locked(
+                        lock, true, std::nullopt, [&ctx] { return slot_stopped(&ctx); }, true, &answered);
+                    park_goto_reported = park_goto_reported || (reported && answered);
+                    return reported ||
+                           (!park_goto_reported && clock_.now() - park_dispatched_at < kGotoUnreportedGrace);
                 };
                 const auto stop_tracking = [&] {
                     if (!send_in_turn(
@@ -4461,10 +4475,13 @@ private:
     // The read runs with `lock` (mutex_) released. A body passes `lost`: nothing is applied, not even a failed read's
     // count, once `lost()` (evaluated with mutex_ held) says a newer operation owns the state (the caller checks that
     // itself).
-    // ignore_force: read the handset even inside the start force window (the slew wait's start grace, #2412).
+    // ignore_force: read the handset even inside the start force window (the slew and Park waits: their start grace,
+    // #2412, and their landing, #3330).
+    // answered: set true only when the handset answered `L` (#3330); a failed read returns a value it never sent.
     bool poll_hardware_slewing_locked(std::unique_lock<std::mutex>& lock, bool propagate_error = false,
                                       std::optional<int> ignore_jog_axis = std::nullopt,
-                                      const std::function<bool()>& lost = {}, bool ignore_force = false) const {
+                                      const std::function<bool()>& lost = {}, bool ignore_force = false,
+                                      bool* answered = nullptr) const {
         for (int axis = 0; axis < 2; ++axis) {
             if (manual_axis_slewing_[static_cast<std::size_t>(axis)] && ignore_jog_axis != axis) {
                 return true;
@@ -4481,6 +4498,9 @@ private:
                 return slewing_cached_;
             }
             note_slewing_read_locked(reply);
+            if (answered != nullptr) {
+                *answered = true;
+            }
             if (propagate_error) {
                 park_poll_failures_ = 0;
             }
@@ -4707,6 +4727,43 @@ private:
         park_position_set_ = true;
     }
 
+    // #3204: the park target while SetPark was never called. Each Park computes it again and leaves
+    // park_position_set_ false, so it never depends on where the mount was. An Alt-Az mount parks at Az 0, Alt 0.
+    // An equatorial mount, or one whose alignment the handset does not report, parks at the visible celestial pole at
+    // hour angle +6 h: at the pole the dec axis lies in the meridian plane at HA +/-6 h, which is the
+    // counterweight-down home (kHomeHourAngleOffsetHours in the Sky-Watcher direct driver). HA +6 h is a quarter turn
+    // west of the meridian, so the handset's counterweight-never-above-horizontal rule picks the side with the bar
+    // straight down.
+    void store_default_park_position(std::unique_lock<std::mutex>& lock) {
+        std::optional<AlignmentMode> alignment;
+        try {
+            alignment = alignment_mode_locked();
+        } catch (const AlpacaException&) {  // NOLINT(bugprone-empty-catch): a dual-mode or unknown handset: equatorial
+        }
+        if (alignment == AlignmentMode::AltAz) {
+            park_alignment_mode_ = AlignmentMode::AltAz;
+            park_azimuth_degrees_ = 0.0;
+            park_altitude_degrees_ = 0.0;
+            park_ra_uses_hour_angle_ = false;
+            return;
+        }
+        if (!site_info_valid_ && !slew_.running()) {  // no `w` queued behind a body's exchange
+            ensure_site_info_cached(lock);
+        }
+        if (!site_info_valid_) {
+            ALPACA_LOG_WARN("SynScan",
+                            "Park: no site is known, so the hemisphere of the default park position (the celestial "
+                            "pole) is not known; parking at the current position");
+            store_park_position(lock);
+            park_position_set_ = false;  // the next Park tries the default again
+            return;
+        }
+        park_alignment_mode_ = AlignmentMode::GermanPolar;
+        park_hour_angle_hours_ = 6.0;
+        park_dec_degrees_ = site_latitude_cached_ < 0.0 ? -90.0 : 90.0;
+        park_ra_uses_hour_angle_ = true;
+    }
+
     LocationInfo current_location(std::unique_lock<std::mutex>& lock) const {
         LocationInfo info;
         if (site_info_valid_) {
@@ -4822,11 +4879,14 @@ private:
         return claim_lost_locked(claim) || slot_stopped(ctx);
     }
 
+    // `unreported_grace` (at least the 2 s start grace): kGotoUnreportedGrace, or kRefineStartForce for a re-GOTO.
     bool wait_for_slew_complete(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim,
-                                util::OperationContext* ctx = nullptr) {
+                                util::OperationContext* ctx = nullptr,
+                                std::chrono::seconds unreported_grace = kGotoUnreportedGrace) {
         auto start = clock_.now();
         const auto start_grace = std::chrono::seconds(2);
         bool saw_slewing = false;
+        bool handset_reported = false;  // a real `1` from the handset, never a failed read's cached value (#3330)
         bool grace_checked = false;
         auto sleep_unlocked = [&](std::chrono::milliseconds d) {
             lock.unlock();
@@ -4845,16 +4905,18 @@ private:
             }
             // The hardware answer, not get_slewing_locked(): a refinement scope holds the public Slewing true. The
             // read runs with mutex_ released; a poll that was overtaken applies nothing.
-            // The handset's own answer, inside the force window too: the start grace needs it (#2412). The wait still
-            // ends no earlier than the force window.
+            // The handset's own answer, never the force window (decision 0022 rule 3, #3330): once it has reported the
+            // GOTO, its stopped status is the landing.
+            bool answered = false;
             const bool reported = poll_hardware_slewing_locked(
-                lock, false, std::nullopt, [&] { return lost_ownership_locked(claim, ctx); }, true);
+                lock, false, std::nullopt, [&] { return lost_ownership_locked(claim, ctx); }, true, &answered);
             if (lost_ownership_locked(claim, ctx)) {
                 return false;
             }
             check_connected();
             if (reported) {
                 saw_slewing = true;
+                handset_reported = handset_reported || answered;
             }
             if (!saw_slewing && !grace_checked && (clock_.now() - start) >= start_grace) {
                 grace_checked = true;
@@ -4863,12 +4925,9 @@ private:
                     return false;  // a newer operation took the mount meanwhile: it owns the state
                 }
             }
-            const bool slewing = reported || slew_hold_.active(clock_.now());
+            // A stopped status before the handset first reported the GOTO is not a landing (`unreported_grace`).
+            const bool slewing = reported || (!handset_reported && clock_.now() - start < unreported_grace);
             if (!slewing) {
-                if (!saw_slewing && (clock_.now() - start) < start_grace) {
-                    sleep_unlocked(std::chrono::milliseconds(200));
-                    continue;
-                }
                 break;
             }
             if (clock_.now() - start > kSlewTimeout) {
@@ -5095,7 +5154,7 @@ private:
                         [&] { protocol.goto_ra_dec_raw(encode_ra_raw(ra, 24), encode_angle(dec, 24), true); }, true)) {
                     return false;
                 }
-                if (!wait_for_slew_complete(lock, claim, ctx)) {
+                if (!wait_for_slew_complete(lock, claim, ctx, kRefineStartForce)) {
                     return false;
                 }
                 continue;
@@ -5129,7 +5188,7 @@ private:
                         true)) {
                     return false;
                 }
-                if (!wait_for_slew_complete(lock, claim, ctx)) {
+                if (!wait_for_slew_complete(lock, claim, ctx, kRefineStartForce)) {
                     return false;
                 }
                 continue;

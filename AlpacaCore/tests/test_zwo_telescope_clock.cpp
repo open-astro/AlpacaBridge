@@ -1215,6 +1215,71 @@ TEST_CASE("ZWO telescope clock - SlewToCoordinatesAsync reports Slewing for the 
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// decision 0022 rules 2 and 3 (#3329): the mount's stopped status after motion lands the GOTO, not the 5 s window,
+// and the landing clears the window, so a PulseGuide right after is not refused. A far miss still fails at landing.
+TEST_CASE("ZWO hold window - a GOTO lands on the mount's stopped status before the 5 s window ends (#3329)",
+          "[zwo][telescope][unit][clock][hold-window]") {
+    const double short_by = GENERATE(0.0, 3600.0);  // on target, or 1 degree short (a far miss)
+    CAPTURE(short_by);
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(2s);
+    rig.mount.set_land_short_by(short_by);
+    const auto start = rig.clock.now();
+    rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
+    rig.await_poll_resumed();
+    rig.advance_until([&] { return rig.clock.now() - start >= 1500ms; }, 50ms, 2s);
+    CHECK(rig.driver->get_slewing());
+    rig.advance_until([&] { return rig.clock.now() - start >= 3s; }, 50ms, 2s);
+    if (short_by == 0.0) {
+        CHECK_FALSE(rig.driver->get_slewing());
+        REQUIRE_NOTHROW(rig.driver->pulse_guide(0, 500));
+        CHECK(rig.mount.wait_for_count(":Mgn", 1, kReal));
+    } else {
+        bool threw = false;
+        try {
+            (void)rig.driver->get_slewing();
+        } catch (const AlpacaException&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+}
+
+TEST_CASE("ZWO hold window - a Park lands on the mount's status before the 5 s window ends (#3329)",
+          "[zwo][telescope][unit][clock][hold-window]") {
+    const std::string model = GENERATE("AM5N", "AM5");
+    Rig rig(model);
+    rig.connect();
+    rig.mount.set_slew_duration(2s);
+    rig.advance(250ms);
+    rig.driver->park();
+    for (int i = 0; i < 6; ++i) rig.advance(250ms);  // 1.5 s since the command
+    CHECK(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_at_park());
+    for (int i = 0; i < 6; ++i) rig.advance(250ms);  // 3 s
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_at_park());
+}
+
+TEST_CASE("ZWO hold window - a FindHome lands on the mount's status before the 5 s window ends (#3329)",
+          "[zwo][telescope][unit][clock][hold-window]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(2s);
+    rig.advance(250ms);
+    rig.driver->find_home();
+    for (int i = 0; i < 6; ++i) rig.advance(250ms);  // 1.5 s since the command
+    CHECK(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_at_home());
+    for (int i = 0; i < 6; ++i) rig.advance(250ms);  // 3 s
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_at_home());
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(0, 500));  // rule 2: the landing cleared the window
+    CHECK(rig.mount.wait_for_count(":Mgn", 1, kReal));
+}
+
 TEST_CASE("ZWO telescope clock - Park publishes completion only when the forced slew window ends",
           "[zwo][telescope][unit][clock]") {
     const auto duration = GENERATE(0ms, 6000ms);

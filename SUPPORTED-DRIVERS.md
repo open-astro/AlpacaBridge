@@ -170,6 +170,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 | SV905C2 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SV905C2/) |
 | SC715C | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SC715C/) |
 | SC571CC | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SC571CC/) |
+| SV241 Pro | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SV241%20Pro/) |
 
 <details>
 <summary><strong>SVBONY Driver Notes</strong></summary>
@@ -180,6 +181,18 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 - **SC715C validated**: ConformU 4.5.1 on Linux arm64, 2026-09-11: 0 errors, 0 issues, 0 timing issues. (Note: ConformU 4.5.0 on arm64 has a known timing-report bug unrelated to any driver — see General Notes above.)
 - **SC571CC backend**: the SC571CC is a rebadged **ToupTek ATR2600C** (cooled color, IMX571 — the color counterpart of the ATR2600M below, same sensor/hardware) and is NOT recognized by the SVBONY SDK. It is served by the ToupTek camera driver and needs the `ALPACACORE_ENABLE_TOUPTEK` build flag — select vendor **ToupTek**, not SVBONY, in the web UI. Unlike the SC715C, the ToupTek SDK enumerates this one under its SVBONY badge name `SC571CC`, not as `ATR2600C`. Same rebadge pattern as the SC715C above.
 - **SC571CC validated**: ConformU 4.5.1 on Linux arm64, 2026-09-13: 0 errors, 0 issues, 0 timing issues.
+
+</details>
+
+<details>
+<summary><strong>SVBONY SV241 Pro Switch Driver Notes</strong></summary>
+
+- **Build**: its own option, `ALPACACORE_ENABLE_SVBONY_POWER` (no SDK; the camera option needs the arm64 SVBONY SDK).
+- **Connection**: the USB SV241 Pro (an ESP32 behind a CH340 USB serial bridge, 115200 8N1). Opening the port restarts the box when Linux raises DTR and RTS, which it does unless the port's saved speed is B0; the driver keeps the port at B0, so only the first Connect after the box is plugged in (or after another program used its port) restarts it, and that restart is logged as a warning. After a restart the outputs are at the box's power-on state (all on, on the tested box) and the Connect waits up to about 15 s for the sensors. Auto-detect probes CH340 ports (`1a86`, the box's own bridge behind its built-in USB hub) with the input-voltage read; `sv241Index` counts SV241 boxes only.
+- **Switches**: 0-4 DC1..DC5, 5 USB-C with USB1-2, 6 USB3-5 (on/off); 7 the adjustable output (0..15.3 V in 0.1 V steps; SetSwitch true sets 15.3 V); 8 the dew heater PWM1 (0..253, read-only: the box runs it as its automatic dew heater and ignores writes); 9 the dew heater PWM2 (0..253); 10-15 read-only: input voltage, power, ambient temperature, humidity, dew point (computed) and lens temperature.
+- **Safety**: connecting only reads the box. A write sends the target value and is read back from the box; a box that does not apply it fails the write with `DriverException`. The vendor driver's all-on/all-off toggle is not offered.
+- **Protocol**: `AlpacaCore/external/SVBONY-SV241/SV241-protocol.md` (from the frames in issue #3349).
+- **SV241 Pro validated**: ConformU 4.6.0 on Linux arm64, 2026-12-09 (firmware V1.3 2025-12-18): 0 errors, 0 issues, 0 timing issues.
 
 </details>
 
@@ -993,6 +1006,7 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
 - **Post-slew tracking**: Tracking is re-asserted via the top-level `T` set-tracking-mode command after each slew completes; CGX-L fw 7.18 does not auto-resume tracking after goto.
 - **Pulse guiding**: Uses native MC_AUX_GUIDE (0x26) hardware command via the autoguider port. The firmware times the pulse internally — no software sleep or encoder math required. Position hold/correction pattern bridges the gap between the low-level firmware command and ASCOM coordinate expectations.
 - **Pier side**: `SideOfPier` reports actual pier side via the HC `p` command (`W` = pierWest, `E` = pierEast).
+- **Park position**: `Park` goes to the `SetPark` position when one was set since the server started. Otherwise it goes to a default, computed at each Park: Az 0, Alt 0 (level, pointing north) on an Alt-Az mount, and the visible celestial pole with the counterweights down on an equatorial mount or an unknown model. The handset GoTo takes RA and Dec, so the default needs the site; with no site known, Park parks at the current position and logs a warning (#3204). Covered on the fake mount only.
 - **GPS status**: when the connect finds the GPS module on the AUX bus, `Action("gps_status")` (listed in `SupportedActions`) returns `{"fix":<bool>,"latitude":<deg|null>,"longitude":<deg|null>,"elevation":null}` read from the module itself, so a client can tell the site came from GPS. Coordinates are `null` without a link; the mount does not report elevation. Covered on the fake mount only (no rig run).
 - **Fork mounts on a wedge (not hardware-validated)**: with the device's Alignment Mode setting at `equatorial`, a fork model reports `AlignmentMode` Polar and `Tracking=true` selects EQ tracking (mode 2 north, 3 south). This is covered by unit tests on the fake mount only; there is no ConformU run on a wedged fork mount yet, so `SideOfPier` and `DestinationSideOfPier` on a wedge are unchecked. The default (`auto`) keeps the nominal Alt-Az classification for forks.
 
@@ -1105,6 +1119,7 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
 - **Hand controller setup**: the driver reads pointing and `SideOfPier` from the hand controller's own model, so set the handset's date, time, time zone and site correctly, and power the mount on at its home position (counterweight bar down, pointing at the pole). On an EQM-35 Pro at a southern site with a wrong handset date, time and site and a board powered on away from home, `SideOfPier` read `pierWest` on both sides of the meridian. With the handset set up correctly, the same driver passed ConformU's SideOfPier checks (issue #243).
 - **If the handset stops answering** (connect fails the echo test, or every query times out): the SBC powers the handset over its USB cable, so power-cycling the mount with the USB still plugged in does not restart it. Unplug the handset's USB from the SBC, power-cycle the mount, bring the handset to its main screen, wait 30 s, then plug the USB back in (issue #881).
 - **Sky-Watcher HEQ5 PRO Firmware**: Hand controller firmware 4.42.00, motor controller firmware 3.46
+- **Park position**: the SynScan protocol has no park command, so `Park` is a GoTo. It goes to the `SetPark` position when one was set since the server started. Otherwise it goes to a default, computed at each Park: Az 0, Alt 0 (level, pointing north) on an Alt-Az mount, and the visible celestial pole with the counterweights down on an equatorial mount or a mount whose alignment the handset does not report. With no site known, the hemisphere is unknown, so Park parks at the current position and logs a warning (#3204). Covered on the fake mount only.
 - **Pulse guiding**: Software-timed variable-rate slew (SynScan has no hardware pulse guide command). A variable-rate slew is the motor's own speed and replaces tracking on the handset, so an RA pulse runs the motor westward at the sidereal rate plus or minus the guide rate and, while tracking, ends with the tracking command, which resumes sidereal without a stop; a Dec pulse moves at the guide rate and stops. The westward direction code follows the site's hemisphere (measured south of the equator on the EQM-35 Pro; taken from INDI's SynScan driver for the north).
 - **AZ-EQ mounts (model IDs 5/6, not hardware-validated)**: with the device's Alignment Mode setting at `altaz` or `equatorial`, `AlignmentMode`, the tracking mode (1 for Alt-Az; 2 for equatorial in either hemisphere, since 3 is PEC mode in the SynScan protocol) and the park position follow the setting. This is covered by unit tests on the fake mount only; there is no ConformU run on an AZ-EQ mount yet. Unset (`auto`) keeps today's behaviour: `AlignmentMode` and `Tracking=true` throw `DriverException`, because the hand controller does not report the active geometry.
 - **ConformU**: HEQ5 PRO validated with ConformU 4.3.0 — 0 errors, 0 issues (pulse guide tested across N/S/E/W at declinations -9, +9, -3, +3).

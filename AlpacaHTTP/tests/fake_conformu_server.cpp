@@ -497,6 +497,12 @@ const std::vector<ConformuHost> kHosts = {
      [] { return !cu::primalucelab_ecco().slave_path().empty(); },
      driver_of(cu::make_primalucelab_ecco_observingconditions)},
 #endif
+#ifdef FAKE_CONFORMU_SVBONY_POWER
+    {"svbony", "switch", "fake_svbony_sv241.h", alpacacore::DeviceType::Switch, "svbony-sv241-fake",
+     "SVBONY SV241 Pro power box (fake, test only)", "ALPACACORE_ENABLE_SVBONY_POWER",
+     "FakeSvbonySv241 (simulated SV241 Pro over a pseudo-terminal)",
+     [] { return !cu::svbony_sv241().slave_path().empty(); }, driver_of(cu::make_svbony_sv241_switch)},
+#endif
 #ifdef FAKE_CONFORMU_GPHOTO
     {"gphoto", "camera", "fake_gphoto_sdk.h", alpacacore::DeviceType::Camera, "gphoto-fake",
      "GPhoto camera (fake libgphoto2, test only)", "ALPACACORE_ENABLE_GPHOTO",

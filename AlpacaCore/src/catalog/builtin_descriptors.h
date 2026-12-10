@@ -57,6 +57,7 @@ void register_remotealpaca_schema(DeviceCatalog& catalog);
 void register_remotealpaca_factory(DeviceCatalog& catalog);
 void register_svbony_schema(DeviceCatalog& catalog);
 void register_svbony_factory(DeviceCatalog& catalog);
+void register_svbony_power_factory(DeviceCatalog& catalog);
 void register_gphoto_schema(DeviceCatalog& catalog);
 void register_gphoto_factory(DeviceCatalog& catalog);
 void register_playerone_schema(DeviceCatalog& catalog);

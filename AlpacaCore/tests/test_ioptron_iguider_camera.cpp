@@ -484,8 +484,8 @@ TEST_CASE("iOptron iGuider Camera Driver - Gain maps onto the UVC gain", "[ioptr
 
 // Issue #2259: a second StartExposure while one is in flight is InvalidOperation, as on every other camera (it used
 // to supersede the first); the exposure in flight keeps running and serves its own frame. A geometry write is refused
-// the same way. Falsified by: ioptron_iguider_camera_driver.cpp start_exposure without its
-// ensure_not_exposing_locked().
+// the same way. Falsified by: ioptron_iguider_camera_driver.cpp start_exposure without session_.reserve(), or the
+// geometry setters without session_.ensure_settings_unlocked().
 TEST_CASE("iOptron iGuider Camera Driver - A new exposure or a geometry write is refused while one is in flight",
           "[ioptron][iguider][camera][unit]") {
     Rig rig;
@@ -915,7 +915,7 @@ TEST_CASE("iOptron iGuider Camera Driver - a replaced exposure rejects an in-fli
         if (!arm_allocation) {
             next_frame.block();
         } else if (ticks == 78) {
-            // The frame conversion allocates its output after reading the exposure token.
+            // The frame conversion allocates its output between on_frame's two frame_serves_request_locked() checks.
             arm_allocation = false;
             pending_image_allocation = &converting_old_image;
         }
@@ -1269,6 +1269,26 @@ TEST_CASE("iOptron iGuider Camera Driver - connected sensor readout and subframe
     require_alpaca_error([&] { (void)c.get_set_ccd_temperature(); }, AlpacaError::NotImplemented);
     CHECK(c.get_exposure_resolution() == 0.01);
     c.set_connected(false);
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - an exposure whose body cannot start leaves the camera idle and usable",
+          "[ioptron][iguider][camera][unit]") {
+    Rig rig;
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    bool refuse = true;
+    alpacacore::vendor::ioptron::set_iguider_exposure_spawn_for_testing(c, [&](std::function<void()> body) {
+        if (std::exchange(refuse, false))
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        return std::thread(std::move(body));
+    });
+    // session_.start() throws out of start_exposure with no race: the refusal drops the frame handoff and rethrows.
+    CHECK(alpacacore::test::error_code_of([&] { c.start_exposure(0.01, true); }) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(c.get_camera_state() == CameraState::Idle);
+    CHECK_FALSE(c.get_image_ready());
+
+    expose(c, 0.01);  // the retry spawns normally
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - a throw from the destructor's disconnect is logged and the camera closed",

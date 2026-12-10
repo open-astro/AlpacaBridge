@@ -2076,6 +2076,33 @@ TEST_CASE("SynScan GOTO landing - a residual beyond a timed move's reach gets on
     driver->set_connected(false);
 }
 
+// Decision 0022 rule 3 (#3330): the first GOTO lands on the handset's stopped status, about 0.3 s in, and the
+// refinement still runs: its re-GOTO goes out before the 8 s Slewing hold of the first GOTO would have ended.
+TEST_CASE("SynScan GOTO landing - an early landing still sends its refinement re-GOTO before the 8 s hold ends",
+          "[synscan][telescope][goto-landing][hold-window]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts.store(1300);  // 100": beyond a timed move's reach, so the refinement sends a re-GOTO
+    st->reroll.store(true);            // the re-GOTO lands a second east, so a move still finishes it
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    // As in the settle case: the paused poll's own wait must not count as the slew being parked.
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(10)));
+    const std::size_t parked = clock.waiter_count();
+
+    REQUIRE_NOTHROW(run_virtual(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }, parked + 1));
+
+    REQUIRE(st->goto_count.load() == 2);  // the GOTO and the refinement's re-GOTO
+    const auto first = Clock::time_point(Clock::duration(st->first_goto_at.load()));
+    const auto second = Clock::time_point(Clock::duration(st->second_goto_at.load()));
+    CHECK(second - first < std::chrono::seconds(8));
+    driver->set_connected(false);
+}
+
 namespace {
 
 // 38,100 counts (2,941"): the RA miss of the handset's first GOTO in the #1105 TRACE.
@@ -3514,7 +3541,8 @@ TEST_CASE("SynScan GOTO landing - the hunt waits for a poll tick that is inside 
     });
     // The GOTO ends and the hunt asks for the line: virtual time steps through the whole GOTO and the landing. The
     // hunt reads nothing while the tick holds the line, up to the 1.5 s bound, so a stretch of virtual time at least
-    // the bound separates two precise reads that start after the GOTO's 8 s start window.
+    // the bound separates two precise reads that start once the GOTO ended: it lands on the handset's stopped status
+    // (#3330), so a stretch that starts before it would only measure the GOTO.
     auto last_reads = st->position_reads.load();
     const auto slew_started = clock.now();
     auto last_change = slew_started;
@@ -3523,7 +3551,8 @@ TEST_CASE("SynScan GOTO landing - the hunt waits for a poll tick that is inside 
     while (!done.load() && Clock::now() < hold_until) {
         step_virtual(clock);
         if (st->position_reads.load() != last_reads) {
-            if (last_change - slew_started >= std::chrono::seconds(8)) {
+            const auto goto_at = Clock::time_point(Clock::duration(st->first_goto_at.load()));
+            if (st->goto_count.load() > 0 && last_change >= goto_at + std::chrono::milliseconds(st->goto_ms.load())) {
                 longest_gap = std::max(longest_gap, clock.now() - last_change);
             }
             last_reads = st->position_reads.load();
@@ -3619,6 +3648,83 @@ TEST_CASE("SynScan GOTO landing - the tick hunt waits out a poll tick in flight 
     // the clock. A wait on the steady clock would add no virtual time (and 1.5 s of real time).
     CAPTURE(baseline.count(), held.count());
     CHECK(held - baseline >= std::chrono::milliseconds(1400));
+}
+
+TEST_CASE("SynScan GOTO landing - an AbortSlew while the hunt waits for a poll tick in flight ends the hunt",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 10000);  // longer than the 6 s the handset may hold the reply
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    // A tick parks after its exchanges with its sampling flag still up, so the hunt waits for it.
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool entered = false;
+    bool release = false;
+    std::thread poll;
+    ScopedJoin poll_join{poll, [&] {
+                             {
+                                 std::lock_guard<std::mutex> lock(mutex);
+                                 release = true;
+                             }
+                             cv.notify_all();
+                         }};
+    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, [&] {
+        std::unique_lock<std::mutex> lock(mutex);
+        entered = true;
+        cv.notify_all();
+        cv.wait_for(lock, std::chrono::seconds(60), [&] { return release; });
+    });
+    poll = std::thread([&] { alpacacore::vendor::synscan::poll_status_now_for_testing(*driver); });
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        REQUIRE(cv.wait_for(lock, std::chrono::seconds(10), [&] { return entered; }));
+    }
+
+    // The end measurement's reply is held. Once it is released and the slew's thread parks on the clock again, the
+    // only thing left for it to wait on is the hunt's 2 ms slice behind the tick: no read, no later check to run
+    // first. The abort then lands inside that wait, not before the hunt or after it.
+    st->hold_e_after_goto.store(1);
+    st->hold_e.store(true);
+    const auto idle = parked_threads(clock);
+    struct Gate {
+        std::atomic<bool> armed{false};
+        std::atomic<bool> waiting{false};
+    };
+    const auto gate = std::make_shared<Gate>();
+    clock.set_before_block([gate, idle](const std::function<bool()>&) {
+        if (gate->armed.load() && idle.count(std::this_thread::get_id()) == 0) gate->waiting.store(true);
+    });
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+    const auto deadline = Clock::now() + kRealLimit;
+    while (!st->e_held.load() && Clock::now() < deadline) {
+        step_virtual(clock, 1, idle);
+    }
+    REQUIRE(st->e_held.load());
+    gate->armed.store(true);
+    st->hold_e.store(false);
+    while (!gate->waiting.load() && Clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(gate->waiting.load());
+
+    alpacacore::test::abort_slew_stepping(clock, *driver);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(st->goto_count.load() == 1);
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release = true;
+    }
+    cv.notify_all();
+    poll.join();
+    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, nullptr);
+    run_virtual(clock, [&] { driver->set_connected(false); });
+    clock.set_before_block(nullptr);
 }
 
 // The landing hunt inside its first precise read, the reply held on the handset: the hunt owns the line (its
@@ -3991,8 +4097,8 @@ TEST_CASE("SynScan GOTO landing - a slew started during a timed RA move does not
     run_virtual(clock, [&] { driver->set_connected(false); });
 }
 
-// The re-GOTO of a residual beyond a timed move's reach is waited out, start hold included, before the next round
-// reads the position: the next read comes at the end of that hold, not at once.
+// The re-GOTO of a residual beyond a timed move's reach is waited out before the next round reads the position: the
+// next read comes once the handset reports the re-GOTO done (3 s, past the 2 s re-GOTO hold), not at once (#3330).
 TEST_CASE("SynScan GOTO landing - a landing re-GOTO is waited out before the next round reads (#1030)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;
@@ -4000,6 +4106,7 @@ TEST_CASE("SynScan GOTO landing - a landing re-GOTO is waited out before the nex
     st->attach(clock);
     st->ra_offset_counts.store(1300);  // 100": beyond 8 s at the default 7.5"/s guide rate
     st->reroll.store(true);
+    st->goto_ms.store(3000);
     std::atomic<Clock::rep> regoto_at{0};
     std::atomic<Clock::rep> read_after{0};
     alpacacore::test::FakeMountServer server([&, reply = responder(st)](const std::string& command) {
@@ -4019,7 +4126,7 @@ TEST_CASE("SynScan GOTO landing - a landing re-GOTO is waited out before the nex
 
     REQUIRE(st->goto_count.load() == 2);
     REQUIRE(read_after.load() != 0);
-    CHECK(Clock::duration(read_after.load() - regoto_at.load()) >= std::chrono::seconds(2));
+    CHECK(Clock::duration(read_after.load() - regoto_at.load()) >= std::chrono::seconds(3));
     driver->set_connected(false);
 }
 
