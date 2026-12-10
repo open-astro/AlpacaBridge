@@ -181,6 +181,12 @@ public:
         sync_.failing_fn.clear();
     }
 
+    /// Like remove_from, but locked, so a case may set and clear it while the driver's workers run (issue #3254).
+    void remove_now(const std::string& fn) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.removing_fn = fn;
+    }
+
     /// A bare USB pull (issue #3254): every later call except enumerate_cameras() and close_camera() throws the generic
     /// DriverException, as the SDK's QHYCCD_ERROR does on the rig (#1985), and enumerate_cameras() lists nothing.
     /// Locked, so a case may pull and restore the camera while the driver's workers run.
@@ -845,6 +851,7 @@ private:
     struct Sync {
         mutable std::mutex calls_mutex;
         bool pulled = false;
+        std::string removing_fn;
         std::string failing_fn;  // fail_from(), guarded by calls_mutex
 
         Sync() = default;
@@ -884,6 +891,14 @@ private:
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);
+        }
+        bool removing = false;
+        {
+            std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+            removing = !sync_.removing_fn.empty() && sync_.removing_fn == fn;
+        }
+        if (removing) {
+            throw AlpacaException(std::string(fn) + " failed (code=0xfffffffd)", AlpacaError::NotConnected);
         }
         if (remove_from.count(fn) != 0) {
             throw AlpacaException(std::string(fn) + " failed (code=0xfffffffd)", AlpacaError::NotConnected);

@@ -6273,6 +6273,90 @@ TEST_CASE("QHY Camera Driver - a failed frame read of a camera gone from the lis
     driver->start_exposure(0.05, true);
     REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
     CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
+    driver->set_connected(false);  // joins the body
     fake.before_call = nullptr;
+}
+
+// A removal code on the exposure-remaining poll is the loss, found while the body is inside the SDK.
+TEST_CASE("QHY Camera Driver - a removal code on the exposure poll is a lost link (#3254)",
+          "[qhy][camera][unit][link][issue3254]") {
+    auto fake = make_fake();
+    fake.exposure_remaining = 1'000'000;
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->start_exposure(30.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("get_exposure_remaining") > 0; }));
+
+    fake.remove_now("get_exposure_remaining");
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
+    CHECK(driver->get_link_fault().find("get_exposure_remaining") != std::string::npos);
+    fake.remove_now("");
     driver->set_connected(false);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+}
+
+// A close that fails at the loss is logged: Connected is already false and the caller still gets NotConnected.
+TEST_CASE("QHY Camera Driver - a close that fails at the loss still reports NotConnected (#3254)",
+          "[qhy][camera][unit][link][issue3254]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    fake.remove_from.insert("set_param");
+    fake.throw_from.insert("close_camera");
+    (void)not_connected_text([&] { driver->set_gain(5); });
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("close_camera") == 1);
+    fake.remove_from.clear();
+    fake.throw_from.clear();
+    driver->set_connected(false);
+}
+
+// A scan that fails is no evidence: the generic error of a failed frame leaves the link up.
+TEST_CASE("QHY Camera Driver - a failed camera list is no evidence of a pull (#3254)",
+          "[qhy][camera][unit][link][issue3254]") {
+    auto fake = make_fake();
+    fake.frame_ok = false;
+    fake.throw_from.insert("enumerate_cameras");
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->start_exposure(0.05, true);
+    REQUIRE(wait_until([&] { return error_code_of([&] { (void)driver->get_image_ready(); }) != 0; }));
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    fake.throw_from.clear();
+    driver->set_connected(false);
+}
+
+// The SDK answers a failed temperature read with QHYCCD_ERROR instead of throwing: a camera gone from the list is the
+// loss, one that is still listed is not.
+TEST_CASE("QHY Camera Driver - a failed temperature read of a camera gone from the list is a lost link (#3254)",
+          "[qhy][camera][unit][link][issue3254]") {
+    for (const bool listed : {true, false}) {
+        auto fake = FakeQHYSDK::with_one_cooled_camera();
+        fake.params[alpacacore::vendor::qhy::control::CURTEMP] = alpacacore::vendor::qhy::kParamReadError;
+        std::atomic<bool> armed{false};
+        fake.before_call = [&](const std::string& fn) {
+            if (fn != "get_param") return;
+            // The temperature-control thread moves CURTEMP toward its target; each read answers the sentinel again.
+            fake.params[alpacacore::vendor::qhy::control::CURTEMP] = alpacacore::vendor::qhy::kParamReadError;
+            if (armed.load() && !listed) fake.cameras.clear();
+        };
+        LockedQHYSDK sdk(fake);
+        auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+        driver->set_connected(true);
+        const int polls = fake.call_count("get_param");
+        armed = true;
+        if (listed) {
+            REQUIRE(wait_until([&] { return fake.call_count("get_param") > polls + 1; }, std::chrono::seconds(5)));
+            CHECK(driver->get_connected());
+        } else {
+            REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
+            CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
+        }
+        driver->set_connected(false);
+        fake.before_call = nullptr;  // no worker is left inside the fake
+    }
 }

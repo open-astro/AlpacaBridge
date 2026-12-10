@@ -1017,6 +1017,22 @@ TEST_CASE("QHY Filter Wheel Driver - A generic move error from a camera gone fro
     driver->set_connected(false);
 }
 
+// A scan that fails is no evidence: the generic move error keeps the link.
+TEST_CASE("QHY Filter Wheel Driver - A failed camera list is no evidence of a pull (#3254)",
+          "[qhy][filterwheel][unit][issue3254]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    fake.throw_from.insert("move_cfw");
+    fake.throw_from.insert("enumerate_cameras");
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    fake.throw_from.clear();
+    driver->set_connected(false);
+}
+
 // The wrapper answers -1 for a failed status read, so a pulled wheel reads as one that never arrives: at the move's
 // deadline the camera list tells a pull from a stalled wheel.
 TEST_CASE(
