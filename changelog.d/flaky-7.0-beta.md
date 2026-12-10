@@ -1,6 +1,6 @@
 ### Fixed
 
-- **ZWO mount: jogging both axes could leave Tracking off (#3409)**. `MoveAxis` saved the cached Tracking state on every first jog of an axis. When a poll landed between the Right Ascension and Declination jogs, the cache already held the Tracking the first jog dropped, so the second jog saved `false` and, if the first axis was stopped first, the final stop restored `false`. A jog that starts while the other axis already holds a saved state no longer overwrites it.
+- **ZWO mount: jogging both axes could leave Tracking off (#3409)**. `MoveAxis` saved the cached Tracking state on every first jog of an axis. When a poll landed between the Right Ascension and Declination jogs, the cache already held the Tracking the first jog dropped, so the second jog saved `false` and, if the first axis was stopped first, the final stop restored `false`. A jog that starts while the other axis already holds a saved state no longer overwrites it. The saved state also goes to the other axis when a jog ends by its time limit, not only by `MoveAxis(axis, 0)`.
 
 ### Fixed (tests)
 
