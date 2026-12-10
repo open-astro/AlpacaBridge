@@ -135,12 +135,20 @@ void run_bulb_on_fake_clock(FakeGPhotoSDK& fake, alpacacore::test::FakeTaskClock
 // not on the driver. So the first kFree slices are free, each of the next kThrottled slices backs off 1 ms of real
 // time (at least 2 s in all, the stop cases' 2 s budget), and only past both does the hook set `past_cap` and jump
 // the clock 2 h so the hold ends on virtual time; the case then fails on CHECK_FALSE(hold.past_cap).
+// A case that stops the hold calls gate() before StartExposure and release() once its stop is sent: the first slice
+// after gate() waits for release(), so a test thread kept off the CPU past the back-off cannot let the hold reach the
+// cap before the stop exists (run 48664545411).
 struct AbortOnlyHold {
     static constexpr int kFree = 1000;
     static constexpr int kThrottled = 2000;
     std::atomic<bool> holding{false};
     std::atomic<bool> past_cap{false};
     std::atomic<int> slices{0};
+    std::atomic<bool> gated{false};
+    alpacacore::test::Latch stop_sent;
+
+    void gate() { gated.store(true); }
+    void release() { stop_sent.release(); }
 
     void install(FakeGPhotoSDK& fake, alpacacore::test::FakeTaskClock& clock) {
         fake.skip_sleeps = true;
@@ -149,6 +157,7 @@ struct AbortOnlyHold {
     void on_call(const std::string& name, alpacacore::test::FakeTaskClock& clock) {
         if (name != "drain_events") return;
         holding.store(true);
+        if (gated.exchange(false)) stop_sent.block();
         const int slice = ++slices;
         if (slice > kFree + kThrottled) {
             past_cap.store(true);
@@ -407,9 +416,11 @@ TEST_CASE("GPhoto camera fake - PercentCompleted only while Exposing", "[gphoto]
         alpacacore::test::require_percent_completed_unavailable(*driver);
     }
     SECTION("while exposing") {
+        hold.gate();
         driver->start_exposure(5.0, true);
         alpacacore::test::require_percent_completed_available(*driver);
         driver->stop_exposure();
+        hold.release();
         CHECK_FALSE(hold.past_cap);
     }
     driver->set_connected(false);
@@ -912,6 +923,7 @@ TEST_CASE("GPhoto camera fake - stop_exposure mid-bulb closes the shutter early"
     // Well past the bulb camera's 1/50s native ceiling, so the driver enters
     // the bulb toggle sequence; stop_exposure() aborts it well before the
     // full requested duration elapses.
+    hold.gate();
     driver->start_exposure(5.0, true);
     await_flag(hold.holding);
     // The toggle history alone cannot tell an early abort from the full 5 s bulb run: pin the "early" half by the
@@ -919,6 +931,7 @@ TEST_CASE("GPhoto camera fake - stop_exposure mid-bulb closes the shutter early"
     const auto stop_started = std::chrono::steady_clock::now();
     driver->stop_exposure();
     const auto stop_took = std::chrono::steady_clock::now() - stop_started;
+    hold.release();
     CHECK(stop_took < std::chrono::seconds(2));
 
     driver->set_connected(false);  // joins the body, which closes the shutter after the stop returned (rule 5)
@@ -1116,11 +1129,13 @@ TEST_CASE("GPhoto camera fake - Canon bulb stop_exposure releases early", "[gpho
 
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
     driver->set_connected(true);
+    hold.gate();
     driver->start_exposure(5.0, true);
     await_flag(hold.holding);
     const auto stop_started = std::chrono::steady_clock::now();
     driver->stop_exposure();
     CHECK(std::chrono::steady_clock::now() - stop_started < std::chrono::seconds(2));
+    hold.release();
 
     driver->set_connected(false);  // joins the body, which releases after the stop returned (rule 5)
     CHECK_FALSE(hold.past_cap);
@@ -1525,12 +1540,14 @@ TEST_CASE("GPhoto camera fake - StartExposure during an exposure is refused and 
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
     driver->set_connected(true);
 
+    hold.gate();
     driver->start_exposure(5.0, true);
     await_flag(hold.holding);
     require_alpaca_error([&] { driver->start_exposure(5.0, true); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Exposing);
 
     driver->abort_exposure();
+    hold.release();
     await_aborted_body(*driver);
     CHECK_FALSE(hold.past_cap);
     CHECK(fake.remote_release_history == std::vector<std::string>{"Press Full", "Release Full"});
@@ -1661,11 +1678,13 @@ TEST_CASE("GPhoto camera fake - camera gone while an abort closes the shutter ke
                                                                         alpacacore::AlpacaError::DriverException);
         }
     };
+    hold.gate();
     driver->start_exposure(10.0, true);  // only the abort ends the hold
     await_flag(hold.holding);
     const int closes = fake.close_count;
 
     driver->abort_exposure();
+    hold.release();
     await_aborted_body(*driver);
 
     CHECK_FALSE(hold.past_cap);
@@ -2171,12 +2190,14 @@ TEST_CASE("GPhoto camera fake - an abort during the MLU settle still fires the s
     options.mirror_lockup_settle = std::chrono::milliseconds(10000);  // the clock never moves: only the abort ends it
     auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock, options);
     driver->set_connected(true);
+    hold.gate();
     driver->start_exposure(0.01, true);
     await_flag(hold.holding);
 
     const auto started = std::chrono::steady_clock::now();
     driver->abort_exposure();
     CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+    hold.release();
     await_aborted_body(*driver);
     CHECK_FALSE(hold.past_cap);
 
@@ -3313,10 +3334,14 @@ TEST_CASE("GPhoto camera fake - AbortExposure during a bulb hold returns while t
         if (name == "poll_bulb_file_and_download") frame_wait.block();
     };
 
+    hold.gate();
     driver->start_exposure(5.0, true);
     await_flag(hold.holding);
-    auto abort = std::async(std::launch::async,
-                            [&] { return alpacacore::test::worker_code_of([&] { driver->abort_exposure(); }); });
+    auto abort = std::async(std::launch::async, [&] {
+        const int code = alpacacore::test::worker_code_of([&] { driver->abort_exposure(); });
+        hold.release();
+        return code;
+    });
     REQUIRE(frame_wait.wait_entered());
     const bool returned = abort.wait_for(std::chrono::seconds(1)) == std::future_status::ready;
     const std::vector<bool> toggles = fake.bulb_toggle_history;  // the body is held in the frame wait
