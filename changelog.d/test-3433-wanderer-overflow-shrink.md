@@ -1,3 +1,3 @@
 ### Changed (internal)
 
-- **Tests: the Wanderer box overflow case streams 2000 bytes before the frame, not 20000**, issue #3433. The 20000-byte run could outlast the fake serial port's write budget on slow CI and drop the frame; 2000 bytes still overflows the read. The change was the last commit of #3434 and missed its merge.
+- **Tests: the Wanderer box overflow case now overflows on every run**, issue #3433. The fake serial port streamed the long run from the moment it was opened, so the probe could join it in the run's last 64 bytes or inside the frame and find the frame without ever overflowing its read (the coverage ratchet then saw the overflow branch as never run). The case now streams only after the probe's input flush, so the probe always reads the 100-byte run first. #3434 had already shrunk the run from 20000 bytes.
