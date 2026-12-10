@@ -1879,7 +1879,7 @@ private:
 
     // Decision 0009 rule 3: Connected reads false, members refuse with the reason, one WARN, the loss stamped once on
     // the task clock, an exposure in flight fails with the reason, and the dead handle is closed. A link a Disconnect,
-    // a relink or another call closed first is left alone. Call with no driver lock held.
+    // a relink or another call closed first is left alone. Call without mutex_ (the callers hold at most io_mutex_).
     void note_loss(util::LostLinkLatch::Word captured, const std::string& reason) {
         if (!link_.mark_lost(captured, reason, clock_.now())) {
             return;
