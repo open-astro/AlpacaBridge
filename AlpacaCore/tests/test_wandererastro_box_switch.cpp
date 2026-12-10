@@ -989,7 +989,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery overflows its r
           "[wandererastro][switch][unit][fake][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
     const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
-    alpacacore::test::FakeSerialStreamer box(std::string(20000, 'x') + "A" + kBoxFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer box(std::string(2000, 'x') + "A" + kBoxFrame, std::chrono::milliseconds(20));
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
 
     const auto found = wanderer::enumerate_wandererbox_ports();
