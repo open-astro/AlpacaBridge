@@ -348,12 +348,23 @@ TEST_CASE("Celestron motion owner - the cap of a jog that took one axis from a G
     const bool refused = GENERATE(false, true);
     CAPTURE(refused);
     NexstarRig rig;
+    std::thread::id cap_thread;
     if (refused) {
         cel::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
     } else {
         rig.driver->set_move_axis_time_limit(2s);
+        // The cap body starts late, as on a loaded runner: a real-time scheduling delay, which the stepping below must
+        // wait out (the CI flake of 2026-12-11 stepped past the cap's deadline before its body first waited).
+        cel::set_move_axis_cap_spawn_for_testing(*rig.driver, [&cap_thread](std::function<void()> body) {
+            std::thread thread([body = std::move(body)] {
+                std::this_thread::sleep_for(200ms);
+                body();
+            });
+            cap_thread = thread.get_id();
+            return thread;
+        });
     }
     rig.st->goto_never_ends.store(true);
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
@@ -365,6 +376,8 @@ TEST_CASE("Celestron motion owner - the cap of a jog that took one axis from a G
               alpacacore::AlpacaError::DriverException);
     } else {
         rig.driver->move_axis(0, 0.5);
+        // The body stamps its wait from the clock when it first waits, so step only once it is parked there.
+        REQUIRE(rig.clock.wait_for_waiter_thread(cap_thread, 5s));
     }
     cel::set_status_poll_paused_for_testing(*rig.driver, false);
     step_virtual(rig.clock, 6s);  // the cap at 2 s, its verified stop after it
