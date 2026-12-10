@@ -1322,10 +1322,10 @@ public:
             body_returning = session_.busy();
         }
 
-        // A body the watchdog failed can still be inside GetQHYCCDSingleFrame, holding the SDK's per-handle call
-        // mutex that every setup call below takes. Stop it first (cancel_exposure() bypasses that mutex), then
-        // wait, bounded, for it to return (decision 0020 rule 5); a body the cancel does not release refuses the
-        // start instead of hanging it. The wait runs with no driver lock: the body takes mutex_.
+        // A body the watchdog failed or an AbortExposure cancelled can still be inside GetQHYCCDSingleFrame, holding
+        // the SDK's per-handle call mutex that every setup call below takes. Stop it first (cancel_exposure() bypasses
+        // that mutex), then wait, bounded, for it to return (decision 0020 rule 5); a body the cancel does not release
+        // refuses the start instead of hanging it. The wait runs with no driver lock: the body takes mutex_.
         if (body_returning) {
             cancel_sdk_exposure(request.id, "before re-arm");
             const auto deadline = clock_.now() + util::CaptureSession::kStartTimeout;
@@ -1666,12 +1666,12 @@ private:
         }
     }
 
-    // AbortExposure (decision 0020 rule 5): stops the SDK exposure, then ends the session's exposure and joins its
-    // body. Its worst case is one exposure poll step during the exposure, and the readout of an exposure that has
-    // ended when cancel_exposure() does not interrupt GetQHYCCDSingleFrame (#2721). A finished frame survives; a kept
-    // failure stays until the next StartExposure or a reconnect (rule 3). An abort that meets a start still reserved
-    // is recorded and ends that start (rule 9). A body the watchdog already failed that is still inside the SDK is
-    // stopped, not joined: the next StartExposure waits for it.
+    // AbortExposure (decision 0020 rule 5): stops the SDK exposure, then cancels the session's exposure without a
+    // join and drops its frame. GetQHYCCDSingleFrame has no timeout and cancel_exposure() need not wake it (a slow
+    // readout mode takes ~64 s, #3332), so the body ends on its own thread: StartExposure and a setting wait for it up
+    // to the session's start bound, and a Disconnect joins it. A finished frame survives; a kept failure stays until
+    // the next StartExposure or a reconnect (rule 3). An abort that meets a start still reserved is recorded and ends
+    // that start (rule 9). A body the watchdog already failed that is still inside the SDK is stopped, not joined.
     void cancel_running_exposure() {
         ensure_connected();
         std::string id;
@@ -1695,7 +1695,7 @@ private:
         if (token == 0 && !body_returning) return;
         cancel_sdk_exposure(id, "on AbortExposure");
         if (token != 0) {
-            session_.abort();
+            session_.cancel();
         }
     }
 
@@ -1873,7 +1873,8 @@ private:
         }
     }
 
-    void check_configuration_write() const {
+    void check_configuration_write() {
+        (void)session_.wait_until_idle();  // an aborted body's readout (#3332); refused below if it outlasts the bound
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
         ensure_not_exposing_locked();
