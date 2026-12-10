@@ -3650,6 +3650,83 @@ TEST_CASE("SynScan GOTO landing - the tick hunt waits out a poll tick in flight 
     CHECK(held - baseline >= std::chrono::milliseconds(1400));
 }
 
+TEST_CASE("SynScan GOTO landing - an AbortSlew while the hunt waits for a poll tick in flight ends the hunt",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 10000);  // longer than the 6 s the handset may hold the reply
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    // A tick parks after its exchanges with its sampling flag still up, so the hunt waits for it.
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool entered = false;
+    bool release = false;
+    std::thread poll;
+    ScopedJoin poll_join{poll, [&] {
+                             {
+                                 std::lock_guard<std::mutex> lock(mutex);
+                                 release = true;
+                             }
+                             cv.notify_all();
+                         }};
+    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, [&] {
+        std::unique_lock<std::mutex> lock(mutex);
+        entered = true;
+        cv.notify_all();
+        cv.wait_for(lock, std::chrono::seconds(60), [&] { return release; });
+    });
+    poll = std::thread([&] { alpacacore::vendor::synscan::poll_status_now_for_testing(*driver); });
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        REQUIRE(cv.wait_for(lock, std::chrono::seconds(10), [&] { return entered; }));
+    }
+
+    // The end measurement's reply is held. Once it is released and the slew's thread parks on the clock again, the
+    // only thing left for it to wait on is the hunt's 2 ms slice behind the tick: no read, no later check to run
+    // first. The abort then lands inside that wait, not before the hunt or after it.
+    st->hold_e_after_goto.store(1);
+    st->hold_e.store(true);
+    const auto idle = parked_threads(clock);
+    struct Gate {
+        std::atomic<bool> armed{false};
+        std::atomic<bool> waiting{false};
+    };
+    const auto gate = std::make_shared<Gate>();
+    clock.set_before_block([gate, idle](const std::function<bool()>&) {
+        if (gate->armed.load() && idle.count(std::this_thread::get_id()) == 0) gate->waiting.store(true);
+    });
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+    const auto deadline = Clock::now() + kRealLimit;
+    while (!st->e_held.load() && Clock::now() < deadline) {
+        step_virtual(clock, 1, idle);
+    }
+    REQUIRE(st->e_held.load());
+    gate->armed.store(true);
+    st->hold_e.store(false);
+    while (!gate->waiting.load() && Clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    REQUIRE(gate->waiting.load());
+
+    alpacacore::test::abort_slew_stepping(clock, *driver);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(st->goto_count.load() == 1);
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release = true;
+    }
+    cv.notify_all();
+    poll.join();
+    alpacacore::vendor::synscan::set_status_poll_after_sample_hook_for_testing(*driver, nullptr);
+    run_virtual(clock, [&] { driver->set_connected(false); });
+    clock.set_before_block(nullptr);
+}
+
 // The landing hunt inside its first precise read, the reply held on the handset: the hunt owns the line (its
 // HuntHold is taken) and the wrapper mutex is busy, with the status poll paused so only a test-driven probe samples.
 // The handset holds the hunt's first read (hold_e_after_goto).
