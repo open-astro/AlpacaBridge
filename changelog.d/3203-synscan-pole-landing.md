@@ -1,3 +1,0 @@
-### Fixed
-
-- **SynScan: a GOTO to or near the pole no longer fails its landing check**, SynScan telescope driver, issue #3203. The landing check compared the RA miss as an axis angle, so near Dec ±90 any RA readback difference read as a huge miss: on an EQM-35 Pro with a SynScan V4 handset, `SlewToCoordinatesAsync` to Dec -90 failed with "546217 arcsec (RA)" while the mount was at the pole. The landing tolerance, the re-GOTO reach test and the 600" limit now take the RA miss on the sky (times cos(Dec) of the target); the landing moves and the #1105 repeat rule still use the axis value. Covered by three `(#3203)` cases in `AlpacaCore/tests/test_synscan_goto_landing.cpp` on the fake handset; not re-run on hardware.
