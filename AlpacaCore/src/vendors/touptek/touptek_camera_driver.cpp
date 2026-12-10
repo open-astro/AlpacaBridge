@@ -506,26 +506,22 @@ public:
         ensure_connected();
         require_cooler();
         auto& sdk = sdk_;
-        try {
-            // Both reads under one with_handle so they come from the same open.
-            // Served from the thermal poller's cache when fresh (see
-            // get_ccd_temperature); TEC_VOLTAGE_MAX is a per-model constant read
-            // once per connection.
-            int v = 0;
-            int vmax = 0;
-            with_handle([&](HToupcam h) {
-                if (!cache_fresh_locked(tec_cache_valid_, tec_cache_time_)) read_tec_voltage_locked(h, sdk);
-                v = tec_voltage_deciV_;
-                vmax = tec_voltage_max_deciV_;
-            });
-            if (vmax <= 0) return 0.0;
-            double pct = (static_cast<double>(v) / static_cast<double>(vmax)) * 100.0;
-            if (pct < 0.0) pct = 0.0;
-            if (pct > 100.0) pct = 100.0;
-            return pct;
-        } catch (const std::exception&) {
-            return 0.0;
-        }
+        // Both reads under one with_handle so they come from the same open.
+        // Served from the thermal poller's cache when fresh (see
+        // get_ccd_temperature); TEC_VOLTAGE_MAX is a per-model constant read
+        // once per connection. A failed live read propagates (issue #3377).
+        int v = 0;
+        int vmax = 0;
+        with_handle([&](HToupcam h) {
+            if (!cache_fresh_locked(tec_cache_valid_, tec_cache_time_)) read_tec_voltage_locked(h, sdk);
+            v = tec_voltage_deciV_;
+            vmax = tec_voltage_max_deciV_;
+        });
+        if (vmax <= 0) return 0.0;
+        double pct = (static_cast<double>(v) / static_cast<double>(vmax)) * 100.0;
+        if (pct < 0.0) pct = 0.0;
+        if (pct > 100.0) pct = 100.0;
+        return pct;
     }
 
     double get_electrons_per_adu() const override {
