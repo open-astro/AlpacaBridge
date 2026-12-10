@@ -49,8 +49,8 @@ std::unique_ptr<SwitchDriver> create_playerone_switch(int device_number, int cam
                                                       const std::string& camera_serial, PlayerOneSDK& sdk,
                                                       util::TaskClock& clock = util::default_task_clock());
 
-/// Test seam (#3253): reads and clears the switch's loss stamp (decision 0009 rule 3); a driver that is not a Player One
-/// thermal switch is a bad_cast.
+/// Test seam (#3253): reads and clears the switch's loss stamp (decision 0009 rule 3); a driver that is not a Player
+/// One thermal switch is a bad_cast.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
 
 /**

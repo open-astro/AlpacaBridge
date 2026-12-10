@@ -121,9 +121,7 @@ public:
 
     int get_interface_version() const override { return 4; }
 
-    bool get_connected() const override {
-        return util::LostLinkLatch::is_open(link_.load());
-    }
+    bool get_connected() const override { return util::LostLinkLatch::is_open(link_.load()); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -414,10 +412,10 @@ private:
         const std::string fault = status_cache_.fault();
         const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
         // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!link_.mark_lost(captured,
-                             "ToupTek AAF did not answer for " + seconds + " s (" + fault +
-                                 "); Connect again when it answers",
-                             clock_.now())) {
+        if (!link_.mark_lost(
+                captured,
+                "ToupTek AAF did not answer for " + seconds + " s (" + fault + "); Connect again when it answers",
+                clock_.now())) {
             return;
         }
         ALPACA_LOG_WARN(kLogTag, "ToupTek AAF lost: status fault stood for " + seconds + " s");

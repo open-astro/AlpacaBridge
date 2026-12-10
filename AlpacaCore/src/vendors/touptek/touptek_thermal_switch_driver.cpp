@@ -560,7 +560,7 @@ private:
         // Disconnected, use the cached probed count when known so the ID bound
         // matches what get_max_switch() reports (else the worst-case bound).
         const int limit = link_.is_open() ? static_cast<int>(elements_.size())
-                                            : (probed_element_count_ > 0 ? probed_element_count_ : kMaxThermalElements);
+                                          : (probed_element_count_ > 0 ? probed_element_count_ : kMaxThermalElements);
         if (id < 0 || id >= limit) {
             throw AlpacaException("Switch ID out of range", AlpacaError::InvalidValue);
         }
