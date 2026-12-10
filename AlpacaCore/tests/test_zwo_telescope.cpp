@@ -594,7 +594,10 @@ TEST_CASE("ZWO Telescope Driver - MoveAxis stop on one axis leaves the other axi
         std::atomic<int> tracking_on{0};
         std::atomic<bool> tracking{true};
     };
-    for (const int stopped_axis : {0, 1}) {
+    // poll_between_jogs: a poll between the two jogs caches the Tracking the first jog dropped (#3409).
+    for (const auto& [poll_between_jogs, stopped_axis] :
+         std::vector<std::pair<bool, int>>{{false, 0}, {false, 1}, {true, 0}, {true, 1}}) {
+        CAPTURE(poll_between_jogs, stopped_axis);
         alpacacore::test::FakeTaskClock clock;
         auto counts = std::make_shared<Counts>();
         alpacacore::test::FakeMountServer server([counts](const std::string& chunk) -> std::string {
@@ -644,6 +647,16 @@ TEST_CASE("ZWO Telescope Driver - MoveAxis stop on one axis leaves the other axi
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
 
         driver->move_axis(0, 1.0);
+        if (poll_between_jogs) {
+            REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+            clock.advance(std::chrono::milliseconds(2500));
+            REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+            REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
+            // Wait for the condition, not a sleep: the poll has published the Tracking the first jog dropped.
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (driver->get_tracking() && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+            REQUIRE_FALSE(driver->get_tracking());
+        }
         driver->move_axis(1, 1.0);
         REQUIRE(driver->get_slewing());
         // Outlast the driver's 2 s fast-tracking cache so the restore asks the
