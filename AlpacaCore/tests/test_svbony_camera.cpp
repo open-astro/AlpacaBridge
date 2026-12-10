@@ -592,6 +592,23 @@ TEST_CASE("SVBONY Camera Driver - an unknown SensorName is empty", "[svbony][cam
     CHECK(driver->get_sensor_name().empty());
 }
 
+// ICameraV4 HeatSinkTemperature is "the current heat sink (aka ambient) temperature" and raises
+// PropertyNotImplemented when it is not available. SVBCameraSDK.h has no heat-sink or ambient control
+// (SVB_CURRENT_TEMPERATURE is the sensor), so the sensor reading is not a substitute (the rule QHY follows since #773).
+// Falsified by: svbony_camera_driver.cpp get_heat_sink_temperature() returning get_ccd_temperature().
+TEST_CASE("SVBONY Camera Driver - HeatSinkTemperature is not the sensor temperature",
+          "[svbony][camera][unit][fake-sdk]") {
+    alpacacore::test::FakeSVBSDK sdk;
+    sdk.add_cooler_controls();
+    auto camera = svbony_connected_camera(sdk);
+    // The sensor reads 25.0 C (the SDK reports 0.1 C units).
+    sdk.set_control_value(17, alpacacore::vendor::svbony::SVBControlType::CurrentTemperature, 250, false);
+    REQUIRE(camera->get_can_set_ccd_temperature());
+    CHECK(camera->get_ccd_temperature() == Catch::Approx(25.0));
+    require_alpaca_error([&] { (void)camera->get_heat_sink_temperature(); },
+                         alpacacore::AlpacaError::PropertyNotImplemented);
+}
+
 // --- Decision 0020: the exposure runs in a util::CaptureSession (issue #1980) ---------------------------------
 
 namespace {
@@ -2450,7 +2467,6 @@ TEST_CASE("SVBONY Camera Driver - CCDTemperature is the SDK value in tenths of a
     alpacacore::test::FakeSVBSDK sdk;
     auto camera = svbony_connected_camera(sdk);
     CHECK(camera->get_ccd_temperature() == Catch::Approx(25.0));
-    CHECK(camera->get_heat_sink_temperature() == Catch::Approx(25.0));
 }
 
 // Falsified by: svbony_camera_driver.cpp:572 `can_get_control(CoolerEnable)` replaced with true (also :583 the same in

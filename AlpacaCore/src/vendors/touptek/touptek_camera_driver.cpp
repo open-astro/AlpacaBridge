@@ -566,8 +566,8 @@ public:
 
     // Toupcam_get_Temperature and the TEC get_Option reads are synchronous USB
     // control transfers (~50-70 ms each on an SBC). DeviceState reads
-    // CCDTemperature, CoolerPower and HeatSinkTemperature in one call, so served
-    // live that is ~0.17 s against a 0.1 s fast-response target -- and ConformU
+    // CCDTemperature and CoolerPower in one call (HeatSinkTemperature throws, #3375),
+    // so served live that is ~0.12 s against a 0.1 s fast-response target -- and ConformU
     // times the FIRST DeviceState after connect, so an on-demand cache cannot
     // help. A background poller (thermal_poll_loop) refreshes the readings every
     // kThermalPollInterval; the getters serve the cached value while it is
@@ -599,26 +599,22 @@ public:
         ensure_connected();
         require_cooler();
         auto& sdk = sdk_;
-        try {
-            // Both reads under one with_handle so they come from the same open.
-            // Served from the thermal poller's cache when fresh (see
-            // get_ccd_temperature); TEC_VOLTAGE_MAX is a per-model constant read
-            // once per connection.
-            int v = 0;
-            int vmax = 0;
-            with_handle([&](HToupcam h) {
-                if (!cache_fresh_locked(tec_cache_valid_, tec_cache_time_)) read_tec_voltage_locked(h, sdk);
-                v = tec_voltage_deciV_;
-                vmax = tec_voltage_max_deciV_;
-            });
-            if (vmax <= 0) return 0.0;
-            double pct = (static_cast<double>(v) / static_cast<double>(vmax)) * 100.0;
-            if (pct < 0.0) pct = 0.0;
-            if (pct > 100.0) pct = 100.0;
-            return pct;
-        } catch (const std::exception&) {
-            return 0.0;
-        }
+        // Both reads under one with_handle so they come from the same open.
+        // Served from the thermal poller's cache when fresh (see
+        // get_ccd_temperature); TEC_VOLTAGE_MAX is a per-model constant read
+        // once per connection. A failed live read propagates (issue #3377).
+        int v = 0;
+        int vmax = 0;
+        with_handle([&](HToupcam h) {
+            if (!cache_fresh_locked(tec_cache_valid_, tec_cache_time_)) read_tec_voltage_locked(h, sdk);
+            v = tec_voltage_deciV_;
+            vmax = tec_voltage_max_deciV_;
+        });
+        if (vmax <= 0) return 0.0;
+        double pct = (static_cast<double>(v) / static_cast<double>(vmax)) * 100.0;
+        if (pct < 0.0) pct = 0.0;
+        if (pct > 100.0) pct = 100.0;
+        return pct;
     }
 
     double get_electrons_per_adu() const override {
@@ -703,7 +699,12 @@ public:
 
     bool get_has_shutter() const override { return false; }
 
-    double get_heat_sink_temperature() const override { return get_ccd_temperature(); }
+    double get_heat_sink_temperature() const override {
+        ensure_connected();
+        // Toupcam_get_Temperature is the sensor, not a heat-sink or ambient reading (#3375).
+        throw AlpacaException("HeatSinkTemperature is not available for " + branding_.label + " cameras",
+                              AlpacaError::PropertyNotImplemented);
+    }
 
     ImageArray get_image_array() const override {
         std::shared_ptr<const ImageArray> image;
@@ -976,8 +977,13 @@ public:
     }
     void set_set_ccd_temperature(double temperature) override {
         util::check_ccd_setpoint(temperature);
+        // The TEC target is an int of tenths: refuse NaN and what would wrap into range rather than set another target.
+        const double tenths = std::round(temperature * 10.0);
+        if (!(tenths >= std::numeric_limits<int>::min() && tenths <= std::numeric_limits<int>::max())) {
+            throw AlpacaException("CCD temperature is out of range", AlpacaError::InvalidValue);
+        }
         ensure_connected();
-        int deci = static_cast<int>(std::lround(temperature * 10.0));
+        const int deci = static_cast<int>(tenths);
         auto& sdk = sdk_;
         with_handle([&](HToupcam h) { sdk.put_tec_target_deciC(h, deci); });
     }
