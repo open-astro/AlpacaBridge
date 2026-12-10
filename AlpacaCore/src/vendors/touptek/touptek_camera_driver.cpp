@@ -473,8 +473,8 @@ public:
 
     // Toupcam_get_Temperature and the TEC get_Option reads are synchronous USB
     // control transfers (~50-70 ms each on an SBC). DeviceState reads
-    // CCDTemperature, CoolerPower and HeatSinkTemperature in one call, so served
-    // live that is ~0.17 s against a 0.1 s fast-response target -- and ConformU
+    // CCDTemperature and CoolerPower in one call (HeatSinkTemperature throws, #3375),
+    // so served live that is ~0.12 s against a 0.1 s fast-response target -- and ConformU
     // times the FIRST DeviceState after connect, so an on-demand cache cannot
     // help. A background poller (thermal_poll_loop) refreshes the readings every
     // kThermalPollInterval; the getters serve the cached value while it is
