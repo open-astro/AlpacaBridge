@@ -1917,20 +1917,24 @@ private:
         }
     }
 
+    static std::string unlisted_reason(const std::string& id) {
+        return "QHY camera " + id + " is no longer listed by the SDK";
+    }
+
     // Loss evidence from a failed SDK call (decision 0009 point 2): the wrapper's NotConnected (a removal code), or a
     // camera the SDK no longer lists (a bare pull answers a generic error). Latches the loss and returns its reason,
-    // or "" when the failure is no evidence. @p e is null for a failure that threw nothing (a false return).
+    // or "" when the failure is no evidence. @p e is null for a failure that threw nothing (a false return). No local
+    // is returned: a returned local left a closing line that only its exception cleanup ran (#2887).
     std::string loss_evidence(util::LostLinkLatch::Word captured, const std::string& id, const std::exception* e) {
-        std::string reason;
         if (e != nullptr && util::is_link_loss(*e)) {
-            reason = e->what();
-        } else if (!camera_listed(id)) {
-            reason = "QHY camera " + id + " is no longer listed by the SDK";
+            note_loss(captured, e->what());
+            return e->what();
         }
-        if (!reason.empty()) {
-            note_loss(captured, reason);
+        if (camera_listed(id)) {
+            return {};
         }
-        return reason;
+        note_loss(captured, unlisted_reason(id));
+        return unlisted_reason(id);
     }
 
     // One device call: a removal answer from it is a lost link at once, and the caller gets NotConnected with the
