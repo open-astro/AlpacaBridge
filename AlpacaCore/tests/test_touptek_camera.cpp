@@ -438,7 +438,7 @@ TEST_CASE("ToupTek Camera Driver - CoolerPower raises the SDK error when the TEC
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
     driver->set_connected(true);
     // The poller's first tick reads the temperature, then fails the voltage read and keeps going.
-    REQUIRE(spin_until([&] { return fake.call_count("get_tec_voltage_deciV") >= 1; }));
+    REQUIRE(wait_until([&] { return fake.call_count("get_tec_voltage_deciV") >= 1; }));
     REQUIRE(clock.wait_for_wait_count(1, 5s));
     REQUIRE(driver->get_can_get_cooler_power());
     require_alpaca_error([&] { (void)driver->get_cooler_power(); }, alpacacore::AlpacaError::DriverException);
@@ -1630,22 +1630,6 @@ TEST_CASE("ToupTek Camera Driver - the destructor of a connected camera whose cl
     fake.fail_from("close_camera");
     driver.reset();  // a throw out of the destructor would terminate the run
     CHECK(fake.call_count("close_camera") == 1);
-}
-
-TEST_CASE("ToupTek Camera Driver - CoolerPower is 0 when the TEC voltage read throws",
-          "[touptek][camera][unit][taskclock][coverage]") {
-    alpacacore::test::FakeTaskClock clock;
-    auto fake = make_fake_camera();
-    fake.throw_from.insert("get_tec_voltage_deciV");
-    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
-    driver->set_connected(true);
-    // The poller's first tick reads the temperature, then fails the voltage read and keeps going.
-    REQUIRE(wait_until([&] { return fake.call_count("get_tec_voltage_deciV") >= 1; }));
-    REQUIRE(clock.wait_for_wait_count(1, 5s));
-    REQUIRE(driver->get_can_get_cooler_power());
-    CHECK(driver->get_cooler_power() == 0.0);
-    CHECK(fake.call_count("get_tec_voltage_deciV") == 2);  // the getter's own live read failed too
-    driver->set_connected(false);
 }
 
 TEST_CASE("ToupTek Camera Driver - IsPulseGuiding is false when the SDK guide state read throws",
