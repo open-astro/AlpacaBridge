@@ -284,7 +284,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Silent link faults reads, frames re
 // Falsified by: wandererastro_stream_session.cpp handshake() retries a hangup to the deadline
 TEST_CASE("WandererAstro Box Switch Driver - Connect fails at once when the port hangs up mid-wait",
           "[wandererastro][switch][unit][fake]") {
-    // No frame for 60 s; the master closes 300 ms in. await_frame's budget is
+    // No frame for 60 s; the master closes 300 ms in. The handshake's budget is
     // at least 3.5 s, so a connect that returns well before it saw the hangup.
     alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(300), std::chrono::seconds(60));
     auto driver = alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, box.slave_path(), 19200);
@@ -489,7 +489,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Connected capability and range memb
     driver->set_connected(false);
 }
 
-// #2204: Falsified by: wandererastro_box_protocol_wrapper.cpp await_frame() matching only kBoxProV3ModelToken.
+// #2204: Falsified by: wandererastro_box_protocol_wrapper.cpp frame_parser() matching only kBoxProV3ModelToken.
 TEST_CASE("WandererAstro Box Switch Driver - another Pro version connects under a generic name (#2204)",
           "[wandererastro][switch][unit][fake]") {
     const bool unlisted = GENERATE(false, true);
@@ -979,8 +979,8 @@ TEST_CASE("WandererAstro Box Switch Driver - auto-detect picks the indexed box a
     first->set_connected(false);
 }
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp await_frame breaking out on an Overflow token instead of
-// reading past it.
+// Falsified by: wandererastro_box_protocol_wrapper.cpp frame_parser() not dropping an overlong token (no
+// token.clear()).
 TEST_CASE("WandererAstro Box Protocol Wrapper - garbage and a malformed frame before a good one, at connect and after",
           "[wandererastro][switch][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1259,7 +1259,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - destruction joins the reader and
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
 }
 
-// Falsified by: await_frame accepting status fields before it has seen a model token,
+// Falsified by: frame_parser() accepting status fields before it has seen a model token,
 // or staying in-frame after rejecting malformed fields.
 TEST_CASE("WandererAstro Box Protocol Wrapper - headerless status never establishes a connection",
           "[wandererastro][switch][unit][fake]") {
