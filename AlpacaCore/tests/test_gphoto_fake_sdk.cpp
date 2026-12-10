@@ -2462,6 +2462,102 @@ TEST_CASE("GPhoto camera fake - MLU read finding the camera gone from the USB bu
     CHECK(fake.close_count == fake.open_count);
 }
 
+// Decision 0009 rule 3: a camera that left the USB bus is a lost link. Connected false, members NotConnected with the
+// reason, DeviceState empty, the handle closed, the loss stamped once on the task clock; the next Connect relinks and
+// consumes the stamp.
+TEST_CASE("GPhoto camera fake - a camera gone from the bus is a lost link with a reason and one stamp (#3254)",
+          "[gphoto][camera][unit][fakesdk][mlu][link][issue3254]") {
+    using alpacacore::vendor::gphoto::consume_link_lost_at_for_testing;
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_mlu_camera("mirrorlock", "0"));
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());
+
+    clock.advance(std::chrono::seconds(1));
+    const auto lost_at = clock.now();
+    std::atomic<bool> gone{true};
+    fake.before_call = [&](const std::string& name) {
+        if (gone.load() && name == "has_widget") {
+            throw alpacacore::vendor::gphoto::GPhotoDeviceGoneException("Could not find the requested device",
+                                                                        alpacacore::AlpacaError::DriverException);
+        }
+    };
+    require_alpaca_error([&] { driver->start_exposure(0.01, true); }, alpacacore::AlpacaError::NotConnected);
+
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(fake.close_count == fake.open_count);  // the dead handle is closed
+    const std::string reason = driver->get_link_fault();
+    CHECK(reason.find("Could not find the requested device") != std::string::npos);
+    try {
+        (void)driver->get_camera_state();
+        FAIL("a lost link must refuse with NotConnected");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::NotConnected);
+        CHECK(std::string(e.what()).find(reason) != std::string::npos);
+    }
+
+    clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { driver->start_exposure(0.01, true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);  // stamped once, at the first loss
+
+    // A Disconnect of the lost camera completes, closes nothing again and clears the reason (decision 0009 rule 5).
+    const auto closed_before = fake.close_count;
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.close_count == closed_before);
+
+    gone.store(false);
+    driver->set_connected(true);  // the relink reopens the camera and clears the reason
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+    CHECK(fake.close_count == fake.open_count);
+}
+
+// The exposure body finds the camera gone: the same lost link, and the exposure's own failure is kept.
+TEST_CASE("GPhoto camera fake - a camera gone during an exposure is a lost link and the next Connect relinks (#3254)",
+          "[gphoto][camera][unit][fakesdk][link][issue3254]") {
+    using alpacacore::vendor::gphoto::consume_link_lost_at_for_testing;
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+    clock.advance(std::chrono::seconds(2));
+    const auto lost_at = clock.now();
+
+    std::atomic<bool> gone{true};
+    fake.before_call = [&](const std::string& name) {
+        if (gone.load() && name == "capture_and_download") {
+            throw alpacacore::vendor::gphoto::GPhotoDeviceGoneException("Could not find the requested device",
+                                                                        alpacacore::AlpacaError::DriverException);
+        }
+    };
+    driver->start_exposure(0.01, true);
+    wait_for_exposure_to_finish(*driver);
+
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault().find("Could not find the requested device") != std::string::npos);
+    CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);
+
+    gone.store(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+    CHECK(fake.close_count == fake.open_count);
+}
+
 // Connected, a camera without offset, fast readout, sub-exposure or a gain range answers NotImplemented (Gain Index
 // mode: GainMin/GainMax PropertyNotImplemented, review PR #485); disconnected, NotConnected comes first.
 TEST_CASE("GPhoto camera fake - connected unsupported members raise NotImplemented",

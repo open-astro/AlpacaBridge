@@ -97,4 +97,7 @@ std::unique_ptr<CameraDriver> create_gphoto_camera(int device_number, int camera
                                                    util::TaskClock& clock = util::default_task_clock(),
                                                    const GPhotoOptions& options = {});
 
+/// Test seam (issue #3254): reads and clears the loss stamp (decision 0009 rule 3) of a driver from the factories.
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver);
+
 }  // namespace alpacacore::vendor::gphoto
