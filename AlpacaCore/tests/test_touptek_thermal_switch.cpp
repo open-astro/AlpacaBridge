@@ -417,6 +417,39 @@ TEST_CASE("ToupTek Thermal Switch Driver - a stale fault met by a read from befo
     fake.before_call = nullptr;
 }
 
+// Decision 0009 rule 5, issue #3253: a Disconnect of a lost link still runs although Connected already reads false;
+// it drops the kept loss reason and does not release the shared open a second time.
+// Falsified by: touptek_thermal_switch_driver.cpp set_connected() early return without
+// `&& (connected || link_.reason().empty())` (the Disconnect returns at once and get_link_fault() keeps the loss
+// reason).
+TEST_CASE("ToupTek Thermal Switch Driver - a Disconnect of a lost link clears the loss reason",
+          "[touptek][switch][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.throw_from.insert("get_heat");
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        CHECK_THROWS(driver->get_switch_value(0));
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int closes = fake.call_count("close_camera");
+
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("close_camera") == closes);  // the loss already released it
+
+    fake.throw_from.clear();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    (void)driver->get_switch_value(0);
+    driver->set_connected(false);
+}
+
 // --- Line coverage (#2892): each case reaches its lines through FakeToupTekSDK ---
 
 TEST_CASE("ToupTek Thermal Switch Driver - the destructor of a connected switch whose close throws does not throw",

@@ -614,6 +614,38 @@ TEST_CASE("ToupTek AAF Focuser Driver - a stale fault met by a read from before 
     fake.before_call = nullptr;
 }
 
+// Decision 0009 rule 5, issue #3253: a Disconnect of a lost link still runs although Connected already reads false;
+// it drops the kept loss reason and does not close the focuser a second time.
+// Falsified by: touptek_focuser_driver.cpp set_connected() early return without
+// `&& (connected || link_.reason().empty())` (the Disconnect returns at once and get_link_fault() keeps the loss
+// reason).
+TEST_CASE("ToupTek AAF Focuser Driver - a Disconnect of a lost link clears the loss reason",
+          "[touptek][focuser][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected_on(fake, clock);
+    fake.throw_from.insert("aaf_get");
+    clock.advance(std::chrono::milliseconds(150));
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int closes = fake.call_count("close_focuser");
+
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("close_focuser") == closes);  // the loss already closed it
+
+    fake.throw_from.clear();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_position() == 0);
+    driver->set_connected(false);
+}
+
 // --- Line coverage (#2892): each case reaches its lines through FakeToupTekSDK ---
 
 namespace {

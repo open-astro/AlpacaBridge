@@ -626,6 +626,39 @@ TEST_CASE("Player One Switch Driver - a stale fault met by a read from before a 
     driver->set_connected(false);
 }
 
+// Decision 0009 rule 5, issue #3253: a Disconnect of a lost link still runs although Connected already reads false;
+// it drops the kept loss reason and does not close the camera a second time.
+// Falsified by: playerone_switch_driver.cpp set_connected() early return without
+// `&& (connected || link_.reason().empty())` (the Disconnect returns at once and get_link_fault() keeps the loss
+// reason).
+TEST_CASE("Player One Switch Driver - a Disconnect of a lost link clears the loss reason",
+          "[playerone][switch][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+    sdk.fail_reads = true;
+    advance_past_status_ttl(clock);
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        CHECK_THROWS(driver->get_switch_value(0));
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int closes = sdk.closes;
+
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(sdk.closes == closes);  // the loss already closed it
+
+    sdk.fail_reads = false;
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_switch_value(0) == 40.0);
+    driver->set_connected(false);
+}
+
 TEST_CASE("Player One Switch Driver - no-I/O getters do not wait behind the connect handshake",
           "[playerone][switch][unit]") {
     FakeThermalSdk sdk;
