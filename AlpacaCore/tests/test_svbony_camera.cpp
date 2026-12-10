@@ -596,6 +596,8 @@ TEST_CASE("SVBONY Camera Driver - HeatSinkTemperature is not the sensor temperat
     alpacacore::test::FakeSVBSDK sdk;
     sdk.add_cooler_controls();
     auto camera = svbony_connected_camera(sdk);
+    // The sensor reads 25.0 C (the SDK reports 0.1 C units).
+    sdk.set_control_value(17, alpacacore::vendor::svbony::SVBControlType::CurrentTemperature, 250, false);
     REQUIRE(camera->get_can_set_ccd_temperature());
     CHECK(camera->get_ccd_temperature() == Catch::Approx(25.0));
     require_alpaca_error([&] { (void)camera->get_heat_sink_temperature(); },
