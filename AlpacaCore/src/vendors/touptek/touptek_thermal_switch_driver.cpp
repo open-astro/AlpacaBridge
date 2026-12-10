@@ -24,6 +24,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -288,6 +289,22 @@ public:
         }
     }
 
+    // Test seam: runs in a write after the connected/handle check, holding only io_mutex_, so a test can
+    // land a Disconnect in the gap before the element check. Empty (a no-op) in production.
+    void set_after_connected_check_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        after_connected_check_hook_ = std::move(hook);
+    }
+
+    void run_after_connected_check_hook() {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            hook = after_connected_check_hook_;
+        }
+        if (hook) hook();
+    }
+
     // Writes value_long to the element's SDK control under the I/O lock, which a disconnect takes before
     // it closes the shared handle (no use-after-close). `element` is the copy value_long was resolved
     // against; if a reconnect to another model replaced the element since, the write is refused rather
@@ -298,6 +315,7 @@ public:
             if (!connected_.load() || !handle_) {
                 throw AlpacaException("Camera handle not available", AlpacaError::NotConnected);
             }
+            run_after_connected_check_hook();
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 const auto index = static_cast<std::size_t>(id);
@@ -563,6 +581,8 @@ private:
     std::mutex transition_mutex_;
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
+    // Guarded by mutex_. Test seam (set_after_connected_check_hook_for_testing); empty in production.
+    std::function<void()> after_connected_check_hook_;
     mutable util::TtlStatusCache<Status> status_cache_;
 };
 
@@ -572,6 +592,12 @@ std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, i
 
 std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, int camera_index, ToupTekSDK& sdk) {
     return std::make_unique<ToupTekThermalSwitchDriver>(device_number, camera_index, sdk);
+}
+
+void set_after_connected_check_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
+    if (auto* sw = dynamic_cast<ToupTekThermalSwitchDriver*>(&driver)) {
+        sw->set_after_connected_check_hook_for_testing(std::move(hook));
+    }
 }
 
 std::vector<util::ThermalCameraCandidate> list_touptek_thermal_cameras(ToupTekSDK& sdk) {

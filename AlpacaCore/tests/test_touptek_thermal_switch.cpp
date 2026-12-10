@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <future>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -560,4 +561,39 @@ TEST_CASE("ToupTek Thermal Switch Driver - the tail light turns off and on", "[t
     driver->set_switch(2, true);
     CHECK(driver->get_switch_value(2) == 1.0);
     driver->set_connected(false);
+}
+
+// A write that passed its connected check and then loses the element list to a Disconnect is refused as NotConnected
+// and sends nothing to the SDK (the Disconnect clears the elements without the I/O lock, so it can land in that gap).
+// The write is parked in the seam after the check; the Disconnect clears the state before the write resumes.
+// Falsified by: touptek_thermal_switch_driver.cpp:322-326 (the element check block that throws NotConnected) removed
+// (the write then reaches put_heat and put_fan after the elements were cleared).
+TEST_CASE("ToupTek Thermal Switch Driver - a write that loses its elements to a Disconnect is NotConnected",
+          "[touptek][switch][unit][coverage]") {
+    for (const int id : {0, 1}) {
+        auto fake = make_fake_thermal();
+        auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+        driver->set_connected(true);
+        REQUIRE(driver->get_max_switch() >= 2);
+        alpacacore::test::Latch gate;
+        alpacacore::vendor::touptek::set_after_connected_check_hook_for_testing(*driver, [&] { gate.block(); });
+
+        auto writer = std::async(std::launch::async, [&] {
+            return alpacacore::test::worker_code_of([&] { driver->set_switch_value(id, 1.0); });
+        });
+        const bool parked = gate.wait_entered();  // the write holds the I/O lock, past the connected check
+        auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+        // connected_ drops under the same mutex_ hold that clears the elements, so they are gone by now.
+        const bool cleared = alpacacore::test::wait_until([&] { return !driver->get_connected(); });
+        gate.release();
+
+        CHECK(writer.get() == alpacacore::AlpacaError::NotConnected);
+        disconnect.get();
+        alpacacore::vendor::touptek::set_after_connected_check_hook_for_testing(*driver, nullptr);
+        REQUIRE(parked);
+        REQUIRE(cleared);
+        CHECK(fake.call_count("put_heat") == 0);
+        CHECK(fake.call_count("put_fan") == 0);
+        CHECK(fake.physical_closes == 1);
+    }
 }
