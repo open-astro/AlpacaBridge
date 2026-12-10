@@ -274,6 +274,12 @@ public:
         // set_names/set_focus_offsets isn't validated against a stale count (e.g. after
         // swapping a 5-slot wheel for a 7-slot before reconnecting). A fresh instance has none either.
         link_.begin_disconnect();  // the loss stamp stays for the next Connect (decision 0009 Alternative E)
+        std::function<void()> link_closed_hook;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            link_closed_hook = after_link_closed_hook_;
+        }
+        if (link_closed_hook) link_closed_hook();  // test seam: holds the Disconnect before status_cache_.reset()
         HToupcam close_handle = nullptr;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -390,6 +396,11 @@ public:
     void set_move_io_wait_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(mutex_);
         move_io_wait_hook_ = std::move(hook);
+    }
+
+    void set_after_link_closed_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        after_link_closed_hook_ = std::move(hook);
     }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
@@ -578,6 +589,9 @@ private:
     mutable std::mutex mutex_;
     // Guarded by mutex_. Test seam (set_move_io_wait_hook_for_testing); empty in production.
     std::function<void()> move_io_wait_hook_;
+    // Guarded by mutex_. Test seam (set_after_link_closed_hook_for_testing): runs in a Disconnect right after the
+    // link word is closed, before the status cache is reset; empty in production.
+    std::function<void()> after_link_closed_hook_;
     mutable util::TtlStatusCache<Status> status_cache_;
 };
 
@@ -604,6 +618,12 @@ std::unique_ptr<FilterWheelDriver> create_touptek_filterwheel_by_id(int device_n
 void set_move_io_wait_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
     if (auto* wheel = dynamic_cast<ToupTekFilterWheelDriver*>(&driver)) {
         wheel->set_move_io_wait_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_after_link_closed_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
+    if (auto* wheel = dynamic_cast<ToupTekFilterWheelDriver*>(&driver)) {
+        wheel->set_after_link_closed_hook_for_testing(std::move(hook));
     }
 }
 
