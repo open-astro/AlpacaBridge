@@ -702,7 +702,10 @@ private:
             if (!device || !entry.items[0].text.starts_with(prefix)) continue;
             if (!is_bool(dict_get(device, "Connected"), true)) continue;
             auto advert = advert_from(device);
-            if (advert) s_->candidates.push_back(Candidate{entry.items[0].text, std::move(advert)});
+            // A cached advert without 0xBDEE service data cannot give a key, and a connected unit sends no fresh one,
+            // so offering it would turn the refusal into "heard without service data" for a unit that is not asleep.
+            if (advert && !advert->service_data.empty())
+                s_->candidates.push_back(Candidate{entry.items[0].text, std::move(advert)});
         }
     }
 

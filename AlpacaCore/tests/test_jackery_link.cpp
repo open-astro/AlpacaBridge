@@ -456,6 +456,16 @@ TEST_CASE("Jackery link - a unit heard without service data is refused with the 
     CHECK(rig.unit->count("connect") == 0);
     CHECK(rig.unit->count("stop_scan") == 1);
 
+    // An advert of this serial that failed its checksum in the same scan does not change the text.
+    Rig mixed;
+    mixed.unit->absent();
+    auto bad_crc = FakeJackeryUnit::advert_for(kSerial, "AA:BB:CC:DD:EE:F3", 8, FakeJackeryUnit::kGuid, 50, 1);
+    bad_crc.service_data[3] ^= 0x01;
+    mixed.unit->add_advert(bad_crc);
+    mixed.unit->add_advert(partial);
+    CHECK(mixed.code_of([&] { mixed.acquire(); }, &message) == AlpacaError::NotConnected);
+    CHECK(message.starts_with("The Jackery with serial ...0001 is in range but its Bluetooth sent only its serial"));
+
     // Another unit heard without service data is not this unit: the plain not-found text.
     Rig other;
     other.unit->absent();
