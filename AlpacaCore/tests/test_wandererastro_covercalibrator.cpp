@@ -672,27 +672,6 @@ TEST_CASE("WandererAstro Cover scan - a transient read error does not end the pr
     CHECK(found[0].model == "WandererCoverV4Pro");
 }
 
-// Falsified by: wandererastro_protocol_wrapper.cpp probe_port() breaking out on a LinkDead read instead of backing
-// off until its deadline.
-TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read until the probe's deadline",
-          "[wandererastro][covercalibrator][autodetect]") {
-    alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
-    // Silent for the whole probe: the frame never comes before the cut.
-    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20), std::chrono::seconds(60));
-    const std::string port = cover.slave_path();
-    tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
-
-    const auto started = std::chrono::steady_clock::now();
-    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_ports(); });
-    REQUIRE(wait_until([&] { return alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
-    cover.sever_link();  // every later read of the probe fails with EIO
-    const auto found = scan.get();
-    CHECK(found.empty());
-    // A read error is no verdict: the probe keeps its 2.5 s window open, in case the stream comes back.
-    CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(2500));
-}
-
 // A read the probe counts, whatever it answers: the back-off is a pace, so only a count can see it.
 namespace {
 std::atomic<int> g_cover_probe_reads{0};
@@ -706,6 +685,35 @@ ssize_t counting_probe_read(int fd, void* buffer, std::size_t size) {
     return ::read(fd, buffer, size);
 }
 }  // namespace
+
+// Falsified by: wandererastro_protocol_wrapper.cpp probe_port() breaking out on a LinkDead read instead of backing
+// off until its deadline.
+TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read until the probe's deadline",
+          "[wandererastro][covercalibrator][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
+    // A line that is no status keeps the probe reading, so the first counted read says it is past open().
+    alpacacore::test::FakeSerialStreamer cover("noise\n", std::chrono::milliseconds(20));
+    const std::string port = cover.slave_path();
+    tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
+    g_cover_probe_reads.store(0);
+    g_cover_probe_read_fails.store(false);
+    struct RestoreRead {
+        util::TtyReadFn previous;
+        ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
+    } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
+
+    const auto started = std::chrono::steady_clock::now();
+    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_ports(); });
+    // Not the registry claim: a cut between the claim and open() leaves the probe nothing to read.
+    REQUIRE(wait_until([] { return g_cover_probe_reads.load() > 0; }, std::chrono::seconds(5)));
+    cover.sever_link();  // every later read of the probe fails with EIO
+    const auto found = scan.get();
+    CHECK(found.empty());
+    // A read error is no verdict: the probe keeps its 2.5 s window open, in case the stream comes back.
+    CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(2500));
+}
 
 // Falsified by: wandererastro_protocol_wrapper.cpp:154 probe_port() not backing off after a LinkDead read (`==` to `!=`
 // on the LinkDead test): the loop spins on the hung-up port until the deadline.
