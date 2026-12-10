@@ -1892,6 +1892,28 @@ TEST_CASE("ZWO goto-safety - the MoveAxis dead-man sends :Q only when the other 
     rig.driver->abort_slew();
 }
 
+// #3409: a jog that starts while the other axis holds a saved Tracking state keeps none of its own, so that state must
+// outlive the other axis's dead-man stop, which is the same handover as MoveAxis(axis, 0).
+TEST_CASE("ZWO goto-safety - a MoveAxis dead-man stop on one axis leaves Tracking to be restored by the other axis",
+          "[zwo][telescope][async][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
+    rig.mount.set_tracking(false);            // as the jog drops it on the mount
+    run_polls(rig, std::chrono::seconds(4));  // a poll between the jogs caches it
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));
+    run_polls(rig, std::chrono::seconds(36));
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));  // renewed: only axis 0 reaches its 60 s bound below
+    run_polls(rig, std::chrono::seconds(24));
+    REQUIRE(wait_until([&] { return rig.mount.count(":Qe") == 1 && rig.mount.count(":Qw") == 1; }, 5000));
+    CHECK(rig.mount.count(":Qn") == 0);  // axis 1 still jogs
+    REQUIRE_FALSE(rig.mount.tracking());
+    const int enables = rig.mount.count(":Te");
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 0.0));
+    CHECK(rig.mount.count(":Te") == enables + 1);
+    CHECK(rig.mount.tracking());
+}
+
 TEST_CASE("ZWO goto-safety - site and time writes are accepted again once a GOTO or a FindHome has come to rest",
           "[zwo][telescope][async][goto-safety]") {
     Rig rig;
