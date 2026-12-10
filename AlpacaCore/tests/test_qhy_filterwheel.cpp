@@ -1124,7 +1124,7 @@ TEST_CASE("QHY Filter Wheel Driver - While lost, members refuse and the move sta
     CHECK(driver->get_names().size() == 5);
 }
 
-// Falsified by: qhy_filterwheel_driver.cpp teardown() not calling link_.begin_disconnect(), so the reason outlives a Disconnect.
+// Falsified by: qhy_filterwheel_driver.cpp teardown() without link_.begin_disconnect(): the reason outlives Disconnect.
 TEST_CASE("QHY Filter Wheel Driver - Disconnect owns the close after a position read claims the loss",
           "[qhy][filterwheel][unit]") {
     alpacacore::test::Latch before_loss_state;
