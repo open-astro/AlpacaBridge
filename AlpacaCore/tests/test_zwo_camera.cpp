@@ -490,7 +490,110 @@ struct ExposingCamera {
     }
 };
 
+// Only armed for the exposure body's status poll, which holds no driver lock, never a loss under mutex_.
+struct LossPublicationGate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool arrived{false};
+    bool released{false};
+    bool timed_out{false};
+
+    void pause() noexcept {
+        std::unique_lock lock(mutex);
+        arrived = true;
+        cv.notify_all();
+        timed_out = !cv.wait_for(lock, std::chrono::seconds(2), [&] { return released; });
+    }
+    bool wait_for_arrival() {
+        std::unique_lock lock(mutex);
+        return cv.wait_for(lock, std::chrono::seconds(2), [&] { return arrived; });
+    }
+    void release() {
+        std::lock_guard lock(mutex);
+        released = true;
+        cv.notify_all();
+    }
+};
+
+void check_loss_publication_after_transition(bool reconnect) {
+    FakeZWOSDK sdk;
+    FakeTaskClock clock;
+    auto gate = std::make_shared<LossPublicationGate>();
+    auto camera =
+        alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, {[gate] { gate->pause(); }});
+    camera->set_connected(true);
+    sdk.auto_complete_exposure = false;
+    camera->start_exposure(30.0, true);
+    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(2)));  // the exposure body waits between two polls
+
+    // A peer observes removal first, retiring the shared open. The body's next status call
+    // therefore throws NotConnected before its raw SDK body, without entering the retry burst.
+    const int id = sdk.camera.camera_id;
+    const auto peer = sdk.open_camera_link(id);
+    sdk.removed = true;
+    require_alpaca_error(
+        [&] {
+            sdk.with_link(id, peer.link, [&] {
+                long value = 0;
+                bool automatic = false;
+                (void)sdk.get_control_value(id, FakeZWOSDK::ControlType::Gain, value, automatic);
+            });
+        },
+        NotConnected);
+    sdk.close_camera_link(id, peer.link);
+
+    // The reporter is the exposure body (issue #1981): its status poll meets the retired open, and the gate holds
+    // its report after the loss is latched.
+    struct ReleaseOnExit {
+        LossPublicationGate& gate;
+        ~ReleaseOnExit() { gate.release(); }
+    } cleanup{*gate};
+    clock.advance(std::chrono::milliseconds(50));
+    REQUIRE(gate->wait_for_arrival());
+    CHECK_FALSE(camera->get_connected());
+
+    std::packaged_task<void()> transition([&] {
+        camera->set_connected(false);  // idempotent: the loss has already closed the epoch
+        if (reconnect) {
+            sdk.replug({{23, kSerial}});
+            camera->set_connected(true);
+        }
+    });
+    auto transition_done = transition.get_future();
+    std::thread lifecycle(std::move(transition));
+    if (reconnect) {
+        // The Connect joins the body first (decision 0020 rule 6), so it waits for the held report.
+        CHECK(transition_done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+    } else {
+        // The idempotent Disconnect joins nothing and completes while the report is held.
+        CHECK(transition_done.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+        CHECK_FALSE(camera->get_connected());
+        CHECK(camera->get_link_fault().empty());
+    }
+    gate->release();
+    const bool completed = transition_done.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    lifecycle.join();
+    REQUIRE(completed);
+    transition_done.get();
+    CHECK_FALSE(gate->timed_out);
+    CHECK(camera->get_connected() == reconnect);
+    CHECK(camera->get_link_fault().empty());
+    camera->set_connected(false);  // also audit the ordinary Disconnect branch after a successful reconnect
+    CHECK_FALSE(camera->get_connected());
+    CHECK(camera->get_link_fault().empty());
+}
+
 }  // namespace
+
+TEST_CASE("ZWO Camera Driver - a delayed loss reporter cannot restore LinkFault after reconnect",
+          "[zwo][camera][unit][link][loss-publication]") {
+    check_loss_publication_after_transition(true);
+}
+
+TEST_CASE("ZWO Camera Driver - a delayed loss reporter cannot restore LinkFault after idempotent Disconnect",
+          "[zwo][camera][unit][link][loss-publication]") {
+    check_loss_publication_after_transition(false);
+}
 
 // Falsified by: zwo_camera_driver.cpp run_exposure() retrying after the status read or the retry's stop met a removal
 // error (the exposure fails with 1280 and Connected stays true, as on the rig); on_link() not calling note_loss().
