@@ -6205,6 +6205,8 @@ TEST_CASE("QHY Camera Driver - a bare pull on an idle cooled camera is found by 
     CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
     CHECK(driver->get_device_state().empty());
     CHECK(consume_link_lost_at_for_testing(*driver).has_value());
+    // Connected reads false before the telemetry thread closes the dead handle, so wait for the close.
+    REQUIRE(wait_until([&] { return fake.call_count("close_camera") > 0; }, std::chrono::seconds(5)));
     CHECK(fake.ref_count("fake-qhy-0") == 0);
 
     fake.set_pulled(false);
