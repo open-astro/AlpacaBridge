@@ -1130,6 +1130,59 @@ TEST_CASE("SkyWatcher limits - a guard stop that fails is retried on the next po
     driver->set_connected(false);
 }
 
+// The guard stops Dec, then Tracking, then an RA jog. A client's own MoveAxis that lands while the body waits on
+// the tracking stop supersedes it, and the body must leave the RA jog to the current body, which may own a MoveAxis
+// started since the decision. The order is fixed by signals, not timing: the fake clock is frozen (nothing follows
+// or pumps it) from the moment the tracking stop reaches the RA axis until the one 60 ms step below, and ":f" holds
+// the RA axis running so no stop wait ends by itself. The old body is parked in its wait when the MoveAxis
+// supersedes it and wakes only at that step; the current body is parked in its own tracking stop, so it has not
+// reached the RA jog's stop when the old one decides whether to send it.
+// Falsified by: removing the stop_reason() check in run_limit_guard's stop lambda; the old body then sends
+// the RA jog a ":K" of its own.
+TEST_CASE("SkyWatcher limits - a guard body superseded in its tracking stop sends no RA stop",
+          "[skywatcher][telescope][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg);
+    auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
+    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
+    driver->move_axis(0, kMaxMoveAxisRate / 10.0);  // an RA jog over tracking: the guard owes it a stop too
+    REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
+    mount.set_stop_ramp_ms(60000);
+    driver->move_axis(1, -kMaxMoveAxisRate);
+    REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(2000)));
+    const int ra_stops = mount.stop_count(1);
+
+    // The floor is crossed: Dec is stopped, and the tracking stop is now waiting on the RA axis' 60 s ramp.
+    REQUIRE(follow_until(clock, [&] { return mount.stop_count(1) > ra_stops; }, std::chrono::milliseconds(5000)));
+    const int stops_before_new = mount.stop_count(1);
+
+    // The clock stands still from here. A Dec jog (its ":K" lands at once with no ramp) supersedes the body.
+    // The position still reads below the floor, so the new body crosses too: it stops Dec and sends tracking
+    // one ":K", then waits on the held RA axis, short of the RA jog's stop.
+    mount.set_stop_ramp_ms(0);
+    mount.hold_running(1, true);
+    driver->move_axis(1, kMaxMoveAxisRate / 10.0);
+    const auto wait_real = [](const std::function<bool()>& done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return done();
+    };
+    REQUIRE(wait_real([&] { return mount.stop_count(1) > stops_before_new; }));
+
+    // One step past the tracking stop's 50 ms poll wakes the old body, whose claim on the RA axis is lost; the
+    // new body's 250 ms poll is not due.
+    clock.advance(std::chrono::milliseconds(60));
+    REQUIRE(wait_real([] { return sw::detail::limit_guard_bodies_running() == 1; }));
+    CHECK(mount.stop_count(1) == stops_before_new + 1);
+    mount.hold_running(1, false);
+    pumped(clock, mount, [&] { driver->set_connected(false); });
+}
+
 // The guard's order (Dec MoveAxis stop, then Tracking=false), driven by hand:
 // the Dec stop task lands while the tracking stop still waits on a slow RA
 // ramp, and must not restore the DeclinationRate offset into that wait.
