@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
 #include <alpacacore/version.h>
 
@@ -27,6 +28,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_playerone_pw_sdk.h"
+#include "fake_task_clock.h"
 #include "locked_playerone_pw_sdk.h"
 
 namespace {
@@ -453,6 +455,131 @@ TEST_CASE("Player One PW Filter Wheel Driver - failed Position reads are not ser
     driver->set_connected(false);
 }
 
+// Decision 0009 rule 2(b), issue #3253: a latched Position fault that has stood for util::kLinkStalenessBound on the
+// task clock is a lost link, found by the next failed read (the driver has no poll).
+// Falsified by: playerone_filterwheel_driver.cpp get_position() without lose_link_if_fault_stale_locked() in its catch
+// (the fault stands for ever with Connected true), or that function passing link_.mark_lost() another time than
+// clock_.now() (a wrong loss stamp), or not closing the wheel at the loss (close_wheel not called), or a Connect
+// that leaves the loss reason in get_link_fault().
+TEST_CASE("Player One PW Filter Wheel Driver - a Position fault standing for the staleness bound loses the link",
+          "[playerone][filterwheel][unit][fake-sdk][position-cache][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_position() == 0);
+    clock.advance(kPastTtl);
+    fake.set_fail_reads(true);
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound - 1s);
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::DriverException);
+    CHECK(driver->get_connected());  // just under the bound: a fault (rule 1)
+
+    clock.advance(1s);
+    const auto lost_at = clock.now();
+    const int closes = fake.call_count("close_wheel");
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(fake.call_count("close_wheel") == closes + 1);  // the wheel may still be attached
+    require_alpaca_error([&] { driver->set_position(1); }, AlpacaError::NotConnected);
+    clock.advance(5s);
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK(alpacacore::vendor::playerone::consume_link_lost_at_for_testing(*driver) == lost_at);  // once (rule 3)
+    CHECK(fake.call_count("open_wheel") == 1);  // nothing reopened it (rule 4)
+
+    // The next Connect relinks with a fresh open and clears the reason.
+    fake.set_fail_reads(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(fake.call_count("open_wheel") == 2);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(driver->get_position() == 0);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_filterwheel_driver.cpp set_connected(false) returning early on a lost link (Connected
+// already reads false), so the kept loss reason outlives the Disconnect (decision 0009 rule 5); or a Connect that
+// does not consume the loss stamp (link_.begin_connect(): the stamp kept across the Disconnect is still there).
+TEST_CASE(
+    "Player One PW Filter Wheel Driver - a Disconnect of a lost wheel clears the loss reason and Connect the stamp",
+    "[playerone][filterwheel][unit][fake-sdk][position-cache][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.set_fail_reads(true);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+    const int closes = fake.call_count("close_wheel");
+
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("close_wheel") == closes);  // closed once, at the loss
+    fake.set_fail_reads(false);
+    driver->set_connected(true);  // the stamp outlived the Disconnect (decision 0009 Alternative E); this consumes it
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::playerone::consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_filterwheel_driver.cpp lose_link_if_fault_stale_locked() letting a close_wheel failure
+// escape (the loss would surface as the close error, not NotConnected), or not marking the link lost before the close.
+TEST_CASE("Player One PW Filter Wheel Driver - a failing close at the loss does not undo the loss",
+          "[playerone][filterwheel][unit][fake-sdk][position-cache][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.set_fail_reads(true);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    fake.fail_next("close_wheel");
+    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(driver->get_link_fault().empty());
+}
+
+// A read that began before a Disconnect and Connect finds a stale fault after them: the new link stays up.
+// Falsified by: link_epoch.h mark_lost() storing the reason before its CAS check on the captured word
+// (a refused loss leaves the old session's reason on the new one: the read says NotConnected, not DriverException).
+TEST_CASE("Player One PW Filter Wheel Driver - a stale fault met by a read from before a relink keeps the new link",
+          "[playerone][filterwheel][unit][fake-sdk][position-cache][link][timing]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.set_fail_reads(true);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    const int before = fake.call_count("get_position");
+    fake.set_position_delay(300ms);  // the read below holds the I/O lock for the delay, then fails
+    auto read = std::async(std::launch::async,
+                           [&] { return alpacacore::test::worker_code_of([&] { (void)driver->get_position(); }); });
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.call_count("get_position") > before; }));
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });  // new epoch at once
+    CHECK(read.get() == alpacacore::AlpacaError::DriverException);  // not the loss: that link was already gone
+    disconnect.get();
+    fake.set_position_delay(0ms);
+    fake.set_fail_reads(false);
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
 // Falsified by: playerone_filterwheel_driver.cpp get_position() refill without the catch (const std::exception&)
 // branch (a std::runtime_error from the SDK escapes as-is instead of an AlpacaException with DriverException).
 TEST_CASE("Player One PW Filter Wheel Driver - a non-Alpaca SDK failure in Position becomes DriverException",
@@ -728,6 +855,24 @@ TEST_CASE("Player One PW Filter Wheel Driver - a disconnected Position read or m
           alpacacore::AlpacaError::NotConnected);
     CHECK(read_message == "Filter wheel not connected");
     CHECK(move_message == "Filter wheel not connected");
+}
+
+// A Disconnect that lands between a move's connected check and its handle check says NotConnected, and the SDK is
+// never asked to move a closed wheel. The seam runs the Disconnect in that window, so the race lands every run.
+// Falsified by: playerone_filterwheel_driver.cpp:228 the handle check removed (the move reaches the slot-count
+// check and says "Filter position out of range" instead).
+TEST_CASE("Player One PW Filter Wheel Driver - a Disconnect between a move's checks says Filter wheel handle not set",
+          "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    driver->set_connected(true);
+    alpacacore::vendor::playerone::set_after_connected_check_for_testing(*driver,
+                                                                         [&] { driver->set_connected(false); });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_position(1); }, &message) ==
+          alpacacore::AlpacaError::NotConnected);
+    CHECK(message == "Filter wheel handle not set");
+    CHECK(fake.call_count("goto_position") == 0);
 }
 
 // A Position read that waits on the cache behind a refill while a Disconnect lands refills against a wheel that is

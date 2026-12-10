@@ -14,7 +14,10 @@
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/filterwheel_slots.h>
+#include <alpacacore/util/link_epoch.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
 #include <alpacacore/vendor/playerone/playerone_pw_wrapper.h>
@@ -22,9 +25,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::playerone {
 
@@ -33,25 +40,32 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    // Decision 0009 rule 5: the one fault text, the status cache's latched fault, empty while healthy.
-    std::string get_link_fault() const override { return status_cache_.fault(); }
+    // Decision 0009 rule 5: the one fault text. While lost, the loss reason, kept until the next Connect or
+    // Disconnect; otherwise the Position cache's latched fault, empty while healthy.
+    std::string get_link_fault() const override {
+        if (std::string reason = link_.reason(); !reason.empty()) {
+            return reason;
+        }
+        return status_cache_.fault();
+    }
 
-    PlayerOnePWFilterWheelDriver(int device_number, int wheel_index, PlayerOnePWSDK& sdk)
+    PlayerOnePWFilterWheelDriver(int device_number, int wheel_index, PlayerOnePWSDK& sdk, util::TaskClock& clock)
         : AsyncConnectable("PlayerOne"),
           sdk_(sdk),
+          clock_(clock),
           device_number_(device_number),
           wheel_index_(wheel_index),
           handle_(-1),
           wheel_info_(),
           wheel_info_valid_(false),
-          connected_(false),
-          status_cache_("Player One PW", kStatusTtl, 3, "PlayerOne") {}
+          // The TTL and the fault stamp read the injected clock (decision 0005), so a test ages both with advance().
+          status_cache_("Player One PW", kStatusTtl, 3, "PlayerOne", clock) {}
 
     ~PlayerOnePWFilterWheelDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
-        if (connected_.load()) {
+        if (link_.is_open()) {
             try {
                 // Qualified: virtual dispatch is gone in a destructor anyway;
                 // saying so explicitly keeps clang-analyzer's VirtualCall happy.
@@ -90,7 +104,7 @@ public:
 
     int get_interface_version() const override { return 3; }
 
-    bool get_connected() const override { return connected_.load(); }
+    bool get_connected() const override { return util::LostLinkLatch::is_open(link_.load()); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -102,18 +116,23 @@ public:
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
         // newer pending disconnect by staying down.
-        if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+        if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        if (connected && consume_pending_disconnect(link_.is_open())) {
             return;
         }
-        if (connected == connected_.load()) {
+        // A Disconnect of a lost link (Connected already reads false) still runs: it drops the kept loss reason
+        // (decision 0009 rule 5).
+        if (connected == link_.is_open() && (connected || link_.reason().empty())) {
             return;
         }
 
         auto& sdk = sdk_;
         if (connected) {
+            // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a read that captured the
+            // old link can no longer drop this one. The relink consumes the loss stamp (rule 3).
+            (void)link_.begin_connect();
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 PlayerOnePWInfo info;
@@ -132,13 +151,14 @@ public:
             }
             // After the I/O lock is released: the cache lock is taken before it, never inside it.
             status_cache_.reset();
-            connected_.store(true);
+            link_.publish_open();
             return;
         }
 
         // Clear driver state before the SDK close: if the close throws (e.g.
         // device unplugged) the error still surfaces, but the driver must not
         // stay half-connected.
+        link_.begin_disconnect();  // the loss stamp stays for the next Connect (decision 0009 Alternative E)
         int close_handle = -1;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -147,7 +167,6 @@ public:
             wheel_info_ = {};
             wheel_info_valid_ = false;
             slots_.clear_slot_count();
-            connected_.store(false);
         }
         status_cache_.reset();
         if (close_handle >= 0) {
@@ -159,30 +178,27 @@ public:
 
     int get_position() const override {
         ensure_connected();
+        // The session this read belongs to: a staleness loss below drops only this one, never a link a Connect
+        // opened since.
+        const auto captured = link_.load();
         const int handle = handle_value();
-        // The refill runs under the cache's own mutex, then the I/O lock (lock order: cache mutex, I/O lock,
-        // mutex_), so it must not take mutex_ and no caller may hold mutex_ or the I/O lock around the cache.
-        const Status status = status_cache_.get([this, handle] {
-            std::lock_guard<std::mutex> io(io_mutex_);
-            Status fresh;
-            if (!connected_.load()) {
-                // A disconnect that won the I/O lock has closed the wheel. Returning (not throwing) keeps it
-                // out of the link-health count; the disconnect's reset() drops this frame.
-                fresh.closed = true;
-                return fresh;
+        Status status;
+        try {
+            status = fetch_status(handle);
+        } catch (const std::exception&) {
+            // Decision 0009 rule 2(b), issue #3253: a fault that has stood past the staleness bound is a lost link,
+            // found here by the next failed read (the driver has no poll of its own).
+            {
+                std::lock_guard<std::mutex> io(io_mutex_);
+                lose_link_if_fault_stale_locked(captured);
             }
-            try {
-                fresh.position = sdk_.get_position(handle);
-            } catch (const AlpacaException&) {
-                throw;
-            } catch (const std::exception& e) {
-                // Convert a vendor failure to AlpacaException (AGENTS.md); the cache counts it either way.
-                throw AlpacaException(e.what(), AlpacaError::DriverException);
+            if (!link_.reason().empty()) {
+                throw_closed();  // lost, here or by another caller: NotConnected, not the cache's DriverException
             }
-            return fresh;
-        });
+            throw;
+        }
         if (status.closed) {
-            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
+            throw_closed();
         }
         if (status.position == kMovingPosition) {
             // A moving frame is never held: the next poll sees the move end at once.
@@ -200,6 +216,9 @@ public:
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         ensure_connected();
+        if (after_connected_check_for_testing_) {
+            after_connected_check_for_testing_();
+        }
         int handle = -1;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -248,10 +267,54 @@ public:
         slots_.set_names(names);
     }
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_.consume_lost_at();
+    }
+
+    void set_after_connected_check_for_testing(std::function<void()> hook) {
+        after_connected_check_for_testing_ = std::move(hook);
+    }
+
 private:
     void ensure_connected() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
+        if (!link_.is_open()) {
+            throw_closed();
+        }
+    }
+
+    // NotConnected with the kept loss reason (decision 0009 rule 5), else the plain text.
+    [[noreturn]] void throw_closed() const { link_.throw_not_connected("Filter wheel not connected"); }
+
+    // Decision 0009 rule 2(b), issue #3253 (the ZWO EFW shape): a Position fault that has stood for
+    // util::kLinkStalenessBound on the task clock, with no good read since it latched, is a lost link (rule 3):
+    // Connected false, members NotConnected, DeviceState empty, the wheel closed here, the reason kept for
+    // get_link_fault() until the next Connect or Disconnect, one WARN. Caller holds io_mutex_ (no device call is in
+    // flight) and no other driver lock. @p captured is the link word the read loaded before its refill, so a Connect
+    // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
+    void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
+        const std::string fault = status_cache_.fault();
+        const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
+        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
+        if (!status_cache_.fault_stale() || !link_.mark_lost(captured,
+                                                             "Player One PW did not answer for " + seconds + " s (" +
+                                                                 fault + "); Connect again when it answers",
+                                                             clock_.now())) {
+            return;
+        }
+        ALPACA_LOG_WARN("PlayerOne", "Player One PW lost: Position fault stood for " + seconds + " s");
+        int handle = -1;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            handle = std::exchange(handle_, -1);
+        }
+        // The wheel may still be attached (a failed read, not a removal), so close it now: best effort, the loss
+        // stands whatever the close does.
+        if (handle >= 0) {
+            try {
+                sdk_.close_wheel(handle);
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN("PlayerOne", std::string("PW close at a lost link failed: ") + e.what());
+            }
         }
     }
 
@@ -341,18 +404,48 @@ private:
         int position{};
     };
 
+    // One Position frame of @p handle from the cache. The refill runs under the cache's own mutex, then the I/O lock
+    // (lock order: cache mutex, I/O lock, mutex_), so it must not take mutex_ and no caller may hold mutex_ or the
+    // I/O lock around the cache.
+    Status fetch_status(int handle) const {
+        return status_cache_.get([this, handle] {
+            std::lock_guard<std::mutex> io(io_mutex_);
+            Status fresh;
+            if (!link_.is_open()) {
+                // A disconnect that won the I/O lock has closed the wheel. Returning (not throwing) keeps it
+                // out of the link-health count; the disconnect's reset() drops this frame.
+                fresh.closed = true;
+                return fresh;
+            }
+            try {
+                fresh.position = sdk_.get_position(handle);
+            } catch (const AlpacaException&) {
+                throw;
+            } catch (const std::exception& e) {
+                // Convert a vendor failure to AlpacaException (AGENTS.md); the cache counts it either way.
+                throw AlpacaException(e.what(), AlpacaError::DriverException);
+            }
+            return fresh;
+        });
+    }
+
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr int kMovingPosition = -1;  // the SDK's value while the wheel moves
 
     PlayerOnePWSDK& sdk_;
+    util::TaskClock& clock_;
+    std::function<void()> after_connected_check_for_testing_;  // set before any call; see the free function
     int device_number_;
     int wheel_index_;
-    int handle_;
+    // Under mutex_; mutable: a staleness loss found by the const Position getter closes the wheel.
+    mutable int handle_;
     PlayerOnePWInfo wheel_info_;
     bool wheel_info_valid_;
     // Under mutex_: names, offsets and the slot count they are checked against (issue #1991).
     util::FilterWheelSlots slots_;
-    std::atomic<bool> connected_;
+    // Connected, the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),
+    // begin_disconnect() and publish_open() in set_connected(), mark_lost() on a fault past the staleness bound.
+    mutable util::LostLinkLatch link_;
     // Lock order: transition_mutex_, then the status cache's mutex, then io_mutex_, then mutex_ (a leaf:
     // short state reads and writes, never held across an SDK call), then the SDK wrapper's own mutex.
     // transition_mutex_ spans set_connected() only and no getter takes it; io_mutex_ serialises the
@@ -368,9 +461,17 @@ std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_numbe
     return create_playerone_filterwheel(device_number, wheel_index, PlayerOnePWSDKWrapper::instance());
 }
 
-std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_number, int wheel_index,
-                                                                PlayerOnePWSDK& sdk) {
-    return std::make_unique<PlayerOnePWFilterWheelDriver>(device_number, wheel_index, sdk);
+std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_number, int wheel_index, PlayerOnePWSDK& sdk,
+                                                                util::TaskClock& clock) {
+    return std::make_unique<PlayerOnePWFilterWheelDriver>(device_number, wheel_index, sdk, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<PlayerOnePWFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_after_connected_check_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
+    dynamic_cast<PlayerOnePWFilterWheelDriver&>(driver).set_after_connected_check_for_testing(std::move(hook));
 }
 
 }  // namespace alpacacore::vendor::playerone
