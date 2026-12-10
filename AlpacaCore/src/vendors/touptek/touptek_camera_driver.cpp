@@ -1227,6 +1227,11 @@ public:
             if (closing_) {
                 throw AlpacaException("Not connected", AlpacaError::NotConnected);
             }
+            // A loss between the connection check above and this lock: the poller may be about to close the handle,
+            // and the reservation below is what keeps it open for the body (it never closes under a busy session).
+            if (!link_.is_open() || !handle_) {
+                link_.throw_not_connected("Not connected");
+            }
             // Validate before refusing or stopping anything.
             validate_exposure_roi_locked();
             reservation = session_.reserve();
@@ -1362,9 +1367,10 @@ public:
             {
                 // Read here, not in start_exposure: a disconnect stops this body and
                 // joins it before Toupcam_Close, so the handle stays open throughout.
-                // Never null: the connect publishes handle_ before session_.open(), and
-                // a disconnect joins this body (session_.disconnect_and_join()) before
-                // it clears handle_.
+                // Never null: the connect publishes handle_ before session_.open(), a
+                // disconnect joins this body (session_.disconnect_and_join()) before it
+                // clears handle_, and the poller closes a lost link's handle only while no
+                // body is busy (start_exposure checks the link under its reservation).
                 std::lock_guard<std::mutex> lock(mutex_);
                 handle = handle_;
             }
