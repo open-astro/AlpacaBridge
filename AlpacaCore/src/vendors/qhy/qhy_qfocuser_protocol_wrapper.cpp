@@ -31,6 +31,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
@@ -79,6 +80,15 @@ constexpr int kFreshReplyWaitMs = 50;
 // with no closing brace; without a floor those paths re-kick in a tight loop
 // until the transaction deadline (issue #527).
 constexpr int kEmptyReplyPauseMs = 50;
+// #3244: after every telemetry request (cmd_id 4) the firmware goes quiet for about 0.4-0.6 s and then sends a
+// second, corrupt idx-4 frame. A command written in that window is read with it, but its reply waits for another
+// OUT: the kick went out while the firmware was busy. So once the read skips a reply (that frame, or any reply
+// with another idx), the next kick goes after this short wait, not after a full kKickSliceMs. A fresh reply comes
+// within about a millisecond of its kick, so a normal one-behind exchange never waits this long.
+constexpr int kSkippedReplyKickMs = 50;
+// #3244: how often a state-poll read waiting on the wire checks whether a client command (Move, Halt, a setting)
+// is waiting for the port. It gives way within this bound instead of holding the port for its whole exchange.
+constexpr int kGiveWayCheckMs = 10;
 constexpr int kProbeTimeoutMs = 1500;
 // Bound on the drain before the kick (#2030): a unit whose CDC endpoint has stopped taking data
 // never empties the TX queue, and a bare tcdrain() parked the connect forever with the port held.
@@ -153,17 +163,26 @@ void configure_tty(struct termios& tty) { util::make_raw_8n1(tty, B9600); }
 // errno that util::is_serial_loss_errno() counts (EIO/ENXIO/ENODEV/EBADF) -- so
 // the caller can fail the transaction immediately instead of re-kicking at 100%
 // CPU until the deadline (a bare "return {}" on those looks like an ordinary
-// silent slice). An ordinary empty/timeout leaves link_dead false.
+// silent slice). An ordinary empty/timeout leaves link_dead false. With
+// @p commands_waiting set (a state-poll read, #3244) it also returns empty, within
+// kGiveWayCheckMs, once a client command is waiting for the port; the caller tells
+// that apart by reading the counter.
 // `read_byte` has util::tty_read()'s contract for one byte: the connected path
 // passes util::SerialLink::read(), which also latches the link's verdict (#2262).
 template <typename ReadByte>
-std::string read_json_object(ReadByte read_byte, int timeout_ms, bool& link_dead) {
+std::string read_json_object(ReadByte read_byte, int timeout_ms, bool& link_dead,
+                             const std::atomic<int>* commands_waiting = nullptr) {
     link_dead = false;
     std::string buf;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     while (std::chrono::steady_clock::now() < deadline) {
-        const auto remaining =
+        // A give-way mid-frame drops the bytes read so far on purpose: the command's own read skips the rest as
+        // leading garbage (no '{') and its tcflush clears what is left. Returning the partial buffer would hand
+        // the caller a frame that does not parse.
+        if (commands_waiting != nullptr && commands_waiting->load() > 0) return {};
+        auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+        if (commands_waiting != nullptr) remaining = std::min<long long>(remaining, kGiveWayCheckMs);
         char ch = 0;
         // tty_read reports a hangup (EOF, POLLHUP with nothing to read) as
         // -1/EIO and a closed fd (POLLNVAL) as -1/EBADF, never as a quiet 0.
@@ -473,9 +492,7 @@ public:
     bool link_alive() const noexcept { return !link_.lost(); }
 
     std::int32_t get_position() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected_locked();
-        auto fields = transact_locked("{\"cmd_id\":5}", kCmdPosition, config_.serial_timeout_ms);
+        auto fields = poll_exchange("{\"cmd_id\":5}", kCmdPosition, config_.serial_timeout_ms);
         std::int32_t pos = 0;
         if (!parse_int(fields, "pos", pos)) {
             throw AlpacaException("Q-Focuser position reply missing \"pos\"", AlpacaError::DriverException);
@@ -484,9 +501,7 @@ public:
     }
 
     QFocuserTelemetry get_telemetry(int timeout_ms) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected_locked();
-        auto fields = transact_locked("{\"cmd_id\":4}", kCmdTelemetry, timeout_ms);
+        auto fields = poll_exchange("{\"cmd_id\":4}", kCmdTelemetry, timeout_ms);
         std::int32_t o_t = 0, c_t = 0, c_r = 0;
         if (!parse_int(fields, "o_t", o_t) || !parse_int(fields, "c_t", c_t) || !parse_int(fields, "c_r", c_r)) {
             throw AlpacaException("Q-Focuser telemetry reply missing o_t/c_t/c_r", AlpacaError::DriverException);
@@ -500,6 +515,7 @@ public:
     }
 
     void move_to(std::int32_t position) {
+        const CommandTurn turn(*this);  // ahead of the poll's reads (#3244); before the lock
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
         transact_locked("{\"cmd_id\":6,\"tar\":" + std::to_string(position) + "}", kCmdAbsoluteMove,
@@ -507,6 +523,7 @@ public:
     }
 
     void halt() {
+        const CommandTurn turn(*this);  // ahead of the poll's reads (#3244); before the lock
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
         // INDIGO accepts idx 3 or idx 5 here: some firmware answers the
@@ -515,6 +532,7 @@ public:
     }
 
     void set_reverse(bool reversed) {
+        const CommandTurn turn(*this);  // ahead of the poll's reads (#3244); before the lock
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
         transact_locked(std::string("{\"cmd_id\":7,\"rev\":") + (reversed ? "1" : "0") + "}", kCmdReverse,
@@ -522,6 +540,7 @@ public:
     }
 
     void set_speed(int speed) {
+        const CommandTurn turn(*this);  // ahead of the poll's reads (#3244); before the lock
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
         transact_locked("{\"cmd_id\":13,\"speed\":" + std::to_string(speed) + "}", kCmdSpeed,
@@ -529,6 +548,7 @@ public:
     }
 
     void set_hold_force(bool enabled) {
+        const CommandTurn turn(*this);  // ahead of the poll's reads (#3244); before the lock
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
         transact_locked(std::string("{\"cmd_id\":12,\"force\":") + (enabled ? "1" : "0") + "}", kCmdHoldForce,
@@ -536,6 +556,7 @@ public:
     }
 
     void set_hold_current(int ihold, int irun) {
+        const CommandTurn turn(*this);  // ahead of the poll's reads (#3244); before the lock
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected_locked();
         transact_locked("{\"cmd_id\":16,\"ihold\":" + std::to_string(ihold) + ",\"irun\":" + std::to_string(irun) + "}",
@@ -543,6 +564,42 @@ public:
     }
 
 private:
+    // A client command goes ahead of the state poll's reads (#3244). It counts itself waiting from before it
+    // queues for mutex_ until after it has released it: a poll read waits for the count to reach zero before it
+    // writes, and one already on the wire gives way within kGiveWayCheckMs. Construct it before the lock_guard, so
+    // it is destroyed after the lock is released; the decrement takes mutex_ so a read about to wait cannot miss
+    // the notify.
+    class CommandTurn {
+    public:
+        explicit CommandTurn(Impl& impl) : impl_(impl) { impl_.commands_waiting_.fetch_add(1); }
+        ~CommandTurn() {
+            {
+                std::lock_guard<std::mutex> lock(impl_.mutex_);
+                impl_.commands_waiting_.fetch_sub(1);
+            }
+            impl_.give_way_cv_.notify_all();
+        }
+        CommandTurn(const CommandTurn&) = delete;
+        CommandTurn& operator=(const CommandTurn&) = delete;
+
+    private:
+        Impl& impl_;
+    };
+
+    // A state-poll read (position, telemetry): it waits while a client command is waiting for the port, and an
+    // exchange a command cuts short is asked again once the command is done (#3244). On the rig a Halt queued
+    // behind the poll's position and telemetry exchanges, each of them slowed by the firmware's corrupt duplicate
+    // telemetry frame, and took 1.24 s against ConformU's 1 s target. Each attempt has the full timeout_ms.
+    std::map<std::string, std::string> poll_exchange(const std::string& cmd, int expected_idx, int timeout_ms) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            give_way_cv_.wait(lock, [this] { return commands_waiting_.load() == 0; });
+            ensure_connected_locked();  // a command that met a lost link released the port meanwhile
+            auto fields = exchange_locked(cmd, expected_idx, timeout_ms, -2, true);
+            if (!fields.empty()) return fields;
+        }
+    }
+
     void ensure_connected_locked() const {
         if (!connected_) {
             throw AlpacaException("Q-Focuser not connected", AlpacaError::NotConnected);
@@ -596,6 +653,15 @@ private:
 
     std::map<std::string, std::string> transact_locked(const std::string& cmd, int expected_idx, int timeout_ms,
                                                        int alt_idx = -2) {
+        return exchange_locked(cmd, expected_idx, timeout_ms, alt_idx, false);
+    }
+
+    // transact_locked(), and with @p give_way (a state-poll read, #3244) an empty map when a client command is
+    // waiting for the port: before the write, or within kGiveWayCheckMs while the read waits for its reply. A reply
+    // is never empty (it holds at least "idx"), so the caller tells a give-way apart by that.
+    std::map<std::string, std::string> exchange_locked(const std::string& cmd, int expected_idx, int timeout_ms,
+                                                       int alt_idx, bool give_way) {
+        if (give_way && commands_waiting_.load() > 0) return {};
         // The port is open here: connect() opens it first, and every other caller checks connected_, which a
         // link-loss release clears with the close (fail_link_locked()).
         ALPACA_LOG_TRACE(kLogTag, "Q-Focuser command: " + cmd);
@@ -633,21 +699,35 @@ private:
         std::optional<std::map<std::string, std::string>> stale;
         std::int32_t stale_idx = -2;  // the stale reply's own idx: what the firmware holds when no fresh one comes
         auto finish = [&](std::int32_t idx) { last_reply_idx_ = idx; };
+        bool kick_soon = false;  // a reply was skipped: kick after kSkippedReplyKickMs, not kKickSliceMs (#3244)
+        // A client command is waiting for the port (#3244). The firmware still answers this command, and that reply
+        // is the one it holds for the next OUT, so the command reads past it as a stale reply. Checked at the top of
+        // each slice and as soon as a read comes back empty, before the fallback pause and kick, so a read gives way
+        // within kGiveWayCheckMs and sends no OUT while a command waits.
+        auto gives_way = [&] {
+            if (!give_way || commands_waiting_.load() == 0) return false;
+            ALPACA_LOG_TRACE(kLogTag, "Q-Focuser " + cmd + " gives way to a waiting command");
+            finish(expected_idx);
+            return true;
+        };
         // Cut to the fresh reply's window once a first match is held; the first match is returned after the loop.
         auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         while (std::chrono::steady_clock::now() < deadline) {
+            if (gives_way()) return {};
             bool link_dead = false;
             const auto slice_start = std::chrono::steady_clock::now();
-            int slice_ms = kKickSliceMs;
+            int slice_ms = kick_soon ? kSkippedReplyKickMs : kKickSliceMs;
+            kick_soon = false;
             if (stale.has_value()) {
                 // Read no further than the window's end.
                 const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - slice_start).count();
                 slice_ms = static_cast<int>(std::clamp<long long>(left, 0, slice_ms));
             }
-            const std::string reply =
-                read_json_object([this](char* c, int ms) { return link_.read(c, 1, ms); }, slice_ms, link_dead);
+            const std::string reply = read_json_object([this](char* c, int ms) { return link_.read(c, 1, ms); },
+                                                       slice_ms, link_dead, give_way ? &commands_waiting_ : nullptr);
             if (link_dead) fail_link_locked();
             if (reply.empty()) {
+                if (gives_way()) return {};
                 if (stale.has_value()) {
                     // No fresh reply yet. The first match is returned once the window has run out: the link is not
                     // one behind (or the fresh reply was lost). No re-kick: a kick only re-transmits what is
@@ -673,7 +753,10 @@ private:
             auto fields = parse_qfocuser_reply(reply);
             std::int32_t idx = 0;
             if (!parse_int(fields, "idx", idx)) {
+                // The firmware's corrupt duplicate telemetry frame lands here (#3244); this command's own reply
+                // may be held behind it, waiting for an OUT, so the next kick goes soon.
                 ALPACA_LOG_DEBUG(kLogTag, "Q-Focuser reply without idx ignored: " + printable(reply));
+                kick_soon = true;
                 continue;
             }
             // Return on the first matching idx, unless this command's idx repeats the last reply's (#2042):
@@ -696,6 +779,7 @@ private:
             }
             ALPACA_LOG_DEBUG(kLogTag, "Q-Focuser reply idx " + std::to_string(idx) + " while waiting for " +
                                           std::to_string(expected_idx) + "; skipping");
+            kick_soon = true;
         }
         if (stale.has_value()) {
             finish(stale_idx);
@@ -712,6 +796,11 @@ private:
     // command's OUT. -2 after a connect (no reply yet); a timeout leaves it, since the firmware's held reply is
     // still that one. Guarded by mutex_.
     std::int32_t last_reply_idx_ = -2;
+    // Client commands waiting for, or holding, the port (#3244, CommandTurn). Incremented with no lock held;
+    // decremented under mutex_, then give_way_cv_ is notified. A state-poll read waits on give_way_cv_ under
+    // mutex_ for it to reach zero.
+    std::atomic<int> commands_waiting_{0};
+    std::condition_variable give_way_cv_;
     // The connected port (#1202): registry claim + fd + TIOCEXCL, and the lost-link verdict link_alive() reads
     // (#2262, issue #527's latch), kept across the port release until the next connect() or a disconnect().
     util::SerialLink link_;

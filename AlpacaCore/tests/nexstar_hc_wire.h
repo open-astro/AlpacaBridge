@@ -93,10 +93,9 @@ inline void apply_site(FakeMountMotionModel& model, const std::string& chunk) {
     model.set_site(chunk[4] != 0 ? -lat : lat, chunk[8] != 0 ? -lon : lon);
 }
 
-// The handset clock as eight bytes (hour, minute, second, month, day, year from 2000, time zone, daylight saving): the
-// model's UTC plus the offset an H write set.
-inline std::string time_bytes(const FakeMountMotionModel& model, std::int64_t offset_s) {
-    const auto at = model.now() + std::chrono::seconds(offset_s);
+// A handset clock reading as eight bytes (hour, minute, second, month, day, year from 2000, time zone, daylight
+// saving), UTC with no DST.
+inline std::string time_bytes(std::chrono::system_clock::time_point at) {
     const std::time_t t = std::chrono::system_clock::to_time_t(at);
     std::tm utc{};
     gmtime_r(&t, &utc);
@@ -105,6 +104,11 @@ inline std::string time_bytes(const FakeMountMotionModel& model, std::int64_t of
         out += static_cast<char>(v);
     }
     return out;
+}
+
+// The model's UTC plus the offset an H write set.
+inline std::string time_bytes(const FakeMountMotionModel& model, std::int64_t offset_s) {
+    return time_bytes(model.now() + std::chrono::seconds(offset_s));
 }
 
 // An 'H' time write: keeps how far the written time is from the model's clock.

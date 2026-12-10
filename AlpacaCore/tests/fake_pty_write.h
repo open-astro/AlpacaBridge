@@ -169,24 +169,42 @@ public:
     PtyPair(const PtyPair&) = delete;
     PtyPair& operator=(const PtyPair&) = delete;
 
-    int master_fd() const { return master_fd_; }
+    /// -1 after sever(). A reader thread that loaded the number before the cut
+    /// still holds a valid fd: sever() points it at /dev/null instead of closing it.
+    int master_fd() const { return severed_.load() ? -1 : master_fd_; }
     /// The keep-alive slave handle. It shares one termios with every other
     /// fd open on the slave, so a fake can read back the line speed the
     /// driver configured (FakeSkyWatcherSerialBoard::line_baud()).
-    int keepalive_fd() const { return keepalive_fd_; }
+    int keepalive_fd() const { return severed_.load() ? -1 : keepalive_fd_; }
     /// Empty after sever(): the path named a pty that no longer exists. By
     /// value, so a copy taken before the cut is not emptied underneath the
     /// caller by sever() clearing the member.
     std::string slave_path() const { return slave_path_; }
 
-    /// Close both ends now: the driver's writes on the slave fail with EIO
+    /// Release both pty ends now: the driver's writes on the slave fail with EIO
     /// and its reads return 0 at once from here on, which is what a USB
     /// unplug looks like (issues #237, #772). Not reversible, and slave_path() is cleared here (not
     /// in close_all(), which the destructor also runs) so a test that tried
     /// to reopen the severed pty fails on an empty path rather than on
     /// ENOENT, or on a recycled /dev/pts/N belonging to someone else.
+    ///
+    /// Safe while the fake's reader thread uses the master (issue #3355): each
+    /// pty end is replaced by /dev/null with dup2(), which releases the pty at
+    /// once but keeps both numbers open until the destructor. A close() here
+    /// raced the reader's read()/write() and freed the number for the next
+    /// open() in the process, where a late reply would land in someone else's file.
+    /// A reader that keeps the old number gets EOF from /dev/null at once, so it
+    /// must reload master_fd() each loop pass (it is -1 now) or it spins.
     void sever() {
-        close_all();
+        if (severed_.exchange(true)) return;
+        const int null_fd = ::open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (null_fd < 0) {
+            throw std::runtime_error("PtyPair: cannot open /dev/null to sever the pty");
+        }
+        // Slave first, then master, the order close_all() uses.
+        (void)::dup2(null_fd, keepalive_fd_);
+        (void)::dup2(null_fd, master_fd_);
+        ::close(null_fd);
         slave_path_.clear();
     }
 
@@ -201,8 +219,10 @@ private:
             master_fd_ = -1;
         }
     }
+    // Set in the constructor and not changed until the destructor, so the reader thread may read them unlocked.
     int master_fd_ = -1;
     int keepalive_fd_ = -1;
+    std::atomic<bool> severed_{false};
     std::string slave_path_;
 };
 

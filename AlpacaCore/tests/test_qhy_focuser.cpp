@@ -1211,7 +1211,9 @@ TEST_CASE("QHY Q-Focuser wrapper - an unanswered position request does not spin 
     CHECK(wrapper.link_alive());
 }
 
-TEST_CASE("QHY Q-Focuser wrapper - the first position read uses the ordinary kick slice", "[qhy][focuser][unit]") {
+// A command's read, not a position read: since #3244 a state-poll read (position, telemetry) waits at most
+// kGiveWayCheckMs per poll() so it can give way to a waiting command.
+TEST_CASE("QHY Q-Focuser wrapper - the first command read uses the ordinary kick slice", "[qhy][focuser][unit]") {
     const int transaction_timeout = GENERATE(70, 600);
     CAPTURE(transaction_timeout);
     alpacacore::test::FakeQhyQFocuser fake;
@@ -1223,7 +1225,7 @@ TEST_CASE("QHY Q-Focuser wrapper - the first position read uses the ordinary kic
     int first_wait_ms = -1;
     {
         QFocuserReadWaitWatch watch(first_wait_ms);
-        CHECK(wrapper.get_position() == 1000);
+        wrapper.set_reverse(false);
     }
     // This is the budget passed to poll(), not the response's elapsed time.
     // The ordinary 200 ms slice loses its initial fractional millisecond

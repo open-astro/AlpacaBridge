@@ -16,6 +16,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/pointing.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol_wrapper.h>
@@ -2017,6 +2018,28 @@ TEST_CASE("Celestron UTCDate - a written UTCDate reads back advanced by the task
     const auto reseeded = driver->get_utc_date();
     const auto gap = reseeded > written ? reseeded - written : written - reseeded;
     CHECK(gap > std::chrono::minutes(30));
+    driver->set_connected(false);
+}
+
+// ASCOM Telescope.SiderealTime: "It is required for a mount to calculate this from its source of UTCDate and
+// SiteLongitude." After a client UTCDate write the mount runs on the client's clock (client_utc_warning.h), so a
+// client must be able to explain SiderealTime from its own UTCDate and SiteLongitude reads.
+TEST_CASE("Celestron SiderealTime - follows the UTCDate source after a client write",
+          "[celestron][telescope][snapshot][utc-offset]") {
+    FakeTaskClock clock;
+    auto st = std::make_shared<SnapshotMount>();
+    alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    REQUIRE(driver->get_connected());
+
+    driver->set_utc_date(std::chrono::system_clock::now() + std::chrono::hours(1));
+    const auto utc = driver->get_utc_date();
+    const double expected = alpacacore::util::local_sidereal_hours(utc, driver->get_site_longitude());
+    const double off_seconds =
+        std::abs(alpacacore::util::wrap_hour_angle(driver->get_sidereal_time() - expected)) * 3600.0;
+    INFO("SiderealTime is " << off_seconds << " s of sidereal time away from the one UTCDate explains");
+    CHECK(off_seconds < 2.0);
     driver->set_connected(false);
 }
 

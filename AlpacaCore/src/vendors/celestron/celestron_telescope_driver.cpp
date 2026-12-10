@@ -803,7 +803,7 @@ public:
         if (!site_info_valid_) {
             return -1;
         }
-        double lst_hours = util::local_sidereal_hours(std::chrono::system_clock::now(), site_longitude_cached_);
+        double lst_hours = util::local_sidereal_hours(sidereal_instant_locked(), site_longitude_cached_);
         double hour_angle = util::shortest_ra_delta_hours(lst_hours, ra);
         return util::pier_side_for_hour_angle(hour_angle);
     }
@@ -839,7 +839,7 @@ public:
     double get_sidereal_time() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         throw_if_link_faulted();
-        return util::local_sidereal_hours(std::chrono::system_clock::now(), site_longitude_cached_);
+        return util::local_sidereal_hours(sidereal_instant_locked(), site_longitude_cached_);
     }
 
     double get_site_elevation() const override {
@@ -1079,6 +1079,14 @@ private:
         timezone_offset_valid_ = true;
         dst_observed_ = mount_clock->dst;
         utc_offset_.set(mount_clock->utc, clock_.now());
+    }
+
+    // Under mutex_: the instant SiderealTime and the pier-side rules take local sidereal time at. The UTCDate source
+    // while it is known, so SiderealTime follows UTCDate (ITelescopeV4) and the hand controller's own clock; the host
+    // clock only before it is.
+    std::chrono::system_clock::time_point sidereal_instant_locked() const {
+        if (const auto utc = utc_offset_.current(clock_.now())) return *utc;
+        return std::chrono::system_clock::now();
     }
 
 public:
@@ -4544,7 +4552,7 @@ private:
         const int current = hw_side == 'W' ? 0 : (hw_side == 'E' ? 1 : -1);
         if (current < 0) return false;
 
-        const double lst = util::local_sidereal_hours(std::chrono::system_clock::now(), site_longitude_cached_);
+        const double lst = util::local_sidereal_hours(sidereal_instant_locked(), site_longitude_cached_);
         const int destination = util::pier_side_for_hour_angle(util::shortest_ra_delta_hours(lst, ra));
         if (destination == current) return false;
         // The CGX handset handled both directions on the northern rig (#3231). CGX and CGX-L use the handset's

@@ -50,7 +50,8 @@
 // - MTR_AUX_GUIDE (0x26) is acknowledged and moves nothing; MTR_IS_AUX_GUIDE_ACTIVE (0x27), the autoguide-rate,
 //   position, set-position, PEC and GPS pass-throughs get the unknown-command garbage byte.
 // - Rate moves (fixed 36/37, variable 6/7) are acknowledged and move nothing; they do not end a GOTO.
-// - The clock (h) always answers 12:00:00 on 1 Jan 2026, UTC; the site (w) always answers 0/0; writes change neither.
+// - The clock (h) answers the host's UTC (SiderealTime and the pier-side rules take it, #3378, so the cases'
+//   host-clock hour angles hold); the site (w) always answers 0/0; writes change neither.
 // - J (alignment) answers aligned unless `aligned` is false, held for j_hold_ms when set.
 
 #include <alpacacore/util/task_clock.h>
@@ -511,9 +512,9 @@ private:
                 }
                 return "#";
             }
-            case 'h':  // time: eight binary bytes '#': 12:00:00 on 1 Jan 2026, UTC, no DST
+            case 'h':  // time: eight binary bytes '#': the host's UTC, no DST
                 if (motion_) return hc_wire::time_bytes(*motion_, clock_offset_s_.load()) + "#";
-                return std::string("\x0c\x00\x00\x01\x01\x1a\x00\x00", 8) + "#";
+                return hc_wire::time_bytes(std::chrono::system_clock::now()) + "#";
             case 'H':  // set time: '#'
                 if (motion_) hc_wire::apply_time(*motion_, chunk, clock_offset_s_);
                 return "#";

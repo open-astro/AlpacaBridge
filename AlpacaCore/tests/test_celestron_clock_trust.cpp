@@ -259,11 +259,10 @@ struct ClockRig {
 
 // An RA one hour west of the meridian: the GOTO needs no forced meridian flip, which #2767 refuses. The driver takes
 // the site it reads back at Connect, and clock_reply() answers that read with longitude 0, not the rig's 151.2 deg.
-double west_of_meridian_ra_hours() {
-    const double days = std::chrono::duration<double>(Clock::now().time_since_epoch()).count() / 86400.0;
-    const double d = 2440587.5 + days - 2451545.0;
-    const double lst_degrees = std::fmod(std::fmod(280.46061837 + 360.98564736629 * d, 360.0) + 360.0, 360.0);
-    return std::fmod(lst_degrees / 15.0 - 1.0 + 24.0, 24.0);
+// An hour west of the meridian at the driver's own SiderealTime: since #3378 the pier-side rules take it from the
+// UTCDate source (here the mount clock, kMountBehind behind the host), not from the host clock.
+double west_of_meridian_ra_hours(const alpacacore::TelescopeDriver& driver) {
+    return std::fmod(driver.get_sidereal_time() - 1.0 + 24.0, 24.0);
 }
 
 std::chrono::seconds distance(Clock::time_point a, Clock::time_point b) {
@@ -571,7 +570,7 @@ TEST_CASE("Celestron host clock - a re-sync waits out a GOTO and writes once it 
     rig.connect();
     rig.st->goto_held = true;
     rig.st->aligned = true;  // the slew-safety gate
-    rig.driver->slew_to_coordinates_async(west_of_meridian_ra_hours(), -40.0);
+    rig.driver->slew_to_coordinates_async(west_of_meridian_ra_hours(*rig.driver), -40.0);
     REQUIRE(rig.driver->get_slewing());
     REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the slew body is past its J read
     rig.st->aligned = false;  // the re-sync leaves an aligned hand controller alone
@@ -605,7 +604,7 @@ TEST_CASE("Celestron host clock - a re-sync after a GOTO that landed with no cli
     REQUIRE(rig.st->time_writes.load() == 1);  // the trusted connect's own write
     rig.st->goto_held = true;
     rig.st->aligned = true;  // the slew-safety gate
-    rig.driver->slew_to_coordinates_async(west_of_meridian_ra_hours(), -40.0);
+    rig.driver->slew_to_coordinates_async(west_of_meridian_ra_hours(*rig.driver), -40.0);
     REQUIRE(rig.clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the paused poll and the slew body
     for (int step = 0; step < 4; ++step) rig.advance(std::chrono::milliseconds(250));  // the body sees it under way
 
@@ -1061,7 +1060,7 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates whose dispatch th
     REQUIRE(rig.st->time_writes.load() == 1);  // the trusted connect's own write
     rig.st->aligned = true;                    // the slew-safety gate
     rig.st->p_mute = true;                     // the dispatch's pier read times out, after Slewing was published
-    CHECK_THROWS(rig.driver->slew_to_coordinates(west_of_meridian_ra_hours(), -40.0));
+    CHECK_THROWS(rig.driver->slew_to_coordinates(west_of_meridian_ra_hours(*rig.driver), -40.0));
     rig.st->p_mute = false;
     rig.st->aligned = false;  // the re-sync leaves an aligned hand controller alone
     // The pier read sent nothing, so Slewing reads what it read before the call.
@@ -1088,7 +1087,7 @@ TEST_CASE("Celestron host clock - a blocking SlewToCoordinates that times out ho
     std::string error;
     std::thread slewing([&] {
         try {
-            rig.driver->slew_to_coordinates(west_of_meridian_ra_hours(), -40.0);
+            rig.driver->slew_to_coordinates(west_of_meridian_ra_hours(*rig.driver), -40.0);
         } catch (const std::exception& e) {
             error = e.what();
         }

@@ -653,6 +653,115 @@ TEST_CASE("QHY Q-Focuser Snapshot - a unit not taking data is refused inside the
     // hardware the deadline's TCOFLUSH discards the queued command, which no pty can show.
 }
 
+// #3244, the 6.0 rig check (2026-12-05, firmware 20231207): after every telemetry reply the firmware goes quiet for
+// about half a second and then sends a corrupt duplicate idx-4 frame. ConformU's Halt, 0.4 s after Connect, queued
+// behind the poll's position exchange (stuck in that window) and its telemetry exchange (which opened another one),
+// then waited out the second window itself: 1.24 s against ConformU's 1 s STANDARD target. The fake models the
+// window and the frame (set_duplicate_telemetry_frame) on the one-behind link.
+namespace {
+constexpr auto kQuietWindow = 600ms;  // the rig saw the frame 0.4-0.6 s after the telemetry reply; the longest
+
+// The fake on the one-behind link with the quiet window, connected, the connect's own windows closed, then one
+// tick whose telemetry reply opens a window. Returns the duplicate frames sent so far.
+int open_quiet_window(QhyRig& rig) {
+    rig.fake().set_one_behind(true);
+    rig.fake().set_duplicate_telemetry_frame(kQuietWindow);
+    REQUIRE(rig.connect());
+    // Real time, not the task clock: the fake firmware's quiet window after the connect's telemetry reads.
+    std::this_thread::sleep_for(kQuietWindow + 200ms);
+    const int frames = rig.fake().duplicate_frames();
+    const int telemetry = rig.fake().count("\"cmd_id\":4}");
+    alpacacore::test::tick(rig.clock(), 1100ms, kBound);  // a second on: the poll asks for telemetry again
+    REQUIRE(rig.fake().count("\"cmd_id\":4}") == telemetry + 1);
+    return frames;
+}
+}  // namespace
+
+TEST_CASE("QHY Q-Focuser Snapshot - a Halt behind a poll exchange in the duplicate-frame window meets the 1 s target",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    const int frames = open_quiet_window(rig);
+
+    // The next tick's position exchange goes out inside the window and waits there for its reply, holding the
+    // port; telemetry is due again after it. The Halt comes while the poll waits.
+    rig.clock().advance(1100ms);
+    std::this_thread::sleep_for(100ms);  // real time: the poll's position request reaches the busy fake firmware
+    const auto halt_took = alpacacore::test::timed([&] { rig.driver().halt(); });
+    CHECK(halt_took < 1s);  // was about 1.35 s: behind the position and telemetry exchanges, then a second window
+    CHECK(rig.fake().duplicate_frames() > frames);  // the Halt did land in the window
+    CHECK(rig.fake().count("\"cmd_id\":3}") == 1);
+
+    // The poll asks again once the Halt is done, and nothing counts as a failed poll.
+    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+    REQUIRE(rig.clock().wait_for_waiters(1, kBound));
+    rig.tick();
+    CHECK_FALSE(rig.driver().get_is_moving());
+    CHECK(rig.driver().get_position() == 1000);
+    CHECK(rig.driver().get_link_fault().empty());
+}
+
+TEST_CASE("QHY Q-Focuser Snapshot - a reply held behind the corrupt duplicate telemetry frame is kicked out at once",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    const int frames = open_quiet_window(rig);
+
+    // The poll is parked, so the Move is the only exchange. It goes out inside the window; the firmware reads it
+    // after the corrupt frame and holds its reply for the next OUT. Real time: 100 ms into the window, so the
+    // Move's own 200 ms fallback kicks (at 200 and 400 ms) fall inside it and none lands just after it closes,
+    // where it would clock the reply out by chance.
+    std::this_thread::sleep_for(100ms);
+    rig.driver().move(1500);
+    const auto returned = std::chrono::steady_clock::now();
+    REQUIRE(rig.fake().duplicate_frames() == frames + 1);
+    // The wrapper skips the frame and kicks within kSkippedReplyKickMs (50 ms), not a whole 200 ms kick slice.
+    CHECK(returned - rig.fake().last_duplicate_frame_at() < 180ms);
+    CHECK(rig.fake().count("\"cmd_id\":6,\"tar\":1500}") == 1);
+    CHECK(rig.driver().get_is_moving());
+}
+
+// #3244 review: a poll read that is waiting for a reply gives way as soon as a command waits, before its fallback
+// pause and kick. A read whose slice came back empty used to kick once more first, an extra OUT while the command
+// waited and up to about 60 ms more.
+TEST_CASE("QHY Q-Focuser Snapshot - a poll read sends no kick once a command is waiting for the port",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    REQUIRE(rig.connect());
+    rig.fake().set_state_muted(true);  // the next position request gets no reply: the poll waits for one
+
+    const int positions = rig.fake().count("\"cmd_id\":5}");
+    rig.clock().advance(kTick);
+    // Real time: the poll's position request and its kick reach the fake, and the read waits in its first slice.
+    const auto sent_by = std::chrono::steady_clock::now() + 2s;
+    while (rig.fake().count("\"cmd_id\":5}") == positions && std::chrono::steady_clock::now() < sent_by) {
+        std::this_thread::sleep_for(5ms);
+    }
+    REQUIRE(rig.fake().count("\"cmd_id\":5}") == positions + 1);
+    std::this_thread::sleep_for(100ms);  // past kEmptyReplyPauseMs, inside the 200 ms kick slice
+
+    const std::size_t before = rig.fake().wire().size();
+    rig.fake().set_state_muted(false);
+    const auto halt_took = alpacacore::test::timed([&] { rig.driver().halt(); });
+    CHECK(halt_took < 1s);
+
+    const auto wire = rig.fake().wire();
+    std::size_t halt_at = wire.size();
+    for (std::size_t i = before; i < wire.size(); ++i) {
+        if (wire[i] == "{\"cmd_id\":3}") {
+            halt_at = i;
+            break;
+        }
+    }
+    REQUIRE(halt_at < wire.size());
+    for (std::size_t i = before; i < halt_at; ++i) {
+        INFO("wire entry " << i << " before the Halt: " << (wire[i] == "\n" ? std::string("kick") : wire[i]));
+        CHECK(wire[i] != "\n");
+    }
+
+    REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+    REQUIRE(rig.clock().wait_for_waiters(1, kBound));
+    CHECK(rig.driver().get_link_fault().empty());
+}
+
 TEST_CASE("QHY Q-Focuser Snapshot - Temperature before the first telemetry reading is a DriverException",
           "[qhy][focuser][snapshot][unit][fake]") {
     // A connect within about 10 s of a move (#2041): the settings read and the first poll get no telemetry, and
