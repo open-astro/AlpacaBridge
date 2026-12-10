@@ -875,6 +875,27 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Disconnect between a move's che
     CHECK(fake.call_count("goto_position") == 0);
 }
 
+// A Disconnect that lands between a Position read's connected check and its handle read says NotConnected, and the
+// SDK is never asked for the status of a closed wheel. The seam runs the Disconnect in that window, every run.
+// Falsified by: playerone_filterwheel_driver.cpp:344 the handle check removed (handle_value() returns -1 and the read
+// asks the SDK for a closed wheel's status).
+TEST_CASE(
+    "Player One PW Filter Wheel Driver - a Disconnect between a Position read's checks says Filter wheel handle "
+    "not set",
+    "[playerone][filterwheel][unit][fake-sdk]") {
+    alpacacore::test::FakePlayerOnePWSDK fake;
+    auto driver = create_playerone_filterwheel(0, 0, fake);
+    driver->set_connected(true);
+    const int before = fake.call_count("get_position");
+    alpacacore::vendor::playerone::set_after_connected_check_for_testing(*driver,
+                                                                         [&] { driver->set_connected(false); });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_position(); }, &message) ==
+          alpacacore::AlpacaError::NotConnected);
+    CHECK(message == "Filter wheel handle not set");
+    CHECK(fake.call_count("get_position") == before);
+}
+
 // A Position read that waits on the cache behind a refill while a Disconnect lands refills against a wheel that is
 // no longer connected: it must say NotConnected, not read the SDK or serve a made-up 0.
 // Falsified by: playerone_filterwheel_driver.cpp:168 the refill's connected check reads true (the waiting read gets

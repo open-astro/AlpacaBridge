@@ -979,6 +979,25 @@ TEST_CASE("WandererAstro Box Switch Driver - auto-detect picks the indexed box a
     first->set_connected(false);
 }
 
+// The probe reads from wherever the stream joins it after its flush, so the old overlong-token case reached the
+// Overflow branch only when the join fell before the 65 bytes. A run longer than the pty's queue cannot all sit
+// ahead of the flush: its tail is read after it, so the probe overflows on nearly every run (not when the flush
+// lands in the run's last 65 bytes) and still finds the frame behind the run.
+// Falsified by: wandererastro_box_protocol_wrapper.cpp:152 the Overflow branch's continue replaced by a break (the
+// probe gives up on the run and finds no box).
+TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery overflows its read on a long run with no token end",
+          "[wandererastro][switch][unit][fake][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
+    alpacacore::test::FakeSerialStreamer box(std::string(20000, 'x') + "A" + kBoxFrame, std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
+
+    const auto found = wanderer::enumerate_wandererbox_ports();
+    REQUIRE(found.size() == 1);
+    CHECK(found.front().port_path == box.slave_path());
+    CHECK(found.front().firmware_version == 20250410);
+}
+
 // Falsified by: wandererastro_box_protocol_wrapper.cpp frame_parser() not dropping an overlong token (no
 // token.clear()).
 TEST_CASE("WandererAstro Box Protocol Wrapper - garbage and a malformed frame before a good one, at connect and after",
