@@ -15,6 +15,7 @@
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/thermal_camera_choice.h>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -44,6 +45,10 @@ std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, i
 
 // Test seam: identical driver wired to an injected SDK implementation.
 std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, int camera_index, ToupTekSDK& sdk);
+
+// Test seam: `hook` runs in a write after its connected/handle check, holding only the I/O lock. Ignored for any
+// other driver. Not for production use.
+void set_after_connected_check_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
 
 /**
  * @brief Every attached ToupTek camera for a thermal switch's camera picker:
