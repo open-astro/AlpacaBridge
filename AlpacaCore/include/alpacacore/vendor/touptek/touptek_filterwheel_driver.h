@@ -59,6 +59,11 @@ std::unique_ptr<FilterWheelDriver> create_touptek_filterwheel_by_id(
 /// window. Pass an empty function to clear it; a driver that is not a ToupTek AFW ignores it.
 void set_move_io_wait_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
 
+/// Test seam (#3443): `hook` runs on a set_connected(false) thread right after the link word is closed and before
+/// the status cache is reset, with no driver lock held, so a case can hold the Disconnect there while a read from
+/// before it meets a stale fault. Pass an empty function to clear it; a driver that is not a ToupTek AFW ignores it.
+void set_after_link_closed_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
+
 /// Test seam (#3253): reads and clears the AFW's loss stamp (decision 0009 rule 3); a driver that is not a ToupTek AFW
 /// is a bad_cast.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver);

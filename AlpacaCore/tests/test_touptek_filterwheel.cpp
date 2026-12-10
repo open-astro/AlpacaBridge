@@ -414,35 +414,49 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a failing close at the loss does no
     wheel.fake.throw_from.erase("close_filter_wheel");
 }
 
-// A read that began before a Disconnect and Connect finds a stale fault after them: the new link stays up.
+// A read that began before a Disconnect finds a stale fault after it: the loss is refused and the next Connect is
+// clean. Order, by signals and not by sleeps (#3443): the read waits inside the SDK call holding the cache and I/O
+// locks; the Disconnect closes the link word and is held by the hook before it resets the status cache (the reset
+// clears the fault, so a reset that ran first would leave the refused-loss branch unreached); only then the read fails.
 // Falsified by: link_epoch.h mark_lost() storing the reason before its CAS check on the captured word
 // (a refused loss leaves the old session's reason on the new one: the read says NotConnected, not DriverException).
 TEST_CASE("ToupTek AFW Filter Wheel Driver - a stale fault met by a read from before a relink keeps the new link",
-          "[touptek][filterwheel][unit][position-cache][link][timing]") {
+          "[touptek][filterwheel][unit][position-cache][link]") {
     ConnectedAfw wheel;
     wheel.fake.throw_from.insert(kPositionCall);
     for (int i = 0; i < 3; ++i) {
         CHECK_THROWS(wheel.driver->get_position());
     }
     wheel.clock.advance(alpacacore::util::kLinkStalenessBound);
-    std::atomic<bool> slow{true};
-    wheel.fake.before_call = [&](const std::string& fn) {  // the read holds the I/O lock for the delay, then fails
-        if (fn == kPositionCall && slow.load()) std::this_thread::sleep_for(300ms);
+    std::atomic<bool> release_read{false};
+    std::atomic<bool> link_closed{false};
+    std::atomic<bool> release_disconnect{false};
+    wheel.fake.before_call = [&](const std::string& fn) {  // the read holds the cache and I/O locks until released
+        if (fn == kPositionCall) (void)alpacacore::test::wait_until([&] { return release_read.load(); });
     };
+    alpacacore::vendor::touptek::set_after_link_closed_hook_for_testing(*wheel.driver, [&] {
+        link_closed.store(true);
+        (void)alpacacore::test::wait_until([&] { return release_disconnect.load(); });
+    });
     const int before = wheel.fake.call_count(kPositionCall);
     auto read = std::async(std::launch::async, [&] {
         return alpacacore::test::worker_code_of([&] { (void)wheel.driver->get_position(); });
     });
-    REQUIRE(alpacacore::test::wait_until([&] { return wheel.fake.call_count(kPositionCall) > before; }));
-    auto disconnect = std::async(std::launch::async, [&] { wheel.driver->set_connected(false); });  // new epoch at once
+    const bool in_call = alpacacore::test::wait_until([&] { return wheel.fake.call_count(kPositionCall) > before; });
+    auto disconnect = std::async(std::launch::async, [&] { wheel.driver->set_connected(false); });
+    const bool closed = in_call && alpacacore::test::wait_until([&] { return link_closed.load(); });
+    release_read.store(true);
     CHECK(read.get() == alpacacore::AlpacaError::DriverException);  // not the loss: that link was already gone
+    release_disconnect.store(true);
     disconnect.get();
-    slow.store(false);
+    REQUIRE(in_call);
+    REQUIRE(closed);
+    wheel.fake.before_call = nullptr;
+    alpacacore::vendor::touptek::set_after_link_closed_hook_for_testing(*wheel.driver, nullptr);
     wheel.fake.throw_from.erase(kPositionCall);
     wheel.connect();
     CHECK(wheel.driver->get_connected());
     CHECK(wheel.driver->get_link_fault().empty());
-    wheel.fake.before_call = nullptr;
 }
 
 // Falsified by: touptek_filterwheel_driver.cpp caching a -1 frame (the second poll is served -1 from the cache:
