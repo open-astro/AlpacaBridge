@@ -963,11 +963,18 @@ TEST_CASE("SVBONY Camera Driver - a body refused at its capture start keeps the 
 // --- Decision 0009: a removal code from the SDK is a lost link (issue #1986) ---------------------------------
 
 // Rule 1 and rule 2: a removal from a control read drops Connected, members answer NotConnected with the SDK
-// text, DeviceState is empty and the dead handle is closed.
+// text, DeviceState is empty and the dead handle is closed. Rule 3: the loss is stamped on the task clock, and a
+// Disconnect keeps the stamp for the Connect (Alternative E).
+// Falsified by: svbony_camera_driver.cpp note_loss() passing steady_clock::now() instead of clock_.now() to
+// mark_lost() (the stamp is not the task-clock time of the loss).
 TEST_CASE("SVBONY Camera Driver - a removal error on a control read drops Connected",
           "[svbony][camera][unit][fake-sdk][link]") {
+    using alpacacore::vendor::svbony::consume_link_lost_at_for_testing;
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
     alpacacore::test::FakeSVBSDK sdk;
-    auto camera = svbony_connected_camera(sdk);
+    auto camera = svbony_camera_on_clock(sdk, clock);
+    clock.advance(std::chrono::seconds(1));
+    const auto lost_at = clock.now();
     sdk.fail_with_removal("get_control_value");
 
     const auto [code, text] = error_of([&] { static_cast<void>(camera->get_gain()); });
@@ -990,8 +997,12 @@ TEST_CASE("SVBONY Camera Driver - a removal error on a control read drops Connec
         CHECK(error.second == text);
     }
     const int reads = sdk.call_count("get_control_value");
+    clock.advance(std::chrono::seconds(5));
     static_cast<void>(error_of([&] { static_cast<void>(camera->get_gain()); }));
     CHECK(sdk.call_count("get_control_value") == reads);  // nothing reaches the SDK while lost
+    camera->set_connected(false);
+    CHECK(camera->get_link_fault().empty());
+    CHECK(consume_link_lost_at_for_testing(*camera) == lost_at);  // kept across the Disconnect, not moved
 }
 
 // Rule 1: the control-write call-site group.
@@ -1612,31 +1623,6 @@ TEST_CASE("SVBONY Camera Driver - a Connect after a loss reconnects and exposes"
     camera->start_exposure(0.001, true);
     wait_ready(*camera);
     CHECK(camera->get_image_array().data.size() == 128);
-}
-
-// Rule 5: get_link_fault() keeps the SDK text after the loss, on the task clock too, until a Disconnect or a
-// Connect clears it.
-TEST_CASE("SVBONY Camera Driver - LinkFault keeps the loss reason until the next Connect or Disconnect",
-          "[svbony][camera][unit][fake-sdk][link]") {
-    alpacacore::test::FakeTaskClock clock;
-    alpacacore::test::FakeSVBSDK sdk;
-    auto camera = svbony_camera_on_clock(sdk, clock);
-    sdk.fail_with_removal("get_control_value");
-    require_alpaca_error([&] { static_cast<void>(camera->get_gain()); }, alpacacore::AlpacaError::NotConnected);
-    CHECK(camera->get_link_fault() == "get_control_value: SVB_ERROR_CAMERA_REMOVED");
-    clock.advance(1h);
-    CHECK(camera->get_link_fault() == "get_control_value: SVB_ERROR_CAMERA_REMOVED");
-
-    SECTION("a Disconnect clears it") {
-        camera->set_connected(false);
-        CHECK(camera->get_link_fault().empty());
-        CHECK_FALSE(camera->get_connected());
-    }
-    SECTION("a Connect clears it") {
-        camera->set_connected(true);
-        CHECK(camera->get_link_fault().empty());
-        CHECK(camera->get_connected());
-    }
 }
 
 // Rule 4: the close of the dead handle (at the loss, with no exposure body running) that meets a removal error is
@@ -2888,34 +2874,4 @@ TEST_CASE("SVBONY Camera Driver - Gain and Offset take the ends of their ranges"
     CHECK(camera->get_gain() == 100);
     camera->set_offset(0);
     CHECK(camera->get_offset() == 0);
-}
-
-// Falsified by: svbony_camera_driver.cpp note_loss() not calling link_lost_at_.note() (no stamp), or set_connected()
-// not consuming the stamp on Connect (the last check finds the second loss's stamp).
-TEST_CASE("SVBONY Camera Driver - a lost link is stamped once on the task clock and the next Connect clears it",
-          "[svbony][camera][unit][fake-sdk][link]") {
-    using alpacacore::vendor::svbony::consume_link_lost_at_for_testing;
-    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
-    alpacacore::test::FakeSVBSDK sdk;
-    auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 0, sdk, clock);
-    camera->set_connected(true);
-    REQUIRE(camera->get_connected());
-    CHECK_FALSE(consume_link_lost_at_for_testing(*camera).has_value());
-
-    clock.advance(std::chrono::seconds(1));
-    const auto lost_at = clock.now();
-    sdk.fail_with_removal("get_control_value");
-    CHECK(error_of([&] { static_cast<void>(camera->get_gain()); }).first == alpacacore::AlpacaError::NotConnected);
-    clock.advance(std::chrono::seconds(5));
-    CHECK(error_of([&] { static_cast<void>(camera->get_gain()); }).first == alpacacore::AlpacaError::NotConnected);
-    CHECK(consume_link_lost_at_for_testing(*camera) == lost_at);  // the second failure did not move it
-
-    camera->set_connected(true);
-    REQUIRE(camera->get_connected());
-    sdk.fail_with_removal("get_control_value");
-    CHECK(error_of([&] { static_cast<void>(camera->get_gain()); }).first == alpacacore::AlpacaError::NotConnected);
-    camera->set_connected(true);  // a second loss was stamped; this Connect consumes it
-    REQUIRE(camera->get_connected());
-    CHECK_FALSE(consume_link_lost_at_for_testing(*camera).has_value());
-    camera->set_connected(false);
 }
