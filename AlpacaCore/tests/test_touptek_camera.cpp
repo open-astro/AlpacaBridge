@@ -434,6 +434,24 @@ TEST_CASE("ToupTek Camera Driver - TEC cache ages on the task clock", "[touptek]
     driver->set_connected(false);
 }
 
+// ascom-contract.instructions.md: "An SDK failure reading `CoolerPower` is the driver's normal error, never `0.0`."
+// Falsified by: get_cooler_power catching the TEC read's exception and answering 0.0 (issue #3377).
+TEST_CASE("ToupTek Camera Driver - CoolerPower raises the SDK error when the TEC voltage read throws",
+          "[touptek][camera][unit][taskclock]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.throw_from.insert("get_tec_voltage_deciV");
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    // The poller's first tick reads the temperature, then fails the voltage read and keeps going.
+    REQUIRE(spin_until([&] { return fake.call_count("get_tec_voltage_deciV") >= 1; }));
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    REQUIRE(driver->get_can_get_cooler_power());
+    require_alpaca_error([&] { (void)driver->get_cooler_power(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(fake.call_count("get_tec_voltage_deciV") == 2);  // the getter's own live read failed too
+    driver->set_connected(false);
+}
+
 TEST_CASE("ToupTek Camera Driver - exposure deadline reads the task clock", "[touptek][camera][unit][taskclock]") {
     alpacacore::test::FakeTaskClock clock;
     auto fake = make_fake_camera();
