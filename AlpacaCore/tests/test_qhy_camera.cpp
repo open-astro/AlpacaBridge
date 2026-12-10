@@ -6277,22 +6277,46 @@ TEST_CASE("QHY Camera Driver - a failed frame read of a camera gone from the lis
     fake.before_call = nullptr;
 }
 
-// A removal code on the exposure-remaining poll is the loss, found while the body is inside the SDK.
-TEST_CASE("QHY Camera Driver - a removal code on the exposure poll is a lost link (#3254)",
+// Counts the WARNs that announce a lost camera, and restores the sink after.
+namespace {
+struct CameraLossWarns {
+    alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+    std::atomic<int> warns{0};
+    CameraLossWarns() {
+        alpacacore::logging::set_log_sink(
+            [this](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
+                if (level == alpacacore::logging::LogLevel::Warn && component == "QHY" &&
+                    message.find("Camera lost") != std::string_view::npos) {
+                    ++warns;
+                }
+            });
+    }
+    ~CameraLossWarns() { alpacacore::logging::set_log_sink(previous); }
+    CameraLossWarns(const CameraLossWarns&) = delete;
+    CameraLossWarns& operator=(const CameraLossWarns&) = delete;
+};
+}  // namespace
+
+// A removal code on the exposure-remaining poll is the loss, found while the body is inside the SDK. The buffer-size
+// call that follows meets the same removal code and finds the link already lost: one WARN, one stamp.
+TEST_CASE("QHY Camera Driver - a removal code on the exposure poll is a lost link, announced once (#3254)",
           "[qhy][camera][unit][link][issue3254]") {
+    using alpacacore::vendor::qhy::consume_link_lost_at_for_testing;
     auto fake = make_fake();
-    fake.exposure_remaining = 1'000'000;
+    fake.remove_from.insert("get_exposure_remaining");
+    fake.remove_from.insert("get_mem_length");
     LockedQHYSDK sdk(fake);
+    CameraLossWarns warns;
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
-    driver->start_exposure(30.0, true);
-    REQUIRE(wait_until([&] { return fake.call_count("get_exposure_remaining") > 0; }));
-
-    fake.remove_now("get_exposure_remaining");
-    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
+    driver->start_exposure(30.0, true);  // the poll runs while the exposure has time left
+    REQUIRE(wait_until([&] { return fake.call_count("get_mem_length") > 0 && !driver->get_connected(); }));
+    INFO(driver->get_link_fault());
     CHECK(driver->get_link_fault().find("get_exposure_remaining") != std::string::npos);
-    fake.remove_now("");
-    driver->set_connected(false);
+    driver->set_connected(false);  // joins the body
+    CHECK(warns.warns.load() == 1);
+    CHECK(consume_link_lost_at_for_testing(*driver).has_value());
+    fake.remove_from.clear();
     CHECK(fake.ref_count("fake-qhy-0") == 0);
 }
 
