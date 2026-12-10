@@ -2526,3 +2526,26 @@ TEST_CASE("ToupTek Camera Driver - a loss during an exposure fails it; the relin
     driver->set_connected(false);
     CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
 }
+
+// The thermal poller's own read meets the pulled camera: an idle camera is found without any client call.
+TEST_CASE("ToupTek Camera Driver - a removal code on the thermal poller's read is a lost link (#3254)",
+          "[touptek][camera][unit][link][issue3254]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));  // the poller is waiting out its first interval
+
+    fake.set_device_gone(true);
+    clock.advance(1s);
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }));
+    CHECK(driver->get_link_fault().find("device not found") != std::string::npos);
+    CHECK(driver->get_device_state().empty());
+
+    fake.set_device_gone(false);
+    driver->set_connected(true);  // the relink closes the handle the poller left and reopens
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+    CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
+}
