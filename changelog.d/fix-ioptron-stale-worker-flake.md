@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **iOptron "a stale worker cannot publish over a newer accepted slew" no longer fails when the newer worker resets the fake first** (AlpacaCore tests): the test's worker gate let the stale worker turn on the fake mount's GOTO rejection after the newer worker had turned it off, so the newer GOTO was refused and `Slewing` never cleared (seen in CI on `main` and `stable/6.0`, 2026-12-10). The newer worker now waits until the stale worker's rejection is on before it turns it off. Reproduced on a fake with 100-200 ms delays added at the race (3 of 3 failed), green with the same delays after the change.
