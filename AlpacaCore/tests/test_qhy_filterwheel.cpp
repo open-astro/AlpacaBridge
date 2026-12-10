@@ -1008,6 +1008,71 @@ TEST_CASE("QHY Filter Wheel Driver - Failed reads and generic SDK errors keep th
     CHECK(warns.warns.load() == 0);
 }
 
+// Issue #3254: a bare USB pull answers the generic error, not a removal code (rig, #1985), so a failed move asks the
+// SDK's camera list; a camera it no longer lists is the same lost link, stamped once.
+TEST_CASE("QHY Filter Wheel Driver - A generic move error from a camera gone from the list drops Connected (#3254)",
+          "[qhy][filterwheel][unit][issue3254]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    LossWarnCounter warns;
+    driver->set_connected(true);
+
+    fake.set_pulled(true);
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
+    CHECK(warns.warns.load() == 1);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+    CHECK(alpacacore::vendor::qhy::consume_integrated_wheel_link_lost_at_for_testing(*driver).has_value());
+
+    fake.set_pulled(false);
+    driver->set_connected(true);  // the relink clears the reason
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// A scan that fails is no evidence: the generic move error keeps the link.
+TEST_CASE("QHY Filter Wheel Driver - A failed camera list is no evidence of a pull (#3254)",
+          "[qhy][filterwheel][unit][issue3254]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    fake.throw_from.insert("move_cfw");
+    fake.throw_from.insert("is_camera_listed");
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    fake.throw_from.clear();
+    driver->set_connected(false);
+}
+
+// The wrapper answers -1 for a failed status read, so a pulled wheel reads as one that never arrives: at the move's
+// deadline the camera list tells a pull from a stalled wheel.
+TEST_CASE(
+    "QHY Filter Wheel Driver - A move still reading -1 past its deadline with the camera gone is a lost link (#3254)",
+    "[qhy][filterwheel][unit][issue3254]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+    driver->set_position(3);
+    fake.cfw_position_script = {-1};
+    CHECK(driver->get_position() == -1);
+
+    fake.cameras.clear();                 // the camera leaves the list; the status read still answers -1
+    CHECK(driver->get_position() == -1);  // inside the deadline: still a moving wheel
+    clock.advance(std::chrono::hours(1));
+    require_alpaca_error([&] { static_cast<void>(driver->get_position()); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
+    driver->set_connected(false);
+}
+
 // Falsified by: qhy_filterwheel_driver.cpp lose_link() copying open_id_ instead of taking it, so the teardown closes a
 // second time and drops the paired camera's reference.
 TEST_CASE("QHY Filter Wheel Driver - A lost wheel releases only its own reference", "[qhy][filterwheel][unit]") {
