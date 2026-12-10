@@ -86,6 +86,10 @@ public:
     /// otherwise show up as a hung [stress] run.
     long long slowest_call_ms() const { return slowest_call_ms_.load(std::memory_order_relaxed); }
 
+    bool is_camera_listed(const std::string& camera_id) override {
+        return locked([&] { return inner_.is_camera_listed(camera_id); });
+    }
+
     std::vector<QHYCameraInfo> enumerate_cameras() override {
         return locked([&] { return inner_.enumerate_cameras(); });
     }
