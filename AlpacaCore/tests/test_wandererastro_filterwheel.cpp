@@ -619,25 +619,6 @@ TEST_CASE("WandererAstro FilterWheel scan - a transient read error does not end 
     CHECK(found[0].model == "WSFW368");
 }
 
-// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp probe_port() breaking out on a LinkDead read instead of
-// backing off until its deadline.
-TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is read until the probe's deadline",
-          "[wandererastro][filterwheel][autodetect]") {
-    alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
-                                                            tree);
-    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20), std::chrono::seconds(60));
-    const std::string port = wheel.slave_path();
-    tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
-
-    const auto started = std::chrono::steady_clock::now();
-    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_filterwheel_ports(); });
-    REQUIRE(wait_until([&] { return alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
-    wheel.sever_link();
-    CHECK(scan.get().empty());
-    CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(3000));
-}
-
 // A read the probe counts, whatever it answers: the back-off is a pace, so only a count can see it.
 namespace {
 std::atomic<int> g_wheel_probe_reads{0};
@@ -652,6 +633,34 @@ ssize_t counting_probe_read(int fd, void* buffer, std::size_t size) {
 }
 }  // namespace
 
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp probe_port() breaking out on a LinkDead read instead of
+// backing off until its deadline.
+TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is read until the probe's deadline",
+          "[wandererastro][filterwheel][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
+                                                            tree);
+    // A token that is no status keeps the probe reading, so the first counted read says it is past open().
+    alpacacore::test::FakeSerialStreamer wheel("noise\n", std::chrono::milliseconds(20));
+    const std::string port = wheel.slave_path();
+    tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
+    g_wheel_probe_reads.store(0);
+    g_wheel_probe_read_fails.store(false);
+    struct RestoreRead {
+        util::TtyReadFn previous;
+        ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
+    } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
+
+    const auto started = std::chrono::steady_clock::now();
+    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_filterwheel_ports(); });
+    // Not the registry claim: a cut between the claim and open() leaves the probe nothing to read.
+    REQUIRE(wait_until([] { return g_wheel_probe_reads.load() > 0; }, std::chrono::seconds(5)));
+    wheel.sever_link();
+    CHECK(scan.get().empty());
+    CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(3000));
+}
+
 // Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:223 probe_port() not backing off after a LinkDead read
 // (`==` to `!=` on the LinkDead test): the loop spins on the hung-up port until the deadline.
 TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is read at a back-off pace, not in a spin",
@@ -660,7 +669,8 @@ TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is re
     alpacacore::test::FakeUsbSerialTree tree;
     const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
                                                             tree);
-    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20), std::chrono::seconds(60));
+    // A token that is no status keeps the probe reading, so the first counted read says it is past open().
+    alpacacore::test::FakeSerialStreamer wheel("noise\n", std::chrono::milliseconds(20));
     const std::string port = wheel.slave_path();
     tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
     g_wheel_probe_reads.store(0);
@@ -671,7 +681,8 @@ TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is re
     } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
 
     auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_filterwheel_ports(); });
-    REQUIRE(wait_until([&] { return alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    // Not the registry claim: a cut between the claim and open() leaves the probe nothing to read.
+    REQUIRE(wait_until([] { return g_wheel_probe_reads.load() > 0; }, std::chrono::seconds(5)));
     wheel.sever_link();
     CHECK(scan.get().empty());
     // A 50 ms pause per failed read over the 3 s window is about 60 reads; a spin makes tens of thousands.
