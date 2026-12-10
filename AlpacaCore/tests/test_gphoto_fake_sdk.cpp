@@ -2506,6 +2506,12 @@ TEST_CASE("GPhoto camera fake - a camera gone from the bus is a lost link with a
     require_alpaca_error([&] { driver->start_exposure(0.01, true); }, alpacacore::AlpacaError::NotConnected);
     CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);  // stamped once, at the first loss
 
+    // A Disconnect of the lost camera completes, closes nothing again and clears the reason (decision 0009 rule 5).
+    const auto closed_before = fake.close_count;
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.close_count == closed_before);
+
     gone.store(false);
     driver->set_connected(true);  // the relink reopens the camera and clears the reason
     REQUIRE(driver->get_connected());
