@@ -199,8 +199,9 @@ public:
     /** @brief Turn the flat panel off. Command "9999". */
     void turn_off_light();
 
-    /// Test seam: @p hook runs on the reader thread with each byte it reads, before the link checks and the cache,
-    /// with no lock held, so a test can latch a loss in that window. Set it before connect(); null clears it.
+    /// Test seam: @p hook runs with each byte read, on the handshake's thread and then on the reader thread, before the
+    /// link checks and the cache, with no lock held, so a test can latch a loss in that window. Set it before
+    /// connect(); null clears it.
     void set_byte_hook_for_testing(std::function<void(char)> hook);
 
 private:

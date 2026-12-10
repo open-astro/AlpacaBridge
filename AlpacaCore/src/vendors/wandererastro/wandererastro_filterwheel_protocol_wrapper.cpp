@@ -11,7 +11,6 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
-#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
@@ -19,22 +18,20 @@
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_protocol_wrapper.h>
-#include <errno.h>
 #include <termios.h>
 
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
 
 #include "wandererastro_serial_scan.h"
+#include "wandererastro_stream_session.h"
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -60,16 +57,6 @@ constexpr int MAX_TOKEN_LEN = 64;
 // The registry owner name for this wrapper's probe AND connected link
 // (issue #1202), see enumerate_wanderer_filterwheel_ports().
 constexpr const char* kSerialOwner = "Wanderer filter wheel";
-
-// Each read waits at most this long, so the reader loop and probe poll their
-// stop flags at the cadence the old VTIME=5 window gave them. The fd is
-// non-blocking (SerialLink), so a retune to VMIN=1/VTIME=0 by another program
-// cannot park a read and hang Disconnect (#1202).
-constexpr int kReadWindowMs = 500;
-
-// A read error that ends the connected link's read loop: the one serial rule (util::SerialLink, #2262: EIO, ENXIO,
-// ENODEV, EBADF). The connected paths feed it to serial_link_.note_error(), which keeps the verdict on the link.
-bool is_hangup_errno(int err) { return util::is_serial_loss_errno(err); }
 
 // 19200 8N1 raw. HUPCL is cleared so DTR stays asserted on close (CH340
 // adapters pulse the MCU reset line via DTR on open; keeping DTR high across
@@ -345,127 +332,56 @@ std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports() {
 
 class WandererFilterWheelProtocolWrapper::Impl {
 public:
-    explicit Impl(util::TaskClock& clock) : clock_(clock) {}
-
-    ~Impl() { disconnect(); }
+    explicit Impl(util::TaskClock& clock) : session_(clock, device()) {}
 
     std::string connect(const FilterWheelConnectionConfig& config) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            // Precondition: connect() requires a disconnected wrapper. While a
-            // session is live the reader thread is joinable; re-spawning it
-            // would overwrite a joinable std::thread and call std::terminate().
-            // Every connect() failure path joins the reader before returning,
-            // so connected_ == false guarantees no live thread.
-            if (connected_) {
-                throw AlpacaException("Wanderer filter wheel already connected; call disconnect() first",
-                                      AlpacaError::InvalidOperation);
-            }
-            config_ = config;
-            connect_hangup_ = false;
-            open_serial();
+        // Ready on the first published slot that carries a firmware date: a frame reading firmware 0 is not yet the
+        // wheel's identity, and a later frame may still carry the date.
+        bool seen = false;
+        int firmware = 0;
+        std::string model;
+        const auto result = session_.handshake(config.serial_port, config.serial_timeout_s * 1000, token_parser(), [&] {
+            seen = true;
+            firmware = status_.firmware_version;
+            model = status_.model;
+            return firmware > 0;
+        });
+        if (result == detail::StreamSession::Handshake::Ready && firmware >= kFilterWheelMinFirmware) {
+            session_.publish();
+            ALPACA_LOG_INFO("WandererAstro",
+                            "Connected to " + model + " filter wheel (firmware " + std::to_string(firmware) + ")");
+            return model;
         }
-
-        // Start the background reader that keeps the latest streamed status.
-        {
-            std::lock_guard<std::mutex> status_lock(status_mutex_);
-            link_.reset(clock_.now());
-            loss_reason_.clear();
-            silent_move_slot_ = 0;
+        if (result == detail::StreamSession::Handshake::Ready) {
+            session_.disconnect();  // the frame it read is dropped with the session
         }
-        link_lost_.store(false);
-        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
-        running_.store(true);
-        reader_thread_ = std::thread([this] { reader_loop(); });
-
-        // Wait for the first valid frame that identifies a Wanderer wheel. A
-        // hangup the reader meets first ends the wait at once and keeps no
-        // loss reason: a session that never started is not lost (decision
-        // 0009, issue #1988 rule 4).
-        auto start = std::chrono::steady_clock::now();
-        const int timeout_ms = config.serial_timeout_s * 1000;
-        FilterWheelStatus s;
-        while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() <
-               timeout_ms) {
-            s = get_status();
-            if (s.valid || hung_up()) {
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-
-        // One decision under mutex_, which the reader's loss path also takes: either the reader sees connected_
-        // and loses the link, or this sees its hangup and fails the connect, whatever frame it holds.
-        const bool firmware_ok = s.firmware_version >= kFilterWheelMinFirmware;
-        bool hangup_before_publish = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            hangup_before_publish = connect_hangup_;
-            connected_ = s.valid && firmware_ok && !hangup_before_publish;
-        }
-        if (!s.valid || hangup_before_publish) {
-            teardown_after_failed_connect();
+        if (result == detail::StreamSession::Handshake::HungUp || !seen) {
             throw AlpacaException("No Wanderer filter wheel status detected on " + config.serial_port,
                                   AlpacaError::NotConnected);
         }
-        if (!firmware_ok) {
-            teardown_after_failed_connect();
-            throw AlpacaException("Wanderer filter wheel firmware " + std::to_string(s.firmware_version) +
-                                      " is too old (minimum " + std::to_string(kFilterWheelMinFirmware) +
-                                      "); update it with the vendor's WandererEmpire application",
-                                  AlpacaError::NotConnected);
-        }
-        ALPACA_LOG_INFO("WandererAstro", "Connected to " + s.model + " filter wheel (firmware " +
-                                             std::to_string(s.firmware_version) + ")");
-        return s.model;
+        throw AlpacaException("Wanderer filter wheel firmware " + std::to_string(firmware) + " is too old (minimum " +
+                                  std::to_string(kFilterWheelMinFirmware) +
+                                  "); update it with the vendor's WandererEmpire application",
+                              AlpacaError::NotConnected);
     }
 
-    void disconnect() {
-        stop_reader();  // no concurrent writer of status_ after this returns
-        // Invalidate the cached status BEFORE clearing connected_, so there is
-        // no window where connected_ is already false but get_status() still
-        // returns a stale valid=true frame.
-        {
-            std::lock_guard<std::mutex> status_lock(status_mutex_);
-            status_ = FilterWheelStatus{};
-            firmware_date_.clear();
-            link_.reset(clock_.now());
-            loss_reason_.clear();  // decision 0009 point 5: a Disconnect clears the loss reason
-            silent_move_slot_ = 0;
-        }
-        std::lock_guard<std::mutex> lock(mutex_);
-        connected_ = false;
-        close_serial();  // a no-op after a lost link: the reader released the port
-        link_lost_.store(false);
-    }
+    void disconnect() { session_.disconnect(); }
 
-    bool link_alive() const { return !link_lost_.load(); }
+    bool link_alive() const { return session_.link_alive(); }
 
-    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return link_lost_at_.consume(); }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return session_.consume_link_lost_at(); }
 
-    std::optional<std::string> link_fault() const {
-        std::lock_guard<std::mutex> lock(status_mutex_);
-        if (!loss_reason_.empty()) {
-            return loss_reason_;
-        }
-        if (!link_.faulted()) {
-            return std::nullopt;
-        }
-        return link_.fault();
-    }
+    std::optional<std::string> link_fault() const { return session_.link_fault(); }
 
-    bool is_connected() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return connected_;
-    }
+    bool is_connected() const { return session_.is_connected(); }
 
     FilterWheelStatus get_status() const {
-        std::lock_guard<std::mutex> lock(status_mutex_);
+        const auto lock = session_.lock_state();
         return status_;
     }
 
     std::optional<std::string> get_firmware_date() const {
-        std::lock_guard<std::mutex> lock(status_mutex_);
+        const auto lock = session_.lock_state();
         if (firmware_date_.empty()) {
             return std::nullopt;
         }
@@ -483,288 +399,98 @@ public:
         // Set before the write: the wheel goes silent as soon as it takes the
         // command, so the longer limit must already apply then.
         {
-            std::lock_guard<std::mutex> status_lock(status_mutex_);
+            const auto lock = session_.lock_state();
             silent_move_slot_ = slot;
         }
         try {
-            send_command(std::to_string(2000 + slot));
+            session_.send(std::to_string(2000 + slot));
         } catch (...) {
-            std::lock_guard<std::mutex> status_lock(status_mutex_);
+            const auto lock = session_.lock_state();
             silent_move_slot_ = 0;  // nothing went on the wire, so no silent move
             throw;
         }
     }
 
-    void calibrate() { send_command("1500002"); }
+    void calibrate() { session_.send("1500002"); }
 
-    void set_byte_hook(std::function<void(char)> hook) { byte_hook_ = std::move(hook); }
+    void set_byte_hook(std::function<void(char)> hook) { session_.set_byte_hook(std::move(hook)); }
 
 private:
-    void ensure_connected_locked() const {
-        if (!connected_) {
-            throw AlpacaException("Wanderer filter wheel not connected", AlpacaError::NotConnected);
-        }
-        if (link_lost_.load()) {
-            throw AlpacaException("Wanderer filter wheel link lost; Connect again once the wheel is back",
-                                  AlpacaError::NotConnected);
-        }
+    detail::StreamDevice device() {
+        return {
+            .name = "Wanderer filter wheel",
+            .log_name = "Filter wheel",
+            .unit = "wheel",
+            .fault_note = "",
+            .serial_owner = kSerialOwner,
+            // Commands are '\r'-terminated (unlike the WandererCover's '\n'),
+            // matching the vendor's INDI reference byte-for-byte.
+            .terminator = '\r',
+            .land = [this] { return land(); },
+            .clear =
+                [this] {
+                    status_ = FilterWheelStatus{};
+                    firmware_date_.clear();
+                    silent_move_slot_ = 0;
+                },
+            .invalidate = [this] { status_.valid = false; },
+            // Issue #237: kFilterWheelLinkSilenceMs without a frame, or kFilterWheelMoveSilenceMs while a commanded
+            // move has not yet reported its slot (the wheel is silent for the whole move).
+            .silence_limit =
+                [this] {
+                    return std::chrono::milliseconds(silent_move_slot_ != 0 ? kFilterWheelMoveSilenceMs
+                                                                            : kFilterWheelLinkSilenceMs);
+                },
+        };
     }
 
-    bool hung_up() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return connect_hangup_;
-    }
-
-    // Decision 0009 point 3 (issue #1988): the port is gone. Caller holds
-    // mutex_ and connected_ is true. The cached status and firmware date are
-    // cleared before link_lost_ is stored, both under status_mutex_, where the
-    // reader re-checks link_lost_ before it stores a frame, so a frame that
-    // races the loss never refills the cache. The reader stops and releases
-    // the port on its way out (it is the only thread reading the fd, so a
-    // writer never closes it underneath a read).
-    void lose_link_locked(const std::string& reason) {
-        {
-            std::lock_guard<std::mutex> status_lock(status_mutex_);
-            status_ = FilterWheelStatus{};
-            firmware_date_.clear();
-            loss_reason_ = reason;
-            link_lost_.store(true);
-        }
-        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
-        link_lost_at_.note(clock_.now());
-        running_.store(false);
-        ALPACA_LOG_ERROR("WandererAstro", "Wanderer filter wheel link lost on " + config_.serial_port + ": " + reason +
-                                              " (port released)");
-    }
-
-    // The reader met a hangup or a fault that stood past the staleness bound.
-    // Before connect() has published the session nothing latches: connect()
-    // sees connect_hangup_ and fails with NotConnected (rule 4). That covers a
-    // staleness loss too, which can only come first when serial_timeout_s is
-    // over the 40 s a fault needs to go stale; the Connect then fails and
-    // keeps no reason, like a hangup. A loss a command write already latched
-    // is kept as it is: one reason, one log line.
-    void end_link_from_reader(const std::string& reason) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_) {
-            connect_hangup_ = true;
-            return;
-        }
-        if (link_lost_.load()) {
-            return;
-        }
-        lose_link_locked(reason);
-    }
-
-    void send_command(const std::string& code) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected_locked();
-        // Commands are '\r'-terminated (unlike the WandererCover's '\n'),
-        // matching the vendor's INDI reference byte-for-byte.
-        const std::string payload = code + "\r";
-        ALPACA_LOG_TRACE("WandererAstro", "FilterWheel command: " + code);
-        if (!serial_link_.write_all(payload)) {
-            const int err = errno;
-            if (serial_link_.lost()) {  // the link's verdict (#2262)
-                const std::string reason = "Serial link lost (errno " + std::to_string(err) + ")";
-                lose_link_locked(reason);
-                throw AlpacaException("Wanderer filter wheel " + reason, AlpacaError::NotConnected);
+    // The connection's token parser. Runs on the reading thread (the handshake's, then the reader's) with no lock
+    // held; each published field waits in pending_ for land(). The parser merges into the last status it published,
+    // so a position update mid-frame keeps the letters and device ID.
+    std::function<bool(char)> token_parser() {
+        return [this, parser = TokenStreamParser{}, published = FilterWheelStatus{}](char ch) mutable {
+            if (!parser.feed(ch, published)) {
+                return false;
             }
-            throw AlpacaException("Serial write failed: " + util::errno_string(err), AlpacaError::DriverException);
-        }
-    }
-
-    void reader_loop() {
-        TokenStreamParser parser;
-        while (running_.load()) {
-            char ch = 0;
-            bool got = false;
-            // Open for the reader's whole life: connect() opens it first, and
-            // disconnect() and a lost link close it only after the reader stops.
-            int fd;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                fd = serial_link_.fd();
-            }
-            // Bounded by poll(), not VTIME: the loop re-checks running_ every
-            // read window even if another program retuned the port to a
-            // blocking VMIN=1/VTIME=0 (#1202).
-            ssize_t r = util::tty_read(fd, &ch, 1, kReadWindowMs);
-            if (r == 1) {
-                got = true;
-                if (byte_hook_) byte_hook_(ch);
-            } else if (r < 0) {
-                const int err = errno;
-                if (is_hangup_errno(err) &&
-                    serial_link_.note_error(err)) {  // the link's verdict (#2262); not after our own close
-                    // The device is gone (decision 0009 point 2(a)): a lost
-                    // link at once, not a silence to wait out.
-                    end_link_from_reader("Serial link lost (errno " + std::to_string(err) + ")");
-                    break;
-                }
-                // Another persistent read error: the read window bounds the
-                // no-data path but not errors, so back off to avoid a CPU spin
-                // until stop_reader() runs.
-                {
-                    std::lock_guard<std::mutex> lock(status_mutex_);
-                    link_.note_read_error(err);
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-            if (check_link_silence(fd)) {
-                break;  // the fault stood past the staleness bound: the link is lost
-            }
-            if (!got) {
-                continue;  // read-window timeout — loop and re-check running_
-            }
-            FilterWheelStatus updated;
-            {
-                std::lock_guard<std::mutex> lock(status_mutex_);
-                if (link_lost_.load()) {
-                    continue;  // a write met the loss: the cache stays cleared
-                }
-                updated = status_;
-                if (!parser.feed(ch, updated)) {
-                    continue;
-                }
-                status_ = updated;
-                if (silent_move_slot_ != 0 && updated.valid && updated.position == silent_move_slot_) {
-                    silent_move_slot_ = 0;  // arrived: idle silence is a dead link again
-                }
-                if (link_.on_frame(clock_.now())) {
-                    ALPACA_LOG_INFO("WandererAstro",
-                                    "Filter wheel: serial link restored, status frames are flowing again");
-                }
-                // Cache the firmware date once (YYYYMMDD int -> YYYY-MM-DD).
-                if (firmware_date_.empty() && updated.valid && updated.firmware_version > 0) {
-                    const int fw = updated.firmware_version;
-                    const int year = fw / 10000;
-                    const int month = (fw / 100) % 100;
-                    const int day = fw % 100;
-                    char buf[16];
-                    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-                        std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", year, month, day);
-                    } else {
-                        // Not a plausible YYYYMMDD — surface the raw integer
-                        // rather than an invalid date.
-                        std::snprintf(buf, sizeof(buf), "%d", fw);
-                    }
-                    firmware_date_ = buf;
-                }
-            }
-        }
-        if (link_lost_.load()) {
-            // Release the port of a lost link here, on the one thread that
-            // reads its fd (decision 0009 point 3). The next connect() or
-            // disconnect() joins this thread.
-            std::lock_guard<std::mutex> lock(mutex_);
-            close_serial();
-        }
-    }
-
-    // Issue #237: latch a link fault after kFilterWheelLinkSilenceMs without
-    // a frame, or kFilterWheelMoveSilenceMs while a commanded move has not yet
-    // reported its slot (the wheel is silent for the whole move). The cache is
-    // invalidated (valid=false) and the driver refuses Position reads and moves
-    // until the next frame clears the latch. On the latching pass only, put back
-    // the line settings if another program retuned the port (#1202): a stream
-    // arriving at the wrong baud never times out a read, so tty_read()'s own
-    // restore would never run. A fault that has stood for util::kLinkStalenessBound
-    // is a lost link (decision 0009 point 2(b), issue #1988): returns true, and
-    // the reader stops. One clock read per pass serves both checks.
-    bool check_link_silence(int fd) {
-        std::optional<std::string> latched;
-        std::optional<std::string> stale;
-        {
-            std::lock_guard<std::mutex> lock(status_mutex_);
-            const auto now = clock_.now();
-            const int limit_ms = silent_move_slot_ != 0 ? kFilterWheelMoveSilenceMs : kFilterWheelLinkSilenceMs;
-            latched = link_.check_silence(now, std::chrono::milliseconds(limit_ms));
-            if (latched.has_value()) {
-                status_.valid = false;
-            }
-            if (link_.fault_stale(now)) {
-                stale = link_.fault();
-            }
-        }
-        if (latched.has_value()) {
-            ALPACA_LOG_ERROR("WandererAstro", "Filter wheel: serial link faulted (" + *latched +
-                                                  "); cached status is invalid until frames resume");
-            util::restore_serial_line_settings(fd);
-        }
-        if (stale.has_value()) {
-            end_link_from_reader(*stale);
+            pending_ = published;
             return true;
+        };
+    }
+
+    // Under the session's state lock.
+    bool land() {
+        status_ = pending_;
+        if (silent_move_slot_ != 0 && pending_.valid && pending_.position == silent_move_slot_) {
+            silent_move_slot_ = 0;  // arrived: idle silence is a dead link again
         }
-        return false;
-    }
-
-    void stop_reader() {
-        running_.store(false);
-        if (reader_thread_.joinable()) {
-            reader_thread_.join();
+        // Cache the firmware date once (YYYYMMDD int -> YYYY-MM-DD).
+        if (firmware_date_.empty() && pending_.valid && pending_.firmware_version > 0) {
+            const int fw = pending_.firmware_version;
+            const int year = fw / 10000;
+            const int month = (fw / 100) % 100;
+            const int day = fw % 100;
+            char buf[16];
+            if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+                std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", year, month, day);
+            } else {
+                // Not a plausible YYYYMMDD — surface the raw integer
+                // rather than an invalid date.
+                std::snprintf(buf, sizeof(buf), "%d", fw);
+            }
+            firmware_date_ = buf;
         }
+        return true;
     }
 
-    // Common teardown for connect() failure paths: join the reader, drop any
-    // cached status (a firmware-rejected connect has already received a valid
-    // frame), then close the port under the lock. Leaves the wrapper fully
-    // reset and reusable for a retry, matching the disconnect() contract that
-    // get_status() is invalid whenever the wrapper is disconnected.
-    void teardown_after_failed_connect() {
-        stop_reader();
-        {
-            std::lock_guard<std::mutex> status_lock(status_mutex_);
-            status_ = FilterWheelStatus{};
-            firmware_date_.clear();
-        }
-        std::lock_guard<std::mutex> lock(mutex_);
-        close_serial();
-    }
-
-    void open_serial() {
-        // SerialLink claims the port before it opens it (a port another
-        // connected device holds is refused untouched, a scan's probe is waited
-        // for) and holds it exclusively until close_serial() (#1202).
-        std::string error;
-        serial_link_ = util::SerialLink::open(config_.serial_port, util::SerialClaimKind::Link, kSerialOwner,
-                                              configure_line, &error);
-        if (!serial_link_) {
-            throw AlpacaException(error, AlpacaError::NotConnected);
-        }
-        tcflush(serial_link_.fd(), TCIOFLUSH);
-    }
-
-    void close_serial() {
-        serial_link_.close();  // releases the port's claim with the fd
-    }
-
-    mutable std::mutex mutex_;         // guards serial handle + connected_/config_
-    mutable std::mutex status_mutex_;  // guards the latest status frame
-    FilterWheelConnectionConfig config_;
-    bool connected_ = false;
-
-    std::atomic<bool> running_{false};
-    std::thread reader_thread_;
-    FilterWheelStatus status_;
-    util::StreamLinkHealth link_;  // issue #237; guarded by status_mutex_
-    util::TaskClock& clock_;       // link_ timing only (issue #730); outlives the wrapper
+    FilterWheelStatus pending_;  // the token parser's last published field; the reading thread only
+    FilterWheelStatus status_;   // guarded by the session's state lock
     // Wire slot (1-8) of the commanded move that has not reported arrival, or 0.
-    // Selects the longer silence limit; guarded by status_mutex_.
+    // Selects the longer silence limit; guarded by the session's state lock.
     int silent_move_slot_ = 0;
     // Firmware date (YYYY-MM-DD), captured once from the first valid frame and
-    // cleared on disconnect; guarded by status_mutex_ alongside status_.
+    // cleared on disconnect; guarded by the session's state lock alongside status_.
     std::string firmware_date_;
-    // Decision 0009 (issue #1988): the loss reason for link_fault(), guarded by
-    // status_mutex_; link_lost_ is the lock-free latch link_alive() reads. Both
-    // are cleared by the next connect() or disconnect().
-    std::string loss_reason_;
-    std::atomic<bool> link_lost_{false};
-    util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3; consumed by the next connect()
-    bool connect_hangup_ = false;  // the reader hung up before connect() published the session; guarded by mutex_
-
-    util::SerialLink serial_link_;  // the claimed, exclusively held port; guarded by mutex_
-    std::function<void(char)> byte_hook_;  // set_byte_hook_for_testing(); set before connect(), read by the reader
+    detail::StreamSession session_;  // last: its destructor joins the reader before the cache dies
 };
 
 // --- WandererFilterWheelProtocolWrapper public interface forwarding ---

@@ -504,8 +504,8 @@ void require_wheel_lost(alpacacore::FilterWheelDriver& driver) {
 
 }  // namespace
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp reader_loop
-// treating a hangup errno as a plain read error for the silence latch (no end_link_from_reader call).
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp read_pass
+// treating a hangup errno as a plain read error for the silence latch (no end of the link).
 TEST_CASE("WandererAstro FilterWheel Driver - a cable pulled with the stream running loses the link at once (#1988)",
           "[wandererastro][filterwheel][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // never advanced: only the hangup can end the link
@@ -548,8 +548,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a command on a pulled cable fails 
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp
-// check_link_silence never asking link_.fault_stale(now), so the fault stands with Connected true.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp
+// check_link_silence never asking health_.fault_stale(now), so the fault stands with Connected true.
 TEST_CASE("WandererAstro FilterWheel Driver - a silence fault standing 30 s loses the link (#1988)",
           "[wandererastro][filterwheel][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // outlives the driver
@@ -582,7 +582,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - a silence fault standing 30 s lose
     CHECK(driver->get_link_fault().empty());
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp disconnect not
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp disconnect not
 // clearing loss_reason_, so the reason outlives the Disconnect.
 TEST_CASE("WandererAstro FilterWheel Driver - the loss reason stays until the next Disconnect or Connect (#1988)",
           "[wandererastro][filterwheel][unit][fake][link-lost]") {
@@ -649,8 +649,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a Connect over a lost link reopens
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(replugged_port));
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp connect's wait
-// loop not checking hung_up(), so it waits out serial_timeout_s.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp handshake() going on past a
+// pass that ended the link, so it waits out serial_timeout_s.
 TEST_CASE("WandererAstro FilterWheel Driver - Connect fails at once when the port hangs up mid-wait (#1988)",
           "[wandererastro][filterwheel][unit][fake][link-lost]") {
     // No frame for 60 s; the master closes 300 ms in. The connect waits up to
@@ -1044,7 +1044,53 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware below the floor
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(wheel.slave_path()));
 }
 
-// Falsified by: caching firmware zero so it masks a valid firmware date for the rest of the connection.
+// Falsified by: wandererastro_stream_session.cpp lose_link_locked() not clearing the cache (the frame is complete
+// before the hangup, so the session publishes and its reader loses the link). Red on main for the cover: its
+// failed Connect kept the frame and the firmware date.
+TEST_CASE(
+    "WandererAstro FilterWheel Protocol Wrapper - a hangup after the first frame of a Connect leaves no status "
+    "behind",
+    "[wandererastro][filterwheel][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    const std::string port = wheel.slave_path();
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    std::string seen;
+    std::atomic<bool> cut{false};
+    // On the 'A' that ends the first whole frame's slot, before the wrapper parses it: pull the cable.
+    wrapper.set_byte_hook_for_testing([&](char ch) {
+        if (cut.load()) return;
+        if (ch == 'A' && seen.ends_with("WSFW368A20260124A3")) {
+            wheel.sever_link();
+            cut.store(true);
+        }
+        seen += ch;
+    });
+    // A wrapper that publishes on that frame loses the link from its reader: wait for that before Connect returns.
+    std::atomic<bool> lost{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (!message.starts_with("Connected to WSFW368")) return;
+            lost.store(wait_until([&] { return !wrapper.link_alive(); }, std::chrono::seconds(5)));
+        });
+    int code = 0;
+    try {
+        wrapper.connect(wheel_config(port));
+    } catch (const alpacacore::AlpacaException& error) {
+        code = error.error_code();
+    }
+    CHECK((code == 0 ? lost.load() : code == alpacacore::AlpacaError::NotConnected));
+    CHECK(cut.load());
+    CHECK_FALSE((wrapper.is_connected() && wrapper.link_alive()));
+    if (code != 0) CHECK_FALSE(wrapper.link_fault().has_value());  // a session that never started is not lost
+    CHECK_FALSE(wrapper.get_status().valid);
+    CHECK_FALSE(wrapper.get_firmware_date().has_value());
+    wrapper.disconnect();
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:347 the handshake ready lambda returning true on
+// firmware zero.
 TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware zero does not mask the first valid date",
           "[wandererastro][filterwheel][unit][fake]") {
     using namespace std::chrono_literals;
@@ -1057,27 +1103,15 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware zero does not m
         if (status.valid && status.firmware_version == 0) saw_zero_frame.store(true);
     });
 
-    // Both snapshots arrive in one write. If Connect polls between them, it correctly rejects zero.
-    // Allow a retry of that ordering so the assertion exercises a session established by the second snapshot.
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        saw_zero_frame.store(false);
-        alpacacore::test::FakeSerialStreamer wheel("WSFW368A0A3A\nWSFW368A20261231A3A\n", 1s, 25ms);
-        try {
-            REQUIRE(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
-        } catch (const alpacacore::AlpacaException& error) {
-            REQUIRE(error.error_code() == alpacacore::AlpacaError::NotConnected);
-            REQUIRE(std::string_view(error.what()).starts_with("Wanderer filter wheel firmware 0 is too old"));
-            continue;
-        }
-        CHECK(saw_zero_frame.load());
-        CHECK(wrapper.get_firmware_date() == "2026-12-31");
-        wrapper.disconnect();
-        return;
-    }
-    FAIL("Connect did not accept the valid snapshot queued immediately after firmware zero");
+    // The handshake is not ready on firmware zero, so Connect waits for the second snapshot and succeeds.
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A0A3A\nWSFW368A20261231A3A\n", 1s, 25ms);
+    REQUIRE(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
+    CHECK(saw_zero_frame.load());
+    CHECK(wrapper.get_firmware_date() == "2026-12-31");
+    wrapper.disconnect();
 }
 
-// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp reader_loop formatting an implausible firmware date as
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp land() formatting an implausible firmware date as
 // YYYY-MM-DD.
 TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a second connect is refused and the firmware date is read",
           "[wandererastro][filterwheel][unit][fake]") {
@@ -1158,7 +1192,7 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a read timeout leaves th
     CHECK(wrapper.get_status().position == 3);
 }
 
-// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp open_serial_locked leaving old status bytes queued.
+// Falsified by: wandererastro_stream_session.cpp handshake() leaving old status bytes queued.
 TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - Connect identifies the current wheel",
           "[wandererastro][filterwheel][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1252,8 +1286,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a failed command preserves the pre
     driver->set_connected(false);
 }
 
-// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp reader_loop not re-checking link_lost_ before it feeds
-// a byte, so the position read across a write's loss refills the cleared cache.
+// Falsified by: wandererastro_stream_session.cpp read_pass not re-checking link_lost_ before a field lands,
+// so the position read across a write's loss refills the cleared cache.
 TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a slot read across a write's loss leaves the cache cleared",
           "[wandererastro][filterwheel][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1293,7 +1327,7 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a slot read across a wri
     CHECK(wrapper.link_alive());
 }
 
-// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp end_link_from_reader not returning when a write
+// Falsified by: wandererastro_stream_session.cpp end_link_from_reader not returning when a write
 // already latched the loss, so the stale fault's reason replaces the write's.
 TEST_CASE(
     "WandererAstro FilterWheel Protocol Wrapper - a write's loss keeps its reason when the fault goes stale after it",
@@ -1437,9 +1471,9 @@ TEST_CASE("WandererAstro FilterWheel Driver - a Disconnect recorded before the c
     CHECK(wheel.commands() == commands_before_reconnect);
 }
 
-// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:512 delete the link_lost_at_.note(clock_.now()) call (no
-// stamp at the loss); wandererastro_filterwheel_protocol_wrapper.cpp:368 delete the link_lost_at_.consume() call (the
-// relink keeps the stamp).
+// Falsified by: wandererastro_stream_session.cpp lose_link_locked delete the link_lost_at_.note(clock_.now()) call (no
+// stamp at the loss); wandererastro_stream_session.cpp handshake delete the link_lost_at_.consume() call (the relink
+// keeps the stamp).
 TEST_CASE(
     "WandererAstro FilterWheel Driver - a lost link is stamped once on the task clock and the next Connect clears it",
     "[wandererastro][filterwheel][unit][fake][link-lost]") {

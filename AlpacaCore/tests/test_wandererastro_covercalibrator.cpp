@@ -419,8 +419,8 @@ void require_cover_lost(alpacacore::CoverCalibratorDriver& driver) {
 
 }  // namespace
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp reader_loop treating a hangup
-// errno as a plain read error for the silence latch (no end_link_from_reader call).
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp read_pass treating a hangup
+// errno as a plain read error for the silence latch (no end of the link).
 TEST_CASE(
     "WandererAstro CoverCalibrator Driver - a cable pulled with the stream running loses the link at once "
     "(#1988)",
@@ -465,8 +465,8 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a command on a pulled cable fa
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp check_link_silence never
-// asking link_.fault_stale(now), so the fault stands with Connected true.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp check_link_silence never
+// asking health_.fault_stale(now), so the fault stands with Connected true.
 TEST_CASE("WandererAstro CoverCalibrator Driver - a silence fault standing 30 s loses the link (#1988)",
           "[wandererastro][covercalibrator][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // outlives the driver
@@ -500,7 +500,7 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a silence fault standing 30 s 
     CHECK(driver->get_link_fault().empty());
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp disconnect not clearing
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp disconnect not clearing
 // loss_reason_, so the reason outlives the Disconnect.
 TEST_CASE("WandererAstro CoverCalibrator Driver - the loss reason stays until the next Disconnect or Connect (#1988)",
           "[wandererastro][covercalibrator][unit][fake][link-lost]") {
@@ -564,8 +564,8 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a Connect over a lost link reo
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(replugged_port));
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp connect's wait loop not
-// checking connect_hangup_, so it waits out serial_timeout_s.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp handshake() going on past a
+// pass that ended the link, so it waits out serial_timeout_s.
 TEST_CASE("WandererAstro CoverCalibrator Driver - Connect fails at once when the port hangs up mid-wait (#1988)",
           "[wandererastro][covercalibrator][unit][fake][link-lost]") {
     // No frame for 60 s; the master closes 300 ms in. The connect waits up to
@@ -925,7 +925,7 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - auto-detect picks the indexed 
     first->set_connected(false);
 }
 
-// Falsified by: wandererastro_protocol_wrapper.cpp reader_loop formatting an implausible firmware date as YYYY-MM-DD.
+// Falsified by: wandererastro_protocol_wrapper.cpp land() formatting an implausible firmware date as YYYY-MM-DD.
 TEST_CASE("WandererAstro Cover Protocol Wrapper - guards, a second connect and the firmware date",
           "[wandererastro][covercalibrator][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
@@ -999,7 +999,7 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - accepts optional status fields
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(cover.slave_path()));
 }
 
-// Falsified by: wandererastro_protocol_wrapper.cpp reader_loop clearing an exactly 256-byte status line.
+// Falsified by: wandererastro_protocol_wrapper.cpp line_parser() clearing an exactly 256-byte status line.
 TEST_CASE("WandererAstro Cover Protocol Wrapper - accepts the maximum line and resynchronizes after overflow",
           "[wandererastro][covercalibrator][unit][fake]") {
     const bool overflow = GENERATE(false, true);
@@ -1025,7 +1025,7 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - accepts the maximum line and r
     wrapper.disconnect();
 }
 
-// Falsified by: wandererastro_protocol_wrapper.cpp open_serial_locked leaving an older cover status queued.
+// Falsified by: wandererastro_stream_session.cpp handshake() leaving an older cover status queued.
 TEST_CASE("WandererAstro Cover Protocol Wrapper - Connect flushes the previous cover status",
           "[wandererastro][covercalibrator][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1038,7 +1038,7 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - Connect flushes the previous c
     wrapper.disconnect();
 }
 
-// Falsified by: wandererastro_protocol_wrapper.cpp reader_loop keeping the previous line in the receive buffer.
+// Falsified by: wandererastro_protocol_wrapper.cpp line_parser() keeping the previous line in the receive buffer.
 TEST_CASE("WandererAstro Cover Protocol Wrapper - adjacent status lines publish independently",
           "[wandererastro][covercalibrator][unit][fake]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1119,6 +1119,53 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - a write or read that fails on 
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
+// Falsified by: wandererastro_stream_session.cpp lose_link_locked() not clearing the cache (the frame is complete
+// before the hangup, so the session publishes and its reader loses the link). Red on main for the cover: its
+// failed Connect kept the frame and the firmware date.
+TEST_CASE("WandererAstro Cover Protocol Wrapper - a hangup after the first frame of a Connect leaves no status behind",
+          "[wandererastro][covercalibrator][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
+    const std::string port = cover.slave_path();
+    wanderer::WandererProtocolWrapper wrapper(clock);
+    std::string line;
+    std::atomic<bool> cut{false};
+    // On the last byte of the first whole frame, before the wrapper parses it: pull the cable.
+    wrapper.set_byte_hook_for_testing([&](char ch) {
+        if (cut.load()) return;
+        if (ch != '\n') {
+            line += ch;
+            return;
+        }
+        if (line + '\n' == kCoverFrame) {
+            cover.sever_link();
+            cut.store(true);
+        }
+        line.clear();
+    });
+    // A wrapper that publishes on that frame loses the link from its reader: wait for that before Connect returns.
+    std::atomic<bool> lost{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (!message.starts_with("Connected to WandererCoverV4Pro")) return;
+            lost.store(wait_until([&] { return !wrapper.link_alive(); }, std::chrono::seconds(5)));
+        });
+    int code = 0;
+    try {
+        wrapper.connect(cover_config(port));
+    } catch (const alpacacore::AlpacaException& error) {
+        code = error.error_code();
+    }
+    CHECK((code == 0 ? lost.load() : code == alpacacore::AlpacaError::NotConnected));
+    CHECK(cut.load());
+    CHECK_FALSE((wrapper.is_connected() && wrapper.link_alive()));
+    if (code != 0) CHECK_FALSE(wrapper.link_fault().has_value());  // a session that never started is not lost
+    CHECK_FALSE(wrapper.get_status().valid);
+    CHECK_FALSE(wrapper.get_firmware_date().has_value());
+    wrapper.disconnect();
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
 // Falsified by: wandererastro_covercalibrator_driver.cpp setting an invalid cover target or engaging the panel
 // after a command write fails.
 TEST_CASE("WandererAstro CoverCalibrator Driver - failed commands preserve an active move and an off panel",
@@ -1180,7 +1227,7 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - only unlisted models warn at c
     CHECK(warnings.load() == (unknown ? 1 : 0));
 }
 
-// Falsified by: wandererastro_protocol_wrapper.cpp reader_loop not re-checking link_lost_ before it stores a frame,
+// Falsified by: wandererastro_stream_session.cpp read_pass not re-checking link_lost_ before a frame lands,
 // so a frame read across a write's loss refills the cleared cache.
 TEST_CASE("WandererAstro Cover Protocol Wrapper - a frame read across a write's loss leaves the cache cleared",
           "[wandererastro][covercalibrator][unit][fake][link-lost]") {
@@ -1217,7 +1264,7 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - a frame read across a write's 
     CHECK(wrapper.link_alive());
 }
 
-// Falsified by: wandererastro_protocol_wrapper.cpp end_link_from_reader not returning when a write already latched
+// Falsified by: wandererastro_stream_session.cpp end_link_from_reader not returning when a write already latched
 // the loss, so the stale fault's reason replaces the write's.
 TEST_CASE("WandererAstro Cover Protocol Wrapper - a write's loss keeps its reason when the fault goes stale after it",
           "[wandererastro][covercalibrator][unit][fake][link-lost]") {
@@ -1482,9 +1529,9 @@ TEST_CASE("WandererAstro Cover Protocol Wrapper - A normal disconnect retains th
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
 }
 
-// Falsified by: wandererastro_protocol_wrapper.cpp:452 delete the link_lost_at_.note(clock_.now()) call (no stamp at
-// the loss); wandererastro_protocol_wrapper.cpp:304 delete the link_lost_at_.consume() call (the relink keeps the
-// stamp).
+// Falsified by: wandererastro_stream_session.cpp lose_link_locked delete the link_lost_at_.note(clock_.now()) call (no
+// stamp at the loss); wandererastro_stream_session.cpp handshake delete the link_lost_at_.consume() call (the relink
+// keeps the stamp).
 TEST_CASE(
     "WandererAstro CoverCalibrator Driver - a lost link is stamped once on the task clock and the next Connect clears "
     "it",
