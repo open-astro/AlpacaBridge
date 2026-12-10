@@ -17,6 +17,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -65,6 +66,10 @@ std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, in
 /// while still connected. Pass an empty function to clear it; a driver that is
 /// not a ToupTek-family camera ignores it.
 void set_disconnect_gap_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+
+/// Test seam (issue #3254): reads and clears the loss stamp (decision 0009 rule 3) of a ToupTek-family camera;
+/// throws std::bad_cast for any other driver.
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver);
 
 /// Test seam: replaces how the PulseGuide timer's thread is spawned, so a case can
 /// refuse it (throw std::system_error, as the OS does on EAGAIN). Set before the
