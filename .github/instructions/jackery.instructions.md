@@ -124,6 +124,12 @@ where a case needs a second unit), made-up GUID bytes and addresses of the form 
   `sudo rfkill unblock bluetooth` once; `scripts/host_setup.sh` prints that hint when it sees the block.
 - A Pi 4 shares one radio between Wi-Fi and Bluetooth. On the rig it connected only with the hotspot off. A USB
   Bluetooth adapter helps.
+- The StellaVita (CM4) on-board radio also serves its hotspot. Outdoors on 2026-12-10, among many Wi-Fi networks and
+  with the mount on the hotspot, it heard other Bluetooth devices but no advert from a unit one foot away, while a
+  Mac beside it heard that unit's full advert about 17 times a second. Restarting `bluetooth`, power-cycling the unit
+  and turning off a nearby router's 2.4 GHz did not help. Recommend a USB Bluetooth adapter for field use.
+- Before you call a unit silent, listen with a second radio (another computer or a phone scanner app). A board
+  that does not hear the unit looks the same to the driver as a unit whose wireless is asleep.
 - `bluez` is a `Recommends` in `debian/control`. The stock D-Bus policy lets the service user scan, connect and
   write; no group or polkit rule is needed.
 - `debian/alpacabridge.service` sets no `RestrictAddressFamilies`. If one is ever added it must keep `AF_UNIX`, or
