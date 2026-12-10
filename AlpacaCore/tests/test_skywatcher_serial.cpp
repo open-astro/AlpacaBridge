@@ -759,11 +759,16 @@ TEST_CASE("SkyWatcher serial - a poll that fails while a reply or a settle waits
     // The errno the next POLLIN poll fails with, once; 0 polls the tty.
     std::atomic<int> poll_errno{0};
     std::atomic<int> failed_polls{0};
+    // How long the failing poll stalls before it reports the errno, once.
+    std::atomic<int> stall_ms{0};
     sw::SkyWatcherOsCalls os;
     os.poll = [&](int fd, short events, int timeout_ms) {
         if (events == POLLIN) {
             if (const int err = poll_errno.exchange(0); err != 0) {
                 failed_polls.fetch_add(1);
+                if (const int stall = stall_ms.exchange(0); stall > 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(stall));
+                }
                 errno = err;
                 return -1;
             }
@@ -796,6 +801,18 @@ TEST_CASE("SkyWatcher serial - a poll that fails while a reply or a settle waits
         CHECK(proto.inquire_position(1) == 0x812345);
         CHECK(failed_polls.load() == 1);
         CHECK(board.count_frames('j') == j_frames + 1);
+    }
+    SECTION("a settle poll interrupted after the window closed ends the drain") {
+        board.set_muted(true);
+        CHECK(alpacacore::test::error_code_of([&] { (void)proto.inquire_position(1); }) ==
+              static_cast<int>(alpacacore::AlpacaError::DriverException));
+        board.set_muted(false);
+        poll_errno = EINTR;
+        stall_ms = 250;  // past the 200 ms settle window: the re-entered loop finds no time left
+        CHECK(proto.inquire_position(1) == 0x812345);
+        CHECK(failed_polls.load() == 1);
+        // Falsified by: dropping the `remaining <= 0` break in settle_serial (the drain would
+        // call poll with a non-positive timeout and the command would hang or misread).
     }
     SECTION("a poll error that says the device is gone loses the link") {
         poll_errno = EIO;
