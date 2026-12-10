@@ -428,6 +428,24 @@ TEST_CASE("ToupTek Camera Driver - TEC cache ages on the task clock", "[touptek]
     driver->set_connected(false);
 }
 
+// ascom-contract.instructions.md: "An SDK failure reading `CoolerPower` is the driver's normal error, never `0.0`."
+// Falsified by: get_cooler_power catching the TEC read's exception and answering 0.0 (issue #3377).
+TEST_CASE("ToupTek Camera Driver - CoolerPower raises the SDK error when the TEC voltage read throws",
+          "[touptek][camera][unit][taskclock]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.throw_from.insert("get_tec_voltage_deciV");
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    // The poller's first tick reads the temperature, then fails the voltage read and keeps going.
+    REQUIRE(spin_until([&] { return fake.call_count("get_tec_voltage_deciV") >= 1; }));
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    REQUIRE(driver->get_can_get_cooler_power());
+    require_alpaca_error([&] { (void)driver->get_cooler_power(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(fake.call_count("get_tec_voltage_deciV") == 2);  // the getter's own live read failed too
+    driver->set_connected(false);
+}
+
 TEST_CASE("ToupTek Camera Driver - exposure deadline reads the task clock", "[touptek][camera][unit][taskclock]") {
     alpacacore::test::FakeTaskClock clock;
     auto fake = make_fake_camera();
@@ -797,8 +815,8 @@ TEST_CASE("ToupTek Camera Driver - Connected binning and start position keep the
 TEST_CASE("ToupTek Camera Driver - Connected cooler members read and write the TEC registers",
           "[touptek][camera][unit]") {
     // Falsified by: set_cooler_on not reaching put_tec_enable, get_cooler_on not reading get_tec_enable,
-    // set_set_ccd_temperature dropping the deci-degree scaling, get_set_ccd_temperature reading the live
-    // temperature, or get_heat_sink_temperature returning something other than the sensor reading (21.0 C).
+    // set_set_ccd_temperature dropping the deci-degree scaling, or get_set_ccd_temperature reading the live
+    // temperature. HeatSinkTemperature is not the sensor reading (#3375).
     auto fake = fake_with_one_camera();
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
     driver->set_connected(true);
@@ -813,7 +831,6 @@ TEST_CASE("ToupTek Camera Driver - Connected cooler members read and write the T
     driver->set_set_ccd_temperature(-10.4);
     CHECK(fake.call_count("put_tec_target_deciC") == 1);
     CHECK(near(driver->get_set_ccd_temperature(), -10.4));
-    CHECK(near(driver->get_heat_sink_temperature(), 21.0));
 
     driver->set_connected(false);
 }
@@ -892,6 +909,34 @@ TEST_CASE("ToupTek Camera Driver - The FakeToupTekSDK frame follows the exposure
     CHECK_FALSE(driver->get_image_ready());
     driver->abort_exposure();
     driver->set_connected(false);
+}
+
+TEST_CASE("ToupTek Camera Driver - A set point beyond the int range is InvalidValue, not wrapped into range",
+          "[touptek][camera][unit]") {
+    // Falsified by: set_set_ccd_temperature narrowing lround(temperature * 10) to int with no range check, so
+    // 429496730 C (4294967300 deci-C, which wraps to 4) and 1e300, NaN or infinity (lround out of range) reach the
+    // TEC as some other set point and are accepted; or the check moving below ensure_connected(), so a disconnected
+    // camera says NotConnected.
+    auto fake = fake_with_one_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+
+    driver->set_set_ccd_temperature(-10.0);
+    const double inf = std::numeric_limits<double>::infinity();
+    for (const double setpoint :
+         {1e300, -1e300, 429496730.0, -429496730.0, inf, -inf, std::numeric_limits<double>::quiet_NaN()}) {
+        INFO("set point " << setpoint);
+        require_alpaca_error([&] { driver->set_set_ccd_temperature(setpoint); }, alpacacore::AlpacaError::InvalidValue);
+        CHECK(near(driver->get_set_ccd_temperature(), -10.0));  // a refused write leaves the target alone
+    }
+    CHECK(fake.call_count("put_tec_target_deciC") == 1);
+
+    // The refusal comes before the connection check, so a disconnected camera also says InvalidValue.
+    driver->set_connected(false);
+    for (const double setpoint : {1e300, std::numeric_limits<double>::quiet_NaN()}) {
+        INFO("disconnected set point " << setpoint);
+        require_alpaca_error([&] { driver->set_set_ccd_temperature(setpoint); }, alpacacore::AlpacaError::InvalidValue);
+    }
 }
 
 TEST_CASE("ToupTek Camera Driver - A camera without a TEC refuses cooler on", "[touptek][camera][unit]") {
@@ -1180,6 +1225,21 @@ TEST_CASE("ToupTek Camera Driver - a StartExposure wakes a body the watchdog lef
     CHECK(std::chrono::steady_clock::now() - t0 < 1s);
     CHECK(wait_until([&] { return frame_ready(*driver); }));
     CHECK(driver->get_last_exposure_duration() == 0.01);
+    driver->set_connected(false);
+}
+
+// ICameraV4 HeatSinkTemperature is "the current heat sink (aka ambient) temperature" and raises
+// PropertyNotImplemented when it is not available. Toupcam_get_Temperature is "the temperature of the sensor"
+// (toupcam.h), so it is not a substitute (the rule QHY follows since #773); the fake offers no ambient reading.
+// Falsified by: touptek_camera_driver.cpp get_heat_sink_temperature() returning get_ccd_temperature().
+TEST_CASE("ToupTek Camera Driver - HeatSinkTemperature is not the sensor temperature", "[touptek][camera][unit]") {
+    auto fake = fake_with_one_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_can_set_ccd_temperature());
+    CHECK(near(driver->get_ccd_temperature(), 21.0));
+    require_alpaca_error([&] { (void)driver->get_heat_sink_temperature(); },
+                         alpacacore::AlpacaError::PropertyNotImplemented);
     driver->set_connected(false);
 }
 

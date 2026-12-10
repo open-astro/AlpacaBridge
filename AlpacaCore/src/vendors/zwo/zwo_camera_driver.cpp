@@ -555,7 +555,12 @@ public:
         return camera_info_valid_ && camera_info_.has_shutter;
     }
 
-    double get_heat_sink_temperature() const override { return get_ccd_temperature(); }
+    double get_heat_sink_temperature() const override {
+        ensure_connected();
+        // ASICamera2.h has no heat-sink or ambient reading; ASI_TEMPERATURE is the sensor, not a substitute (#3375).
+        throw AlpacaException("HeatSinkTemperature is not available for ZWO cameras",
+                              AlpacaError::PropertyNotImplemented);
+    }
 
     // A copy of the frame the body downloaded; no SDK call (decision 0016 rule 1).
     ImageArray get_image_array() const override {
