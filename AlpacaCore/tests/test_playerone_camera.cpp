@@ -1393,7 +1393,7 @@ TEST_CASE("Player One Camera Driver - a cancelled exposure body stops the SDK ex
 
     clock.advance(100ms);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);  // the watchdog cancels the body
-    CHECK(wait_until([&] { return sdk.stop_count() == 1; }));
+    CHECK(wait_until([&] { return sdk.stop_count() == 1; }, std::chrono::seconds(1)));
     CHECK(wait_until([&] {
         try {
             driver->set_start_x(0);  // the exposure is no longer running: the settings unlock
@@ -3585,4 +3585,163 @@ TEST_CASE("Player One Camera Driver - the exposure after a bin change pushes the
     CHECK(sdk.image_size_set_count() == sizes + 1);
     CHECK(sdk.last_set_image_size() == std::pair{8, 4});
     driver->set_connected(false);
+}
+
+// --- Decision 0009: a pulled camera is a lost link (issue #3254) ----------------------------------------------------
+
+namespace {
+
+std::string not_connected_text(const std::function<void()>& fn) {
+    try {
+        fn();
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::NotConnected);
+        return e.what();
+    }
+    FAIL("expected NotConnected");
+    return {};
+}
+
+}  // namespace
+
+// Rig evidence (#2717, 2026-11-28): after a bare USB pull the SDK answers POA_TEMPERATURE with -300 and POA_OK.
+TEST_CASE("Player One Camera Driver - a -300 CCDTemperature is a lost link, never a reading (#3254)",
+          "[playerone][camera][unit][link][issue3254]") {
+    using alpacacore::vendor::playerone::consume_link_lost_at_for_testing;
+    alpacacore::test::FakePlayerOneSDK sdk;
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());
+
+    clock.advance(1s);
+    const auto lost_at = clock.now();
+    sdk.set_temperature(-300.0);
+    const std::string reason = not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+    CHECK(reason.find("-300") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault() == reason);
+    CHECK(not_connected_text([&] { (void)driver->get_camera_state(); }) == reason);
+    CHECK(sdk.close_count() == 1);  // the dead handle is closed at the loss
+
+    clock.advance(5s);
+    (void)not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+    CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);  // stamped once
+    CHECK(sdk.close_count() == 1);
+
+    sdk.set_temperature(-5.0);
+    driver->set_connected(true);  // the relink reopens the camera and clears the reason
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(driver->get_ccd_temperature() == -5.0);
+    CHECK(sdk.open_count() == 2);
+    driver->set_connected(false);
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+TEST_CASE("Player One Camera Driver - a removal code on a device call is a lost link; the next Connect clears it",
+          "[playerone][camera][unit][link][issue3254]") {
+    using alpacacore::vendor::playerone::consume_link_lost_at_for_testing;
+    alpacacore::test::FakePlayerOneSDK sdk;
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+
+    sdk.set_device_gone(true);
+    const std::string reason = not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+    CHECK(reason.find("device not found") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(sdk.close_count() == 1);
+
+    sdk.set_device_gone(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed the stamp
+    driver->set_connected(false);
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// A pulse whose turn-off meets the pulled camera keeps a failure that refuses a Disconnect of a connected camera; a
+// Disconnect of the lost camera must still complete (decision 0009 rule 4).
+TEST_CASE("Player One Camera Driver - a Disconnect of a camera lost during a pulse completes (#3254)",
+          "[playerone][camera][unit][link][issue3254]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+
+    driver->pulse_guide(0, 500);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    sdk.set_temperature(-300.0);
+    (void)not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+
+    // The Disconnect cancels the pulse wait; its turn-off meets the closed camera and fails.
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// A loss while an exposure body is inside the SDK fails the exposure with the loss reason and keeps the open until the
+// body is out; the next Connect joins the failed body, closes the old open and reopens (decision 0009 rule 3).
+// Falsified by: playerone_camera_driver.cpp:1466 `if (!session_.busy())` becomes `if (true)` (the open closes under the
+// body); :278 the relink `session_.disconnect_and_join();` is deleted (the loss failure survives the relink).
+TEST_CASE("Player One Camera Driver - a loss during an exposure fails it and the relink joins the body (#3254)",
+          "[playerone][camera][unit][link][issue3254]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_hold_image_data(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(0.001, true);
+    REQUIRE(wait_until([&] { return sdk.image_data_started(); }));
+
+    sdk.set_temperature(-300.0);
+    const std::string reason = not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+    CHECK(reason.find("-300") != std::string::npos);
+    try {
+        (void)driver->get_image_ready();
+        FAIL("ImageReady must raise the loss reason");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()).find(reason) != std::string::npos);
+    }
+    CHECK(sdk.close_count() == 0);  // the body is still inside the SDK: its open stays
+
+    sdk.set_hold_image_data(false);
+    REQUIRE(wait_until([&] { return sdk.image_data_finished(); }));
+    sdk.set_temperature(-5.0);
+    driver->set_connected(true);  // joins the failed body, closes the old open, reopens
+    REQUIRE(driver->get_connected());
+    CHECK(sdk.close_count() == 1);
+    CHECK(sdk.open_count() == 2);
+    CHECK_FALSE(driver->get_image_ready());  // the loss failure went with the joined body
+    driver->set_connected(false);
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// The loss fails the exposure in flight: a body still polling for the frame is cancelled and stops the SDK exposure,
+// while its open stays until the next Connect.
+// Falsified by: playerone_camera_driver.cpp:1465 the line `session_.fail(reason);` is deleted (the body is never
+// cancelled, so no SDK stop follows the loss).
+TEST_CASE("Player One Camera Driver - a loss during an exposure cancels a body polling for the frame (#3254)",
+          "[playerone][camera][unit][link][issue3254]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(8.0, true);
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() > 0; }));
+
+    sdk.set_temperature(-300.0);
+    (void)not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+    // the cancelled body stopped the SDK exposure
+    CHECK(wait_until([&] { return sdk.stop_count() == 1; }, std::chrono::seconds(1)));
+    CHECK(sdk.close_count() == 0);
+
+    sdk.set_temperature(-5.0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(sdk.close_count() == 1);
+    CHECK_FALSE(driver->get_image_ready());
+    driver->set_connected(false);
+    CHECK(sdk.open_count() == sdk.close_count());
 }
