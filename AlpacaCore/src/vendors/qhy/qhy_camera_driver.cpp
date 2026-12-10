@@ -22,6 +22,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/vendor/qhy/detail/qhy_enumeration.h>
 #include <alpacacore/vendor/qhy/qhy_camera_driver.h>
 #include <alpacacore/vendor/qhy/qhy_sdk_wrapper.h>
 #include <alpacacore/version.h>
@@ -1905,20 +1906,13 @@ private:
         }
     }
 
-    // True unless the SDK's camera list is readable and no longer holds @p id: a scan that fails is no evidence.
+    // True unless the SDK's camera list is readable and no longer holds @p id: a scan that failed is no evidence.
     bool camera_listed(const std::string& id) {
         try {
-            for (const auto& camera : sdk_.enumerate_cameras()) {
-                if (camera.camera_id == id) return true;
-            }
-            return false;
+            return sdk_.is_camera_listed(id);
         } catch (const std::exception&) {
             return true;
         }
-    }
-
-    static std::string unlisted_reason(const std::string& id) {
-        return "QHY camera " + id + " is no longer listed by the SDK";
     }
 
     // Loss evidence from a failed SDK call (decision 0009 point 2): the wrapper's NotConnected (a removal code), or a
@@ -1933,8 +1927,8 @@ private:
         if (camera_listed(id)) {
             return {};
         }
-        note_loss(captured, unlisted_reason(id));
-        return unlisted_reason(id);
+        note_loss(captured, detail::unlisted_reason(id));
+        return detail::unlisted_reason(id);
     }
 
     // One device call: a removal answer from it is a lost link at once, and the caller gets NotConnected with the

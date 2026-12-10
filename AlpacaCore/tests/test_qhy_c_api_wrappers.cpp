@@ -625,6 +625,21 @@ TEST_CASE("QHY C API wrapper - the removal code on an exposure call is NotConnec
     CHECK_FALSE(sdk().get_single_frame("QHY5III678M-3", buffer.data(), w, h, bpp, channels));
 }
 
+// Issue #3254: the camera list answers whether a camera is still on the bus; a failed scan is a throw.
+TEST_CASE("QHY C API wrapper - is_camera_listed answers from the scan, and a failed scan throws",
+          "[qhy][qhy-c-api][issue3254]") {
+    fq::reset();
+    (void)sdk().enumerate_cameras();  // the resource comes up through the wrapper
+    add_camera("QHY294M-1", "QHY294M");
+    CHECK(sdk().is_camera_listed("QHY294M-1"));
+    CHECK_FALSE(sdk().is_camera_listed("QHY294M-9"));
+
+    fq::qhy().script("ScanQHYCCD", {kError});
+    CHECK(error_code_of([] { (void)sdk().is_camera_listed("QHY294M-1"); }) == AlpacaError::DriverException);
+    CHECK(sdk().is_camera_listed("QHY294M-1"));  // the next scan answers again
+    fq::reset();
+}
+
 TEST_CASE("QHY C API wrapper - a guide pulse and a cooler step pass their values through", "[qhy][qhy-c-api]") {
     fq::reset();
     auto& camera = add_camera("QHY5III462C-2", "QHY5III462C");

@@ -16,6 +16,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/vendor/qhy/detail/qhy_enumeration.h>
 #include <alpacacore/vendor/qhy/qhy_filterwheel_driver.h>
 #include <alpacacore/vendor/qhy/qhy_sdk_wrapper.h>
 #include <alpacacore/version.h>
@@ -389,13 +390,10 @@ private:
         }
     }
 
-    // True unless the SDK's camera list is readable and no longer holds @p id: a scan that fails is no evidence.
+    // True unless the SDK's camera list is readable and no longer holds @p id: a scan that failed is no evidence.
     bool camera_listed(const std::string& id) const {
         try {
-            for (const auto& camera : sdk_.enumerate_cameras()) {
-                if (camera.camera_id == id) return true;
-            }
-            return false;
+            return sdk_.is_camera_listed(id);
         } catch (const std::exception&) {
             return true;
         }
@@ -407,7 +405,7 @@ private:
         if (camera_listed(id)) {
             return {};
         }
-        const std::string reason = "QHY camera " + id + " is no longer listed by the SDK";
+        const std::string reason = detail::unlisted_reason(id);
         if (link_.mark_lost(word)) {
             link_lost_at_.note(clock_.now());
             lose_link(reason);

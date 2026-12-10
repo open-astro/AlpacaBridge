@@ -187,8 +187,9 @@ public:
         sync_.removing_fn = fn;
     }
 
-    /// A bare USB pull (issue #3254): every later call except enumerate_cameras() and close_camera() throws the generic
-    /// DriverException, as the SDK's QHYCCD_ERROR does on the rig (#1985), and enumerate_cameras() lists nothing.
+    /// A bare USB pull (issue #3254): every later call except enumerate_cameras(), is_camera_listed() and
+    /// close_camera() throws the generic DriverException, as the SDK's QHYCCD_ERROR does on the rig (#1985), and the
+    /// camera list holds nothing.
     /// Locked, so a case may pull and restore the camera while the driver's workers run.
     void set_pulled(bool pulled) {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
@@ -411,6 +412,18 @@ public:
             if (sync_.pulled) return {};
         }
         return cameras;
+    }
+
+    // Issue #3254. The real wrapper throws when the scan itself failed (set throw_from "is_camera_listed"), and a
+    // pulled camera is not listed.
+    bool is_camera_listed(const std::string& camera_id) override {
+        hit("is_camera_listed");
+        require_resource();
+        {
+            std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+            if (sync_.pulled) return false;
+        }
+        return known_id(camera_id);
     }
 
     bool get_camera_model(const std::string& camera_id, std::string& model) override {
@@ -886,8 +899,9 @@ private:
         bool failing = false;
         {
             std::lock_guard<std::mutex> lock(sync_.calls_mutex);
-            failing = sync_.failing_fn == fn || (sync_.pulled && std::string_view(fn) != "enumerate_cameras" &&
-                                                 std::string_view(fn) != "close_camera");
+            failing = sync_.failing_fn == fn ||
+                      (sync_.pulled && std::string_view(fn) != "enumerate_cameras" &&
+                       std::string_view(fn) != "is_camera_listed" && std::string_view(fn) != "close_camera");
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);

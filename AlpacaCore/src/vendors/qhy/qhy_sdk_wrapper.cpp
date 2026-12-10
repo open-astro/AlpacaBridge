@@ -244,6 +244,12 @@ std::vector<QHYCameraInfo> QHYSDKWrapper::enumerate_cameras() {
     return detail::enumerate_cameras(ScanQHYCCD, GetQHYCCDId, GetQHYCCDModel, pimpl_->handles.size());
 }
 
+bool QHYSDKWrapper::is_camera_listed(const std::string& camera_id) {
+    std::lock_guard<std::mutex> lock(pimpl_->mutex);
+    pimpl_->ensure_resource();
+    return detail::camera_listed(ScanQHYCCD, GetQHYCCDId, camera_id);
+}
+
 bool QHYSDKWrapper::get_camera_model(const std::string& camera_id, std::string& model) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex);
     pimpl_->ensure_resource();

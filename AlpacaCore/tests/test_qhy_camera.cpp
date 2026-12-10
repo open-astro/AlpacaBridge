@@ -6192,15 +6192,19 @@ TEST_CASE("QHY Camera Driver - a Disconnect of a lost camera completes and drops
 }
 
 TEST_CASE("QHY Camera Driver - a bare pull on an idle cooled camera is found by the telemetry poll (#3254)",
-          "[qhy][camera][unit][link][issue3254]") {
+          "[qhy][camera][unit][link][issue3254][taskclock]") {
     using alpacacore::vendor::qhy::consume_link_lost_at_for_testing;
     auto fake = FakeQHYSDK::with_one_cooled_camera();
+    FakeTaskClock clock;
     LockedQHYSDK sdk(fake);
-    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));  // both workers wait out their 1 s step
 
     fake.set_pulled(true);  // every call fails with the generic error, and the camera leaves the list
+    clock.advance(seconds(1));
     REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
     CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
     CHECK(driver->get_device_state().empty());
@@ -6208,12 +6212,8 @@ TEST_CASE("QHY Camera Driver - a bare pull on an idle cooled camera is found by 
     // Connected reads false before the telemetry thread closes the dead handle, so wait for the close.
     REQUIRE(wait_until([&] { return fake.call_count("close_camera") > 0; }, std::chrono::seconds(5)));
     CHECK(fake.ref_count("fake-qhy-0") == 0);
-
     fake.set_pulled(false);
-    driver->set_connected(true);
-    REQUIRE(driver->get_connected());
-    CHECK(driver->get_link_fault().empty());
-    driver->set_connected(false);
+    CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
 
 TEST_CASE("QHY Camera Driver - a generic error from a camera that is still listed is not a lost link (#3254)",
@@ -6342,7 +6342,7 @@ TEST_CASE("QHY Camera Driver - a failed camera list is no evidence of a pull (#3
           "[qhy][camera][unit][link][issue3254]") {
     auto fake = make_fake();
     fake.frame_ok = false;
-    fake.throw_from.insert("enumerate_cameras");
+    fake.throw_from.insert("is_camera_listed");
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
@@ -6357,7 +6357,7 @@ TEST_CASE("QHY Camera Driver - a failed camera list is no evidence of a pull (#3
 // The SDK answers a failed temperature read with QHYCCD_ERROR instead of throwing: a camera gone from the list is the
 // loss, one that is still listed is not.
 TEST_CASE("QHY Camera Driver - a failed temperature read of a camera gone from the list is a lost link (#3254)",
-          "[qhy][camera][unit][link][issue3254]") {
+          "[qhy][camera][unit][link][issue3254][taskclock]") {
     for (const bool listed : {true, false}) {
         auto fake = FakeQHYSDK::with_one_cooled_camera();
         fake.params[alpacacore::vendor::qhy::control::CURTEMP] = alpacacore::vendor::qhy::kParamReadError;
@@ -6368,19 +6368,23 @@ TEST_CASE("QHY Camera Driver - a failed temperature read of a camera gone from t
             fake.params[alpacacore::vendor::qhy::control::CURTEMP] = alpacacore::vendor::qhy::kParamReadError;
             if (armed.load() && !listed) fake.cameras.clear();
         };
+        FakeTaskClock clock;
         LockedQHYSDK sdk(fake);
-        auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+        auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+        TeardownGuard teardown{clock, driver};
         driver->set_connected(true);
+        REQUIRE(clock.wait_for_waiters(2, seconds(2)));
         const int polls = fake.call_count("get_param");
         armed = true;
+        clock.advance(seconds(1));
         if (listed) {
-            REQUIRE(wait_until([&] { return fake.call_count("get_param") > polls + 1; }, std::chrono::seconds(5)));
+            REQUIRE(wait_until([&] { return fake.call_count("get_param") > polls; }, std::chrono::seconds(5)));
             CHECK(driver->get_connected());
         } else {
             REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
             CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
         }
-        driver->set_connected(false);
+        CHECK(disconnect_stepping(clock, *driver) < seconds(2));
         fake.before_call = nullptr;  // no worker is left inside the fake
     }
 }

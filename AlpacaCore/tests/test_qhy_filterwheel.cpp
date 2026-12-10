@@ -1025,7 +1025,7 @@ TEST_CASE("QHY Filter Wheel Driver - A failed camera list is no evidence of a pu
     auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
     fake.throw_from.insert("move_cfw");
-    fake.throw_from.insert("enumerate_cameras");
+    fake.throw_from.insert("is_camera_listed");
     require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::DriverException);
     CHECK(driver->get_connected());
     CHECK(driver->get_link_fault().empty());

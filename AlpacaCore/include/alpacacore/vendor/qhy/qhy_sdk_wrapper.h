@@ -134,7 +134,7 @@ namespace guide_direction {
  *   is_control_available, start_single_frame and get_single_frame).
  * - QHYCCD_ERROR_DEVICELOSE, the removal code, is NotConnected on every call that reports a code (issues #1985, #3254):
  *   the drivers treat it as a lost link (decision 0009 point 2(a)). A bare USB pull answers the generic error
- *   instead, which the drivers tell from a failed call by asking enumerate_cameras() whether the camera is listed.
+ *   instead, which the drivers tell from a failed call by asking is_camera_listed() whether the camera is listed.
  * - open_camera/close_camera are reference-counted per camera_id: the physical
  *   open happens on the first opener and the physical close when the last
  *   owner releases, so a camera driver and the CFW driver on the same physical
@@ -169,6 +169,15 @@ public:
      * open_camera() + init_camera().
      */
     virtual std::vector<QHYCameraInfo> enumerate_cameras() = 0;
+
+    /**
+     * @brief Whether the SDK's camera list still holds @p camera_id (issue #3254, decision 0009 point 2).
+     *
+     * The evidence a bare USB pull leaves, which answers the generic error instead of a removal code. A slot the SDK
+     * cannot read counts as this camera.
+     * @throws AlpacaException DriverException when the scan itself failed: a failed scan is no evidence.
+     */
+    virtual bool is_camera_listed(const std::string& camera_id) = 0;
 
     /**
      * @brief Get the model name for a camera ID without opening it.
@@ -333,6 +342,7 @@ public:
     static QHYSDKWrapper& instance();
 
     std::vector<QHYCameraInfo> enumerate_cameras() override;
+    bool is_camera_listed(const std::string& camera_id) override;
     bool get_camera_model(const std::string& camera_id, std::string& model) override;
 
     void open_camera(const std::string& camera_id) override;

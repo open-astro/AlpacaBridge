@@ -179,3 +179,23 @@ TEST_CASE("QHY enumeration - unterminated SDK strings are bounded", "[qhy][enume
     CHECK(cameras[0].camera_id == std::string(63, 'a'));
     CHECK(cameras[0].model == std::string(63, 'b'));
 }
+
+// Issue #3254: the evidence a bare pull leaves. A failed scan is a throw, never an empty list.
+TEST_CASE("QHY enumeration - a camera is listed, absent, or unknowable (#3254)",
+          "[qhy][enumeration][unit][issue3254]") {
+    const auto ids = [](uint32_t index, char* id) {
+        std::strcpy(id, index == 0 ? "camera-a" : "camera-b");
+        return 0U;
+    };
+    CHECK(detail::camera_listed([] { return 2U; }, ids, "camera-b"));
+    CHECK_FALSE(detail::camera_listed([] { return 2U; }, ids, "camera-c"));
+    CHECK_FALSE(detail::camera_listed([] { return 0U; }, ids, "camera-a"));  // a scan of nothing: the camera left
+
+    // A slot whose id cannot be read may be this camera.
+    CHECK(detail::camera_listed(
+        [] { return 2U; }, [&](uint32_t index, char* id) { return index == 0 ? 17U : ids(index, id); }, "camera-c"));
+
+    // A failed scan (QHYCCD_ERROR) is no evidence either way.
+    const uint32_t failed = GENERATE(65U, 0xffffffffU);
+    CHECK_THROWS_AS(detail::camera_listed([&] { return failed; }, ids, "camera-a"), alpacacore::AlpacaException);
+}
