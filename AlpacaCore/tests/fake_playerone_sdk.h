@@ -361,7 +361,11 @@ public:
         if (before_call) before_call("get_temperature_c");
         std::lock_guard<std::mutex> lock(mutex_);
         require_open_locked("get_temperature_c");
-        return -5.0;
+        if (device_gone_) {
+            // The real wrapper's throw_on_error() maps POA_ERROR_DEVICE_NOT_FOUND to NotConnected.
+            throw alpacacore::AlpacaException("POAGetConfig: device not found", alpacacore::AlpacaError::NotConnected);
+        }
+        return temperature_c_;
     }
     bool get_cooler_on(int) override {
         if (before_call) before_call("get_cooler_on");
@@ -612,6 +616,16 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         egain_failure_ = fail;
     }
+    // What POA_TEMPERATURE answers. A pulled camera answers -300 with POA_OK (rig, #2717 comment of 2026-11-28).
+    void set_temperature(double celsius) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        temperature_c_ = celsius;
+    }
+    // The temperature read fails as POA_ERROR_DEVICE_NOT_FOUND does through the wrapper (NotConnected).
+    void set_device_gone(bool gone) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        device_gone_ = gone;
+    }
     void set_ready_on_stop_failure(bool ready) { ready_on_stop_failure_ = ready; }
     void set_image_ready(bool ready) {
         ready_on_start_ = ready;
@@ -762,6 +776,8 @@ private:
     std::optional<int> returned_start_x_;
     std::optional<int> returned_start_y_;
     std::string sdk_version_{"fake-playerone-sdk"};
+    double temperature_c_{-5.0};
+    bool device_gone_{false};
     std::optional<vendor::playerone::PlayerOneGuideDirection> last_pulse_direction_;
     std::optional<int> exposure_camera_id_;
     std::optional<int> pulse_off_camera_id_;
