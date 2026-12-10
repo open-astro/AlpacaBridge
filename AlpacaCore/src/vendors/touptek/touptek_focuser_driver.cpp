@@ -72,7 +72,8 @@ public:
         shutdown_connection();
         if (link_.is_open()) {
             try {
-                set_connected(false);
+                // Qualified: virtual dispatch is gone in a destructor anyway; saying so keeps clang-analyzer quiet.
+                ToupTekFocuserDriver::set_connected(false);
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN(kLogTag,
                                 std::string("Error during AAF destruction: ") + e.what());
