@@ -13,6 +13,8 @@
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_epoch.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/thermal_camera_choice.h>
@@ -27,8 +29,11 @@
 #include <cmath>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace alpacacore::vendor::playerone {
@@ -125,8 +130,14 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    // Decision 0009 rule 5: the one fault text, the status cache's latched fault, empty while healthy.
-    std::string get_link_fault() const override { return status_cache_.fault(); }
+    // Decision 0009 rule 5: the one fault text. While lost, the loss reason, kept until the next Connect or
+    // Disconnect; otherwise the status cache's latched fault, empty while healthy.
+    std::string get_link_fault() const override {
+        if (std::string reason = link_.reason(); !reason.empty()) {
+            return reason;
+        }
+        return status_cache_.fault();
+    }
 
     // camera_index: an enumeration index, or util::kAutoThermalCamera for the one
     // camera with a heater or fan. bound_serial, when set, names the camera and wins.
@@ -136,11 +147,11 @@ public:
         : AsyncConnectable("PlayerOne"),
           owned_sdk_(std::move(owned_sdk)),
           sdk_(sdk),
+          clock_(clock),
           device_number_(device_number),
           camera_index_(camera_index),
           bound_serial_(std::move(bound_serial)),
           camera_name_("Player One Camera"),
-          connected_(false),
           // The TTL and the fault stamp read the injected clock (decision 0005), so a test ages both with advance().
           status_cache_("Player One thermal switch", kStatusTtl, 3, "PlayerOne", clock) {}
 
@@ -148,7 +159,7 @@ public:
         // Blocks new connection tasks, then joins the in-flight one — MUST be
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
-        if (connected_.load()) {
+        if (link_.is_open()) {
             try {
                 // Qualified: virtual dispatch is gone in a destructor anyway;
                 // saying so explicitly keeps clang-analyzer's VirtualCall happy.
@@ -187,7 +198,7 @@ public:
 
     int get_interface_version() const override { return 3; }
 
-    bool get_connected() const override { return connected_.load(); }
+    bool get_connected() const override { return util::LostLinkLatch::is_open(link_.load()); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -199,18 +210,23 @@ public:
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
         // newer pending disconnect by staying down.
-        if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+        if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        if (connected && consume_pending_disconnect(link_.is_open())) {
             return;
         }
-        if (connected == connected_.load()) {
+        // A Disconnect of a lost link (Connected already reads false) still runs: it drops the kept loss reason
+        // (decision 0009 rule 5).
+        if (connected == link_.is_open() && (connected || link_.reason().empty())) {
             return;
         }
 
         auto& sdk = sdk_;
         if (connected) {
+            // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a read that captured the
+            // old link can no longer drop this one. The relink consumes the loss stamp (rule 3).
+            (void)link_.begin_connect();
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 const auto cameras = sdk.enumerate_cameras();
@@ -243,7 +259,7 @@ public:
             }
             // After the I/O lock is released: the cache lock is taken before it, never inside it.
             status_cache_.reset();
-            connected_.store(true);
+            link_.publish_open();
             return;
         }
 
@@ -251,13 +267,13 @@ public:
         // a racing operational call fails fast at ensure_connected() instead
         // of hitting a just-closed camera - same fix as the ZWO dew-heater
         // switch, per the driver-lifecycle.instructions.md disconnect rule.
+        link_.begin_disconnect();  // the loss stamp stays for the next Connect (decision 0009 Alternative E)
         int close_id = -1;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             close_id = camera_id_;
             camera_id_ = -1;
             elements_.clear();
-            connected_.store(false);
         }
         status_cache_.reset();
         if (close_id >= 0) {
@@ -269,7 +285,7 @@ public:
 
     int get_max_switch() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_.load()) {
+        if (!link_.is_open()) {
             return kMaxThermalElements;
         }
         return static_cast<int>(elements_.size());
@@ -306,34 +322,32 @@ public:
     double get_switch_value(int id) const override {
         validate_switch_id(id);
         ensure_connected();
-        // The refill takes the I/O lock inside the cache's own lock (order: transition_mutex_, cache
-        // mutex, I/O lock, mutex_), so no caller may hold mutex_ or the I/O lock around the cache.
-        const auto status = status_cache_.get([this] {
-            std::lock_guard<std::mutex> io(io_mutex_);
-            ThermalStatus fresh;
-            std::vector<ThermalElement> elements;
-            int camera_id = -1;
+        // The session this read belongs to: a staleness loss below drops only this one, never a link a Connect
+        // opened since.
+        const auto captured = link_.load();
+        ThermalStatus status;
+        try {
+            status = fetch_status();
+        } catch (const std::exception&) {
+            // Decision 0009 rule 2(b), issue #3253: a fault that has stood past the staleness bound is a lost link,
+            // found here by the next failed read (the driver has no poll of its own).
             {
-                std::lock_guard<std::mutex> lock(mutex_);
-                elements = elements_;
-                camera_id = camera_id_;
+                std::lock_guard<std::mutex> io(io_mutex_);
+                lose_link_if_fault_stale_locked(captured);
             }
-            if (camera_id < 0) {
-                // A disconnect won the race; its reset() drops this frame, and it is no link fault.
-                fresh.closed = true;
-                return fresh;
+            if (!link_.reason().empty()) {
+                throw_closed("Camera ID not available");  // lost, here or by another caller: NotConnected
             }
-            for (std::size_t i = 0; i < elements.size(); ++i) {
-                fresh.values[i] = elements[i].kind == ThermalElementKind::DewHeater
-                                      ? sdk_.get_heater_power_percent(camera_id)
-                                      : sdk_.get_fan_power_percent(camera_id);
-            }
-            return fresh;
-        });
+            throw;
+        }
         if (status.closed) {
-            throw AlpacaException("Camera ID not available", AlpacaError::NotConnected);
+            throw_closed("Camera ID not available");
         }
         return static_cast<double>(status.values[static_cast<std::size_t>(id)]);
+    }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_.consume_lost_at();
     }
 
     void set_switch_value(int id, double value) override {
@@ -418,8 +432,76 @@ public:
 
 private:
     void ensure_connected() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Switch not connected", AlpacaError::NotConnected);
+        if (!link_.is_open()) {
+            throw_closed("Switch not connected");
+        }
+    }
+
+    // NotConnected with the kept loss reason (decision 0009 rule 5), else @p fallback.
+    [[noreturn]] void throw_closed(std::string_view fallback) const { link_.throw_not_connected(fallback); }
+
+    // One status frame from the cache. The refill takes the I/O lock inside the cache's own lock (order:
+    // transition_mutex_, cache mutex, I/O lock, mutex_), so no caller may hold mutex_ or the I/O lock around the cache.
+    ThermalStatus fetch_status() const {
+        return status_cache_.get([this] {
+            std::lock_guard<std::mutex> io(io_mutex_);
+            ThermalStatus fresh;
+            std::vector<ThermalElement> elements;
+            int camera_id = -1;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                elements = elements_;
+                camera_id = camera_id_;
+            }
+            if (camera_id < 0) {
+                // A disconnect won the race, or the link was lost; its reset() drops this frame, and it is no
+                // link fault.
+                fresh.closed = true;
+                return fresh;
+            }
+            for (std::size_t i = 0; i < elements.size(); ++i) {
+                fresh.values[i] = elements[i].kind == ThermalElementKind::DewHeater
+                                      ? sdk_.get_heater_power_percent(camera_id)
+                                      : sdk_.get_fan_power_percent(camera_id);
+            }
+            return fresh;
+        });
+    }
+
+    // Decision 0009 rule 2(b), issue #3253 (the ZWO EFW shape): a status fault that has stood for
+    // util::kLinkStalenessBound on the task clock, with no good read since it latched, is a lost link (rule 3):
+    // Connected false, members NotConnected, DeviceState empty, the camera closed here, the reason kept for
+    // get_link_fault() until the next Connect or Disconnect, one WARN. Caller holds io_mutex_ (no device call is in
+    // flight) and no other driver lock. @p captured is the link word the read loaded before its refill, so a Connect
+    // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
+    void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
+        if (!status_cache_.fault_stale()) {
+            return;
+        }
+        const std::string fault = status_cache_.fault();
+        const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
+        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
+        if (!link_.mark_lost(captured,
+                             "Player One thermal switch did not answer for " + seconds + " s (" + fault +
+                                 "); Connect again when it answers",
+                             clock_.now())) {
+            return;
+        }
+        ALPACA_LOG_WARN("PlayerOne", "Player One thermal switch lost: status fault stood for " + seconds + " s");
+        int close_id = -1;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            close_id = std::exchange(camera_id_, -1);
+            elements_.clear();
+        }
+        // The camera may still be attached (a failed read, not a removal), so close it now: best effort, the loss
+        // stands whatever the close does.
+        if (close_id >= 0) {
+            try {
+                sdk_.close_camera(close_id);
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN("PlayerOne", std::string("Thermal switch close at a lost link failed: ") + e.what());
+            }
         }
     }
 
@@ -427,7 +509,7 @@ private:
     // is InvalidValue even while disconnected). Disconnected, the bound is
     // the potential element count; connected, the probed per-model count.
     void validate_switch_id_locked(int id) const {
-        const int limit = connected_.load() ? static_cast<int>(elements_.size()) : kMaxThermalElements;
+        const int limit = link_.is_open() ? static_cast<int>(elements_.size()) : kMaxThermalElements;
         if (id < 0 || id >= limit) {
             throw AlpacaException("Switch ID out of range", AlpacaError::InvalidValue);
         }
@@ -456,7 +538,7 @@ private:
     int camera_id_copy() const {
         std::lock_guard<std::mutex> lock(mutex_);
         if (camera_id_ < 0) {
-            throw AlpacaException("Camera ID not available", AlpacaError::NotConnected);
+            throw_closed("Camera ID not available");
         }
         return camera_id_;
     }
@@ -497,14 +579,18 @@ private:
     std::unique_ptr<ThermalSdkOverCameraSdk> owned_sdk_;
     // Injected SDK seam: must outlive the driver (owned_sdk_ when the factory built it).
     PlayerOneThermalSdk& sdk_;
+    util::TaskClock& clock_;
     int device_number_;
     int camera_index_;
     std::string bound_serial_;
-    int camera_id_{-1};
+    // Under mutex_; mutable: a staleness loss found by the const getter closes the camera.
+    mutable int camera_id_{-1};
     std::string serial_number_;
     std::string camera_name_;
-    std::vector<ThermalElement> elements_;
-    std::atomic<bool> connected_;
+    mutable std::vector<ThermalElement> elements_;
+    // Connected, the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),
+    // begin_disconnect() and publish_open() in set_connected(), mark_lost() on a fault past the staleness bound.
+    mutable util::LostLinkLatch link_;
     // Lock order: transition_mutex_, then the status cache's mutex, then io_mutex_, then mutex_ (a leaf:
     // it guards identity and the element list, never held across an SDK call). transition_mutex_ spans
     // set_connected() only and no getter takes it; io_mutex_ serialises every camera call.
@@ -513,6 +599,10 @@ private:
     mutable std::mutex mutex_;
     mutable util::TtlStatusCache<ThermalStatus> status_cache_;
 };
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<PlayerOneSwitchDriver&>(driver).consume_link_lost_at_for_testing();
+}
 
 std::unique_ptr<SwitchDriver> create_playerone_switch(int device_number, int camera_index,
                                                       const std::string& camera_serial) {
