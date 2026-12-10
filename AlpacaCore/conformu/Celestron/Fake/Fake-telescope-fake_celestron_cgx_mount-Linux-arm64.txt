@@ -1,0 +1,384 @@
+FAKE REPORT: ConformU against FakeCelestronCgxMount (simulated AUX motor controllers over a pseudo-terminal), not hardware. Not hardware validation.
+05:17:04.997 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42
+05:17:04.997
+05:17:04.997 Operating system is Armbian 26.8.3 trixie, Processor is ARM 64bit, Application is 64bit.
+05:17:04.997
+05:17:04.997 Alpaca device:  (127.0.0.1:19080 Telescope/0)
+05:17:04.997
+05:17:04.998 CreateDevice                        INFO     Creating Alpaca device: Access service: Http, IP address: 127.0.0.1, IP Port: 19080, Alpaca device number: 0 (Not accepting user generated SSL certificates)
+05:17:05.007 CreateDevice                        INFO     Alpaca device created OK
+05:17:05.007 CreateDevice                        INFO     Successfully created driver
+05:17:06.094 CreateDevice                        OK       Found a valid interface version: 4
+05:17:06.094 CreateDevice                        OK       Driver instance created successfully
+05:17:06.094
+05:17:06.094 Connect to device
+05:17:06.134 Connected                           OK       Connected to device successfully using Connected = True
+05:17:06.638 Connected                           OK       Disconnected from device successfully using Connected = False
+05:17:06.642 Connect                             OK       Connected to device successfully using Connect()
+05:17:06.642
+05:17:06.644 Common Driver Methods
+05:17:06.644 InterfaceVersion                    OK       4
+05:17:06.645 Connected                           OK       True
+05:17:06.648 Description                         OK       Celestron CGX/CGX-L direct USB mount
+05:17:06.648 DriverInfo                          OK       AlpacaCore Celestron CGX AUX Driver
+05:17:06.649 DriverVersion                       OK       5.0.2
+05:17:06.650 Name                                OK       Celestron CGX/CGX-L
+05:17:06.650
+05:17:06.654 SupportedActions                    OK       Found action: findhomeissensorsearch
+05:17:06.688 SupportedActions                    OK       Found action: motionsafety
+05:17:06.688 SupportedActions                    OK       Found action: moveaxislease
+05:17:06.688
+05:17:06.688 Action                              INFO     Conform cannot test the Action method
+05:17:06.688
+05:17:06.697 DeviceState                         OK       Received 13 operational state properties.
+05:17:06.698 DeviceState                         OK         Altitude = 33.856784000000005
+05:17:06.698 DeviceState                         OK         AtHome = True
+05:17:06.698 DeviceState                         OK         AtPark = False
+05:17:06.698 DeviceState                         OK         Azimuth = 180
+05:17:06.698 DeviceState                         OK         Declination = -90
+05:17:06.698 DeviceState                         OK         RightAscension = 14.170060795672885
+05:17:06.698 DeviceState                         OK         SideOfPier = Normal
+05:17:06.698 DeviceState                         OK         IsPulseGuiding = False
+05:17:06.698 DeviceState                         OK         SiderealTime = 20.170060795672885
+05:17:06.698 DeviceState                         OK         Slewing = False
+05:17:06.698 DeviceState                         OK         Tracking = False
+05:17:06.698 DeviceState                         OK         UTCDate = 12/3/2026 5:17:06 AM
+05:17:06.698 DeviceState                         OK         TimeStamp = 12/3/2026 5:17:06 AM
+05:17:06.702 DeviceState                         OK       Found all expected operational properties
+05:17:06.702
+05:17:06.702 Can Properties
+05:17:06.703 CanFindHome                         OK       True
+05:17:06.704 CanPark                             OK       True
+05:17:06.705 CanPulseGuide                       OK       True
+05:17:06.706 CanSetDeclinationRate               OK       False
+05:17:06.707 CanSetGuideRates                    OK       True
+05:17:06.708 CanSetPark                          OK       False
+05:17:06.709 CanSetPierSide                      OK       False
+05:17:06.710 CanSetRightAscensionRate            OK       False
+05:17:06.711 CanSetTracking                      OK       True
+05:17:06.712 CanSlew                             OK       False
+05:17:06.712 CanSlewltAz                         OK       False
+05:17:06.713 CanSlewAltAzAsync                   OK       False
+05:17:06.714 CanSlewAsync                        OK       True
+05:17:06.714 CanSync                             OK       True
+05:17:06.715 CanSyncAltAz                        OK       False
+05:17:06.716 CanUnPark                           OK       True
+05:17:06.716
+05:17:06.716 Pre-run Checks
+05:17:06.717 Mount Safety                        INFO     Scope is not parked, continuing testing
+05:17:06.718 Mount Safety                        INFO     Scope tracking has been enabled
+05:17:06.719 TimeCheck                           INFO     PC Time Zone:  (UTC) Coordinated Universal Time offset: 0 hours.
+05:17:06.723 TimeCheck                           INFO     PC UTCDate:    03-Dec-2026 05:17:06.723
+05:17:06.732 TimeCheck                           INFO     Mount UTCDate: 03-Dec-2026 05:17:06.724
+05:17:06.732
+05:17:06.732 Properties
+05:17:06.751 AlignmentMode                       OK       GermanPolar
+05:17:06.753 Altitude                            OK       +33:51:24.4
+05:17:06.754 ApertureArea                        INFO     ApertureArea is 0.0
+05:17:06.755 ApertureDiameter                    INFO     ApertureDiameter is 0.0
+05:17:06.756 AtHome                              OK       False
+05:17:06.756 AtPark                              OK       False
+05:17:06.757 Azimuth                             OK       +180:00:00.0
+05:17:06.758 Declination                         OK       -90:00:00.0
+05:17:06.759 DeclinationRate Read                OK       0.00
+05:17:06.760 DeclinationRate Write               OK       CanSetDeclinationRate is False and a NotImplementedException error was generated as expected
+05:17:06.763 DoesRefraction Read                 OK       False
+05:17:06.764 DoesRefraction Write                OK       Optional member returned a NotImplementedException error.
+05:17:06.766 DoesRefraction Write                OK       Restored original DoesRefraction state: False
+05:17:06.766 EquatorialSystem                    OK       Topocentric
+05:17:06.767 FocalLength                         INFO     FocalLength is 0.0
+05:17:06.768 GuideRateDeclination Read           OK       0.002089 (+00:00:07.5)
+05:17:06.768 GuideRateDeclination Write          OK       Can write Declination Guide Rate OK
+05:17:06.769 GuideRateRightAscension Read        OK       0.002089 (+00:00:07.5)
+05:17:06.770 GuideRateRightAscension Write       OK       Can set RightAscension Guide OK
+05:17:06.771 IsPulseGuiding                      OK       False
+05:17:06.771 RightAscension                      OK       +14:10:12.21
+05:17:06.772 RightAscensionRate Read             OK       0.00
+05:17:06.773 RightAscensionRate Write            OK       CanSetRightAscensionRate is False and a NotImplementedException error was generated as expected
+05:17:06.774 SiteElevation Read                  OK       42
+05:17:06.775 SiteElevation Write                 OK       Invalid Value exception generated as expected on set site elevation < -300m
+05:17:06.776 SiteElevation Write                 OK       Invalid Value exception generated as expected on set site elevation > 10,000m
+05:17:06.777 SiteElevation Write                 OK       Current value 42m written successfully
+05:17:06.779 SiteElevation Write                 OK       Test value 2385 set and read correctly
+05:17:06.780 SiteElevation Write                 OK       Successfully restored original site elevation: 42.
+05:17:06.781 SiteLatitude Read                   OK       -33:51:24.4
+05:17:06.781 SiteLatitude Write                  OK       Invalid Value exception generated as expected on set site latitude < -90 degrees
+05:17:06.782 SiteLatitude Write                  OK       Invalid Value exception generated as expected on set site latitude > 90 degrees
+05:17:06.783 SiteLatitude Write                  OK       Current value: -33:51:24.4 degrees written successfully
+05:17:06.785 SiteLatitude Write                  OK       Test value -43:51:24.4 set and read correctly
+05:17:06.786 SiteLatitude Write                  OK       Successfully restored original site latitude: -33:51:24.4
+05:17:06.786 SiteLongitude Read                  OK       +151:12:55.1
+05:17:06.787 SiteLongitude Write                 OK       Invalid Value exception generated as expected on set site longitude < -180 degrees
+05:17:06.788 SiteLongitude Write                 OK       Invalid Value exception generated as expected on set site longitude > 180 degrees
+05:17:06.789 SiteLongitude Write                 OK       Current value +151:12:55.1 degrees written successfully
+05:17:06.790 SiteLongitude Write                 OK       Test value +141:12:55.1 set and read correctly
+05:17:06.791 SiteLongitude Write                 OK       Successfully restored original site longitude: +151:12:55.1
+05:17:06.792 Slewing                             OK       False
+05:17:06.793 SlewSettleTime Read                 OK       0
+05:17:06.794 SlewSettleTime Write                OK       Invalid Value exception generated as expected on set slew settle time < 0
+05:17:06.795 SlewSettleTime Write                OK       Legal value 0 seconds written successfully
+05:17:06.795 SideOfPier Read                     OK       Normal
+05:17:06.796 SiderealTime                        OK       +20:10:12.33
+05:17:06.796 SiderealTime                        OK       Scope and ASCOM sidereal times agree to better than 1 second, Scope: +20:10:12.33, ASCOM: +20:10:11.76
+05:17:06.796 TargetDeclination Read              OK       InvalidOperationException generated as expected on target read before read
+05:17:06.796 TargetDeclination Write             INFO     Tests moved after the SlewToCoordinates tests so that Conform can confirm that target coordinates are set as expected.
+05:17:06.796 TargetRightAscension Read           OK       InvalidOperationException generated as expected on target read before read
+05:17:06.796 TargetRightAscension Write          INFO     Tests moved after the SlewToCoordinates tests so that Conform can confirm that target coordinates are set as expected.
+05:17:06.797 Tracking Read                       OK       True
+05:17:07.801 Tracking Write                      OK       False
+05:17:08.820 TrackingRates                                Found drive rate: Sidereal
+05:17:08.821 TrackingRates                                Found drive rate: Lunar
+05:17:08.821 TrackingRates                                Found drive rate: Solar
+05:17:08.821 TrackingRates                       OK       Drive rates read OK
+05:17:08.821 TrackingRates                       OK       Disposed tracking rates OK
+05:17:08.822 TrackingRates                       OK       Successfully obtained a TrackingRates object after the previous TrackingRates object was disposed
+05:17:08.882 TrackingRate Read                   OK       Sidereal
+05:17:08.890 TrackingRate Write                  OK       Successfully set drive rate: Sidereal
+05:17:08.892 TrackingRate Write                  OK       Successfully set drive rate: Lunar
+05:17:08.894 TrackingRate Write                  OK       DeclinationRate is zero for Lunar drive rate.
+05:17:08.894 TrackingRate Write                  OK       RightAscensionRate is zero for Lunar drive rate.
+05:17:08.896 TrackingRate Write                  OK       Successfully set drive rate: Solar
+05:17:08.897 TrackingRate Write                  OK       DeclinationRate is zero for Solar drive rate.
+05:17:08.898 TrackingRate Write                  OK       RightAscensionRate is zero for Solar drive rate.
+05:17:08.899 TrackingRate Write                  OK       Drive rate King is not supported but did not throw an InvalidValueException as expected.
+05:17:08.900 TrackingRate Write                  OK       Invalid Value exception generated as expected when TrackingRate is set to an invalid value (5)
+05:17:08.901 TrackingRate Write                  OK       Invalid Value exception generated as expected when TrackingRate is set to an invalid value (-1)
+05:17:08.927 UTCDate Read                        OK       03-Dec-2026 05:17:08.926
+05:17:08.929 UTCDate Write                       OK       Optional member returned a NotImplementedException error.
+05:17:08.929
+05:17:08.929 Methods
+05:17:08.931 CanMoveAxis:Primary                 OK       CanMoveAxis:Primary False
+05:17:08.932 CanMoveAxis:Secondary               OK       CanMoveAxis:Secondary False
+05:17:08.932 CanMoveAxis:Tertiary                OK       CanMoveAxis:Tertiary False
+05:17:16.975 Park                                         Parking scope...
+05:17:24.980 Park                                OK       Parked successfully (AtPark is true).
+05:17:24.984 Park                                OK       Calling Park twice is harmless and leaves the mount in the parked state.
+05:17:24.986 Parked:AbortSlew                    OK       AbortSlew threw a ParkedException when Parked, as required. (ParkedException - Cannot AbortSlew while parked)
+05:17:24.988 Parked:FindHome                     OK       FindHome threw a ParkedException when Parked, as required. (ParkedException - Cannot FindHome while parked; Unpark first)
+05:17:24.990 Parked:PulseGuide                   OK       PulseGuide threw a ParkedException when Parked, as required. (ParkedException - Cannot PulseGuide while parked)
+05:17:24.992 Parked:SlewToCoordinatesAsync       OK       SlewToCoordinatesAsync threw a ParkedException when Parked, as required. (ParkedException - Cannot slew while parked)
+05:17:24.994 Parked:SlewToTargetAsync            OK       SlewToTargetAsync threw a ParkedException when Parked, as required. (ParkedException - Cannot set TargetRightAscension while parked)
+05:17:24.995 Parked:SyncToCoordinates            OK       SyncToCoordinates threw a ParkedException when Parked, as required. (ParkedException - Cannot sync while parked)
+05:17:24.997 Parked:SyncToTarget                 OK       SyncToTarget threw a ParkedException when Parked, as required. (ParkedException - Cannot set TargetRightAscension while parked)
+05:17:24.999 Parked:Tracking = true              OK       Tracking = true threw a ParkedException when Parked, as required. (ParkedException - Cannot enable tracking while parked)
+05:17:25.000 Parked:Tracking = false             OK       Tracking = false was successful when parked.
+05:17:26.005 Unpark                              OK       Unparked successfully.
+05:17:27.012 Unpark                              OK       Calling Unpark twice is harmless and leaves the mount in the un-parked state.
+05:17:27.015 AbortSlew                           OK       AbortSlew OK when not slewing
+05:17:30.052 AbortSlew                           OK       AbortSlew stopped the mount from slewing in 1.0 seconds.
+05:17:30.058 AxisRate:Primary                    OK       Empty axis rate returned
+05:17:30.059 AxisRate:Primary                    OK       Disposed axis rates OK
+05:17:30.060 AxisRate:Secondary                  OK       Empty axis rate returned
+05:17:30.060 AxisRate:Secondary                  OK       Disposed axis rates OK
+05:17:30.061 AxisRate:Tertiary                   OK       Empty axis rate returned
+05:17:30.061 AxisRate:Tertiary                   OK       Disposed axis rates OK
+05:17:32.067 FindHome                            OK       Found home OK, AtHome reports TRUE as expected.
+05:17:32.069 MoveAxis Primary                    OK       CanMoveAxis Primary is False and a NotImplementedException error was generated as expected
+05:17:32.071 MoveAxis Secondary                  OK       CanMoveAxis Secondary is False and a NotImplementedException error was generated as expected
+05:17:32.072 MoveAxis Tertiary                   OK       CanMoveAxis Tertiary is False and a NotImplementedException error was generated as expected
+05:17:34.578 PulseGuide                          OK       Asynchronous single axis pulse guide East found OK
+05:17:37.083 PulseGuide                          OK       Asynchronous single axis pulse guide North found OK
+05:17:39.591 PulseGuide                          OK       Asynchronous dual axis pulse guide East and North found OK
+05:17:53.132 PulseGuide -9.0 North               OK       Moved north with no east-west movement  - Declination change (DMS): +00:00:37.6,  Expected: +00:00:37.6,  Difference: +00:00:00.0,  Test tolerance: +00:00:01.0
+05:17:58.639 PulseGuide -9.0 South               OK       Moved south with no east-west movement  - Declination change (DMS): -00:00:37.6,  Expected: -00:00:37.6,  Difference: +00:00:00.0,  Test tolerance: +00:00:01.0
+05:18:04.146 PulseGuide -9.0 East                OK       Moved east with no north-south movement - RA change (HMS):          +00:00:02.51, Expected: +00:00:02.51, Difference: +00:00:00.00, Test tolerance: +00:00:00.07
+05:18:09.653 PulseGuide -9.0 West                OK       Moved west with no north-south movement - RA change (HMS):          -00:00:02.51, Expected: -00:00:02.51, Difference: +00:00:00.01, Test tolerance: +00:00:00.07
+05:18:30.694 PulseGuide +9.0 North               OK       Moved north with no east-west movement  - Declination change (DMS): +00:00:37.6,  Expected: +00:00:37.6,  Difference: +00:00:00.0,  Test tolerance: +00:00:01.0
+05:18:36.202 PulseGuide +9.0 South               OK       Moved south with no east-west movement  - Declination change (DMS): -00:00:37.6,  Expected: -00:00:37.6,  Difference: +00:00:00.0,  Test tolerance: +00:00:01.0
+05:18:41.710 PulseGuide +9.0 East                OK       Moved east with no north-south movement - RA change (HMS):          +00:00:02.50, Expected: +00:00:02.51, Difference: +00:00:00.01, Test tolerance: +00:00:00.07
+05:18:47.219 PulseGuide +9.0 West                OK       Moved west with no north-south movement - RA change (HMS):          -00:00:02.51, Expected: -00:00:02.51, Difference: +00:00:00.01, Test tolerance: +00:00:00.07
+05:19:08.257 PulseGuide -3.0 North               OK       Moved north with no east-west movement  - Declination change (DMS): +00:00:37.6,  Expected: +00:00:37.6,  Difference: +00:00:00.0,  Test tolerance: +00:00:01.0
+05:19:13.764 PulseGuide -3.0 South               OK       Moved south with no east-west movement  - Declination change (DMS): -00:00:37.6,  Expected: -00:00:37.6,  Difference: +00:00:00.0,  Test tolerance: +00:00:01.0
+05:19:19.271 PulseGuide -3.0 East                OK       Moved east with no north-south movement - RA change (HMS):          +00:00:02.51, Expected: +00:00:02.51, Difference: +00:00:00.00, Test tolerance: +00:00:00.07
+05:19:24.780 PulseGuide -3.0 West                OK       Moved west with no north-south movement - RA change (HMS):          -00:00:02.51, Expected: -00:00:02.51, Difference: +00:00:00.00, Test tolerance: +00:00:00.07
+05:19:45.815 PulseGuide +3.0 North               OK       Moved north with no east-west movement  - Declination change (DMS): +00:00:37.6,  Expected: +00:00:37.6,  Difference: +00:00:00.0,  Test tolerance: +00:00:01.0
+05:19:51.323 PulseGuide +3.0 South               OK       Moved south with no east-west movement  - Declination change (DMS): -00:00:37.6,  Expected: -00:00:37.6,  Difference: +00:00:00.0,  Test tolerance: +00:00:01.0
+05:19:56.832 PulseGuide +3.0 East                OK       Moved east with no north-south movement - RA change (HMS):          +00:00:02.50, Expected: +00:00:02.51, Difference: +00:00:00.01, Test tolerance: +00:00:00.07
+05:20:02.341 PulseGuide +3.0 West                OK       Moved west with no north-south movement - RA change (HMS):          -00:00:02.51, Expected: -00:00:02.51, Difference: +00:00:00.01, Test tolerance: +00:00:00.07
+05:20:02.351 SlewToCoordinates                   OK       CanSlew is False and a NotImplementedException error was generated as expected
+05:20:10.363 SlewToCoordinatesAsync              OK       Slewed OK within tolerance: ±10 arc seconds. Actual RA: +18:13:08.38, Target RA: +18:13:08.36
+05:20:10.363 SlewToCoordinatesAsync              OK       Slewed OK within tolerance: ±10 arc seconds. Actual DEC: +02:00:00.0, Target DEC: +02:00:00.0
+05:20:10.363 SlewToCoordinatesAsync              OK       The TargetRightAscension property: +18:13:08.36 matches the expected RA +18:13:08.36 within tolerance ±10 arc seconds.
+05:20:10.364 SlewToCoordinatesAsync              OK       The TargetDeclination property +02:00:00.0 matches the expected Declination +02:00:00.0 within tolerance ±10 arc seconds.
+05:20:10.366 SlewToCoordinatesAsync (Bad L)      OK       Correctly rejected bad RA coordinate: -01:00:00.00
+05:20:10.367 SlewToCoordinatesAsync (Bad L)      OK       Correctly rejected bad Dec coordinate: -100:00:00.0
+05:20:10.368 SlewToCoordinatesAsync (Bad H)      OK       Correctly rejected bad RA coordinate: +25:00:00.00
+05:20:10.368 SlewToCoordinatesAsync (Bad H)      OK       Correctly rejected bad Dec coordinate: +100:00:00.0
+05:20:15.375 SyncToCoordinates                   OK       Slewed to start position OK within tolerance: ±10 arc seconds. Actual RA: +17:13:16.42, Target RA: +17:13:16.40
+05:20:15.375 SyncToCoordinates                   OK       Slewed to start position OK within tolerance: ±10 arc seconds. Actual DEC: -16:55:42.2, Target DEC: -16:55:42.2
+05:20:15.482 SyncToCoordinates                   OK       Synced to sync position OK within tolerance: ±10 arc seconds. Actual RA: +17:09:16.44, Target RA: +17:09:16.40
+05:20:15.482 SyncToCoordinates                   OK       Synced to sync position OK within tolerance: ±10 arc seconds. Actual DEC: -17:55:42.2, Target DEC: -17:55:42.2
+05:20:15.483 SyncToCoordinates                   OK       The TargetRightAscension property +17:09:16.40 matches the expected RA OK.
+05:20:15.484 SyncToCoordinates                   OK       The TargetDeclination property -17:55:42.2 matches the expected Declination OK.
+05:20:20.491 SyncToCoordinates                   OK       Slewed back to start position OK within tolerance: ±10 arc seconds. Actual RA: +17:13:16.42, Target RA: +17:13:16.40
+05:20:20.491 SyncToCoordinates                   OK       Slewed back to start position OK within tolerance: ±10 arc seconds. Actual DEC: -16:55:42.2, Target DEC: -16:55:42.2
+05:20:20.600 SyncToCoordinates                   OK       Synced to reversed sync position OK within tolerance: ±10 arc seconds. Actual RA: +17:17:16.44, Target RA: +17:17:16.40
+05:20:20.600 SyncToCoordinates                   OK       Synced to reversed sync position OK within tolerance: ±10 arc seconds. Actual DEC: -15:55:42.2, Target DEC: -15:55:42.2
+05:20:25.612 SyncToCoordinates                   OK       Slewed back to start position OK within tolerance: ±10 arc seconds. Actual RA: +17:13:16.42, Target RA: +17:13:16.40
+05:20:25.612 SyncToCoordinates                   OK       Slewed back to start position OK within tolerance: ±10 arc seconds. Actual DEC: -16:55:42.2, Target DEC: -16:55:42.2
+05:20:25.614 SyncToCoordinates (Bad L)           OK       Correctly rejected bad RA coordinate: -01:00:00.00
+05:20:25.616 SyncToCoordinates (Bad L)           OK       Correctly rejected bad Dec coordinate: -100:00:00.0
+05:20:25.618 SyncToCoordinates (Bad H)           OK       Correctly rejected bad RA coordinate: +25:00:00.00
+05:20:25.620 SyncToCoordinates (Bad H)           OK       Correctly rejected bad Dec coordinate: +100:00:00.0
+05:20:25.621 TargetRightAscension Write          OK       Invalid Value exception generated as expected on set TargetRightAscension < 0 hours
+05:20:25.621 TargetRightAscension Write          OK       Invalid Value exception generated as expected on set TargetRightAscension > 24 hours
+05:20:25.629 TargetRightAscension Write          OK       Legal value +16:13:31.70 HH:MM:SS written successfully
+05:20:25.630 TargetDeclination Write             OK       Invalid Value exception generated as expected on set TargetDeclination < -90 degrees
+05:20:25.631 TargetDeclination Write             OK       Invalid Value exception generated as expected on set TargetDeclination < -90 degrees
+05:20:25.632 TargetDeclination Write             OK       Legal value +01:00:00.0 DD:MM:SS written successfully
+05:20:25.635 SlewToTarget                        OK       CanSlew is False and a NotImplementedException error was generated as expected
+05:20:30.643 SlewToTargetAsync                   OK       Slewed OK within tolerance: ±10 arc seconds. Actual RA: +16:13:31.74, Target RA: +16:13:31.71
+05:20:30.643 SlewToTargetAsync                   OK       Slewed OK within tolerance: ±10 arc seconds. Actual DEC: +04:00:00.0, Target DEC: +04:00:00.0
+05:20:30.643 SlewToTargetAsync                   OK       The TargetRightAscension property: +16:13:31.71 matches the expected RA +16:13:31.71 within tolerance ±10 arc seconds.
+05:20:30.644 SlewToTargetAsync                   OK       The TargetDeclination property +04:00:00.0 matches the expected Declination +04:00:00.0 within tolerance ±10 arc seconds.
+05:20:30.646 SlewToTargetAsync (Bad L)           OK       Telescope.TargetRA correctly rejected bad RA coordinate: -01:00:00.00
+05:20:30.647 SlewToTargetAsync (Bad L)           OK       Telescope.TargetDeclination correctly rejected bad Dec coordinate: -100:00:00.0
+05:20:30.648 SlewToTargetAsync (Bad H)           OK       Telescope.TargetRA correctly rejected bad RA coordinate: +25:00:00.00
+05:20:30.649 SlewToTargetAsync (Bad H)           OK       Telescope.TargetDeclination correctly rejected bad Dec coordinate: +100:00:00.0
+05:20:39.181 DestinationSideOfPier               OK       DestinationSideOfPier is different on either side of the meridian - East: ThroughThePole, West: Normal
+05:20:39.184 SlewToAltAz                         OK       CanSlewAltAz is False and a NotImplementedException error was generated as expected
+05:20:39.188 SlewToAltAzAsync                    OK       CanSlewAltAzAsync is False and a NotImplementedException error was generated as expected
+05:20:44.194 SyncToTarget                        OK       Slewed to start position OK within tolerance: ±10 arc seconds. Actual RA: +17:13:45.32, Target RA: +17:13:45.30
+05:20:44.194 SyncToTarget                        OK       Slewed to start position OK within tolerance: ±10 arc seconds. Actual DEC: -16:55:42.2, Target DEC: -16:55:42.2
+05:20:44.306 SyncToTarget                        OK       Synced to sync position OK within tolerance: ±10 arc seconds. Actual RA: +17:09:45.34, Target RA: +17:09:45.30
+05:20:44.306 SyncToTarget                        OK       Synced to sync position OK within tolerance: ±10 arc seconds. Actual DEC: -17:55:42.2, Target DEC: -17:55:42.2
+05:20:49.315 SyncToTarget                        OK       Slewed back to start position OK within tolerance: ±10 arc seconds. Actual RA: +17:13:45.30, Target RA: +17:13:45.30
+05:20:49.315 SyncToTarget                        OK       Slewed back to start position OK within tolerance: ±10 arc seconds. Actual DEC: -16:55:42.2, Target DEC: -16:55:42.2
+05:20:49.428 SyncToTarget                        OK       Synced to reversed sync position OK within tolerance: ±10 arc seconds. Actual RA: +17:17:45.34, Target RA: +17:17:45.30
+05:20:49.428 SyncToTarget                        OK       Synced to reversed sync position OK within tolerance: ±10 arc seconds. Actual DEC: -15:55:42.2, Target DEC: -15:55:42.2
+05:20:54.436 SyncToTarget                        OK       Slewed back to start position OK within tolerance: ±10 arc seconds. Actual RA: +17:13:45.30, Target RA: +17:13:45.30
+05:20:54.436 SyncToTarget                        OK       Slewed back to start position OK within tolerance: ±10 arc seconds. Actual DEC: -16:55:42.2, Target DEC: -16:55:42.2
+05:20:54.439 SyncToTarget (Bad L)                OK       Telescope.TargetRA correctly rejected bad RA coordinate: -01:00:00.00
+05:20:54.440 SyncToTarget (Bad L)                OK       Telescope.TargetDeclination correctly rejected bad Dec coordinate: -100:00:00.0
+05:20:54.442 SyncToTarget (Bad H)                OK       Telescope.TargetRA correctly rejected bad RA coordinate: +25:00:00.00
+05:20:54.443 SyncToTarget (Bad H)                OK       Telescope.TargetDeclination correctly rejected bad Dec coordinate: +100:00:00.0
+05:20:54.452 SyncToAltAz                         OK       CanSyncAltAz is False and a NotImplementedException error was generated as expected
+05:20:54.453
+05:20:54.453 SideOfPier Model Tests
+05:20:54.455 SideOfPier Write                    OK       CanSideOfPier Write is False and a NotImplementedException error was generated as expected
+05:22:49.554 SideofPier                          OK       Reports the pointing state of the mount as expected
+05:22:49.554 SideofPier                          INFO     Reported SideofPier at HA -9, +9: WE
+05:22:49.554 SideofPier                          INFO     Reported SideofPier at HA -3, +3: WE
+05:22:49.554 SideofPier                          OK       pierWest is returned when the mount is observing at an hour angle between -6.0 and 0.0
+05:22:49.554 SideofPier                          OK       pierEast is returned when the mount is observing at an hour angle between 0.0 and +6.0
+05:22:49.554 DestinationSideofPier               OK       Reports the pointing state of the mount as expected
+05:22:49.554 DestinationSideofPier               OK       pierWest is returned when the mount will observe at an hour angle between -6.0 and 0.0
+05:22:49.554 DestinationSideofPier               OK       pierEast is returned when the mount will observe at an hour angle between 0.0 and +6.0
+05:22:49.554 DestinationSideofPier               INFO     Reported DesintationSideofPier at HA -9, +9: WE
+05:22:49.554 DestinationSideofPier               INFO     Reported DesintationSideofPier at HA -3, +3: WE
+05:22:49.556
+05:22:49.556 Post-run Checks
+05:22:49.558 Mount Safety                        OK       Tracking stopped to protect your mount.
+05:22:49.558
+05:22:49.558 Disconnect from device
+05:22:49.561 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+05:22:49.561
+05:22:49.561 Conformance test has finished
+05:22:49.561
+05:22:49.561 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!
+05:22:49.561
+05:22:49.561 Timing Summary                               See Help for further information.
+05:22:49.561 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+05:22:49.561 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+05:22:49.561 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+05:22:49.561 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+05:22:49.562
+05:22:49.562 Connect                                      At 05:17:06.639 Connect                                    0.001 seconds. ✓ (STANDARD)
+05:22:49.562 InterfaceVersion                             At 05:17:06.644 InterfaceVersion                           0.000 seconds. ✓ (FAST)
+05:22:49.562 Connected                                    At 05:17:06.645 Connected                                  0.001 seconds. ✓ (FAST)
+05:22:49.562 Description                                  At 05:17:06.648 Description                                0.002 seconds. ✓ (FAST)
+05:22:49.562 DriverInfo                                   At 05:17:06.648 DriverInfo                                 0.001 seconds. ✓ (FAST)
+05:22:49.562 DriverVersion                                At 05:17:06.649 DriverVersion                              0.001 seconds. ✓ (FAST)
+05:22:49.562 Name                                         At 05:17:06.650 Name                                       0.001 seconds. ✓ (FAST)
+05:22:49.562 SupportedActions                             At 05:17:06.654 SupportedActions                           0.004 seconds. ✓ (FAST)
+05:22:49.562 DeviceState                                  At 05:17:06.697 DeviceState                                0.009 seconds. ✓ (FAST)
+05:22:49.562 CanFindHome                                  At 05:17:06.703 CanFindHome                                0.001 seconds. ✓ (FAST)
+05:22:49.562 CanPark                                      At 05:17:06.704 CanPark                                    0.001 seconds. ✓ (FAST)
+05:22:49.562 CanPulseGuide                                At 05:17:06.705 CanPulseGuide                              0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSetDeclinationRate                        At 05:17:06.706 CanSetDeclinationRate                      0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSetGuideRates                             At 05:17:06.707 CanSetGuideRates                           0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSetPark                                   At 05:17:06.708 CanSetPark                                 0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSetPierSide                               At 05:17:06.709 CanSetPierSide                             0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSetRightAscensionRate                     At 05:17:06.710 CanSetRightAscensionRate                   0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSetTracking                               At 05:17:06.711 CanSetTracking                             0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSlew                                      At 05:17:06.712 CanSlew                                    0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSlewltAz                                  At 05:17:06.712 CanSlewltAz                                0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSlewAltAzAsync                            At 05:17:06.713 CanSlewAltAzAsync                          0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSlewAsync                                 At 05:17:06.714 CanSlewAsync                               0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSync                                      At 05:17:06.714 CanSync                                    0.001 seconds. ✓ (FAST)
+05:22:49.562 CanSyncAltAz                                 At 05:17:06.715 CanSyncAltAz                               0.001 seconds. ✓ (FAST)
+05:22:49.562 CanUnPark                                    At 05:17:06.716 CanUnPark                                  0.001 seconds. ✓ (FAST)
+05:22:49.562 AlignmentMode                                At 05:17:06.751 AlignmentMode                              0.002 seconds. ✓ (FAST)
+05:22:49.562 Altitude                                     At 05:17:06.753 Altitude                                   0.002 seconds. ✓ (FAST)
+05:22:49.562 ApertureArea                                 At 05:17:06.754 ApertureArea                               0.001 seconds. ✓ (FAST)
+05:22:49.563 ApertureDiameter                             At 05:17:06.755 ApertureDiameter                           0.001 seconds. ✓ (FAST)
+05:22:49.563 AtHome                                       At 05:17:06.756 AtHome                                     0.001 seconds. ✓ (FAST)
+05:22:49.563 AtPark                                       At 05:17:06.756 AtPark                                     0.001 seconds. ✓ (FAST)
+05:22:49.563 Azimuth                                      At 05:17:06.757 Azimuth                                    0.001 seconds. ✓ (FAST)
+05:22:49.563 Declination                                  At 05:17:06.758 Declination                                0.001 seconds. ✓ (FAST)
+05:22:49.563 DeclinationRate Read                         At 05:17:06.759 DeclinationRate Read                       0.001 seconds. ✓ (FAST)
+05:22:49.563 DoesRefraction Read                          At 05:17:06.763 DoesRefraction Read                        0.001 seconds. ✓ (FAST)
+05:22:49.563 EquatorialSystem                             At 05:17:06.766 EquatorialSystem                           0.001 seconds. ✓ (FAST)
+05:22:49.563 FocalLength                                  At 05:17:06.767 FocalLength                                0.001 seconds. ✓ (FAST)
+05:22:49.563 GuideRateDeclination Read                    At 05:17:06.768 GuideRateDeclination Read                  0.001 seconds. ✓ (FAST)
+05:22:49.563 GuideRateDeclination Write                   At 05:17:06.768 GuideRateDeclination Write                 0.001 seconds. ✓ (STANDARD)
+05:22:49.563 GuideRateRightAscension Read                 At 05:17:06.769 GuideRateRightAscension Read               0.001 seconds. ✓ (FAST)
+05:22:49.563 GuideRateRightAscension Write                At 05:17:06.770 GuideRateRightAscension Write              0.001 seconds. ✓ (STANDARD)
+05:22:49.563 IsPulseGuiding                               At 05:17:06.771 IsPulseGuiding                             0.001 seconds. ✓ (FAST)
+05:22:49.563 RightAscension                               At 05:17:06.771 RightAscension                             0.001 seconds. ✓ (FAST)
+05:22:49.563 RightAscensionRate Read                      At 05:17:06.772 RightAscensionRate Read                    0.001 seconds. ✓ (FAST)
+05:22:49.563 SiteElevation Read                           At 05:17:06.774 SiteElevation Read                         0.001 seconds. ✓ (FAST)
+05:22:49.563 SiteElevation Write                          At 05:17:06.777 SiteElevation Write                        0.001 seconds. ✓ (STANDARD)
+05:22:49.563 SiteLatitude Read                            At 05:17:06.780 SiteLatitude Read                          0.001 seconds. ✓ (FAST)
+05:22:49.563 SiteLatitude Write                           At 05:17:06.783 SiteLatitude Write                         0.001 seconds. ✓ (STANDARD)
+05:22:49.563 SiteLongitude Read                           At 05:17:06.786 SiteLongitude Read                         0.001 seconds. ✓ (FAST)
+05:22:49.563 SiteLatitude Write                           At 05:17:06.789 SiteLatitude Write                         0.001 seconds. ✓ (STANDARD)
+05:22:49.563 Slewing                                      At 05:17:06.792 Slewing                                    0.001 seconds. ✓ (FAST)
+05:22:49.563 SlewSettleTime Read                          At 05:17:06.793 SlewSettleTime Read                        0.001 seconds. ✓ (FAST)
+05:22:49.563 SlewSettleTime Write                         At 05:17:06.795 SlewSettleTime Write                       0.001 seconds. ✓ (STANDARD)
+05:22:49.563 SideOfPier Read                              At 05:17:06.795 SideOfPier Read                            0.001 seconds. ✓ (FAST)
+05:22:49.563 SiderealTime                                 At 05:17:06.796 SiderealTime                               0.001 seconds. ✓ (FAST)
+05:22:49.563 Tracking Read                                At 05:17:06.797 Tracking Read                              0.001 seconds. ✓ (FAST)
+05:22:49.563 Tracking Write                               At 05:17:06.798 Tracking Write                             0.001 seconds. ✓ (STANDARD)
+05:22:49.564 Tracking Write                               At 05:17:08.819 Tracking Write                             0.016 seconds. ✓ (FAST)
+05:22:49.564 UTCDate Read                                 At 05:17:08.927 UTCDate Read                               0.002 seconds. ✓ (FAST)
+05:22:49.564 CanMoveAxis:Primary                          At 05:17:08.931 CanMoveAxis:Primary                        0.002 seconds. ✓ (FAST)
+05:22:49.564 CanMoveAxis:Secondary                        At 05:17:08.932 CanMoveAxis:Secondary                      0.001 seconds. ✓ (FAST)
+05:22:49.564 CanMoveAxis:Tertiary                         At 05:17:08.932 CanMoveAxis:Tertiary                       0.001 seconds. ✓ (FAST)
+05:22:49.564 Park                                         At 05:17:16.977 Park                                       0.002 seconds. ✓ (STANDARD)
+05:22:49.564 Unpark                                       At 05:17:25.001 Unpark                                     0.001 seconds. ✓ (STANDARD)
+05:22:49.564 AbortSlew                                    At 05:17:29.050 AbortSlew                                  0.001 seconds. ✓ (STANDARD)
+05:22:49.564 FindHome                                     At 05:17:30.064 FindHome                                   0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide East 2s                           At 05:17:32.074 PulseGuide East 2s                         0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide North 2s                          At 05:17:34.580 PulseGuide North 2s                        0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide North 5s                          At 05:17:47.629 PulseGuide North 5s                        0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide South 5s                          At 05:17:53.135 PulseGuide South 5s                        0.002 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide East 5s                           At 05:17:58.642 PulseGuide East 5s                         0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide West 5s                           At 05:18:04.149 PulseGuide West 5s                         0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide North 5s                          At 05:18:25.189 PulseGuide North 5s                        0.002 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide South 5s                          At 05:18:30.697 PulseGuide South 5s                        0.002 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide East 5s                           At 05:18:36.205 PulseGuide East 5s                         0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide West 5s                           At 05:18:41.715 PulseGuide West 5s                         0.002 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide North 5s                          At 05:19:02.753 PulseGuide North 5s                        0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide South 5s                          At 05:19:08.260 PulseGuide South 5s                        0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide East 5s                           At 05:19:13.767 PulseGuide East 5s                         0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide West 5s                           At 05:19:19.276 PulseGuide West 5s                         0.003 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide North 5s                          At 05:19:40.310 PulseGuide North 5s                        0.001 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide South 5s                          At 05:19:45.819 PulseGuide South 5s                        0.002 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide East 5s                           At 05:19:51.326 PulseGuide East 5s                         0.002 seconds. ✓ (STANDARD)
+05:22:49.564 PulseGuide West 5s                           At 05:19:56.835 PulseGuide West 5s                         0.001 seconds. ✓ (STANDARD)
+05:22:49.564 SlewToCoordinatesAsync                       At 05:20:02.355 SlewToCoordinatesAsync                     0.002 seconds. ✓ (STANDARD)
+05:22:49.564 SyncToCoordinates                            At 05:20:15.480 SyncToCoordinates                          0.104 seconds. ✓ (STANDARD)
+05:22:49.564 SyncToCoordinates                            At 05:20:20.599 SyncToCoordinates                          0.107 seconds. ✓ (STANDARD)
+05:22:49.564 SlewToTargetAsync                            At 05:20:25.639 SlewToTargetAsync                          0.001 seconds. ✓ (STANDARD)
+05:22:49.564 DestinationSideOfPier                        At 05:20:39.179 DestinationSideOfPier                      0.001 seconds. ✓ (FAST)
+05:22:49.564 DestinationSideOfPier                        At 05:20:39.180 DestinationSideOfPier                      0.001 seconds. ✓ (FAST)
+05:22:49.564 SyncToTarget                                 At 05:20:44.304 SyncToTarget                               0.108 seconds. ✓ (STANDARD)
+05:22:49.564 SyncToTarget                                 At 05:20:49.426 SyncToTarget                               0.108 seconds. ✓ (STANDARD)
+05:22:49.564 DestinatitonSideOfPier                       At 05:21:14.499 DestinatitonSideOfPier                     0.001 seconds. ✓ (FAST)
+05:22:49.564 DestinatitonSideOfPier                       At 05:21:24.514 DestinatitonSideOfPier                     0.001 seconds. ✓ (FAST)
+05:22:49.564 DestinatitonSideOfPier                       At 05:21:55.530 DestinatitonSideOfPier                     0.001 seconds. ✓ (FAST)
+05:22:49.564 DestinatitonSideOfPier                       At 05:22:34.047 DestinatitonSideOfPier                     0.001 seconds. ✓ (FAST)
+05:22:49.564 Disconnect                                   At 05:22:49.560 Disconnect                                 0.001 seconds. ✓ (STANDARD)
+05:22:49.564
+05:22:49.564 Congratulations, all members returned within their target response times!!

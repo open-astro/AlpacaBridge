@@ -1,11 +1,11 @@
 # ToupTek vendor support
-# Uses vendored SDK in external/ToupTek/toupcamsdk.20260519
+# Uses vendored SDK in external/ToupTek/toupcamsdk
 
 if(ALPACACORE_ENABLE_TOUPTEK)
     message(STATUS "Building ToupTek camera driver support")
 
     get_filename_component(ALPACACORE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
-    set(TOUPTEK_SDK_ROOT "${ALPACACORE_ROOT}/external/ToupTek/toupcamsdk.20260519")
+    set(TOUPTEK_SDK_ROOT "${ALPACACORE_ROOT}/external/ToupTek/toupcamsdk")
     set(TOUPTEK_SDK_INCLUDE "${TOUPTEK_SDK_ROOT}/inc")
 
     if(NOT EXISTS "${TOUPTEK_SDK_INCLUDE}/toupcam.h")
@@ -35,6 +35,7 @@ if(ALPACACORE_ENABLE_TOUPTEK)
         touptek_thermal_switch_driver.cpp
         touptek_catalog.cpp
         touptek_thermal_listing.cpp
+        touptek_camera_listing.cpp
     )
 
     # StellaVita power-box Switch backend. The StellaVita is a CM4-based
@@ -72,7 +73,6 @@ if(ALPACACORE_ENABLE_TOUPTEK)
         # StellaVita: ASCOM Switch driver for the on-board 12V DC power ports
         # (local GPIO via libgpiod), independent of the camera/focuser SDK.
         list(APPEND TOUPTEK_SOURCES
-            touptek_powerbox_wrapper.cpp
             touptek_switch_driver.cpp
         )
     else()
@@ -83,6 +83,12 @@ if(ALPACACORE_ENABLE_TOUPTEK)
     endif()
 
     add_library(alpacacore_touptek STATIC ${TOUPTEK_SOURCES})
+
+    # The source that calls the vendor C API and the SDK header, for the fake C library tests, which compile it again
+    # against a fake in place of libtoupcam.so (testing instructions, #2878, #2903).
+    set_target_properties(alpacacore_touptek PROPERTIES
+        ALPACACORE_SDK_WRAPPER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/touptek_sdk_wrapper.cpp"
+        ALPACACORE_SDK_INCLUDE_DIRS "${TOUPTEK_SDK_INCLUDE}")
 
     target_include_directories(alpacacore_touptek PRIVATE
         ${CMAKE_SOURCE_DIR}/include

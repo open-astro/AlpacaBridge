@@ -11,9 +11,11 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
+#include <alpacacore/util/action_name.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
@@ -59,7 +61,7 @@ public:
         shutdown_connection();
         if (connected_.load()) {
             try {
-                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall)
+                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall): most-derived class
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN("iOptron", "Error during iEAF destruction: " + std::string(e.what()));
             }
@@ -67,6 +69,10 @@ public:
     }
 
     int get_device_number() const override { return device_number_; }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
 
     // Name/Description follow the user-selected model (iEAF vs iAFS2/3 share
     // one protocol and one driver; the config "model" key picks the wording).
@@ -106,20 +112,7 @@ public:
     // Decision 0009 rule 5: the loss reason, kept after the link is lost; never waits on the wire.
     std::string get_link_fault() const override { return protocol_.link_fault(); }
 
-    void connect() override { start_connection_task(true); }
-
-    void disconnect() override {
-        // Disconnect synchronously — trivial (close fd + set flag) and ASCOM
-        // clients expect Connected to be false immediately after.
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "iEAF disconnect error: " + std::string(e.what()));
-        }
-    }
-
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
         // Serialize whole transitions against each other (issue #528): the
@@ -151,6 +144,7 @@ public:
             // status frame from before the loss are still set, and the
             // reconnected focuser must not be served that frame.
             teardown_locked();
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             // An auto-detected focuser resolves its port here, not in the factory (#659).
             IeafDeviceInfo info;
             util::connect_resolved(
@@ -181,24 +175,25 @@ public:
         }
     }
 
-    std::vector<std::string> get_supported_actions() const override { return {}; }
+    std::vector<std::string> get_supported_actions() const override {
+        return {std::string(util::kFocuserSetZeroAction)};
+    }
 
     std::string action(std::string_view action_name, std::string_view) override {
+        if (util::same_action_name(action_name, util::kFocuserSetZeroAction)) {
+            // :FZ#: the current position becomes 0 and nothing moves. The wrapper refuses it while :FI# reports the
+            // motor running, in the same hold of its exchange lock.
+            const LossStamp loss_stamp{*this};
+            ensure_connected();
+            protocol_.set_zero();
+            invalidate_status_cache();
+            return "";
+        }
         throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
     }
 
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
+    bool can_action(std::string_view action_name) const override {
+        return util::same_action_name(action_name, util::kFocuserSetZeroAction);
     }
 
     // --- Focuser interface ---
@@ -260,12 +255,14 @@ public:
     }
 
     void halt() override {
+        const LossStamp loss_stamp{*this};
         ensure_connected();
         protocol_.halt();
         invalidate_status_cache();
     }
 
     void move(int position) override {
+        const LossStamp loss_stamp{*this};
         ensure_connected();
         // A target outside 0..MaxStep goes to that limit: ConformU moves below 0 and above MaxStep and expects the
         // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, issue #2028).
@@ -279,10 +276,25 @@ private:
     // IsMoving + Position + Temperature back to back, which is three round
     // trips (~0.26 s) against a 0.1 s ASCOM FAST target. Serve a burst of
     // reads from one poll: the cache lives for STATUS_CACHE_TTL and is
-    // dropped by move()/halt() so the first read after a command is live.
+    // dropped by move()/halt()/SetZero so the first read after a command is live.
     static constexpr auto STATUS_CACHE_TTL = std::chrono::milliseconds(100);
 
+    // Decision 0009 rule 3: an operation that leaves the link lost stamps it, once, on the task clock (first call wins,
+    // a client's own Disconnect never stamps). Declared before any lock the operation takes, so it runs with none held.
+    // The check and the stamp hold firmware_mutex_, which teardown_locked() clears connected_ under before the port
+    // closes and the relink consumes, so a guard that loses that race never stamps a closed or relinked focuser.
+    struct LossStamp {
+        const IeafFocuserDriver& driver;
+        ~LossStamp() {
+            std::lock_guard<std::mutex> lock(driver.firmware_mutex_);
+            if (driver.connected_.load() && !driver.protocol_.link_alive()) {
+                driver.link_lost_at_.note(driver.clock_.now());
+            }
+        }
+    };
+
     IeafStatus cached_status() const {
+        const LossStamp loss_stamp{*this};
         std::lock_guard<std::mutex> lock(status_mutex_);
         const auto now = clock_.now();
         if (!status_cache_ || now - status_cache_time_ > STATUS_CACHE_TTL) {
@@ -319,13 +331,15 @@ private:
         {
             std::lock_guard<std::mutex> lock(firmware_mutex_);
             firmware_.clear();
+            connected_.store(false);  // under firmware_mutex_: LossStamp's check-and-stamp is ordered against it
         }
-        connected_.store(false);
         invalidate_status_cache();
         protocol_.disconnect();
     }
 
     util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     int device_number_;
     IeafConnectionConfig config_;
     // Set by the by-index factory; empty for an explicit port. connection_resolved_
@@ -375,8 +389,9 @@ std::unique_ptr<FocuserDriver> create_ieaf_focuser_deferred(int device_number,
     return std::make_unique<IeafFocuserDriver>(device_number, std::move(config), std::move(resolver), clock);
 }
 
-IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std::string& model) {
-    auto ports = enumerate_ieaf_ports();
+IeafConnectionConfig resolve_ieaf_focuser_by_index(int focuser_index, const std::string& model,
+                                                   const catalog::AttachedDeviceRoots& roots) {
+    auto ports = enumerate_ieaf_ports(roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("iOptron iEAF focuser"),
                               AlpacaError::NotConnected);
@@ -403,6 +418,10 @@ std::unique_ptr<FocuserDriver> create_ieaf_focuser_by_index(int device_number, i
     return create_ieaf_focuser_deferred(
         device_number, [focuser_index, model] { return resolve_ieaf_focuser_by_index(focuser_index, model); }, model,
         clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_ieaf_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<IeafFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::ioptron

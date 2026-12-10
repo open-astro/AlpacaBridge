@@ -1,0 +1,3 @@
+### Changed
+
+- **The ZWO EAF focuser, EFW filter wheel, CAA rotator and dew heater switch, the SVBONY camera and the QHY integrated filter wheel now stamp a lost link** (decision 0009 rule 3), issue #3252. Each driver records the time of the loss once, on its task clock, when it drops the link, and the next Connect consumes the stamp; a Disconnect keeps it, and a later failure while lost does not move it. Nothing reads the stamp yet (no #521 consumer), so behavior is unchanged. The four ZWO rows of the decision 0009 adoption table are now `adopted`; the QHY wheel and SVBONY rows stay `partial` for their other deviations. New cases `... - a lost link is stamped once on the task clock and the next Connect clears it` for each driver.

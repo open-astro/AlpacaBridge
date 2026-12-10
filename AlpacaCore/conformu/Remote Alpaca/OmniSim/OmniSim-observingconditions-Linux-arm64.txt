@@ -1,0 +1,177 @@
+01:38:30.958 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Tue 27 October 2026 03:09:42          
+01:38:30.963                                              
+01:38:30.964 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+01:38:30.964                                              
+01:38:30.964 Alpaca device:  (localhost:6900 ObservingConditions/0)          
+01:38:30.964                                              
+01:38:30.964 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6900, Alpaca device number: 0
+01:38:30.979 CreateDevice                        INFO     Alpaca device created OK
+01:38:30.979 CreateDevice                        INFO     Successfully created driver
+01:38:32.039 CreateDevice                        OK       Found a valid interface version: 2
+01:38:32.039 CreateDevice                        OK       Driver instance created successfully
+01:38:32.039                                              
+01:38:32.039 Connect to device                            
+01:38:32.177 Connected                           OK       Connected to device successfully using Connected = True
+01:38:32.733 Connected                           OK       Disconnected from device successfully using Connected = False
+01:38:33.237 Connect                             OK       Connected to device successfully using Connect()
+01:38:33.237                                              
+01:38:33.238 Common Driver Methods                        
+01:38:33.238 InterfaceVersion                    OK       2
+01:38:33.239 Connected                           OK       True
+01:38:33.243 Description                         OK       Alpaca Observing Conditions Simulator
+01:38:33.244 DriverInfo                          OK       AlpacaCore Remote Alpaca ObservingConditions Driver
+01:38:33.244 DriverVersion                       OK       5.0.2
+01:38:33.245 Name                                OK       Remote Alpaca Alpaca Observing Conditions Simulator
+01:38:33.245                                              
+01:38:33.248 SupportedActions                    OK       Driver returned an empty action list
+01:38:33.248 Action                              INFO     Conform cannot test the Action method
+01:38:33.248                                              
+01:38:33.254 DeviceState                         OK       Received 14 operational state properties.
+01:38:33.254 DeviceState                         OK         CloudCover = 0
+01:38:33.254 DeviceState                         OK         DewPoint = -4.1900503371662605
+01:38:33.254 DeviceState                         OK         Humidity = 50
+01:38:33.254 DeviceState                         OK         Pressure = 1020.5
+01:38:33.254 DeviceState                         OK         RainRate = 0
+01:38:33.254 DeviceState                         OK         SkyBrightness = 85
+01:38:33.254 DeviceState                         OK         SkyQuality = 18
+01:38:33.254 DeviceState                         OK         SkyTemperature = -28
+01:38:33.254 DeviceState                         OK         StarFWHM = 0.85
+01:38:33.254 DeviceState                         OK         Temperature = 5.4
+01:38:33.254 DeviceState                         OK         WindDirection = 174.4
+01:38:33.254 DeviceState                         OK         WindGust = 2.34
+01:38:33.254 DeviceState                         OK         WindSpeed = 0.29
+01:38:33.254 DeviceState                         OK         TimeStamp = 29/11/2026 12:38:33
+01:38:33.257 DeviceState                         OK       Found all expected operational properties
+01:38:33.257                                              
+01:38:33.257 Properties                                   
+01:38:33.267 AveragePeriod                       OK       0
+01:38:33.282 AveragePeriod Write                 OK       Invalid Value exception generated as expected on set average period < -1.0
+01:38:33.285 AveragePeriod Write                 OK       Successfully set average period to 0.0
+01:38:33.287 AveragePeriod Write                 OK       Successfully set average period to 5.0
+01:38:33.289 AveragePeriod Write                 OK       Successfully restored original average period: 0
+01:38:33.290 CloudCover                          OK       0
+01:38:33.290 DewPoint                            OK       -4.1900503371662605
+01:38:33.291 Humidity                            OK       50
+01:38:33.291 DewPoint & Humidity                 OK       Dew point and humidity are both implemented per the interface specification
+01:38:33.291 Pressure                            OK       1020.5
+01:38:33.292 RainRate                            OK       0
+01:38:33.292 SkyBrightness                       OK       85
+01:38:33.293 SkyQuality                          OK       18
+01:38:33.293 StarFWHM                            OK       0.85
+01:38:33.294 SkyTemperature                      OK       -28
+01:38:33.294 Temperature                         OK       5.4
+01:38:33.295 WindDirection                       OK       174.4
+01:38:33.295 WindGust                            OK       2.34
+01:38:33.296 WindSpeed                           OK       0.29
+01:38:33.296                                              
+01:38:33.296 Methods                                      
+01:38:33.296 TimeSinceLastUpdateLatest           OK       0.559699613
+01:38:33.297 TimeSinceLastUpdateCloudCover       OK       0.5465416249999999
+01:38:33.297 TimeSinceLastUpdateDewPoint         OK       0.548191774
+01:38:33.297 TimeSinceLastUpdateHumidity         OK       0.549854338
+01:38:33.297 DewPoint & Humidity                 OK       Dew point and humidity are both implemented per the interface specification
+01:38:33.298 TimeSinceLastUpdatePressure         OK       0.551587323
+01:38:33.298 TimeSinceLastUpdateRainRate         OK       0.553086461
+01:38:33.299 TimeSinceLastUpdateSkyBrightness    OK       0.5544379070000001
+01:38:33.299 TimeSinceLastUpdateSkyQuality       OK       0.555816615
+01:38:33.299 TimeSinceLastUpdateStarFwhm         OK       0.558205935
+01:38:33.300 TimeSinceLastUpdateSkyTemperature   OK       0.557578125
+01:38:33.300 TimeSinceLastUpdateTemperature      OK       0.5600598729999999
+01:38:33.301 TimeSinceLastUpdateWindDirection    OK       0.5614463590000001
+01:38:33.301 TimeSinceLastUpdateWindGust         OK       0.562876299
+01:38:33.302 TimeSinceLastUpdateWindSpeed        OK       0.564515518
+01:38:33.316 Refresh                             OK       Refreshed OK
+01:38:33.317 SensorDescriptionCloudCover         OK       ObservingConditions Simulated CloudCover sensor
+01:38:33.317 SensorDescriptionDewPoint           OK       ObservingConditions Simulated DewPoint sensor
+01:38:33.318 SensorDescriptionHumidity           OK       ObservingConditions Simulated Humidity sensor
+01:38:33.318 DewPoint & Humidity                 OK       Dew point and humidity are both implemented per the interface specification
+01:38:33.318 SensorDescriptionPressure           OK       ObservingConditions Simulated Pressure sensor
+01:38:33.319 SensorDescriptionRainRate           OK       ObservingConditions Simulated RainRate sensor
+01:38:33.319 SensorDescriptionSkyBrightness      OK       ObservingConditions Simulated SkyBrightness sensor
+01:38:33.319 SensorDescriptionSkyQuality         OK       ObservingConditions Simulated SkyQuality sensor
+01:38:33.320 SensorDescriptionStarFwhm           OK       ObservingConditions Simulated StarFWHM sensor
+01:38:33.320 SensorDescriptionSkyTemperature     OK       ObservingConditions Simulated SkyTemperature sensor
+01:38:33.321 SensorDescriptionTemperature        OK       ObservingConditions Simulated Temperature sensor
+01:38:33.321 SensorDescriptionWindDirection      OK       ObservingConditions Simulated WindDirection sensor
+01:38:33.322 SensorDescriptionWindGust           OK       ObservingConditions Simulated WindGust sensor
+01:38:33.322 SensorDescriptionWindSpeed          OK       ObservingConditions Simulated WindSpeed sensor
+01:38:33.322 Consistency - CloudCover            OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - DewPoint              OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - Humidity              OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - Pressure              OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - RainRate              OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - SkyBrightness         OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - SkyQuality            OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - SkyTemperature        OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - StarFWHM              OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - Temperature           OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - WindDirection         OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - WindGust              OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322 Consistency - WindSpeed             OK       Sensor value, description and time since last update are all implemented as required by the specification
+01:38:33.322                                              
+01:38:33.323 Disconnect from device                       
+01:38:33.826 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+01:38:33.826                                              
+01:38:33.826 Conformance test has finished                
+01:38:33.826                                              
+01:38:33.826 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+01:38:33.826                                     
+01:38:33.826 Timing Summary                               See Help for further information.
+01:38:33.826 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+01:38:33.826 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+01:38:33.826 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+01:38:33.826 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+01:38:33.826                                              
+01:38:33.826 Connect                                      At 01:38:32.734 Connect                           0.001 seconds. ✓ (STANDARD)
+01:38:33.826 InterfaceVersion                             At 01:38:33.238 InterfaceVersion                  0.000 seconds. ✓ (FAST)
+01:38:33.826 Connected                                    At 01:38:33.239 Connected                         0.001 seconds. ✓ (FAST)
+01:38:33.826 Description                                  At 01:38:33.243 Description                       0.003 seconds. ✓ (FAST)
+01:38:33.826 DriverInfo                                   At 01:38:33.244 DriverInfo                        0.001 seconds. ✓ (FAST)
+01:38:33.826 DriverVersion                                At 01:38:33.244 DriverVersion                     0.001 seconds. ✓ (FAST)
+01:38:33.826 Name                                         At 01:38:33.245 Name                              0.001 seconds. ✓ (FAST)
+01:38:33.826 SupportedActions                             At 01:38:33.248 SupportedActions                  0.003 seconds. ✓ (FAST)
+01:38:33.826 DeviceState                                  At 01:38:33.253 DeviceState                       0.005 seconds. ✓ (FAST)
+01:38:33.826 AveragePeriod                                At 01:38:33.267 AveragePeriod                     0.010 seconds. ✓ (FAST)
+01:38:33.826 CloudCover                                   At 01:38:33.290 CloudCover                        0.001 seconds. ✓ (FAST)
+01:38:33.826 DewPoint                                     At 01:38:33.290 DewPoint                          0.000 seconds. ✓ (FAST)
+01:38:33.826 Humidity                                     At 01:38:33.291 Humidity                          0.000 seconds. ✓ (FAST)
+01:38:33.826 Pressure                                     At 01:38:33.291 Pressure                          0.000 seconds. ✓ (FAST)
+01:38:33.826 RainRate                                     At 01:38:33.292 RainRate                          0.000 seconds. ✓ (FAST)
+01:38:33.826 SkyBrightness                                At 01:38:33.292 SkyBrightness                     0.000 seconds. ✓ (FAST)
+01:38:33.826 SkyQuality                                   At 01:38:33.293 SkyQuality                        0.000 seconds. ✓ (FAST)
+01:38:33.826 StarFWHM                                     At 01:38:33.293 StarFWHM                          0.000 seconds. ✓ (FAST)
+01:38:33.826 SkyTemperature                               At 01:38:33.294 SkyTemperature                    0.000 seconds. ✓ (FAST)
+01:38:33.826 Temperature                                  At 01:38:33.294 Temperature                       0.000 seconds. ✓ (FAST)
+01:38:33.826 WindDirection                                At 01:38:33.295 WindDirection                     0.001 seconds. ✓ (FAST)
+01:38:33.826 WindGust                                     At 01:38:33.295 WindGust                          0.000 seconds. ✓ (FAST)
+01:38:33.826 WindSpeed                                    At 01:38:33.296 WindSpeed                         0.000 seconds. ✓ (FAST)
+01:38:33.826 TimeSinceLastUpdateLatest                    At 01:38:33.296 TimeSinceLastUpdateLatest         0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateCloudCover                At 01:38:33.297 TimeSinceLastUpdateCloudCover     0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateDewPoint                  At 01:38:33.297 TimeSinceLastUpdateDewPoint       0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateHumidity                  At 01:38:33.297 TimeSinceLastUpdateHumidity       0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdatePressure                  At 01:38:33.298 TimeSinceLastUpdatePressure       0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateRainRate                  At 01:38:33.298 TimeSinceLastUpdateRainRate       0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateSkyBrightness             At 01:38:33.299 TimeSinceLastUpdateSkyBrightness  0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateSkyQuality                At 01:38:33.299 TimeSinceLastUpdateSkyQuality     0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateStarFwhm                  At 01:38:33.299 TimeSinceLastUpdateStarFwhm       0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateSkyTemperature            At 01:38:33.300 TimeSinceLastUpdateSkyTemperature 0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateTemperature               At 01:38:33.300 TimeSinceLastUpdateTemperature    0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateWindDirection             At 01:38:33.301 TimeSinceLastUpdateWindDirection  0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateWindGust                  At 01:38:33.301 TimeSinceLastUpdateWindGust       0.000 seconds. ✓ (FAST)
+01:38:33.827 TimeSinceLastUpdateWindSpeed                 At 01:38:33.302 TimeSinceLastUpdateWindSpeed      0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionCloudCover                  At 01:38:33.317 SensorDescriptionCloudCover       0.001 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionDewPoint                    At 01:38:33.317 SensorDescriptionDewPoint         0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionHumidity                    At 01:38:33.318 SensorDescriptionHumidity         0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionPressure                    At 01:38:33.318 SensorDescriptionPressure         0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionRainRate                    At 01:38:33.319 SensorDescriptionRainRate         0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionSkyBrightness               At 01:38:33.319 SensorDescriptionSkyBrightness    0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionSkyQuality                  At 01:38:33.319 SensorDescriptionSkyQuality       0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionStarFwhm                    At 01:38:33.320 SensorDescriptionStarFwhm         0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionSkyTemperature              At 01:38:33.320 SensorDescriptionSkyTemperature   0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionTemperature                 At 01:38:33.321 SensorDescriptionTemperature      0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionWindDirection               At 01:38:33.321 SensorDescriptionWindDirection    0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionWindGust                    At 01:38:33.321 SensorDescriptionWindGust         0.000 seconds. ✓ (FAST)
+01:38:33.827 SensorDescriptionWindSpeed                   At 01:38:33.322 SensorDescriptionWindSpeed        0.000 seconds. ✓ (FAST)
+01:38:33.828 Disconnect                                   At 01:38:33.324 Disconnect                        0.001 seconds. ✓ (STANDARD)
+01:38:33.828                                              
+01:38:33.828 Congratulations, all members returned within their target response times!!          

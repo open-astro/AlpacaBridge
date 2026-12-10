@@ -14,6 +14,7 @@
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
@@ -58,7 +59,12 @@ public:
           protocol_(std::move(transport)),
           state_(
               clock_, state_poll_generation_, {kStatePollPeriod, kFaultThreshold, 2 * kStatePollPeriod, "Astroasis"},
-              [this] { return probe(); }, [this] { protocol_.disconnect(); }) {}
+              [this] { return probe(); },
+              [this] {
+                  // Decision 0009 rule 3: first detection wins, so a loss the probe already stamped keeps its time.
+                  link_lost_at_.note(clock_.now());
+                  protocol_.disconnect();
+              }) {}
 
     ~AstroasisFocuserDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
@@ -69,7 +75,7 @@ public:
         state_.stop_and_join();
         if (connected_.load()) {
             try {
-                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall)
+                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall): most-derived class
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN("Astroasis", "Error during focuser destruction: " + std::string(e.what()));
             }
@@ -99,28 +105,11 @@ public:
     // Connected read false without a reconnect.
     bool get_connected() const override { return connected_.load() && link_up(); }
 
-    void connect() override { start_connection_task(true); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
-    void disconnect() override {
-        // Disconnect synchronously — closing the HID handle is trivial and
-        // ASCOM clients expect Connected to be false immediately after. The
-        // close does take hid_global_mutex(), so it can queue behind a
-        // concurrent by-index enumeration's bus scan (bounded; see accepted
-        // cost (1) on that mutex in astroasis_protocol_wrapper.cpp) — but
-        // connected_ is stored false before it, so the flip never waits on
-        // THAT lock. It can still wait on this driver's transition_mutex_ behind a connect
-        // handshake, which can itself be queued on hid_global_mutex() behind a
-        // concurrent enumeration's bus scan. Getters never take
-        // transition_mutex_ and never touch the device.
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("Astroasis", "Focuser disconnect error: " + std::string(e.what()));
-        }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
     }
-
-    bool get_connecting() const override { return connection_task_active(); }
 
     void set_connected(bool connected) override {
         // Serializes whole transitions against each other (AsyncConnectable
@@ -153,6 +142,7 @@ public:
                 // Stale connection over a lost link: start from a clean driver.
                 teardown_locked();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             // An auto-detected focuser resolves its HID path here, not in the factory (#659).
             util::connect_resolved(
                 hid_path_, connection_resolved_, connection_resolver_,
@@ -210,26 +200,6 @@ public:
         state_.stop_and_join();
         state_.reset();
         protocol_.disconnect();
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // --- Focuser interface ---
@@ -371,10 +341,19 @@ private:
         // A HID error already lost the link: release the transport and stop writing to the dead node
         // (decision 0009, point 3). disconnect() keeps the latch, so link_alive() stays false.
         if (!protocol_.link_alive()) {
+            // Decision 0009 rule 3: stamped once, on the task clock, by the first poll that sees the HID error.
+            link_lost_at_.note(clock_.now());
             protocol_.disconnect();
             throw AlpacaException("HID transport error", AlpacaError::NotConnected);
         }
-        const auto status = protocol_.get_status();
+        AstroasisProtocolWrapper::Status status;
+        try {
+            status = protocol_.get_status();
+        } catch (...) {
+            // The exchange that met the HID error is the loss: stamp it here, not a poll later (first wins).
+            if (!protocol_.link_alive()) link_lost_at_.note(clock_.now());
+            throw;
+        }
         StateFrame frame;
         frame.position = status.position;
         frame.moving = status.moving;
@@ -384,6 +363,8 @@ private:
     }
 
     util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    util::LinkLostStamp link_lost_at_;
     int device_number_;
     std::string hid_path_;
     // Set by the by-index factory; empty for an explicit path. connection_resolved_
@@ -418,6 +399,10 @@ std::unique_ptr<FocuserDriver> create_astroasis_focuser(int device_number, const
                                                         util::TaskClock& clock) {
     return std::make_unique<AstroasisFocuserDriver>(device_number, hid_path, util::ConnectionResolver<std::string>{},
                                                     std::move(transport), clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<AstroasisFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 std::unique_ptr<FocuserDriver> create_astroasis_focuser_deferred(int device_number,

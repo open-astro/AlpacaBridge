@@ -12,7 +12,6 @@
 
 #pragma once
 
-#include <alpacacore/managementdriver.h>
 #include <alpacahttp/util/socket_utils.h>
 
 #include <atomic>
@@ -40,9 +39,6 @@ public:
     explicit Server(const Config& config);
     ~Server();
 
-    // Set management driver (from AlpacaCore)
-    void set_management_driver(std::shared_ptr<alpacacore::ManagementDriver> mgmt_driver);
-
     // Set shutdown callback (called when shutdown endpoint is requested)
     void set_shutdown_callback(std::function<void()> callback);
     // Set restart callback (called when restart endpoint is requested)
@@ -64,20 +60,17 @@ public:
     // respawn (#713). restart_epoch_ bridges that window: it is odd while a
     // restart runs, and a running_ read counts only when the epoch is even and
     // unchanged on both sides of it, so the read cannot fall inside a restart
-    // (two separate loads of running_ and a bool flag could). It is view-only:
+    // (two separate loads of running_ and a bool flag could). An epoch that
+    // moved between the two loads means a restart ran at some instant inside
+    // this read, when the answer was true, so the read returns true then
+    // instead of retrying. It is view-only:
     // start(), start_async() and stop() keep testing the raw running_, so the
     // !running_ reap-only path and the idempotency early-returns are unchanged.
+    // listener_failed_ drops it when the accept loop ended on its own.
     bool is_running() const {
-        for (;;) {
-            const std::uint64_t epoch = restart_epoch_.load();
-            if ((epoch & 1U) != 0) {
-                return true;
-            }
-            const bool running = running_.load();
-            if (restart_epoch_.load() == epoch) {
-                return running;
-            }
-        }
+        const std::uint64_t epoch = restart_epoch_.load();
+        const bool running = running_.load() && !listener_failed_.load();
+        return (epoch & 1U) != 0 || restart_epoch_.load() != epoch || running;
     }
 
     // Test-only: true from the moment a management restart claims the server
@@ -99,6 +92,9 @@ public:
     int listener_fd_for_test() const { return static_cast<int>(server_fd_.load()); }
 
 #ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+    // Install before stop() to schedule a restart between its stopped read and thread reap.
+    void set_before_stopped_reap_for_test(std::function<void()> hook) { before_stopped_reap_ = std::move(hook); }
+
     // Test-only: shorten the per-response send deadline (120 s, or the
     // serialized header/body size at 64 KiB/s when longer), the send
     // no-progress bound (30 s when `stall` is above zero) and, when
@@ -116,6 +112,12 @@ public:
         send_buffer_bytes_ = send_buffer_bytes;
         send_min_bytes_per_second_ = min_bytes_per_second;
     }
+
+    // Test-only: shorten the header-phase deadline of every request (10 s,
+    // kHeaderDeadlineSeconds), so a test can trickle a request's headers past
+    // it without waiting out the production bound (issue #1694). Set before
+    // start().
+    void set_header_deadline_for_test(std::chrono::milliseconds deadline) { header_deadline_ = deadline; }
 #endif
 
     // Wait for server to stop
@@ -135,13 +137,53 @@ public:
     // over across a re-install.
     Router& router_for_test() { return router_; }
 
+    // The system calls and the clock the server uses where a test must fail a
+    // call or move time (issue #2897), one field per call with that call's own
+    // signature. The defaults are the real functions and steady_clock, so
+    // Server(config) makes exactly the calls it made before the table existed.
+    // A test passes a table whose fields wrap the real ones. Calls no test
+    // needs to fail stay direct: fcntl, shutdown, close, the wake pipe's drain
+    // read, the reactor's non-blocking drain recv and every send. The response
+    // send deadline and the RTC probe timer keep steady_clock, since
+    // socket_send_allv and the condition variable measure against it.
+    struct SystemCalls {
+        std::function<int(int*)> pipe = ::pipe;
+        std::function<int(int, int, int)> socket = ::socket;
+        std::function<int(int, int, int, const void*, socklen_t)> setsockopt = ::setsockopt;
+        std::function<int(int, int, int, void*, socklen_t*)> getsockopt = ::getsockopt;
+        std::function<int(int, const sockaddr*, socklen_t)> bind = ::bind;
+        std::function<int(int, int)> listen = ::listen;
+        std::function<int(int, sockaddr*, socklen_t*)> getsockname = ::getsockname;
+        std::function<int(util::SocketHandle, fd_set*, fd_set*, fd_set*, timeval*)> select = util::socket_select;
+        std::function<int(int, sockaddr*, socklen_t*)> accept = ::accept;
+        std::function<bool(util::SocketHandle, int)> set_timeouts = util::socket_set_timeouts;
+        std::function<int(pollfd*, nfds_t, int)> poll = ::poll;
+        std::function<int(util::SocketHandle, char*, int)> recv = util::socket_recv;
+        std::function<ssize_t(int, const void*, std::size_t)> write = ::write;
+        std::function<std::chrono::steady_clock::time_point()> now = std::chrono::steady_clock::now;
+        std::function<void(std::chrono::milliseconds)> sleep_for = [](std::chrono::milliseconds duration) {
+            std::this_thread::sleep_for(duration);
+        };
+    };
+
+    // As above, making its system calls through `calls` (tests only).
+    Server(const Config& config, SystemCalls calls);
+
 private:
     // getsockname() port of a listening socket, 0 if `fd` is not one.
-    static std::uint16_t listening_port(util::SocketHandle fd);
+    std::uint16_t listening_port(util::SocketHandle fd) const;
 
+    const SystemCalls calls_;
     Config config_;
     Router router_;
     std::atomic<bool> running_{false};
+    // Set when the accept loop ended with running_ still set: a select error,
+    // or a lost listener no rebind could replace. Nothing listens any more,
+    // so is_running() reads false and the embedder exits 1 for systemd to
+    // restart the service. running_ itself stays set, because the reactor,
+    // the workers and the RTC timer still run and stop() must join them.
+    // Cleared by start() and start_async().
+    std::atomic<bool> listener_failed_{false};
     std::atomic<util::SocketHandle> server_fd_{util::kInvalidSocket};
     std::thread server_thread_;
     // Guards ownership of server_thread_ only (not the lifecycle phases).
@@ -288,7 +330,7 @@ private:
     // are erased.
     std::mutex per_ip_mutex_;
     std::unordered_map<std::string, std::size_t> per_ip_connections_;
-    // Per-response send deadline override; zero means kSendDeadlineSeconds
+    // Per-response send deadline override; zero means kSendDeadline
     // (server.cpp). Only the test hook sets it.
     std::chrono::milliseconds send_deadline_{0};
     // Send no-progress override; zero means kSocketTimeoutSeconds.
@@ -297,6 +339,13 @@ private:
     // when the test hook set one; zero keeps the override fixed.
     std::size_t send_min_bytes_per_second_{0};
     int send_buffer_bytes_{0};
+    // Header-phase deadline override; zero means kHeaderDeadlineSeconds
+    // (server.cpp). Only the test hook sets it.
+    std::chrono::milliseconds header_deadline_{0};
+
+#ifdef ALPACAHTTP_ENABLE_TEST_HOOKS
+    std::function<void()> before_stopped_reap_;
+#endif
 
     void run_server();
     void reactor_loop();
@@ -313,7 +362,7 @@ private:
     // Joins server_thread_ if it is joinable, keeping it as an orphan when it
     // IS the calling thread. Called from the end of stop(), and from stop()'s
     // and start_async()'s !running_ paths: a run_server() that returned early
-    // (bad port, bind() failure, no wake pipe) leaves a joinable thread behind
+    // (bind() failure, no wake pipe) leaves a joinable thread behind
     // with running_ already false, and destroying a joinable std::thread calls
     // std::terminate() (issue #402).
     // `only_if_stopped` is how stop()'s !running_ path asks for "reap a thread
@@ -322,6 +371,10 @@ private:
     // a thread, so it cannot be raced by a restart.
     void join_server_thread(std::thread::id current_id, bool only_if_stopped = false);
     void reset_queues_for_start();
+    // With a shutdown callback installed the callback owns the stop, and the
+    // request is single-shot: shutdown_requested_ is cleared only by a start, so
+    // an embedder whose callback declines to stop cannot shut down through the
+    // endpoint again (the response still says "Shutdown initiated").
     void handle_shutdown_request();
     void handle_restart_request();
 

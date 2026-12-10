@@ -21,15 +21,24 @@
 #include <alpacacore/vendor/ioptron/ioptron_iguider_camera_driver.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "camera_percent_cooler_checks.h"
 #include "catch2_compat.h"
@@ -47,14 +56,9 @@ using Control = alpacacore::vendor::ioptron::IGuiderControl;
 
 using alpacacore::test::require_alpaca_error;
 
-bool wait_until(const std::function<bool()>& predicate, std::chrono::milliseconds timeout = std::chrono::seconds(3)) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!predicate()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    return true;
-}
+using alpacacore::test::wait_until;
+
+thread_local alpacacore::test::Latch* pending_image_allocation = nullptr;
 
 // The fake behind the locked decorator, and a driver over them. The camera is
 // declared last, so it is destroyed (and its stream worker joined) first.
@@ -83,6 +87,16 @@ alpacacore::ImageArray expose(alpacacore::CameraDriver& camera, double seconds) 
 }
 
 }  // namespace
+
+extern "C" void* __real__Znwm(std::size_t size);
+// This wrapper covers the whole test binary. Only the armed iGuider test thread pauses.
+extern "C" void* __wrap__Znwm(std::size_t size) {
+    constexpr std::size_t frame_bytes = FakeIGuiderV4L2::kWidth * FakeIGuiderV4L2::kHeight * sizeof(std::int32_t);
+    if (size == frame_bytes && pending_image_allocation != nullptr) {
+        std::exchange(pending_image_allocation, nullptr)->block();
+    }
+    return __real__Znwm(size);
+}
 
 // ---- Required cases ----------------------------------------------------------
 
@@ -122,9 +136,13 @@ TEST_CASE("iOptron iGuider Camera Driver - Not connected throws", "[ioptron][igu
     const int nc = AlpacaError::NotConnected;
 
     require_alpaca_error([&] { (void)c.get_gain(); }, nc);
+    require_alpaca_error([&] { (void)c.get_gain_min(); }, nc);
     require_alpaca_error([&] { c.set_gain(1); }, nc);
+    require_alpaca_error([&] { (void)c.get_readout_mode(); }, nc);
+    require_alpaca_error([&] { c.set_readout_mode(0); }, nc);
     require_alpaca_error([&] { c.start_exposure(1.0, true); }, nc);
     require_alpaca_error([&] { (void)c.get_image_array(); }, nc);
+    require_alpaca_error([&] { (void)c.get_image_array_variant(); }, nc);
     require_alpaca_error([&] { (void)c.get_image_ready(); }, nc);
     require_alpaca_error([&] { (void)c.get_camera_state(); }, nc);
     require_alpaca_error([&] { (void)c.get_percent_completed(); }, nc);
@@ -168,6 +186,16 @@ TEST_CASE("iOptron iGuider Camera Driver - Exposure steps", "[ioptron][iguider][
     CHECK(kIGuiderDurations[iguider_exposure_step(1.3)] == 1.5);
     CHECK(kIGuiderDurations[iguider_exposure_step(0.3)] == 0.2);
     CHECK(kIGuiderDurations[iguider_exposure_step(3.4)] == 3.5);
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - a tick code that is no exposure step maps to the first step",
+          "[ioptron][iguider][camera][unit]") {
+    using alpacacore::vendor::ioptron::iguider_tick_step;
+    CHECK(iguider_tick_step(2500) == 11);
+    CHECK(iguider_tick_step(78) == 6);
+    // A control the camera reports outside the table (a firmware default, say) is read as the shortest step.
+    CHECK(iguider_tick_step(3) == 0);
+    CHECK(iguider_tick_step(-1) == 0);
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - Value range validation", "[ioptron][iguider][camera][unit]") {
@@ -275,6 +303,25 @@ TEST_CASE("iOptron iGuider Camera Driver - PercentCompleted only while Exposing"
     }
 }
 
+TEST_CASE("iOptron iGuider Camera Driver - exposure progress includes the readout margin",
+          "[ioptron][iguider][camera][unit]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeTaskClock clock;
+    Rig rig("", clock);
+    auto& camera = *rig.camera;
+    camera.set_connected(true);
+    rig.fake.stalled = true;
+
+    camera.start_exposure(0.01, true);
+    CHECK(camera.get_percent_completed() == 0.0);
+    // The 10 ms exposure plus the 120 ms readout margin is 130 ms.
+    clock.advance(65ms);
+    ALPACA_REQUIRE_APPROX(camera.get_percent_completed(), 50.0);
+    clock.advance(65ms);
+    CHECK(camera.get_percent_completed() == 99.0);
+    CHECK_FALSE(camera.get_image_ready());
+}
+
 TEST_CASE("iOptron iGuider Camera Driver - a latched link fault surfaces before the PercentCompleted rule",
           "[ioptron][iguider][camera][unit]") {
     alpacacore::test::FakeTaskClock clock;
@@ -325,10 +372,15 @@ TEST_CASE("iOptron iGuider Camera Driver - Unsupported methods", "[ioptron][igui
 TEST_CASE("iOptron iGuider Camera Driver - Connect streams 1280x960 at the shortest exposure",
           "[ioptron][iguider][camera][unit]") {
     Rig rig;
+    const int handle = GENERATE(0, 7);
+    CAPTURE(handle);
+    rig.fake.device_handle = handle;
     auto& c = *rig.camera;
     c.set_connected(true);
 
     REQUIRE(c.get_connected());
+    REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
+    CHECK(rig.fake.control_writes == 3);  // the worker keeps the gain and exposure already set by Connect
     CHECK(rig.fake.opens == 1);
     CHECK(rig.fake.streaming());
     CHECK(rig.fake.control(Control::AutoExposure) == 1);  // manual
@@ -397,6 +449,15 @@ TEST_CASE("iOptron iGuider Camera Driver - Subframe crops the luma", "[ioptron][
     REQUIRE(image.data.size() == 64u * 32u);
     CHECK(image.data.front() == FakeIGuiderV4L2::pixel_value(100, 50));
     CHECK(image.data.back() == FakeIGuiderV4L2::pixel_value(163, 81));
+
+    // A one-pixel crop at both sensor limits contains the last physical pixel.
+    c.set_num_x(1);
+    c.set_num_y(1);
+    c.set_start_x(1279);
+    c.set_start_y(959);
+    const auto corner = expose(c, 0.01);
+    REQUIRE(corner.data.size() == 1);
+    CHECK(corner.data.front() == FakeIGuiderV4L2::pixel_value(1279, 959));
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - Gain maps onto the UVC gain", "[ioptron][iguider][camera][unit]") {
@@ -409,6 +470,11 @@ TEST_CASE("iOptron iGuider Camera Driver - Gain maps onto the UVC gain", "[ioptr
     CHECK(wait_until([&] { return rig.fake.control(Control::Gain) == 480; }));
     c.set_gain(3);
     CHECK(wait_until([&] { return rig.fake.control(Control::Gain) == 160; }));
+    c.set_gain(0);
+    CHECK(c.get_gain() == 0);
+    CHECK(wait_until([&] { return rig.fake.control(Control::Gain) == 64; }));
+    c.set_gain(3);
+    CHECK(wait_until([&] { return rig.fake.control(Control::Gain) == 160; }));
     // A reconnect starts again at gain 0 (no persisted setting).
     c.set_connected(false);
     c.set_connected(true);
@@ -416,19 +482,72 @@ TEST_CASE("iOptron iGuider Camera Driver - Gain maps onto the UVC gain", "[ioptr
     CHECK(rig.fake.control(Control::Gain) == 64);
 }
 
-TEST_CASE("iOptron iGuider Camera Driver - A new exposure supersedes one in flight",
+// Issue #2259: a second StartExposure while one is in flight is InvalidOperation, as on every other camera (it used
+// to supersede the first); the exposure in flight keeps running and serves its own frame. A geometry write is refused
+// the same way. Falsified by: ioptron_iguider_camera_driver.cpp start_exposure without session_.reserve(), or the
+// geometry setters without session_.ensure_settings_unlocked().
+TEST_CASE("iOptron iGuider Camera Driver - A new exposure or a geometry write is refused while one is in flight",
           "[ioptron][iguider][camera][unit]") {
     Rig rig;
     auto& c = *rig.camera;
     c.set_connected(true);
 
     rig.fake.stalled = true;
-    c.start_exposure(2.0, true);
     c.start_exposure(0.01, true);
+    require_alpaca_error([&] { c.start_exposure(2.0, true); }, AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { c.set_num_x(640); }, AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { c.set_bin_x(1); }, AlpacaError::InvalidOperation);
     rig.fake.stalled = false;
     REQUIRE(wait_until([&] { return c.get_image_ready(); }));
     CHECK(c.get_last_exposure_duration() == 0.01);
     CHECK(rig.fake.control(Control::ExposureAbsolute) == 1);
+    c.set_num_x(640);  // settings are writable again once the frame is in
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - failed frame reads retry the stream and a good frame clears the fault",
+          "[ioptron][iguider][camera][unit][taskclock]") {
+    alpacacore::test::FakeTaskClock clock;
+    std::atomic<bool> refuse_frame{false};
+    std::atomic<int> fault_reports{0};
+    std::atomic<int> restart_reports{0};
+    std::atomic<int> recovery_reports{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.starts_with("iGuider stream fault:")) ++fault_reports;
+                                           if (message == "Restarting the iGuider stream") ++restart_reports;
+                                           if (message == "iGuider stream recovered") ++recovery_reports;
+                                       });
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t) {
+        if (refuse_frame.load()) {
+            throw alpacacore::AlpacaException("iGuider frame read failed", AlpacaError::DriverException);
+        }
+    };
+    auto& camera = *rig.camera;
+    camera.set_connected(true);
+    REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
+
+    const auto waits = clock.wait_count();
+    refuse_frame.store(true);
+    REQUIRE(clock.wait_for_wait_count(waits + 1, std::chrono::seconds(2)));
+    CHECK(camera.get_link_fault() == "iGuider frame read failed");
+    CHECK(camera.get_connected());
+    CHECK(rig.fake.stream_starts == 1);
+
+    clock.advance(std::chrono::seconds(1));
+    REQUIRE(clock.wait_for_wait_count(waits + 2, std::chrono::seconds(2)));
+    CHECK(rig.fake.stream_starts == 2);
+    CHECK(camera.get_camera_state() == CameraState::Error);
+
+    refuse_frame.store(false);
+    clock.advance(std::chrono::seconds(1));
+    REQUIRE(wait_until([&] { return camera.get_link_fault().empty(); }));
+    CHECK(rig.fake.stream_starts == 3);
+    CHECK(rig.fake.opens == 1);
+    CHECK(camera.get_camera_state() == CameraState::Idle);
+    CHECK(fault_reports == 1);
+    CHECK(restart_reports == 1);
+    CHECK(recovery_reports == 1);
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - A stalled stream latches a link fault and recovers",
@@ -438,11 +557,16 @@ TEST_CASE("iOptron iGuider Camera Driver - A stalled stream latches a link fault
     auto& c = *rig.camera;
     c.set_connected(true);
     REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
+    c.set_gain(3);
+    REQUIRE(wait_until([&] { return rig.fake.control_writes >= 4; }));
+    CHECK(rig.fake.control(Control::Gain) == 160);
+    const int writes_before_stall = rig.fake.control_writes.load();
 
     rig.fake.stalled = true;
     c.start_exposure(0.01, true);
     clock.advance(std::chrono::seconds(11));
     REQUIRE(wait_until([&] { return !c.get_link_fault().empty(); }));
+    CHECK(c.get_link_fault() == "no frame for 10 s");
     CHECK(c.get_connected());  // a fault is not a disconnect (CONTEXT.md)
     CHECK(c.get_camera_state() == CameraState::Error);
     // The exposure has passed its deadline too: it fails instead of hanging.
@@ -455,12 +579,48 @@ TEST_CASE("iOptron iGuider Camera Driver - A stalled stream latches a link fault
     require_alpaca_error([&] { c.set_start_x(0); }, AlpacaError::DriverException);
     // Static metadata keeps answering.
     CHECK(c.get_camera_x_size() == 1280);
-    CHECK(wait_until([&] { return rig.fake.stream_starts >= 2; }));  // the stream was restarted
+    REQUIRE(wait_until([&] { return rig.fake.stream_starts >= 2; }));
+    const int restarted_reads = rig.fake.stalled_reads.load();
+    REQUIRE(wait_until([&] { return rig.fake.stalled_reads.load() > restarted_reads; }));
+    CHECK(rig.fake.control_writes == writes_before_stall + 1);  // only the restart's default exposure write
 
     rig.fake.stalled = false;
     REQUIRE(wait_until([&] { return c.get_link_fault().empty(); }));
     CHECK(c.get_camera_state() == CameraState::Idle);
     expose(c, 0.01);
+    CHECK(rig.fake.control_writes == writes_before_stall + 2);  // the first good frame permits restoring gain
+    CHECK(rig.fake.control(Control::Gain) == 160);
+
+    // A recovered stream must stop counting time from the old fault.
+    clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+    const int frames_after_advance = rig.fake.frames.load();
+    REQUIRE(wait_until([&] { return rig.fake.frames >= frames_after_advance + 2 || !c.get_connected(); }));
+    CHECK(c.get_connected());
+    CHECK(c.get_link_fault().empty());
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - a new connection clears an expired exposure",
+          "[ioptron][iguider][camera][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch first_stream_frame;
+    int reads = 0;
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t) {
+        if (++reads == 2) first_stream_frame.block();
+    };
+    auto& camera = *rig.camera;
+    camera.set_connected(true);
+    REQUIRE(first_stream_frame.wait_entered());
+    camera.start_exposure(0.01, true);
+    clock.advance(std::chrono::seconds(16));
+    REQUIRE(camera.get_link_fault().empty());
+    require_alpaca_error([&] { (void)camera.get_image_ready(); }, AlpacaError::DriverException);
+    first_stream_frame.release();
+
+    camera.set_connected(false);
+    camera.set_connected(true);
+    CHECK(camera.get_camera_state() == CameraState::Idle);
+    CHECK_FALSE(camera.get_image_ready());
 }
 
 // ICameraV4: LastExposure* raise InvalidOperation until an image has been successfully acquired, and a failed
@@ -538,8 +698,11 @@ TEST_CASE("iOptron iGuider Camera Driver - LastExposure duration survives pendin
     c.set_connected(true);  // not a new session
     CHECK(c.get_last_exposure_duration() == 1.0);
 
-    // A superseded request must never publish its duration or its old-control frames.
+    // An aborted request must never publish its duration or its old-control frames; a second StartExposure while one
+    // is in flight is refused, not a supersede (#2259).
     c.start_exposure(3.5, true);
+    require_alpaca_error([&] { c.start_exposure(0.3, true); }, AlpacaError::InvalidOperation);
+    c.abort_exposure();
     c.start_exposure(0.3, true);
     CHECK(c.get_last_exposure_duration() == 1.0);
     rig.fake.stalled = false;
@@ -592,11 +755,15 @@ TEST_CASE("iOptron iGuider Camera Driver - A late selected frame cannot publish 
     auto& c = *rig.camera;
     c.set_connected(true);
     bool prior_success = false;
+    bool write_setting = false;
+    bool check_deadline = false;
     SECTION("a first exposure cannot become successful after its deadline") {}
     SECTION("a late second exposure preserves the earlier successful duration") {
         expose(c, 0.01);
         prior_success = true;
     }
+    SECTION("a setting write after the deadline does not wait for the pending frame") { write_setting = true; }
+    SECTION("the deadline includes settle frames, the exposure, and their readout margins") { check_deadline = true; }
 
     c.start_exposure(1.2, true);
     {
@@ -605,7 +772,19 @@ TEST_CASE("iOptron iGuider Camera Driver - A late selected frame cannot publish 
     }
     rig.fake.stalled = true;  // the next read proves on_frame() has finished
     const int reads = rig.fake.stalled_reads.load();
-    clock.advance(std::chrono::seconds(60));
+    if (check_deadline) {
+        // The 1 s exposure and 120 ms readout take 1.12 s per frame.
+        // Four settle frames, the requested frame, and the 10 s grace give 15.6 s.
+        clock.advance(std::chrono::milliseconds(15599));
+        CHECK_FALSE(c.get_image_ready());
+        CHECK(c.get_camera_state() == CameraState::Exposing);
+        clock.advance(std::chrono::milliseconds(2));
+    } else {
+        clock.advance(std::chrono::seconds(60));
+    }
+    if (write_setting) {
+        CHECK_NOTHROW(c.set_bin_x(1));
+    }
     // No driver getter between expiry and releasing the selected frame.
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -621,6 +800,144 @@ TEST_CASE("iOptron iGuider Camera Driver - A late selected frame cannot publish 
     }
     require_alpaca_error([&] { (void)c.get_image_ready(); }, AlpacaError::DriverException);
     require_alpaca_error([&] { (void)c.get_image_array(); }, AlpacaError::DriverException);
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - the fourth frame after a control change is usable",
+          "[ioptron][iguider][camera][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch next_frame;
+    int frames_at_requested_ticks = 0;
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t ticks) {
+        if (ticks == 78 && ++frames_at_requested_ticks == 2) next_frame.block();
+    };
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    c.start_exposure(1.2, true);
+
+    // Three frames still carry the old ticks. Hold the second frame with
+    // the new ticks so only the fourth frame after the write can publish.
+    REQUIRE(next_frame.wait_entered());
+    CHECK(c.get_image_ready());
+    next_frame.release();
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - unchanged controls still require the full frame time",
+          "[ioptron][iguider][camera][unit]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch first_sample;
+    alpacacore::test::Latch second_sample;
+    alpacacore::test::Latch after_second_sample;
+    int reads = 0;
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t) {
+        ++reads;
+        if (reads == 5) first_sample.block();
+        if (reads == 6) second_sample.block();
+        if (reads == 7) after_second_sample.block();
+    };
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    REQUIRE(first_sample.wait_entered());
+    clock.advance(1ms);  // the current controls were settled before the request
+    c.start_exposure(0.01, true);
+
+    clock.advance(129ms);
+    first_sample.release();
+    REQUIRE(second_sample.wait_entered());
+    CHECK_FALSE(c.get_image_ready());
+
+    clock.advance(2ms);  // 10 ms exposure plus 120 ms readout has passed
+    second_sample.release();
+    REQUIRE(after_second_sample.wait_entered());
+    CHECK(c.get_image_ready());
+    after_second_sample.release();
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - the connect frame counts toward initial settling",
+          "[ioptron][iguider][camera][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch first_stream_frame;
+    alpacacore::test::Latch fifth_frame;
+    int reads = 0;
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t) {
+        ++reads;
+        if (reads == 2) first_stream_frame.block();  // Connect has already read one frame
+        if (reads == 5) fifth_frame.block();
+    };
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    REQUIRE(first_stream_frame.wait_entered());
+    c.start_exposure(0.01, true);
+    first_stream_frame.release();
+
+    REQUIRE(fifth_frame.wait_entered());
+    CHECK(c.get_image_ready());
+    fifth_frame.release();
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - applying gain restarts frame settling", "[ioptron][iguider][camera][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch first_stream_frame;
+    alpacacore::test::Latch fourth_frame_at_new_gain;
+    int reads = 0;
+    int frames_at_new_gain = 0;
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t) {
+        if (++reads == 2) first_stream_frame.block();
+        if (rig.fake.control(Control::Gain) == 160 && ++frames_at_new_gain == 4) fourth_frame_at_new_gain.block();
+    };
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    REQUIRE(first_stream_frame.wait_entered());
+    c.set_gain(3);
+    c.start_exposure(0.01, true);
+    first_stream_frame.release();
+
+    REQUIRE(fourth_frame_at_new_gain.wait_entered());
+    CHECK_FALSE(c.get_image_ready());
+    fourth_frame_at_new_gain.release();
+    REQUIRE(wait_until([&] { return c.get_image_ready(); }));
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - a replaced exposure rejects an in-flight image conversion",
+          "[ioptron][iguider][camera][unit]") {
+    const bool expired = GENERATE(false, true);
+    CAPTURE(expired);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch converting_old_image;
+    alpacacore::test::Latch next_frame;
+    bool arm_allocation = true;
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t ticks) {
+        if (!arm_allocation) {
+            next_frame.block();
+        } else if (ticks == 78) {
+            // The frame conversion allocates its output between on_frame's two frame_serves_request_locked() checks.
+            arm_allocation = false;
+            pending_image_allocation = &converting_old_image;
+        }
+    };
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    c.start_exposure(1.2, true);
+    REQUIRE(converting_old_image.wait_entered());
+
+    if (expired) {
+        clock.advance(std::chrono::seconds(16));
+        REQUIRE(c.get_camera_state() == CameraState::Idle);
+    } else {
+        c.abort_exposure();
+    }
+    c.start_exposure(2.2, true);
+    converting_old_image.release();
+
+    REQUIRE(next_frame.wait_entered());
+    CHECK_FALSE(c.get_image_ready());
+    CHECK(c.get_camera_state() == CameraState::Exposing);
+    next_frame.release();
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - An unplugged camera is a lost link", "[ioptron][iguider][camera][unit]") {
@@ -681,6 +998,86 @@ TEST_CASE("iOptron iGuider Camera Driver - A fault standing past the staleness b
     CHECK(c.get_device_state().empty());
 }
 
+TEST_CASE("iOptron iGuider Camera Driver - Disconnect clears a read fault reported during teardown",
+          "[ioptron][iguider][camera][unit]") {
+    const bool already_faulted = GENERATE(false, true);
+    CAPTURE(already_faulted);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch held_read;
+    std::atomic<bool> fail_next_frame{false};
+    Rig rig("", clock);
+    rig.fake.before_frame_return = [&](std::int32_t) {
+        if (fail_next_frame.exchange(false)) {
+            held_read.block();
+            throw std::runtime_error("frame failed during teardown");
+        }
+    };
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    if (already_faulted) {
+        REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
+        rig.fake.stalled = true;
+        clock.advance(std::chrono::seconds(11));
+        REQUIRE(wait_until([&] { return !c.get_link_fault().empty(); }));
+        REQUIRE(c.get_connected());
+    }
+    fail_next_frame = true;
+    rig.fake.stalled = false;
+    REQUIRE(held_read.wait_entered());
+
+    int disconnect_error = 0;
+    std::jthread disconnect(
+        [&] { disconnect_error = alpacacore::test::worker_code_of([&] { c.set_connected(false); }); });
+    REQUIRE(wait_until([&] { return !c.get_connected(); }));
+    CHECK(c.get_link_fault().empty());
+    held_read.release();
+    disconnect.join();
+
+    CHECK(disconnect_error == 0);
+    CHECK(c.get_link_fault().empty());
+    CHECK(rig.fake.open_handles() == 0);
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - a held Connect honors either Disconnect entry point",
+          "[ioptron][iguider][camera][unit]") {
+    const bool synchronous_disconnect = GENERATE(false, true);
+    const bool started_connected = GENERATE(false, true);
+    CAPTURE(synchronous_disconnect, started_connected);
+    alpacacore::test::Latch held_connect;
+    std::atomic<int> disconnects_recorded_while_offline{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") {
+                                               held_connect.block();
+                                           }
+                                           if (message ==
+                                               "record_disconnect_if_connect_in_flight: recording, "
+                                               "connected_now=false") {
+                                               ++disconnects_recorded_while_offline;
+                                           }
+                                       });
+    Rig rig;
+    auto& c = *rig.camera;
+    if (started_connected) c.set_connected(true);
+    REQUIRE(c.get_connected() == started_connected);
+
+    c.connect();
+    REQUIRE(held_connect.wait_entered());
+    if (synchronous_disconnect) {
+        c.set_connected(false);
+        CHECK_FALSE(c.get_connected());
+    } else {
+        c.disconnect();
+    }
+    held_connect.release();
+
+    REQUIRE(wait_until([&] { return !c.get_connecting(); }));
+    CHECK_FALSE(c.get_connected());
+    CHECK(rig.fake.opens == (started_connected ? 1 : 0));
+    CHECK(rig.fake.open_handles() == 0);
+    CHECK(disconnects_recorded_while_offline == (synchronous_disconnect && !started_connected ? 1 : 0));
+}
+
 TEST_CASE("iOptron iGuider Camera Driver - A failed connect closes the camera", "[ioptron][iguider][camera][unit]") {
     SECTION("no iGuider attached") {
         Rig rig;
@@ -709,8 +1106,9 @@ TEST_CASE("iOptron iGuider Camera Driver - A failed connect closes the camera", 
     SECTION("no first frame") {
         alpacacore::test::FakeTaskClock clock;  // frozen: the read count ends the wait at once
         Rig rig("", clock);
-        rig.fake.stalled = true;
+        rig.fake.drop_frames = 16;  // a good frame would arrive after the three-second read budget
         require_alpaca_error([&] { rig.camera->set_connected(true); }, AlpacaError::DriverException);
+        CHECK(rig.fake.drop_frames == 1);  // fifteen 200 ms read slices cover the deadline
         CHECK(rig.fake.open_handles() == 0);
         CHECK_FALSE(rig.camera->get_connected());
     }
@@ -753,4 +1151,228 @@ TEST_CASE("iOptron iGuider Camera Driver - An explicit path skips the scan", "[i
     rig.fake.throw_from.insert("enumerate");  // a scan would fail the connect
     rig.camera->set_connected(true);
     CHECK(rig.camera->get_connected());
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - two cameras found connect to the first and a non-Alpaca failure closes it",
+          "[ioptron][iguider][camera][unit]") {
+    SECTION("discovery reports a choice only when it finds more than one camera") {
+        Rig rig;
+        const bool found_two = GENERATE(false, true);
+        if (found_two) {
+            rig.fake.devices.push_back({"/dev/video2", "iOptron iGuider External: iOptr", "usb-0000:01:02.0-2"});
+        }
+        std::vector<std::string> reports;
+        {
+            // Discovery logs the choice on the Connect thread before the stream worker starts.
+            alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                               [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                   if (message.find("iGuiders found;") != std::string_view::npos) {
+                                                       reports.emplace_back(message);
+                                                   }
+                                               });
+            rig.camera->set_connected(true);
+        }
+        if (found_two) {
+            REQUIRE(reports.size() == 1);
+            CHECK(reports.front() == "2 iGuiders found; using /dev/video0. Set a device path to choose another.");
+        } else {
+            CHECK(reports.empty());
+        }
+        CHECK(rig.camera->get_connected());
+        CHECK(rig.camera->get_image_array_variant() == "Int32");
+        rig.camera->set_connected(false);
+    }
+    SECTION("a non-Alpaca throw during the first frame is a DriverException and the handle is closed") {
+        Rig rig;
+        rig.fake.before_frame_return = [](std::int32_t) { throw std::runtime_error("decoder fell over"); };
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { rig.camera->set_connected(true); }, &message) ==
+              static_cast<int>(AlpacaError::DriverException));
+        CHECK(message == "iGuider connect failed: decoder fell over");
+        CHECK_FALSE(rig.camera->get_connected());
+        CHECK(rig.fake.open_handles() == 0);
+    }
+    SECTION("a close that fails after a failed connect is logged, not thrown") {
+        Rig rig;
+        rig.fake.throw_from = {"close"};
+        const int handle = rig.fake.open(rig.fake.devices.front().path);
+        CHECK_THROWS_WITH(rig.fake.close(handle), Catch::Matchers::ContainsSubstring("close failed (scripted)"));
+        CHECK(rig.fake.open_handles() == 0);
+        CHECK_NOTHROW(rig.fake.close(handle));  // an unknown handle is still ignored
+
+        rig.fake.throw_from.insert("start_stream");
+        std::string warning;
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                           [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                               if (message.starts_with("Closing the iGuider failed:"))
+                                                   warning = message;
+                                           });
+        CHECK(alpacacore::test::alpaca_error_message([&] { rig.camera->set_connected(true); },
+                                                     AlpacaError::DriverException) ==
+              "iGuider start_stream failed (scripted)");
+        CHECK(warning == "Closing the iGuider failed: iGuider close failed (scripted)");
+        CHECK_FALSE(rig.camera->get_connected());
+        CHECK(rig.fake.open_handles() == 0);
+    }
+}
+
+TEST_CASE("iOptron iGuider closes the streaming handle when its worker cannot start and accepts a retry",
+          "[ioptron][iguider][camera][unit]") {
+    Rig rig;
+    bool refuse = true;
+    alpacacore::vendor::ioptron::set_iguider_stream_spawn_for_testing(*rig.camera, [&](std::function<void()> body) {
+        if (std::exchange(refuse, false))
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        return std::thread(std::move(body));
+    });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { rig.camera->set_connected(true); }, &message) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(message.find("iGuider stream: could not start a background thread") != std::string::npos);
+    CHECK_FALSE(rig.camera->get_connected());
+    CHECK(rig.fake.open_handles() == 0);
+
+    rig.camera->set_connected(true);
+    CHECK(rig.camera->get_connected());
+    CHECK(rig.fake.open_handles() == 1);
+    rig.camera->set_connected(false);
+    CHECK(rig.fake.open_handles() == 0);
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - connected sensor readout and subframe members",
+          "[ioptron][iguider][camera][unit]") {
+    Rig rig;
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    CHECK(c.get_last_connect_error().empty());
+    CHECK(c.get_pixel_size_y() == 3.75);
+    CHECK(c.get_electrons_per_adu() == 1.28);
+    CHECK(c.get_full_well_capacity() == 14500.0);
+    CHECK(c.get_sensor_name().empty());  // unknown part: ASCOM asks for an empty string
+    require_alpaca_error([&] { (void)c.get_bayer_offset_y(); }, AlpacaError::NotImplemented);
+    CHECK(c.get_bin_x() == 1);
+    CHECK(c.get_bin_y() == 1);
+    CHECK(c.get_max_bin_x() == 1);
+    CHECK(c.get_max_bin_y() == 1);
+    CHECK(c.get_num_x() == 1280);
+    CHECK(c.get_num_y() == 960);
+    CHECK(c.get_start_x() == 0);
+    CHECK(c.get_start_y() == 0);
+    CHECK(c.get_readout_mode() == 0);
+    REQUIRE_NOTHROW(c.set_readout_mode(0));
+    CHECK(c.get_readout_modes() == std::vector<std::string>{"Normal"});
+    require_alpaca_error([&] { c.set_fast_readout(true); }, AlpacaError::NotImplemented);
+    require_alpaca_error([&] { c.set_offset(1); }, AlpacaError::NotImplemented);
+    require_alpaca_error([&] { (void)c.get_offset_max(); }, AlpacaError::NotImplemented);
+    require_alpaca_error([&] { (void)c.get_offset_min(); }, AlpacaError::NotImplemented);
+    require_alpaca_error([&] { (void)c.get_offsets(); }, AlpacaError::NotImplemented);
+    require_alpaca_error([&] { (void)c.get_set_ccd_temperature(); }, AlpacaError::NotImplemented);
+    CHECK(c.get_exposure_resolution() == 0.01);
+    c.set_connected(false);
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - an exposure whose body cannot start leaves the camera idle and usable",
+          "[ioptron][iguider][camera][unit]") {
+    Rig rig;
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    bool refuse = true;
+    alpacacore::vendor::ioptron::set_iguider_exposure_spawn_for_testing(c, [&](std::function<void()> body) {
+        if (std::exchange(refuse, false))
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        return std::thread(std::move(body));
+    });
+    // session_.start() throws out of start_exposure with no race: the refusal drops the frame handoff and rethrows.
+    CHECK(alpacacore::test::error_code_of([&] { c.start_exposure(0.01, true); }) ==
+          static_cast<int>(AlpacaError::DriverException));
+    CHECK(c.get_camera_state() == CameraState::Idle);
+    CHECK_FALSE(c.get_image_ready());
+
+    expose(c, 0.01);  // the retry spawns normally
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - a throw from the destructor's disconnect is logged and the camera closed",
+          "[ioptron][iguider][camera][unit]") {
+    FakeIGuiderV4L2 fake;
+    alpacacore::test::LockedIGuiderV4L2 v4l2{fake};
+    auto camera = alpacacore::vendor::ioptron::create_iguider_camera(0, "", v4l2);
+    camera->set_connected(true);
+    std::vector<std::string> warnings;
+    bool thrown = false;
+    {
+        // stop_and_close() has closed the camera when it logs; a throw there leaves the destructor's catch.
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (message == "Disconnected" && !thrown) {
+                                                   thrown = true;
+                                                   throw std::runtime_error("boom");
+                                               }
+                                               if (level == alpacacore::logging::LogLevel::Warn) {
+                                                   warnings.emplace_back(message);
+                                               }
+                                           });
+        CHECK_NOTHROW(camera.reset());
+    }
+    CHECK(thrown);
+    CHECK(std::find(warnings.begin(), warnings.end(), "Error during destruction: boom") != warnings.end());
+    CHECK(fake.open_handles() == 0);
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - destroying an unused camera reports no disconnect",
+          "[ioptron][iguider][camera][unit]") {
+    int disconnects = 0;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "Disconnected") ++disconnects;
+                                       });
+    disconnected_camera().reset();
+    CHECK(disconnects == 0);
+}
+
+TEST_CASE("iOptron iGuider Camera Driver - an unplug during an exposure ends it with the lost link",
+          "[ioptron][iguider][camera][unit]") {
+    Rig rig;
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    c.start_exposure(3.5, true);  // waits out its settle frames: still pending when the camera goes
+    rig.fake.unplugged = true;
+    REQUIRE(wait_until([&] { return !c.get_connected(); }));
+    require_alpaca_error([&] { (void)c.get_image_ready(); }, AlpacaError::NotConnected);
+    CHECK(c.get_link_fault().find("No such device") != std::string::npos);
+}
+
+// Decision 0009 rule 3 (#3251): the stamp is set at the loss, a second failure while lost does not move it, and
+// the next Connect clears it.
+// Falsified by: ioptron_iguider_camera_driver.cpp lose_link() delete the link_lost_at_.note(clock_.now()) call (no
+// stamp at the loss); the (void)link_lost_at_.consume() call in set_connected() (the stamp survives the Connect).
+TEST_CASE(
+    "iOptron iGuider Camera Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+    "[ioptron][iguider][camera][unit][link-lost]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    const auto one = std::chrono::seconds(1);
+    alpacacore::test::FakeTaskClock clock;
+    Rig rig("", clock);
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    REQUIRE(rig.fake.wait_for_frames(3, std::chrono::seconds(2)));
+    CHECK_FALSE(ioptron::consume_iguider_link_lost_at_for_testing(c).has_value());  // a live link has no stamp
+
+    clock.advance(one);
+    const auto lost_at = clock.now();
+    rig.fake.unplugged = true;
+    REQUIRE(wait_until([&] { return !c.get_connected(); }));  // the stamp is set before Connected reads false
+    clock.advance(10 * one);
+    require_alpaca_error([&] { c.start_exposure(0.01, true); }, AlpacaError::NotConnected);  // fails again, lost
+    CHECK(ioptron::consume_iguider_link_lost_at_for_testing(c) == lost_at);
+
+    rig.fake.unplugged = false;
+    c.set_connected(true);
+    REQUIRE(c.get_connected());
+    clock.advance(one);
+    rig.fake.unplugged = true;
+    REQUIRE(wait_until([&] { return !c.get_connected(); }));
+    rig.fake.unplugged = false;
+    c.set_connected(true);  // the stamp of the second loss is still held: this Connect consumes it
+    REQUIRE(c.get_connected());
+    CHECK_FALSE(ioptron::consume_iguider_link_lost_at_for_testing(c).has_value());
 }

@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <chrono>
@@ -22,6 +23,8 @@
 #include <optional>
 #include <string>
 #include <vector>
+
+struct stat;
 
 namespace alpacacore::vendor::skywatcher {
 
@@ -56,7 +59,26 @@ struct SkyWatcherPortInfo {
     std::string model_name;
 };
 
-std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports();
+std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports(const catalog::AttachedDeviceRoots& roots = {});
+
+/// The USB descriptor tokens of a Sky-Watcher mount adapter: the raw-node filter of the scan above
+/// matches them, and the catalog registers them as the device's USB identity
+/// for the attacheddevices listing (#2312), so the two read one list.
+const std::vector<std::string>& skywatcher_usb_tokens();
+
+// Test seam (#2889): the OS calls a fake board cannot make fail, for one probe
+// or one wrapper. An empty member makes the real call.
+struct SkyWatcherOsCalls {
+    // probe_skywatcher_port: the switch to a non-9600 probe baud, and the ":e1" write.
+    std::function<bool(int baud)> probe_set_baud;
+    std::function<bool(int fd, const char* data, std::size_t len)> probe_write;
+    // Serial link: poll() on the one fd, and the fstat() that records its node.
+    std::function<int(int fd, short events, int timeout_ms)> poll;
+    std::function<int(int fd, struct stat* st)> fstat;
+    // UDP link: recv() on the connect()ed socket, and the clock its reply waits run on.
+    std::function<std::ptrdiff_t(int fd, char* buf, std::size_t len, int flags)> recv;
+    std::function<std::chrono::steady_clock::time_point()> now;
+};
 
 // Auto-detect probes (exposed for the pty-backed tests). probe_skywatcher_port
 // opens @p port_path at @p baud_rate, sends ":e1" and returns the raw payload
@@ -64,7 +86,7 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports();
 // hand controller answering the echo guard at a non-9600 rate).
 // probe_skywatcher_port_any_baud tries kProbeBauds in order (9600 first) and
 // decodes the answer into @p info_out / @p baud_out.
-std::string probe_skywatcher_port(const std::string& port_path, int baud_rate);
+std::string probe_skywatcher_port(const std::string& port_path, int baud_rate, const SkyWatcherOsCalls& os = {});
 bool probe_skywatcher_port_any_baud(const std::string& port_path, MotorBoardInfo& info_out, int& baud_out);
 
 struct SkyWatcherHostInfo {
@@ -73,9 +95,23 @@ struct SkyWatcherHostInfo {
     std::string firmware_version;
 };
 
-// Probe well-known addresses (AP-mode 192.168.4.1, local gateways) and UDP
-// broadcast on local subnets for a responding motor controller.
-std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms = 1500);
+// Where discover_skywatcher_hosts() looks: the AP-mode address of the MC
+// command set, then a broadcast to each listed address and to every local
+// interface's broadcast address, all on one UDP port. Tests point it at a
+// loopback fake.
+struct SkyWatcherDiscoveryTargets {
+    std::string ap_host = "192.168.4.1";
+    int port = 11880;
+    std::vector<std::string> broadcast = {"255.255.255.255"};
+    // Test seam: runs before each receive wait, with true for the AP probe's
+    // reply and false for one broadcast reply. Empty in production.
+    std::function<void(bool ap_probe)> on_receive_wait;
+};
+
+// Probe the AP-mode address and broadcast on local subnets for a responding
+// motor controller.
+std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms = 1500,
+                                                          const SkyWatcherDiscoveryTargets& targets = {});
 
 enum class ConnectionType : std::uint8_t { Serial, Network };
 
@@ -122,9 +158,14 @@ public:
     // singleton remains available for standalone protocol callers.
     using SerialRead = std::function<std::ptrdiff_t(int, char*, std::size_t)>;
     using SerialWrite = std::function<std::ptrdiff_t(int, const char*, std::size_t)>;
+    // One datagram on the connect()ed UDP socket: send(fd, data, size, MSG_NOSIGNAL) by default.
+    using UdpSend = std::function<std::ptrdiff_t(int, const char*, std::size_t)>;
     // Optional read/write seams exercise quiet/hung-up tty behavior -- and a
-    // stalled TX buffer (write EAGAIN) -- without hardware.
-    explicit SkyWatcherProtocolWrapper(SerialRead serial_read = {}, SerialWrite serial_write = {});
+    // stalled TX buffer (write EAGAIN) -- without hardware; the send seam a
+    // socket the kernel invalidated (a Wi-Fi rejoin) or closed under us; @p os
+    // the poll, fstat, recv and clock calls (SkyWatcherOsCalls).
+    explicit SkyWatcherProtocolWrapper(SerialRead serial_read = {}, SerialWrite serial_write = {},
+                                       UdpSend udp_send = {}, SkyWatcherOsCalls os = {});
     virtual ~SkyWatcherProtocolWrapper();
     static SkyWatcherProtocolWrapper& instance();
 
@@ -216,7 +257,6 @@ public:
     void start_motion(int axis);                         // ":J"
     void stop_motion(int axis);                          // ":K"
     void instant_stop(int axis);                         // ":L"
-    void set_autoguide_speed(int axis, int speed_code);  // ":P" 0=1x..4=0.125x
     uint32_t get_feature(int axis, uint32_t inquiry);    // ":q" (features / home index)
     void set_feature(int axis, uint32_t command);        // ":W" (reset home index etc.)
 

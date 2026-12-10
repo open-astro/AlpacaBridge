@@ -18,12 +18,12 @@
 // contract: the next Slewing read must return an Alpaca error instead
 // (contract reference in test_skywatcher_async_slew_failure.cpp).
 
-#ifndef _WIN32
-
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+#include <errno.h>
 
 #include <algorithm>
 #include <atomic>
@@ -46,6 +46,8 @@
 #include "driver_rig.h"
 #include "fake_ioptron_mount.h"
 #include "fake_task_clock.h"
+#include "send_fault_guard.h"
+#include "telescope_settle_time_stress.h"
 
 namespace {
 
@@ -73,15 +75,11 @@ alpacacore::vendor::ioptron::ConnectionInfo endpoint(int port) {
     return conn;
 }
 
-bool wait_until(const std::function<bool()>& pred, int timeout_ms) {
-    const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (Clock::now() < deadline) {
-        if (pred()) return true;
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return pred();
-}
+using alpacacore::test::wait_until;
+using namespace std::chrono_literals;
 
+using alpacacore::test::advance_polling;
+using alpacacore::test::age_past_connect_grace;
 using alpacacore::test::require_alpaca_error;
 
 class WorkerGate {
@@ -92,12 +90,16 @@ public:
         entered_ = false;
         released_ = false;
         reject_after_release_ = reject_after_release;
+        reject_applied_ = false;
         accept_second_ = accept_second;
     }
 
+    // The paused (stale) worker turns rejection on once released; the second worker turns it off, and only after
+    // the stale worker's rejection is on. Without that order the second worker's reset could land first and leave
+    // its own GOTO rejected (CI, 2026-12-10).
     void before_worker_lock(alpacacore::test::FakeIoptronMount& mount) {
         std::unique_lock<std::mutex> lock(mutex_);
-        ++calls_;
+        const int call = ++calls_;
         const bool pause = pause_next_;
         pause_next_ = false;
         if (pause) {
@@ -106,9 +108,15 @@ public:
             cv_.wait(lock, [&] { return released_; });
         }
         const bool reject = pause && reject_after_release_;
-        const bool accept = calls_ == 2 && accept_second_;
+        const bool accept = !pause && call == 2 && accept_second_;
+        if (accept) cv_.wait(lock, [&] { return !reject_after_release_ || reject_applied_; });
         lock.unlock();
-        if (reject) mount.set_reject_goto(true);
+        if (reject) {
+            mount.set_reject_goto(true);
+            std::lock_guard<std::mutex> applied(mutex_);
+            reject_applied_ = true;
+            cv_.notify_all();
+        }
         if (accept) mount.set_reject_goto(false);
     }
 
@@ -129,6 +137,7 @@ private:
     int calls_ = 0;
     bool pause_next_ = false;
     bool reject_after_release_ = false;
+    bool reject_applied_ = false;
     bool accept_second_ = false;
     bool entered_ = false;
     bool released_ = false;
@@ -203,7 +212,7 @@ bool advance_until_not_slewing(alpacacore::TelescopeDriver& driver, alpacacore::
     const auto deadline = clock.now() + std::chrono::seconds(20);
     while (read_slewing(driver) != SlewingRead::False) {
         if (clock.now() >= deadline) return false;
-        clock.advance(std::chrono::milliseconds(100));
+        advance_polling(clock, std::chrono::milliseconds(100));
     }
     return true;
 }
@@ -220,12 +229,12 @@ TEST_CASE("iOptron async - a GOTO the mount rejects surfaces through Slewing ins
 
     mount.set_reject_goto(true);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
-    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1; }, 5000));  // the dispatch ran on the task
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1; }, 5s));  // the dispatch ran on the task
 
     // Today: "Slew rejected by mount - treating as no-op for async slew" in
     // the log, Slewing=false to the client. Must read as an error.
     std::string message;
-    REQUIRE(wait_until([&] { return read_slewing(*driver, &message) == SlewingRead::Threw; }, 10000));
+    REQUIRE(wait_until([&] { return read_slewing(*driver, &message) == SlewingRead::Threw; }, 10s));
     CHECK_FALSE(message.empty());
     CHECK(message.find("Slew") != std::string::npos);
     CHECK(read_slewing(*driver) == SlewingRead::Threw);  // preserved, not one-shot
@@ -233,7 +242,7 @@ TEST_CASE("iOptron async - a GOTO the mount rejects surfaces through Slewing ins
     // A retried initiator the mount accepts clears it.
     mount.set_reject_goto(false);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
-    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 2; }, 5000));
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 2; }, 5s));
     const SlewingRead after_retry = read_slewing(*driver);
     CHECK((after_retry == SlewingRead::True || after_retry == SlewingRead::False));
     REQUIRE(advance_until_not_slewing(*driver, clock));
@@ -249,7 +258,7 @@ TEST_CASE("iOptron async - AbortSlew clears a stored slew failure (#575)", "[iop
 
     mount.set_reject_goto(true);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
-    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10000));
+    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10s));
 
     REQUIRE_NOTHROW(driver->abort_slew());
     CHECK(read_slewing(*driver) == SlewingRead::False);
@@ -265,17 +274,18 @@ TEST_CASE("iOptron async AltAz retry clears its prior error before worker prepar
     auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_slew_worker_hook(
         0, endpoint(mount.port()), [&] { gate.before_worker_lock(mount); }, 45.0, -122.0, {}, {}, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    wait_for_ioptron_connect_parked(clock);
 
     mount.set_reject_goto(true);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
-    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10000));
+    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10s));
 
     require_alpaca_error([&] { driver->slew_to_alt_az_async(91.0, 90.0); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(read_slewing(*driver) == SlewingRead::Threw);
 
     mount.set_reject_goto(false);
     mount.set_system_status(0);               // an Alt/Az slew needs Tracking off (#1377)
-    clock.advance(std::chrono::seconds(31));  // past the connect fast-cache grace and the status TTL
+    age_past_connect_grace(clock);            // past the connect fast-cache grace and the status TTL
     gate.arm();
     REQUIRE_NOTHROW(driver->slew_to_alt_az_async(30.0, 90.0));
     const bool worker_paused = gate.wait_until_entered();
@@ -283,7 +293,7 @@ TEST_CASE("iOptron async AltAz retry clears its prior error before worker prepar
     REQUIRE(worker_paused);
     CHECK(read_slewing(*driver) == SlewingRead::True);
     gate.release();
-    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 2; }, 5000));
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 2; }, 5s));
     REQUIRE(advance_until_not_slewing(*driver, clock));
     driver->set_connected(false);
 }
@@ -311,16 +321,114 @@ TEST_CASE("iOptron async - a stale worker cannot publish over a newer accepted s
             retry_error = std::current_exception();
         }
     });
-    const bool newer_target_published = wait_until([&] { return driver->get_target_right_ascension() == 6.5; }, 5000);
+    const bool newer_target_published = wait_until([&] { return driver->get_target_right_ascension() == 6.5; }, 5s);
     gate.release();
     retry.join();
     REQUIRE(newer_target_published);
     if (retry_error) std::rethrow_exception(retry_error);
 
-    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1; }, 5000));
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1; }, 5s));
     CHECK(mount.count(":MS1#") == 1);
     REQUIRE(advance_until_not_slewing(*driver, clock));
     driver->set_connected(false);
+}
+
+// Decision 0006 rule 3: a newer SlewToCoordinatesAsync supersedes the body in flight and returns without joining it.
+// The older body is held before it takes the operation lock; once released it sends nothing (its claim is lost), so
+// the newer GOTO is the only and last :MS1# (open-astro#768).
+// Falsified by: ioptron_telescope_driver.cpp start_slew_body() calling reap_slew_dispatch() before slew_.start().
+TEST_CASE("iOptron async - a newer slew supersedes the body in flight without joining it",
+          "[ioptron][telescope][async][slewfailure]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    WorkerGate gate;
+    gate.arm();
+    std::atomic<int> bodies_returned{0};  // before the driver, whose slot joins the threads that set it
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_slew_worker_hook(
+        0, endpoint(mount.port()), [&] { gate.before_worker_lock(mount); }, std::nullopt, std::nullopt, {}, {}, clock);
+    alpacacore::vendor::ioptron::set_slew_spawn_for_testing(*driver, [&](std::function<void()> run) {
+        return std::thread([run = std::move(run), &bodies_returned] {
+            run();
+            bodies_returned.fetch_add(1);
+        });
+    });
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    const bool worker_paused = gate.wait_until_entered();
+    if (!worker_paused) gate.release();
+    REQUIRE(worker_paused);
+
+    std::mutex done_mutex;
+    std::condition_variable done_cv;
+    bool newer_returned = false;
+    std::exception_ptr newer_error;
+    std::thread newer([&] {
+        try {
+            driver->slew_to_coordinates_async(6.5, 25.0);
+        } catch (...) {
+            newer_error = std::current_exception();
+        }
+        std::lock_guard<std::mutex> lock(done_mutex);
+        newer_returned = true;
+        done_cv.notify_all();
+    });
+    bool returned_while_held = false;
+    {
+        std::unique_lock<std::mutex> lock(done_mutex);
+        returned_while_held = done_cv.wait_for(lock, std::chrono::seconds(3), [&] { return newer_returned; });
+    }
+    gate.release();
+    newer.join();
+    CHECK(returned_while_held);
+    if (newer_error) std::rethrow_exception(newer_error);
+
+    REQUIRE(wait_until([&] { return bodies_returned.load() == 2; }, 5s));
+    // The superseded body wrote nothing: no stored failure, the newer target stands.
+    CHECK(read_slewing(*driver) != SlewingRead::Threw);
+    CHECK(driver->get_target_right_ascension() == 6.5);
+    driver->set_connected(false);
+    const auto log = mount.commands();
+    CHECK(mount.count(":MS1#") == 1);
+    std::string last_target;
+    for (const auto& cmd : log) {
+        if (cmd.rfind(":SRA", 0) == 0) last_target = cmd;
+        if (cmd == ":MS1#") break;
+    }
+    CHECK(last_target == ":SRA035100000#");  // 6.5 h in 0.01 arcsec: the newer target
+}
+
+// open-astro#768 with the older body inside its :MS1# exchange: the newer initiator claims only under the operation
+// lock that body holds, so the older GOTO lands first and the newer target is the one the last :MS1# carries.
+// Falsified by: ioptron_telescope_driver.cpp run_slew_body() taking the motion claim check out from under the
+// operation lock, or dispatch_slew_command_locked() releasing the operation lock between :SRA and :MS1#.
+TEST_CASE("iOptron async - a superseded GOTO already on the wire lands before the newer one",
+          "[ioptron][telescope][async][slewfailure]") {
+    alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope(0, endpoint(mount.port()), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    mount.set_command_reply_delay(":MS1#", std::chrono::milliseconds(300));
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1; }, 5s));  // the older body is in its exchange
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(6.5, 25.0));
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 2; }, 5s));
+    mount.set_command_reply_delay(":MS1#", std::chrono::milliseconds(0));
+    driver->set_connected(false);
+
+    const auto log = mount.commands();
+    std::vector<std::string> goto_targets;  // the :SRA each :MS1# carried, in wire order
+    std::string last_target;
+    for (const auto& cmd : log) {
+        if (cmd.rfind(":SRA", 0) == 0) last_target = cmd;
+        if (cmd == ":MS1#") goto_targets.push_back(last_target);
+    }
+    REQUIRE(goto_targets.size() == 2);
+    CHECK(goto_targets[0] == ":SRA029700000#");  // 5.5 h
+    CHECK(goto_targets[1] == ":SRA035100000#");  // 6.5 h
 }
 
 TEST_CASE("iOptron - rejected synchronous GOTO clears the prior async failure",
@@ -333,7 +441,7 @@ TEST_CASE("iOptron - rejected synchronous GOTO clears the prior async failure",
 
     mount.set_reject_goto(true);
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
-    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10000));
+    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10s));
 
     try {
         driver->slew_to_coordinates(6.5, 25.0);
@@ -365,10 +473,53 @@ TEST_CASE("iOptron - MoveAxis clears a superseded dispatch before its stale work
 
     REQUIRE_NOTHROW(driver->move_axis(0, 0.0));
     gate.release();
-    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::False; }, 2000));
+    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::False; }, 2s));
     driver->set_connected(false);  // joins the stale dispatch before checking the wire
     CHECK(mount.count(":MS1#") == 0);
     CHECK(mount.count(":Z") == 0);  // a ghost GOTO must not trigger the HAE16 RA trim
+}
+
+// Issue #2522 (the #2263 policy): an async GOTO claims both axes, so a MoveAxis on either axis, a jog or a stop, ends
+// a dispatch body that has not sent its :MS1# yet. The case waits for the body to return on its own before it stops
+// the jog or disconnects, so neither of those is what ends it.
+// Falsified by: ioptron_telescope_driver.cpp move_axis_under_lock() claiming nothing for a non-zero rate (the jog
+// legs fail), or cancelling nothing for a zero rate (the stop legs fail).
+TEST_CASE("iOptron motion owner - a MoveAxis on either axis supersedes an async GOTO not yet dispatched (#2522)",
+          "[ioptron][telescope][async][motion-owner]") {
+    for (const int axis : {0, 1}) {
+        for (const bool jog : {false, true}) {
+            CAPTURE(axis, jog);
+            alpacacore::test::FakeIoptronMount mount("0012", 0.0);
+            REQUIRE(mount.ok());
+            WorkerGate gate;
+            gate.arm();
+            std::atomic<bool> body_returned{false};  // before the driver, whose slot joins the thread that sets it
+            alpacacore::test::FakeTaskClock clock;
+            auto driver = alpacacore::vendor::ioptron::create_ioptron_telescope_with_slew_worker_hook(
+                0, endpoint(mount.port()), [&] { gate.before_worker_lock(mount); }, std::nullopt, std::nullopt, {}, {},
+                clock);
+            alpacacore::vendor::ioptron::set_slew_spawn_for_testing(*driver, [&](std::function<void()> run) {
+                return std::thread([run = std::move(run), &body_returned] {
+                    run();
+                    body_returned.store(true);
+                });
+            });
+            REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+            REQUIRE_NOTHROW(driver->slew_to_coordinates_async(0.001, 0.0));
+            const bool worker_paused = gate.wait_until_entered();
+            if (!worker_paused) gate.release();
+            REQUIRE(worker_paused);
+
+            REQUIRE_NOTHROW(driver->move_axis(axis, jog ? driver->get_axis_rate_range(axis).first : 0.0));
+            gate.release();
+            REQUIRE(wait_until([&] { return body_returned.load(); }, 5s));
+            CHECK(mount.count(":MS1#") == 0);
+            CHECK(mount.count(":Z") == 0);  // no ghost GOTO, so no HAE16 RA trim either
+            if (jog) driver->move_axis(axis, 0.0);
+            driver->set_connected(false);
+        }
+    }
 }
 
 TEST_CASE("iOptron async - a newer initiator cannot be reaped by an older handoff",
@@ -416,7 +567,7 @@ TEST_CASE("iOptron async - a newer initiator cannot be reaped by an older handof
             newer_error = std::current_exception();
         }
     });
-    REQUIRE(wait_until([&] { return newer_call_started.load(std::memory_order_acquire); }, 5000));
+    REQUIRE(wait_until([&] { return newer_call_started.load(std::memory_order_acquire); }, 5s));
     REQUIRE(handoff.wait_for_attempts(2, std::chrono::seconds(5)));
     CHECK_FALSE(handoff.wait_for_reaps(2, std::chrono::milliseconds(100)));
     CHECK(driver->get_target_right_ascension() == 5.5);
@@ -431,7 +582,7 @@ TEST_CASE("iOptron async - a newer initiator cannot be reaped by an older handof
     if (newer_error) std::rethrow_exception(newer_error);
 
     CHECK(driver->get_target_right_ascension() == 6.5);
-    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1; }, 5000));
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1; }, 5s));
     REQUIRE(advance_until_not_slewing(*driver, clock));
     driver->set_connected(false);
 }
@@ -448,13 +599,13 @@ TEST_CASE("iOptron - a refused GOTO never writes the altitude limit or meridian 
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     mount.set_reject_normal_goto(true);  // :MS2# would be accepted: a re-aim shows (#2395)
-    CHECK_THROWS_AS(driver->slew_to_coordinates(5.5, 20.0), alpacacore::AlpacaException);
+    require_alpaca_error([&] { driver->slew_to_coordinates(5.5, 20.0); }, alpacacore::AlpacaError::DriverException);
     const int goto_attempts = mount.count(":MS1#");
     CHECK(goto_attempts == 1);  // no retry after a limit rewrite
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
-    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= goto_attempts + 1; }, 5000));
-    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10000));
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= goto_attempts + 1; }, 5s));
+    REQUIRE(wait_until([&] { return read_slewing(*driver) == SlewingRead::Threw; }, 10s));
     CHECK(mount.count(":MS1#") == goto_attempts + 1);
 
     REQUIRE_NOTHROW(driver->abort_slew());
@@ -468,8 +619,11 @@ TEST_CASE("iOptron - a refused GOTO never writes the altitude limit or meridian 
 namespace {
 
 // Runs `call` on another thread and steps the fake clock until it returns, so a synchronous slew (which waits on the
-// task clock) ends instead of hanging. Returns what it threw, or null.
-std::exception_ptr run_stepping_clock(alpacacore::test::FakeTaskClock& clock, const std::function<void()>& call) {
+// task clock) ends instead of hanging. Each step lets the poll finish its tick, and `on_step` (if any) sees the virtual
+// time stepped so far. Returns what it threw, or null.
+std::exception_ptr run_stepping_clock(alpacacore::test::FakeTaskClock& clock, const std::function<void()>& call,
+                                      const std::function<void(std::chrono::nanoseconds)>& on_step = {}) {
+    const auto began = clock.now();
     auto done = std::async(std::launch::async, [&]() -> std::exception_ptr {
         try {
             call();
@@ -479,7 +633,8 @@ std::exception_ptr run_stepping_clock(alpacacore::test::FakeTaskClock& clock, co
         return nullptr;
     });
     for (int i = 0; i < 2000 && done.wait_for(std::chrono::milliseconds(5)) != std::future_status::ready; ++i) {
-        clock.advance(std::chrono::milliseconds(500));
+        advance_polling(clock, std::chrono::milliseconds(500));
+        if (on_step) on_step(clock.now() - began);
     }
     return done.get();
 }
@@ -539,6 +694,24 @@ std::unique_ptr<alpacacore::TelescopeDriver> safety_driver(alpacacore::test::Fak
 
 }  // namespace
 
+TEST_CASE("iOptron clients can read and write SlewSettleTime concurrently and a landed slew waits its interval",
+          "[ioptron][telescope][unit][fake][settle-time]") {
+    alpacacore::test::FakeIoptronMount mount("0025", 0.0);
+    REQUIRE(mount.ok());
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = safety_driver(mount, clock);
+    driver->set_connected(true);
+
+    CHECK(alpacacore::test::concurrent_slew_settle_time_reads_are_valid(*driver));
+    driver->set_slew_settle_time(60);
+    const auto began = clock.now();
+    const auto error = run_stepping_clock(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); });
+    REQUIRE_FALSE(error);
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(clock.now() - began >= 60s);
+    driver->set_connected(false);
+}
+
 // Issue #2395 (AB-1): a GOTO the firmware refuses on :MS1# is an error from every initiator, and the driver never
 // re-sends it as the counterweight-up :MS2#. In this fake mode :MS2# would be accepted and move the mount, so a
 // regression shows as motion as well as in the command log.
@@ -579,9 +752,10 @@ TEST_CASE("iOptron goto-safety - a GOTO refused on :MS1# is never re-aimed count
         alpacacore::test::FakeTaskClock clock;
         auto driver = safety_driver(mount, clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+        wait_for_ioptron_connect_parked(clock);
         if (initiator.alt_az) {
             mount.set_system_status(0);               // an Alt/Az slew needs Tracking off (#1377)
-            clock.advance(std::chrono::seconds(31));  // past the connect fast-cache grace and the status TTL
+            age_past_connect_grace(clock);            // past the connect fast-cache grace and the status TTL
         }
 
         IoptronLogCapture logs;
@@ -589,7 +763,7 @@ TEST_CASE("iOptron goto-safety - a GOTO refused on :MS1# is never re-aimed count
         if (initiator.async) {
             CHECK_FALSE(error);
             std::string message;
-            REQUIRE(wait_until([&] { return read_slewing(*driver, &message) == SlewingRead::Threw; }, 10000));
+            REQUIRE(wait_until([&] { return read_slewing(*driver, &message) == SlewingRead::Threw; }, 10s));
             // SlewToTargetAsync reports under the SlewToCoordinatesAsync label it forwards to.
             CHECK(contains(message, " failed: mount rejected the target"));
             // Decision 0007 rule 9: the client chose the target, so the refusal is INFO, never WARN.
@@ -636,7 +810,7 @@ TEST_CASE("iOptron goto-safety - a GOTO with no reply that the mount did not sta
             std::string message;
             if (async) {
                 CHECK_FALSE(error);
-                REQUIRE(wait_until([&] { return read_slewing(*driver, &message) == SlewingRead::Threw; }, 10000));
+                REQUIRE(wait_until([&] { return read_slewing(*driver, &message) == SlewingRead::Threw; }, 10s));
             } else {
                 int code = 0;
                 message = message_of(error, &code);
@@ -662,14 +836,15 @@ TEST_CASE("iOptron goto-safety - a GOTO with no reply that the mount runs is con
     alpacacore::test::FakeTaskClock clock;
     auto driver = safety_driver(mount, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    wait_for_ioptron_connect_parked(clock);
     mount.set_goto_reply("", /*moves=*/true);
     const int stops_before = mount.count(":Q#");
     const int status_reads = mount.count(":GLS#");
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     // One :GLS# before the :MS1# (was the mount already moving?) and one after it (is it moving now?).
-    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1 && mount.count(":GLS#") > status_reads + 1; }, 10000));
-    clock.advance(std::chrono::seconds(6));  // past the dispatch window: the mount's status decides
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") >= 1 && mount.count(":GLS#") > status_reads + 1; }, 10s));
+    advance_polling(clock, std::chrono::seconds(6));  // past the dispatch window: the mount's status decides
     CHECK(read_slewing(*driver) == SlewingRead::True);
     CHECK(mount.count(":Q#") == stops_before);
     driver->abort_slew();
@@ -689,6 +864,7 @@ TEST_CASE("iOptron goto-safety - an unanswered GOTO sent while the mount was alr
         alpacacore::test::FakeTaskClock clock;
         auto driver = safety_driver(mount, clock);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+        wait_for_ioptron_connect_parked(clock);
         mount.set_system_status(2);  // earlier motion still running
         mount.set_goto_reply("", /*moves=*/false);
         const int stops_before = mount.count(":Q#");
@@ -703,14 +879,14 @@ TEST_CASE("iOptron goto-safety - an unanswered GOTO sent while the mount was alr
         std::string message;
         if (async) {
             CHECK_FALSE(error);
-            REQUIRE(wait_until([&] { return mount.count(":Q#") > stops_before; }, 10000));
+            REQUIRE(wait_until([&] { return mount.count(":Q#") > stops_before; }, 10s));
             mount.set_system_status(1);  // the old motion ends
             REQUIRE(wait_until(
                 [&] {
-                    clock.advance(std::chrono::milliseconds(100));
+                    advance_polling(clock, std::chrono::milliseconds(100));
                     return read_slewing(*driver, &message) == SlewingRead::Threw;
                 },
-                10000));
+                10s));
         } else {
             int code = 0;
             message = message_of(error, &code);
@@ -723,6 +899,27 @@ TEST_CASE("iOptron goto-safety - an unanswered GOTO sent while the mount was alr
         mount.set_system_status(1);
         driver->set_connected(false);
     }
+}
+
+TEST_CASE("iOptron SlewToTarget returns after the mount lands on the stored coordinates",
+          "[ioptron][telescope][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_position(1.0, 10.0);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = safety_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    wait_for_ioptron_connect_parked(clock);
+    driver->set_target_right_ascension(5.5);
+    driver->set_target_declination(20.0);
+
+    const auto error = run_stepping_clock(clock, [&] { driver->slew_to_target(); });
+    REQUIRE_FALSE(error);
+    CHECK(mount.count(":MS1#") == 1);
+    CHECK(mount.ra_hours() == Catch::Approx(5.5));
+    CHECK(mount.dec_degrees() == Catch::Approx(20.0));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    driver->set_connected(false);
 }
 
 // Issue #2396 (AB-7 landing gate): a synchronous GOTO whose position settles far from the target (over 600 arcsec)
@@ -755,7 +952,7 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO that settles far from the ta
     }
 }
 
-// Issue #2396: a synchronous GOTO the mount never finishes (status 2 past the 300 s bound) fails, and the mount is
+// Issue #2396: a synchronous GOTO the mount never finishes (status 2 past its deadline, #2769) fails, and the mount is
 // sent :Q# so it does not keep moving after the throw. The slew state, hold included, ends with it.
 TEST_CASE("iOptron goto-safety - a synchronous GOTO that times out stops the mount",
           "[ioptron][telescope][slewfailure][goto-safety]") {
@@ -778,6 +975,32 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO that times out stops the mou
     driver->set_connected(false);
 }
 
+// Issue #2769: a synchronous GOTO waits for its own deadline, not the flat 300 s. From RA 0 h to RA 6 h at Dec -80
+// under the fake mount's south pole site, the longest axis turn is 90 degrees (the Dec axis turns 20 over the pole),
+// so the deadline is 2 x 90 / 6 + 10 = 40 s; the wait fails then and stops the mount.
+TEST_CASE("iOptron GOTO deadline - a short synchronous GOTO that never arrives fails at its own deadline",
+          "[ioptron][telescope][slewfailure][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_goto_tracks_off(true);  // the accepted GOTO reads status 2 (slewing) until it is stopped
+    mount.set_position(0.0, -80.0);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = safety_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    const int stops_before = mount.count(":Q#");
+
+    const auto began = clock.now();
+    const std::exception_ptr error = run_stepping_clock(clock, [&] { driver->slew_to_coordinates(6.0, -80.0); });
+    const auto waited = clock.now() - began;
+    CHECK(contains(message_of(error), "SlewToCoordinates timed out"));
+    CHECK(waited >= std::chrono::seconds(40));
+    CHECK(waited < std::chrono::seconds(45));
+    CHECK(mount.count(":Q#") == stops_before + 1);
+    CHECK(std::abs(mount.ra_hours() - 6.0) < 1e-6);  // the fake landed at once; only its status said slewing
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    driver->set_connected(false);
+}
+
 // Issue #2396: a synchronous wait that another client's GOTO superseded does not own the mount. When it times out,
 // it sends no :Q# and leaves the newer GOTO's state alone: the newer GOTO keeps slewing.
 TEST_CASE("iOptron goto-safety - a superseded synchronous GOTO that times out does not stop the newer GOTO",
@@ -789,8 +1012,9 @@ TEST_CASE("iOptron goto-safety - a superseded synchronous GOTO that times out do
     auto driver = safety_driver(mount, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const int stops_before = mount.count(":Q#");
-    // The newer async GOTO starts with the synchronous one, so its own 300 s bound (#2396 AB-8, the motion bound
-    // watchdog) would stop it at the same moment. Refusing that slot leaves this case about the waiter alone.
+    // The newer async GOTO starts with the synchronous one, so its own deadline (#2396 AB-8, the motion bound
+    // watchdog) would stop it about when the waiter gives up. Refusing that slot leaves this case about the waiter
+    // alone.
     alpacacore::vendor::ioptron::set_motion_bound_watchdog_spawn_for_testing(
         *driver, [](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
@@ -799,7 +1023,7 @@ TEST_CASE("iOptron goto-safety - a superseded synchronous GOTO that times out do
     const std::exception_ptr error = run_stepping_clock(clock, [&] {
         auto newer = std::async(std::launch::async, [&] {
             // No REQUIRE off the test thread; the count check below catches a GOTO that never went out.
-            if (wait_until([&] { return mount.count(":MS1#") == 1; }, 10000)) {
+            if (wait_until([&] { return mount.count(":MS1#") == 1; }, 10s)) {
                 driver->slew_to_coordinates_async(6.0, 25.0);  // another client
             }
         });
@@ -827,22 +1051,42 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO whose landing position canno
     alpacacore::test::FakeTaskClock clock;
     auto driver = safety_driver(mount, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    mount.fail_position_reads_after_goto(3);
     const int stops_before = mount.count(":Q#");
 
-    const std::exception_ptr error = run_stepping_clock(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); });
+    // The poll reads the position too, and three failed polls would latch a fault that Slewing reports before the wait
+    // reaches its landing reads. So the poll is paused and ticked by hand: once the 5 s hold is over, one tick samples
+    // the stopped mount (Slewing ends), and only then do the position reads start to fail, for the wait's own three
+    // direct reads alone.
+    alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, true);
+    const bool stop_write_fails = GENERATE(false, true);
+    alpacacore::test::SendFaultGuard<alpacacore::vendor::ioptron::iOptronProtocolWrapper> fault(
+        EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
+    if (stop_write_fails) fault.arm();
+    bool armed = false;
+    const std::exception_ptr error = run_stepping_clock(
+        clock, [&] { driver->slew_to_coordinates(5.5, 20.0); },
+        [&](std::chrono::nanoseconds stepped) {
+            if (!armed && stepped >= std::chrono::seconds(6)) {
+                armed = true;
+                alpacacore::vendor::ioptron::poll_state_now_for_testing(*driver);
+                mount.fail_next_position_reads(3);
+            }
+        });
     int code = 0;
     const std::string message = message_of(error, &code);
     CHECK(code == alpacacore::AlpacaError::DriverException);
     CHECK(contains(message, "the mount position could not be read to confirm the landing"));
-    CHECK(contains(message, "the mount was sent a stop"));
-    CHECK(mount.count(":Q#") == stops_before + 1);
+    CHECK(contains(message, stop_write_fails ? "the stop could not be sent, so the mount may still be moving"
+                                             : "the mount was sent a stop"));
+    CHECK(mount.count(":Q#") == stops_before + (stop_write_fails ? 0 : 1));
+    CHECK(fault.failed() == (stop_write_fails ? 1 : 0));
+    fault.disarm();
     driver->set_connected(false);
 }
 
 // Issue #2396: Slewing goes false, but the position keeps moving (over 30 arcsec a poll, so never stable) and never
-// comes within 60 arcsec of the target. The 300 s bound of the stability wait, on the task clock, fails the slew and
-// sends :Q#.
+// comes within 60 arcsec of the target. The GOTO deadline (#2769) of the stability wait, on the task clock, fails the
+// slew and sends :Q#.
 TEST_CASE("iOptron goto-safety - a synchronous GOTO whose position never settles times out and stops the mount",
           "[ioptron][telescope][slewfailure][goto-safety]") {
     // HEM27: no final-approach trim; the mount lands 3600 arcsec off and drifts further away on every read.
@@ -864,5 +1108,3 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO whose position never settles
     mount.set_position_drift_per_read(0.0);
     driver->set_connected(false);
 }
-
-#endif  // _WIN32

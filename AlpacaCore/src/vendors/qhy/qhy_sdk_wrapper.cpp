@@ -37,22 +37,21 @@ std::string failure_text(uint32_t ret, const char* context) {
     return oss.str();
 }
 
-void check_result(uint32_t ret, const char* context) {
-    if (ret != QHYCCD_SUCCESS) {
-        throw AlpacaException(failure_text(ret, context), AlpacaError::DriverException);
-    }
-}
-
-// Issue #1985: the removal code on a CFW call is the one answer that means the
-// camera is gone (decision 0009 point 2(a)), so it throws NotConnected for the
-// wheel driver to treat as a lost link. Only the CFW calls map it: the camera's
-// calls keep check_result() and their DriverException until the camera adopts
-// the same rule (after #1736).
+// Issue #1985, #3254: the removal code (QHYCCD_ERROR_DEVICELOSE) is the one answer that means the camera is gone
+// (decision 0009 point 2(a)), so every call that reports a code throws NotConnected for it, for the camera and wheel
+// drivers to treat as a lost link; any other code is a DriverException.
 constexpr uint32_t kDeviceLost = static_cast<uint32_t>(QHYCCD_ERROR_DEVICELOSE);
 
 void throw_if_device_lost(uint32_t ret, const char* context) {
     if (ret == kDeviceLost) {
         throw AlpacaException(failure_text(ret, context), AlpacaError::NotConnected);
+    }
+}
+
+void check_result(uint32_t ret, const char* context) {
+    if (ret != QHYCCD_SUCCESS) {
+        throw_if_device_lost(ret, context);
+        throw AlpacaException(failure_text(ret, context), AlpacaError::DriverException);
     }
 }
 
@@ -108,13 +107,13 @@ public:
     std::unordered_map<std::string, SharedHandle> handles;
     // Deliberately a SEPARATE map from `handles` above, not a field on
     // SharedHandle: close_camera() erases the handles entry once the last
-    // owner releases it, but that's exactly the moment a still-running
-    // exposure worker's liveness needs to keep being visible to the NEXT
-    // open_camera() call (review finding on PR #201 -- a detached zombie
-    // worker can outlive the handle-map entry, and either the camera driver
-    // OR the paired CFW driver reconnecting afterward would otherwise open
-    // a second, independent physical handle while the zombie's is still
-    // potentially in flight on the first one). Entries are never erased --
+    // owner releases it, but that's exactly the moment an exposure still in
+    // flight needs to keep being visible to the NEXT open_camera() call
+    // (review finding on PR #201 -- an exposure call outliving the handle-map
+    // entry would let the camera driver OR the paired CFW driver reconnecting
+    // afterward open a second, independent physical handle while the old one
+    // is still potentially in flight; since #1736 the camera driver joins its
+    // exposure body before it closes, so this is a backstop). Entries are never erased --
     // there are only ever one or two camera_ids per process, so this isn't
     // a real growth concern, and erasing on a clean return would just
     // reintroduce a window to get it wrong.
@@ -245,6 +244,12 @@ std::vector<QHYCameraInfo> QHYSDKWrapper::enumerate_cameras() {
     return detail::enumerate_cameras(ScanQHYCCD, GetQHYCCDId, GetQHYCCDModel, pimpl_->handles.size());
 }
 
+bool QHYSDKWrapper::is_camera_listed(const std::string& camera_id) {
+    std::lock_guard<std::mutex> lock(pimpl_->mutex);
+    pimpl_->ensure_resource();
+    return detail::camera_listed(ScanQHYCCD, GetQHYCCDId, camera_id);
+}
+
 bool QHYSDKWrapper::get_camera_model(const std::string& camera_id, std::string& model) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex);
     pimpl_->ensure_resource();
@@ -293,12 +298,11 @@ void QHYSDKWrapper::open_camera(const std::string& camera_id) {
     }
 
     // No live handle to reuse -- about to OpenQHYCCD() a fresh one. Refuse
-    // if a prior exposure worker for this id might still be alive: if
-    // join_exposure_thread() hit its 2s timeout and detached rather than
-    // joined, that worker can still be blocked inside GetQHYCCDSingleFrame
-    // on the OLD handle even though close_camera() already erased the entry
-    // above. Opening a second, independent handle to the same physical USB
-    // device while the zombie's is still potentially in flight is undefined
+    // if a prior exposure for this id might still be inside the SDK (its
+    // registered flag is still true): it could be blocked inside
+    // GetQHYCCDSingleFrame on the OLD handle even though close_camera()
+    // already erased the entry above. Opening a second, independent handle to
+    // the same physical USB device while that call is in flight is undefined
     // territory for the vendor SDK -- and reachable through EITHER the
     // camera driver reconnecting OR the paired CFW driver reconnecting
     // independently, since both call this same function for the same id
@@ -325,19 +329,16 @@ void QHYSDKWrapper::open_camera(const std::string& camera_id) {
         throw AlpacaException("Failed to set QHY stream mode for: " + camera_id, AlpacaError::DriverException);
     }
 
-    pimpl_->handles[camera_id] =
-        Impl::SharedHandle{std::shared_ptr<qhyccd_handle>(raw_handle,
-                                                          [](qhyccd_handle* h) {
-                                                              if (h != nullptr) {
-                                                                  try {
-                                                                      CloseQHYCCD(h);
-                                                                  } catch (...) {  // NOLINT(bugprone-empty-catch)
-                                                                      // Best-effort close during teardown; nothing to
-                                                                      // recover here.
-                                                                  }
-                                                              }
-                                                          }),
-                           1};
+    const auto close_handle = [](qhyccd_handle* h) {
+        if (h != nullptr) {
+            try {
+                CloseQHYCCD(h);
+            } catch (...) {  // NOLINT(bugprone-empty-catch): best-effort close in teardown
+                // Nothing to recover here.
+            }
+        }
+    };
+    pimpl_->handles[camera_id] = Impl::SharedHandle{std::shared_ptr<qhyccd_handle>(raw_handle, close_handle), 1};
 }
 
 void QHYSDKWrapper::init_camera(const std::string& camera_id) {
@@ -534,11 +535,18 @@ bool QHYSDKWrapper::start_single_frame(const std::string& camera_id) {
         return true;
     }
     if (ret != QHYCCD_SUCCESS) {
+        throw_if_device_lost(ret, "ExpQHYCCDSingleFrame");
         std::ostringstream oss;
         oss << "ExpQHYCCDSingleFrame failed (code=0x" << std::hex << ret << ")";
         throw AlpacaException(oss.str(), AlpacaError::DriverException);
     }
     return false;
+}
+
+uint32_t QHYSDKWrapper::get_exposure_remaining(const std::string& camera_id) {
+    auto ref = pimpl_->get_handle_ref(camera_id);
+    std::lock_guard<std::mutex> call_lock(*ref.call_mutex);
+    return GetQHYCCDExposureRemaining(ref.handle.get());
 }
 
 bool QHYSDKWrapper::get_single_frame(const std::string& camera_id,
@@ -562,6 +570,7 @@ bool QHYSDKWrapper::get_single_frame(const std::string& camera_id,
             o << std::hex << ret;
             return o.str();
         }());
+    throw_if_device_lost(ret, "GetQHYCCDSingleFrame");
     return ret == QHYCCD_SUCCESS;
 }
 
@@ -591,7 +600,7 @@ void QHYSDKWrapper::guide(const std::string& camera_id,
                           uint32_t qhy_direction, uint16_t duration_ms) {
     // Holds the per-handle call_mutex for the full ControlQHYCCDGuide call (up
     // to the pulse duration, e.g. 2s) -- the caller (qhy_camera_driver's
-    // pulse_guide()) already runs this on its own detached thread so it never
+    // pulse_guide()) already runs this in its pulse slot so it never
     // blocks the HTTP thread, but it still serialises against every other SDK
     // call on this handle for that duration (see the SharedHandle comment).
     auto ref = pimpl_->get_handle_ref(camera_id);
@@ -630,8 +639,9 @@ void QHYSDKWrapper::move_cfw(const std::string& camera_id, int position) {
     // The single-ASCII-digit protocol below only has room for slots 0-9;
     // QHY's current lineup tops out at 9 slots, but the web UI accepts a
     // custom slot count up to 16, so make the protocol's real ceiling
-    // explicit rather than silently sending a bogus byte for position 10+.
-    if (position > 9) {
+    // explicit rather than silently sending a bogus byte for position 10+ or
+    // a negative one (#2899).
+    if (position < 0 || position > 9) {
         throw AlpacaException("Filter position out of range for QHY CFW protocol (max 9)", AlpacaError::InvalidValue);
     }
 
@@ -646,7 +656,6 @@ void QHYSDKWrapper::move_cfw(const std::string& camera_id, int position) {
     // single ASCII digit '0'-'9' for the target slot, not a raw byte.
     char order = static_cast<char>('0' + position);
     const uint32_t ret = SendOrder2QHYCCDCFW(ref.handle.get(), &order, 1);
-    throw_if_device_lost(ret, "SendOrder2QHYCCDCFW");
     check_result(ret, "SendOrder2QHYCCDCFW");
 }
 

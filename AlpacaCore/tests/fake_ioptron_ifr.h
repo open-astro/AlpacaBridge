@@ -47,6 +47,7 @@
 #include <thread>
 #include <vector>
 
+#include "connect_hold_gate.h"
 #include "fake_pty_write.h"
 
 namespace alpacacore::test {
@@ -90,6 +91,15 @@ public:
     void set_model(int model) { model_.store(model); }
     /// One shot: the reply to the next command handled is held for @p delay (makes Connecting observable).
     void hold_next_reply(std::chrono::milliseconds delay) { hold_ms_.store(static_cast<int>(delay.count())); }
+    /// Answer the next @p count commands starting with @p prefix with @p reply verbatim (no '#'
+    /// added) in place of the normal answer, without changing device state. For a reply shape the unit rarely sends: a
+    /// garbled ack byte, an unparsable frame, or a reply too long for the wrapper's buffer.
+    void override_reply(const std::string& prefix, const std::string& reply, int count = 1) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        override_prefix_ = prefix;
+        override_reply_ = reply;
+        override_remaining_ = count;
+    }
     /// While true every command is recorded and left unanswered, as a hung firmware with the port open.
     void set_silent(bool silent) { silent_.store(silent); }
     /// A USB unplug: every driver write fails with EIO from here on. Not reversible.
@@ -211,12 +221,17 @@ private:
         }
         if (silent_.load()) return;
         if (const int hold = hold_ms_.exchange(0); hold > 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(hold));
+            alpacacore::test::connect_hold(std::chrono::milliseconds(hold));  // connect_hold_gate.h
         }
         std::string reply;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            reply = reply_locked(cmd);
+            if (override_remaining_ > 0 && !override_prefix_.empty() && cmd.rfind(override_prefix_, 0) == 0) {
+                reply = override_reply_;
+                --override_remaining_;
+            } else {
+                reply = reply_locked(cmd);
+            }
         }
         if (!reply.empty()) pty_write_bounded(pty_.master_fd(), reply, stop_);
     }
@@ -346,6 +361,9 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> commands_;
+    std::string override_prefix_;  // override_reply()
+    std::string override_reply_;
+    int override_remaining_ = 0;
     int focuser_pos_ = 1000;
     int focuser_start_ = 1000;
     int focuser_target_ = 1000;

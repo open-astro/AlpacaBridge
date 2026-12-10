@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
+#include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
@@ -27,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -72,10 +74,12 @@ struct ZwoDewHeaterCamera {
 // TODO: confirm on hardware that ASIGetControlCaps and ASIGetSerialNumber on a
 // camera the camera driver is exposing leave the frame intact; the web UI's
 // picker can list cameras mid-session.
+// The result is a by-value parameter the caller owns, so this frame holds no local to destroy on its way out.
 std::vector<ZwoDewHeaterCamera> list_dew_heater_cameras(ZWODewHeaterSdk& sdk,
-                                                        std::vector<ZwoUnreadableSlot>* unreadable) {
-    std::vector<ZwoDewHeaterCamera> result;
-    for (const auto& info : sdk.enumerate_cameras_reporting_unreadable(unreadable)) {
+                                                        std::vector<ZwoUnreadableSlot>* unreadable,
+                                                        std::vector<ZwoDewHeaterCamera> result = {}) {
+    const auto cameras = unreadable ? sdk.enumerate_cameras_reporting_unreadable(unreadable) : sdk.enumerate_cameras();
+    for (const auto& info : cameras) {
         ZwoDewHeaterCamera camera;
         camera.camera_id = info.camera_id;
         camera.candidate.index = info.slot_index;
@@ -111,8 +115,8 @@ std::vector<ZwoDewHeaterCamera> list_dew_heater_cameras(ZWODewHeaterSdk& sdk,
     return result;
 }
 
-std::vector<util::ThermalCameraCandidate> candidates_of(const std::vector<ZwoDewHeaterCamera>& cameras) {
-    std::vector<util::ThermalCameraCandidate> candidates;
+std::vector<util::ThermalCameraCandidate> candidates_of(const std::vector<ZwoDewHeaterCamera>& cameras,
+                                                        std::vector<util::ThermalCameraCandidate> candidates = {}) {
     candidates.reserve(cameras.size());
     for (const auto& camera : cameras) {
         candidates.push_back(camera.candidate);
@@ -135,6 +139,7 @@ public:
           sdk_(sdk),
           // The TTL and the fault stamp read the injected clock (decision 0005), so a test ages both with advance().
           status_cache_("ZWO dew heater", kStatusTtl, 3, "ZWO", clock),
+          clock_(clock),
           device_number_(device_number),
           camera_id_(camera_id),
           camera_index_(camera_index),
@@ -163,8 +168,12 @@ public:
         return device_number_;
     }
 
+    // Camera model + function (decision 0024), so two cameras' heaters are told apart; "ZWO Dew Heater" until a
+    // connect names the camera.
     std::string get_name() const override {
-        return "ZWO Dew Heater";
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camera_name_ == "ZWO Camera") return "ZWO Dew Heater";
+        return util::branded_name("ZWO", camera_name_) + " Dew Heater";
     }
 
     DeviceType get_device_type() const override {
@@ -209,15 +218,11 @@ public:
         return status_cache_.fault();
     }
 
-    void connect() override {
-        start_connection_task(true);
-    }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
-    void disconnect() override {
-        start_connection_task(false);
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
     }
-
-    bool get_connecting() const override { return connection_task_active(); }
 
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
@@ -254,10 +259,12 @@ public:
                 std::lock_guard<std::mutex> lock(mutex_);
                 lost_reason_.clear();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 std::vector<ZwoDewHeaterCamera> listing;
-                const int resolved_id = resolve_camera_id(listing);
+                std::string listed_name;
+                const int resolved_id = resolve_camera_id(listing, listed_name);
                 SharedOpenTable::Opened opened;
                 try {
                     opened = sdk.open_camera_link(resolved_id);
@@ -269,7 +276,8 @@ public:
                 try {
                     open_id_ = resolved_id;
                     open_link_ = opened.link;
-                    sdk.with_link(resolved_id, opened.link, [&] { publish_connect_state(resolved_id, listing); });
+                    const auto publish = [&] { publish_connect_state(resolved_id, listing, listed_name); };
+                    sdk.with_link(resolved_id, opened.link, publish);
                 } catch (...) {
                     release_open_locked(true);
                     forget_unbound_camera_id();
@@ -288,45 +296,15 @@ public:
         // the I/O lock, which the close below waits for -- same order as the
         // EFW/CAA/EAF siblings, per the driver-lifecycle.instructions.md
         // disconnect rule.
-        std::optional<int> close_id;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            close_id = camera_id_;
             forget_camera_locked();
-            dew_caps_.reset();
             lost_reason_.clear();
             connected_.store(false);
         }
         status_cache_.reset();
         std::lock_guard<std::mutex> io(io_mutex_);
-        if (close_id.has_value()) {
-            release_open_locked();
-        }
-    }
-
-    std::vector<std::string> get_supported_actions() const override {
-        return {};
-    }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name),
-                              AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override {
-        return false;
-    }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("CommandBlind not supported", AlpacaError::NotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("CommandBool not supported", AlpacaError::NotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("CommandString not supported", AlpacaError::NotImplemented);
+        release_open_locked();
     }
 
     int get_max_switch() const override {
@@ -414,7 +392,7 @@ public:
                     throw;
                 }
                 // The camera is gone: a lost link, not a failed read for the link-health count.
-                note_loss_locked(e);
+                lose_link_locked(HeaterLoss::Removed, e.what());
                 fresh.closed = true;
                 return fresh;
             }
@@ -457,7 +435,7 @@ public:
                 if (!util::is_link_loss(e)) {
                     throw;
                 }
-                note_loss_locked(e);
+                lose_link_locked(HeaterLoss::Removed, e.what());
                 throw_not_connected();
             }
         }
@@ -534,53 +512,41 @@ private:
     // closed the dead handle). Connected reads false from here, the next Connect lists and opens afresh, and nothing
     // reopens on its own; the camera binding is forgotten by the Disconnect or Connect that follows. Caller holds
     // io_mutex_, so a Connect or Disconnect cannot interleave; one that already published disconnected wins. No loss
-    // stamp: a heater times no motion (#521).
-    void note_loss_locked(const std::exception& e) const {
+    // stamp is still taken (decision 0009 rule 3, every transport), though a heater times no motion by it (#521).
+    enum class HeaterLoss : std::uint8_t { Removed, Stale };
+
+    // Both loss paths hold io_mutex_. Commit the verdict under the same state lock that Disconnect uses to
+    // clear it. A loss from before an explicit disconnect must never become the reason for a later connection.
+    void lose_link_locked(HeaterLoss loss, std::string_view detail) const {
         std::string label;
         {
-            // Checked under mutex_, where a Disconnect publishes false and clears the reason: a loss that lost that
-            // race must not write a reason after the Disconnect cleared it (rule 5).
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!connected_.load()) {
-                return;
-            }
+            if (!connected_.load()) return;
             label = unit_label_locked();
-            lost_reason_ = label + ": the camera was removed from USB; Connect again when it is back";
-            dew_caps_.reset();
+            if (loss == HeaterLoss::Removed) {
+                lost_reason_ = label + ": the camera was removed from USB; Connect again when it is back";
+            } else {
+                lost_reason_ = label + ": the heater did not answer for " +
+                               std::to_string(util::kLinkStalenessBound.count()) + " s (" +
+                               printable(std::string(detail)) + "); Connect again when it answers";
+            }
             connected_.store(false);
         }
-        open_link_ = 0;  // retired by the table: nothing left to close
-        ALPACA_LOG_WARN("ZWO", label + " lost (" + printable(e.what()) + ")");
+        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+        link_lost_at_.note(clock_.now());
+        if (loss == HeaterLoss::Removed) {
+            open_link_ = 0;  // the shared open table already retired this camera
+            ALPACA_LOG_WARN("ZWO", label + " lost (" + printable(std::string(detail)) + ")");
+        } else {
+            ALPACA_LOG_WARN("ZWO", label + " lost: heater read fault stood for " +
+                                       std::to_string(util::kLinkStalenessBound.count()) + " s");
+            release_open_locked(true);  // the camera may still answer; close just the heater's open
+        }
     }
 
-    // Decision 0009 rule 2(b): a heater read fault that has stood past util::kLinkStalenessBound on the task clock,
-    // with no good read since it latched, is a lost link (rule 3): Connected false, members NotConnected, DeviceState
-    // empty, this switch's open closed, the reason kept for get_link_fault() until the next Connect or Disconnect,
-    // one WARN. Caller holds io_mutex_ (no device call is in flight), so a Connect cannot interleave; a Connect
-    // since the failed read reset the cache, so its fault is not stale. The camera driver's open is not touched:
-    // the camera may still answer.
+    // A Connect that won io_mutex_ reset the cache, so its fault cannot be stale.
     void lose_link_if_fault_stale_locked() const {
-        const std::string fault = status_cache_.fault();
-        if (!status_cache_.fault_stale()) {
-            return;
-        }
-        std::string label;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!connected_.load()) {
-                return;
-            }
-            label = unit_label_locked();
-            lost_reason_ = label + ": the heater did not answer for " +
-                           std::to_string(util::kLinkStalenessBound.count()) + " s (" + printable(fault) +
-                           "); Connect again when it answers";
-            dew_caps_.reset();
-            connected_.store(false);
-        }
-        ALPACA_LOG_WARN("ZWO", label + " lost: heater read fault stood for " +
-                                   std::to_string(util::kLinkStalenessBound.count()) + " s");
-        // Best effort: the loss stands whatever the close does.
-        release_open_locked(true);
+        if (status_cache_.fault_stale()) lose_link_locked(HeaterLoss::Stale, status_cache_.fault());
     }
 
     // Caller holds mutex_.
@@ -605,20 +571,16 @@ private:
         }
     }
 
-    // Return by VALUE: a reference into the mutex-guarded optional dangles as
-    // soon as the lock releases if a concurrent disconnect .reset()s it —
-    // same fix as the camera's control-caps accessor (issue #116).
+    // The connect publishes the heater capability before setting connected_. Return a locked copy so a
+    // following connect can replace the capability while the caller is using its snapshot.
     ZWOControlCaps dew_caps_or_throw() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        // A disconnect or a loss racing past ensure_connected() clears dew_caps_ and connected_ together under mutex_.
+        // A disconnect or loss may have raced past the first ensure_connected().
         if (!connected_.load()) {
             throw AlpacaException(lost_reason_.empty() ? "Dew heater not connected" : lost_reason_,
                                   AlpacaError::NotConnected);
         }
-        if (!dew_caps_.has_value()) {
-            throw AlpacaException("Dew heater not supported", AlpacaError::NotImplemented);
-        }
-        return dew_caps_.value();
+        return dew_caps_;
     }
 
     // A cameraId with no index or serial is the legacy binding: that SDK id, as is.
@@ -628,14 +590,12 @@ private:
     // id without listing (a listing opens every attached camera, and an id-only
     // switch must open only its own); an index or serial binding lists the
     // attached cameras into `listing`, which the capability refusal names too.
-    // Caller holds io_mutex_ (the listing opens cameras); the bound id and name publish under mutex_.
-    int resolve_camera_id(std::vector<ZwoDewHeaterCamera>& listing) {
+    // Caller holds io_mutex_ (the listing opens cameras); the bound id publishes under mutex_. The listed camera's
+    // name goes to `listed_name`, not camera_name_: the Name shows it only once the connect completes (decision 0016
+    // rule 3).
+    int resolve_camera_id(std::vector<ZwoDewHeaterCamera>& listing, std::string& listed_name) {
         if (camera_bound_by_id_only()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (camera_id_.has_value()) {
-                return camera_id_.value();
-            }
-            throw AlpacaException("Camera ID not specified", AlpacaError::InvalidValue);
+            return camera_id_value();
         }
 
         std::vector<ZwoUnreadableSlot> unreadable;
@@ -656,19 +616,17 @@ private:
         }
         const auto& camera = listing[choice.chosen.value()];
         ALPACA_LOG_INFO("ZWO", "Dew heater using " + util::describe_thermal_camera(camera.candidate));
+        listed_name = camera.candidate.name;
         std::lock_guard<std::mutex> lock(mutex_);
         camera_id_ = camera.camera_id;
-        camera_name_ = camera.candidate.name;
         return camera.camera_id;
     }
 
     // Caller holds io_mutex_. Drops this driver's open, if any; a link the camera driver's loss retired is a no-op.
     // A failed connect and a staleness loss pass quiet (their own error or loss wins); a disconnect lets a close error
     // surface.
+    // open_link_ is never 0 here (a loss that zeroes it also reads disconnected), and the table ignores link 0 anyway.
     void release_open_locked(bool quiet = false) const {
-        if (open_link_ == 0) {
-            return;
-        }
         const std::uint64_t link = open_link_;
         open_link_ = 0;
         try {
@@ -691,9 +649,9 @@ private:
 
     // Reads the camera name, heater capability and serial from the open camera, then publishes them under
     // mutex_ (short). Caller holds io_mutex_ and not mutex_.
-    void publish_connect_state(int camera_id, std::vector<ZwoDewHeaterCamera>& listing) {
-        std::string name;
-        {
+    void publish_connect_state(int camera_id, std::vector<ZwoDewHeaterCamera>& listing, const std::string& listed) {
+        std::string name = listed;
+        if (name.empty()) {
             std::lock_guard<std::mutex> lock(mutex_);
             name = camera_name_;
         }
@@ -745,14 +703,16 @@ private:
 
     ZWODewHeaterSdk& sdk_;
     mutable util::TtlStatusCache<DewStatus> status_cache_;
+    util::TaskClock& clock_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     int device_number_;
     std::optional<int> camera_id_;
     std::optional<int> camera_index_;
     std::string bound_serial_;
     std::string serial_number_;
     std::string camera_name_;
-    // dew_caps_, lost_reason_, connected_ and open_link_ are mutable: a getter's refill can find the camera gone.
-    mutable std::optional<ZWOControlCaps> dew_caps_;
+    ZWOControlCaps dew_caps_;  // valid while connected; find_dew_caps refuses a camera without this control
     // Under mutex_: why the camera link was lost; cleared by the next Connect or Disconnect.
     mutable std::string lost_reason_;
     mutable std::atomic<bool> connected_;
@@ -798,6 +758,10 @@ std::unique_ptr<SwitchDriver> create_zwo_dew_heater_switch_by_index(int device_n
 
 std::vector<util::ThermalCameraCandidate> list_zwo_dew_heater_cameras() {
     return candidates_of(list_dew_heater_cameras(production_sdk(), nullptr));
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<ZWODewHeaterSwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 } // namespace alpacacore::vendor::zwo

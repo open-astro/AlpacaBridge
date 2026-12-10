@@ -10,10 +10,17 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/error_handling.h>
 #include <alpacahttp/json_utils.h>
 #include <alpacahttp/response.h>
+#include <alpacahttp/util/error_mapping.h>
 
+#include <cstdint>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
 
 #include "test_assert.h"
 
@@ -68,6 +75,81 @@ int main() {
     auto array_json = to_json(array_response);
     EXPECT(array_json["Value"].is_array());
     EXPECT(array_json["Value"].size() == 2);
+
+    {
+        // case: Alpaca JSON envelopes keep structured and null values and default absent fields
+        const auto document = parse_json(R"({"ClientTransactionID":17,"ErrorMessage":"example","Value":[1,true]})");
+        EXPECT(document.has_value());
+        const auto envelope = from_json(*document);
+        EXPECT(envelope.client_transaction_id == 17);
+        EXPECT(envelope.server_transaction_id == 0);
+        EXPECT(envelope.error_number == 0);
+        EXPECT(envelope.error_message == "example");
+        EXPECT(envelope.value.has_value());
+        EXPECT(*envelope.value == nlohmann::json::array({1, true}));
+
+        const auto null_value = from_json({{"Value", nullptr}});
+        EXPECT(null_value.value.has_value());
+        EXPECT(null_value.value->is_null());
+        const auto no_value = from_json(nlohmann::json::object());
+        EXPECT(!no_value.value.has_value());
+        EXPECT(!to_json(no_value).contains("Value"));
+        EXPECT(!make_success_response(17, 18, std::nullopt).value.has_value());
+        EXPECT(!from_json(nlohmann::json::array()).value.has_value());
+        EXPECT(!parse_json("{"));
+    }
+
+    {
+        // case: JSON transaction IDs match mixed-case keys and prefer the canonical spelling
+        EXPECT(extract_client_transaction_id({{"cLiEnTtRaNsAcTiOnId", 37}}) == 37);
+        EXPECT(extract_client_transaction_id({{"CLIENTTRANSACTIONID", 84}, {"ClientTransactionID", 12}}) == 12);
+        EXPECT(extract_client_transaction_id({{"not_a_transaction_id", 15}}) == 0);
+        EXPECT(extract_client_transaction_id(nlohmann::json::array({7})) == 0);
+    }
+
+    {
+        // case: JSON transaction IDs enforce the uint32 bounds for signed and unsigned values
+        constexpr auto maximum = std::numeric_limits<std::uint32_t>::max();
+        const auto get_id = [](const nlohmann::json& value) {
+            return extract_client_transaction_id({{"ClientTransactionID", value}});
+        };
+        EXPECT(get_id(std::int64_t{maximum}) == maximum);
+        EXPECT(get_id(std::uint64_t{maximum}) == maximum);
+        EXPECT(get_id(std::int64_t{maximum} + 1) == 0);
+        EXPECT(get_id(std::uint64_t{maximum} + 1) == 0);
+        EXPECT(get_id(std::numeric_limits<std::uint64_t>::max()) == 0);
+        EXPECT(get_id(-1) == 0);
+        EXPECT(get_id(12.0) == 0);
+        EXPECT(get_id("12") == 0);
+        EXPECT(get_id(true) == 0);
+    }
+
+    {
+        // case: Alpaca errors retain their standard numbers and messages
+        namespace AE = alpacacore::AlpacaError;
+        using util::exception_to_error_code;
+        using util::map_error_message;
+        constexpr std::pair<std::int32_t, std::string_view> errors[]{
+            {AE::InvalidValue, "Invalid value"},
+            {AE::ValueNotSet, "Value not set"},
+            {AE::NotConnected, "Not connected"},
+            {AE::NotImplemented, "Not implemented"},
+            {AE::InvalidWhileParked, "Invalid while parked"},
+            {AE::InvalidWhileSlaved, "Invalid while slaved"},
+            {AE::InvalidOperation, "Invalid operation"},
+            {AE::ActionNotImplemented, "Action not implemented"},
+            {AE::DriverException, "Driver error"},
+        };
+        for (const auto& [code, message] : errors) {
+            EXPECT(exception_to_error_code(alpacacore::AlpacaException("device message", code)) == code);
+            EXPECT(map_error_message(code) == message);
+        }
+        constexpr std::int32_t unknown_error = -1;
+        EXPECT(map_error_message(AE::Success) == "Success");
+        EXPECT(map_error_message(unknown_error) == "Unknown error");
+        EXPECT(exception_to_error_code(alpacacore::AlpacaException("unknown", unknown_error)) == AE::DriverException);
+        EXPECT(exception_to_error_code(std::runtime_error("Not connected")) == AE::DriverException);
+    }
 
     std::cout << "All JSON tests passed!\n";
     return 0;

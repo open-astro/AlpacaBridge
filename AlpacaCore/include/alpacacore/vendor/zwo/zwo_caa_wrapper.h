@@ -24,7 +24,7 @@ class ZWOCAASDKWrapper final : public ZWOCAASDK {
 public:
     static ZWOCAASDKWrapper& instance();
 
-    std::vector<ZWOCAARotatorInfo> enumerate_rotators();
+    std::vector<ZWOCAARotatorInfo> enumerate_rotators() override;
     bool get_rotator_info_by_id(int rotator_id, ZWOCAARotatorInfo& info) override;
     bool get_rotator_info_by_index(int rotator_index, ZWOCAARotatorInfo& info) override;
 

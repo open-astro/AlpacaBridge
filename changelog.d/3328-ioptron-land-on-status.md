@@ -1,0 +1,3 @@
+### Fixed
+
+- **iOptron GOTO and Park land on the mount's status**, iOptron telescope driver, issue #3328. A GOTO, Park or FindHome that the mount reports as moving and then stopped now reads `Slewing` false at that stopped status, not when the 5 s hold window ends, and the landing clears the window, so a PulseGuide right after is accepted. A stopped status before any motion was reported still waits for the window, because the firmware can still report its old status just after the command. A GOTO that stops far from its target is still a failure. Hold lengths do not change. [Decision 0022](docs/decisions/0022-hold-window.md) rules 2 and 3.

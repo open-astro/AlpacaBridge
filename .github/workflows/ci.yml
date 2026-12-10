@@ -13,12 +13,10 @@
 #                  in a debian:trixie container (the distribution we ship for)
 #   build-vendors-shard  stage in-tree vendor SDK .so libs, build with all
 #                  vendors ON, instrumented for gcov, and run every third test
-#                  (three shards); each uploads its raw coverage JSON, except
-#                  in the merge queue
-#   build-vendors  pass only when all three shards passed; merge their coverage
-#                  into per-component + combined line coverage in the job
-#                  summary, HTML/JSON artifact (no threshold); in the merge
-#                  queue it only checks the shards
+#                  (three shards); each uploads its raw coverage JSON
+#   build-vendors  require all three shards and full per-file coverage of their
+#                  combined trace. PRs also compare with their base. PRs and
+#                  pushes publish the summary and HTML/JSON report.
 #   sanitizers     build+test under AddressSanitizer + UndefinedBehaviorSanitizer
 #   sanitizers-tsan  build all-vendors under ThreadSanitizer + run the [stress]
 #                  connect/disconnect/operate concurrency suite (issue #101) as
@@ -36,6 +34,8 @@
 #                  node --check / node --test
 #   cppcheck       second C/C++ static-analysis engine, PR changed files only
 #   zizmor         security audit of these GitHub Actions workflows
+#   duplication    PMD CPD duplicated-line ratchet over the authored C++ trees
+#                  (scripts/check_duplication.py), not a required check yet
 #
 # Where each job runs: every job runs on a pull_request push except
 # sanitizers-tsan and package-deb, which skip a PR into main: main's merge queue
@@ -78,15 +78,63 @@ concurrency:
 # build-vendors-shard, sanitizers-tsan and clang-tidy jobs consume these,
 # so a version bump can't skew them (tarball + README in AlpacaCore/external/libgpiod/).
 env:
-  LIBGPIOD_VER: "2.2.4"
-  LIBGPIOD_SHA256: "13207176b0eb9b3e0f02552d5f49f5a6a449343ce47416158bb484d9d3019592"
+  LIBGPIOD_VER: "2.3.2"
+  LIBGPIOD_SHA256: "dc48fb87cd72019745acb201599caf559556b5d913844df0ed011067d19e9a6b"
 
 permissions:
   contents: read
 
 jobs:
+  build-reach:
+    # Whether a pull request's changed files can reach the build and test jobs
+    # (scripts/ci_build_reach.py, issue #2780). Only a pull request can say
+    # false; the merge queue and pushes always build. The build-test,
+    # build-vendors-shard, build-vendors and sanitizers jobs skip only on an
+    # explicit `false`: they run after this job fails (`!cancelled()` and
+    # `!= 'false'`), because a skipped job satisfies a required check.
+    name: Build reach (changed files)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.reach.outputs.build }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2  # the PR merge commit and its base parent, for the changed files
+
+      - name: Decide
+        id: reach
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed.txt"
+          python3 -I scripts/ci_build_reach.py --self-test
+          python3 -I scripts/ci_build_reach.py "$RUNNER_TEMP/changed.txt" | tee -a "$GITHUB_OUTPUT"
+
+  build-not-needed:
+    # The review bot's CI wait accepts the skipped build jobs only when this
+    # job passed on the same head (claude-review.yml).
+    name: Build not needed (no file reaches the build)
+    needs: build-reach
+    if: needs.build-reach.outputs.build == 'false'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Record the skip
+        run: echo "No changed file reaches the build and test jobs (scripts/ci_build_reach.py); they are skipped."
+
   build-test:
     name: Build + test (arm64)
+    needs: build-reach
+    if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
     # Debian 13 (trixie), the distribution AlpacaBridge ships for: the core
     # suite builds with trixie's gcc 14, glibc and Catch2, as on a user's SBC,
@@ -204,8 +252,10 @@ jobs:
     # cases wait on fake hardware in real time, so a third of them per runner
     # also means less contention for the ones that measure time. Each shard
     # uploads its raw gcovr JSON; build-vendors below merges the three into
-    # the report. The report is informational: no --fail-under threshold.
+    # the trace used to enforce the per-file coverage threshold.
     name: Build + test (all vendors, arm64, shard ${{ matrix.shard }}/3)
+    needs: build-reach
+    if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     strategy:
@@ -233,6 +283,7 @@ jobs:
             build-essential \
             cmake \
             ccache \
+            meson \
             g++ \
             catch2 \
             pkg-config \
@@ -287,9 +338,9 @@ jobs:
           tar -xf /tmp/libgpiod.tar.xz -C /tmp/libgpiod --strip-components=1
           (
             cd /tmp/libgpiod
-            ./configure --prefix=/usr/local --enable-tools=no --enable-bindings-cxx=no
-            make -j"$(nproc)"
-            make install DESTDIR="${stage}"
+            meson setup build --prefix=/usr/local --libdir=lib -Dauto_features=disabled
+            meson compile -C build
+            meson install -C build --no-rebuild --destdir "${stage}"
           )
           scripts/build_bundled_gphoto.sh --destdir "${stage}" --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
 
@@ -313,10 +364,10 @@ jobs:
           libs=(
             "$core/ZWO/ASI_Camera_SDK/lib/linux/armv8/libASICamera2.so"
             "$core/SVBONY/lib/armv8/libSVBCameraSDK.so"
-            "$core/ToupTek/toupcamsdk.20260519/linux/arm64/glibc/libtoupcam.so"
-            "$core/PlayerOne/PlayerOne_Camera_SDK_Linux_V3.10.1/lib/arm64/libPlayerOneCamera.so"
-            "$core/PlayerOne/PlayerOne_FilterWheel_SDK_Linux_V1.2.3/lib/arm64/libPlayerOnePW.so"
-            "$core/QHY/sdk_linux_arm64_26.07.28/usr/local/lib/libqhyccd.so"
+            "$core/ToupTek/toupcamsdk/linux/arm64/glibc/libtoupcam.so"
+            "$core/PlayerOne/PlayerOne_Camera_SDK_Linux/lib/arm64/libPlayerOneCamera.so"
+            "$core/PlayerOne/PlayerOne_FilterWheel_SDK_Linux/lib/arm64/libPlayerOnePW.so"
+            "$core/QHY/sdk_linux_arm64/usr/local/lib/libqhyccd.so"
           )
           for lib in "${libs[@]}"; do
             if compgen -G "${lib}*" > /dev/null; then
@@ -345,6 +396,8 @@ jobs:
         # CMake takes CXXFLAGS / LDFLAGS on a fresh configure and
         # run_all_tests.sh wipes its build tree first. -fprofile-update=atomic
         # comes from the compiler wrappers (CC/CXX), not CXXFLAGS.
+        # gold: the -O0 coverage binary's text passed BFD ld's reach for its
+        # aarch64 long-branch stubs (R_AARCH64_CALL26 truncated, #3273).
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
@@ -352,7 +405,7 @@ jobs:
           CCACHE_COMPILERCHECK: content
           ALPACACORE_ENABLE_ALL_VENDORS: "ON"
           CXXFLAGS: "--coverage -O0 -g"
-          LDFLAGS: "--coverage"
+          LDFLAGS: "--coverage -fuse-ld=gold"
           CTEST_SHARD: ${{ matrix.shard }}/3
         # Zeroed first: the statistics live in the cached directory, so they
         # would otherwise add up every run since the cache was first saved.
@@ -375,14 +428,13 @@ jobs:
           key: ccache-all-vendors-coverage-${{ github.sha }}
 
       - name: Collect this shard's coverage data
-        # Not in the merge queue, which needs pass or fail, not a report (the
-        # PR's own run already published it); about 30 s per shard.
-        if: github.event_name != 'merge_group'
         # Over the one tree run_all_tests.sh builds: AlpacaHTTP/build holds
         # AlpacaCore as a subdirectory, and both suites write the same .gcda
         # files there (issue #1251). Raw JSON only: build-vendors merges the
         # three shards' files (gcovr -a adds the hit counts) and writes the
-        # reports.
+        # reports. --exclude-throw-branches drops the exception branches gcc
+        # emits at every call that can throw (about 30% of all branches, issue
+        # #2958): the branch numbers count decisions the code makes.
         env:
           SHARD: ${{ matrix.shard }}
         run: |
@@ -394,21 +446,21 @@ jobs:
             --exclude '.*/examples/' \
             --exclude '.*/build[^/]*/' \
             --gcov-ignore-parse-errors=all \
+            --exclude-throw-branches \
             --filter 'AlpacaCore/(src|include)/' \
             --filter 'AlpacaHTTP/(src|include)/' \
             --json "coverage-raw/shard-${SHARD}.json" \
             AlpacaHTTP/build
 
       - name: Upload this shard's coverage data
-        if: github.event_name != 'merge_group'
-        # Kept a week: re-running one failed shard re-runs build-vendors, which
-        # reads the other shards' files from the earlier attempt.
+        # Re-running one failed shard reads its siblings from the earlier attempt. All events,
+        # including merge queues, keep these intermediate traces for just one day.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: coverage-raw-${{ matrix.shard }}
           path: coverage-raw/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
 
   build-vendors:
     # The required check and the review bot's CI wait both name this job, so
@@ -417,10 +469,13 @@ jobs:
     # (to fail here), where a plain needs: would skip it, and a skipped job
     # satisfies a required check. A run cancelled by a newer push skips it.
     name: Build + test (all vendors, arm64)
-    needs: build-vendors-shard
-    if: ${{ !cancelled() }}
+    needs: [build-reach, build-vendors-shard]
+    if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read  # the coverage ratchet reads the base commit's coverage artifact
     steps:
       - name: Require every shard to pass
         env:
@@ -431,23 +486,20 @@ jobs:
             exit 1
           fi
 
-      # The rest builds the coverage report, which the merge queue skips (see
-      # "Collect this shard's coverage data"); there the job only checks the shards.
       - name: Checkout
-        # gcovr reads the sources for the HTML report.
-        if: github.event_name != 'merge_group'
+        # gcovr reads the sources for the HTML report; the coverage ratchet walks
+        # up to 20 first parents back from the base for a push run's artifact.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 22
 
       - name: Install gcovr
-        if: github.event_name != 'merge_group'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcovr
 
       - name: Download the shards' coverage data
-        if: github.event_name != 'merge_group'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: coverage-raw-*
@@ -455,7 +507,6 @@ jobs:
           merge-multiple: true
 
       - name: Generate coverage report
-        if: github.event_name != 'merge_group'
         # The shards ran gcov over their own trees with the same filters and
         # excludes; adding their JSON (-a) sums each line's hits, so this is the
         # report one runner running every test would write. The combined JSON
@@ -470,10 +521,13 @@ jobs:
           fi
           tracefiles=()
           for f in "${shards[@]}"; do tracefiles+=(-a "$f"); done
-          gcovr --root . "${tracefiles[@]}" \
-            --filter 'AlpacaCore/(src|include)/' \
-            --filter 'AlpacaHTTP/(src|include)/' \
-            --json coverage/combined-raw.json \
+          combined=(gcovr --root . "${tracefiles[@]}"
+                    --filter 'AlpacaCore/(src|include)/' --filter 'AlpacaHTTP/(src|include)/')
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            "${combined[@]}" --json coverage/combined-raw.json
+            exit 0
+          fi
+          "${combined[@]}" --json coverage/combined-raw.json \
             --txt coverage/combined.txt \
             --json-summary-pretty --json-summary coverage/combined.json \
             --html-details coverage/html/index.html
@@ -491,34 +545,91 @@ jobs:
           import json
           rows = [("AlpacaCore", "alpacacore"), ("AlpacaHTTP", "alpacahttp"),
                   ("Combined", "combined")]
-          print("## Line coverage (all vendors, arm64)\n")
-          print("| Component | Lines covered | Lines total | Line % |")
-          print("|---|---:|---:|---:|")
+          print("## Line and branch coverage (all vendors, arm64)\n")
+          print("Branches leave out exception branches (#2958). Per file: "
+                "`combined.json` and the HTML report in a `main` push run's `coverage` artifact.\n")
+          print("| Component | Lines covered | Lines total | Line % "
+                "| Branches covered | Branches total | Branch % |")
+          print("|---|---:|---:|---:|---:|---:|---:|")
           totals = {}
           for label, name in rows:
               with open(f"coverage/{name}.json") as f:
                   s = json.load(f)
-              totals[name] = s['line_total']
+              totals[name] = (s['line_total'], s['branch_total'])
               print(f"| {label} | {s['line_covered']} | {s['line_total']} "
-                    f"| {s['line_percent']:.1f} |")
+                    f"| {s['line_percent']:.1f} | {s['branch_covered']} "
+                    f"| {s['branch_total']} | {s['branch_percent']:.1f} |")
           # The component reports are filtered from the combined JSON (gcovr
           # -a). The two filters are disjoint, so they must add up to the
           # combined total; if they do not, gcovr stopped applying --filter to
           # a tracefile and the component rows are wrong.
-          if totals["alpacacore"] + totals["alpacahttp"] != totals["combined"]:
-              raise SystemExit(f"component line totals {totals} do not add up")
+          core, http, combined = (totals[n] for n in ("alpacacore", "alpacahttp", "combined"))
+          if (core[0] + http[0], core[1] + http[1]) != combined:
+              raise SystemExit(f"component line and branch totals {totals} do not add up")
           PY
 
       - name: Upload coverage report
-        if: github.event_name != 'merge_group'
+        # Only main pushes keep the report: the coverage ratchet reads main's
+        # artifact as its base (at most 20 commits back). A PR's numbers are in
+        # the job summary. Stored artifacts are billed, so a week is enough.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: coverage
           path: coverage/
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Coverage ratchet
+        # scripts/coverage_ratchet.py (#2906): each file whose missed lines grew
+        # against the nearest base-branch push run with a coverage artifact goes to the
+        # job summary and an error annotation. A new untested file or a per-file
+        # increase in missed lines fails the required all-vendors check. Files whose
+        # missed non-exception branches grew (#2958) are listed as warnings: branch
+        # coverage still switches between runs of the same source, so the branch
+        # ratchet reports only.
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COVERAGE_RATCHET_MODE: fail
+          COVERAGE_BRANCH_RATCHET_MODE: report
+        run: python3 -I scripts/coverage_ratchet.py --mode "${COVERAGE_RATCHET_MODE}" --branch-mode "${COVERAGE_BRANCH_RATCHET_MODE}" --pr coverage/combined-raw.json --find-base HEAD^1
+
+      - name: Require full per-file line coverage
+        run: python3 -I scripts/coverage_ratchet.py --pr coverage/combined-raw.json --require-full
+
+  fuzz-request-replay:
+    name: Replay HTTP request fuzz corpus (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang libclang-rt-dev cmake ninja-build g++ pkg-config \
+            libsystemd-dev nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
+
+      - name: Build the instrumented request parser
+        run: |
+          cmake -G Ninja -S AlpacaHTTP -B AlpacaHTTP/build-fuzz \
+            -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DALPACAHTTP_BUILD_FUZZERS=ON -DALPACAHTTP_BUILD_TESTS=OFF \
+            -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_BUILD_TESTS=OFF
+          cmake --build AlpacaHTTP/build-fuzz --target fuzz_request_parse
+
+      - name: Replay checked-in inputs
+        run: AlpacaHTTP/build-fuzz/fuzz_request_parse -runs=0 AlpacaHTTP/fuzz/corpus/request_parse
 
   sanitizers:
     name: Sanitizers (ASan + UBSan, arm64)
+    needs: build-reach
+    if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
@@ -610,6 +721,7 @@ jobs:
             build-essential \
             cmake \
             ccache \
+            meson \
             g++ \
             catch2 \
             pkg-config \
@@ -663,9 +775,9 @@ jobs:
           tar -xf /tmp/libgpiod.tar.xz -C /tmp/libgpiod --strip-components=1
           (
             cd /tmp/libgpiod
-            ./configure --prefix=/usr/local --enable-tools=no --enable-bindings-cxx=no
-            make -j"$(nproc)"
-            make install DESTDIR="${stage}"
+            meson setup build --prefix=/usr/local --libdir=lib -Dauto_features=disabled
+            meson compile -C build
+            meson install -C build --no-rebuild --destdir "${stage}"
           )
           scripts/build_bundled_gphoto.sh --destdir "${stage}" --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
 
@@ -687,10 +799,10 @@ jobs:
           libs=(
             "$core/ZWO/ASI_Camera_SDK/lib/linux/armv8/libASICamera2.so"
             "$core/SVBONY/lib/armv8/libSVBCameraSDK.so"
-            "$core/ToupTek/toupcamsdk.20260519/linux/arm64/glibc/libtoupcam.so"
-            "$core/PlayerOne/PlayerOne_Camera_SDK_Linux_V3.10.1/lib/arm64/libPlayerOneCamera.so"
-            "$core/PlayerOne/PlayerOne_FilterWheel_SDK_Linux_V1.2.3/lib/arm64/libPlayerOnePW.so"
-            "$core/QHY/sdk_linux_arm64_26.07.28/usr/local/lib/libqhyccd.so"
+            "$core/ToupTek/toupcamsdk/linux/arm64/glibc/libtoupcam.so"
+            "$core/PlayerOne/PlayerOne_Camera_SDK_Linux/lib/arm64/libPlayerOneCamera.so"
+            "$core/PlayerOne/PlayerOne_FilterWheel_SDK_Linux/lib/arm64/libPlayerOnePW.so"
+            "$core/QHY/sdk_linux_arm64/usr/local/lib/libqhyccd.so"
           )
           for lib in "${libs[@]}"; do
             if compgen -G "${lib}*" > /dev/null; then
@@ -895,6 +1007,7 @@ jobs:
             build-essential \
             cmake \
             ccache \
+            meson \
             g++ \
             clang-tidy \
             pkg-config \
@@ -948,9 +1061,9 @@ jobs:
           tar -xf /tmp/libgpiod.tar.xz -C /tmp/libgpiod --strip-components=1
           (
             cd /tmp/libgpiod
-            ./configure --prefix=/usr/local --enable-tools=no --enable-bindings-cxx=no
-            make -j"$(nproc)"
-            make install DESTDIR="${stage}"
+            meson setup build --prefix=/usr/local --libdir=lib -Dauto_features=disabled
+            meson compile -C build
+            meson install -C build --no-rebuild --destdir "${stage}"
           )
           scripts/build_bundled_gphoto.sh --destdir "${stage}" --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
 
@@ -1151,6 +1264,18 @@ jobs:
           python3 scripts/check_adr_authorization.py --self-test
           python3 scripts/check_adr_scope.py --self-test
 
+      - name: Docs drift - Self-test the build-reach classifier
+        if: ${{ !cancelled() }}
+        # build-reach runs it too, but only on a pull request; a broken copy
+        # must fail here in the merge queue as well.
+        run: python3 -I scripts/ci_build_reach.py --self-test
+
+      - name: Docs drift - Run the scripts/tests unit tests
+        if: ${{ !cancelled() }}
+        # scripts/tests/ holds unittest cases (the QHY USB recovery probe's)
+        # that nothing else runs (#1741).
+        run: python3 -I -m unittest discover -s scripts/tests
+
       - name: Docs drift - Check docs/config for self-inconsistency
         if: ${{ !cancelled() }}
         # Catches drift between the repo's own docs and its actual config
@@ -1173,6 +1298,12 @@ jobs:
           python3 scripts/dependency_snapshot.py --self-test
           python3 scripts/dependency_snapshot.py --check
           python3 scripts/dependency_updates.py --self-test
+
+      - name: Docs drift - Self-test the coverage ratchet
+        if: ${{ !cancelled() }}
+        # build-vendors runs it only on a pull request, after the shards; here
+        # a broken comparison fails at once, in the merge queue too.
+        run: python3 -I scripts/coverage_ratchet.py --self-test
 
       - name: Docs drift - Self-test the release-notes extractor
         if: ${{ !cancelled() }}
@@ -1229,6 +1360,12 @@ jobs:
         # scheduled-failure.yml runs it only after a scheduled run on main;
         # here a change to when it opens or closes an issue fails the PR.
         run: python3 scripts/scheduled_run_issue.py --self-test
+
+      - name: Docs drift - Self-test the mutation survivor comparison
+        if: ${{ !cancelled() }}
+        # mutation-weekly.yml runs it only once a week; here a change to how it
+        # keys or counts survivors fails the PR that makes it.
+        run: python3 -I scripts/mutation_survivors.py --self-test
 
       - name: Docs drift - Self-test the issue label checker
         if: ${{ !cancelled() }}
@@ -1294,6 +1431,13 @@ jobs:
         # every (vendor, deviceType) pair the device catalog constructs, or ALLOWLIST it with a reason.
         # Also checks the guard macros reach alpacacore_tests, so the registry cannot compile empty.
         run: python3 scripts/check_contract_sweep.py
+
+      - name: Vendor binaries - Check every vendored binary against SHA256SUMS
+        if: ${{ !cancelled() }}
+        # Issue #2633: a swapped or added .so/.a/firmware under
+        # AlpacaCore/external/ is a binary diff no reviewer can read. Its unit
+        # tests run in the scripts/tests step above.
+        run: python3 scripts/check_vendor_binaries.py
 
       - name: ConformU reports - Self-test the ConformU report checker
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -1440,7 +1584,7 @@ jobs:
           rm -rf "${CPPCHECK_PREFIX}"
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake g++
-          curl -fsSL "https://github.com/danmar/cppcheck/archive/refs/tags/${ver}.tar.gz" \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/danmar/cppcheck/archive/refs/tags/${ver}.tar.gz" \
             -o /tmp/cppcheck.tar.gz
           echo "${sha256}  /tmp/cppcheck.tar.gz" | sha256sum --check --strict -
           mkdir -p /tmp/cppcheck
@@ -1516,6 +1660,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore the zizmor tarball
+        # A failed release download failed the job with nothing audited (PR
+        # #3044). The key holds the next step's ver and sha256: change all three
+        # together. A stale key only misses: the next step re-downloads when the
+        # restored file fails the checksum.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/tool-dl/zizmor
+          key: zizmor-1.33.1-aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install zizmor
         # Prebuilt arm64 release binary — no Rust toolchain / pip build needed.
         # The tarball is checksum-verified before it runs: a security-audit job
@@ -1525,12 +1679,17 @@ jobs:
         # mirrors this install (ZIZMOR_VER / ZIZMOR_SHA256) — update both.
         run: |
           set -euo pipefail
-          ver=1.31.1
-          sha256=37eebbd5762a44f262d94875431b14a6d2402991e90a685113ea97b8b41be833
-          curl -fsSL "https://github.com/zizmorcore/zizmor/releases/download/v${ver}/zizmor-aarch64-unknown-linux-gnu.tar.gz" \
-            -o /tmp/zizmor.tgz
-          echo "${sha256}  /tmp/zizmor.tgz" | sha256sum --check --strict -
-          tar -xzf /tmp/zizmor.tgz -C /tmp
+          ver=1.33.1
+          sha256=aa487c792a7cbbe86e4f8dccd3b66de33b3b51813c090aaa0842d7ea08a3fc35
+          tgz="${HOME}/tool-dl/zizmor/zizmor.tgz"
+          mkdir -p "${HOME}/tool-dl/zizmor"
+          # The restored file runs only if it matches the pin; otherwise download.
+          if ! echo "${sha256}  ${tgz}" | sha256sum --check --strict --status - 2>/dev/null; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/zizmorcore/zizmor/releases/download/v${ver}/zizmor-aarch64-unknown-linux-gnu.tar.gz" \
+              -o "${tgz}"
+            echo "${sha256}  ${tgz}" | sha256sum --check --strict -
+          fi
+          tar -xzf "${tgz}" -C /tmp
           # Fail explicitly if a future release changes the archive layout,
           # rather than relying on `install` to error on a missing path.
           if [ ! -x /tmp/zizmor ]; then
@@ -1544,3 +1703,53 @@ jobs:
         # Offline audit: deterministic, no token/network. Audits the workflow
         # files for security issues (injection, over-broad permissions, etc.).
         run: zizmor --offline .github/workflows/
+
+  duplication:
+    name: duplication (PMD CPD ratchet)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880  # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Restore the PMD zip
+        # As the zizmor tarball: the key holds the next step's ver and sha256,
+        # and a stale key only misses.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/tool-dl/pmd
+          key: pmd-7.30.0-14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install PMD
+        # Checksum-verified before it runs. scripts/ci_preflight.sh mirrors this
+        # install (PMD_VER / PMD_SHA256); docs-drift check 2 keeps the pins equal.
+        run: |
+          set -euo pipefail
+          ver=7.30.0
+          sha256=14fbf34dbcb51e895e27c33898cd6d7e9d028b1cc22ae23a5e8b100f7538446e
+          zip="${HOME}/tool-dl/pmd/pmd.zip"
+          mkdir -p "${HOME}/tool-dl/pmd"
+          if ! echo "${sha256}  ${zip}" | sha256sum --check --strict --status - 2>/dev/null; then
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/pmd/pmd/releases/download/pmd_releases%2F${ver}/pmd-dist-${ver}-bin.zip" \
+              -o "${zip}"
+            echo "${sha256}  ${zip}" | sha256sum --check --strict -
+          fi
+          unzip -q "${zip}" -d /tmp
+          /tmp/pmd-bin-${ver}/bin/pmd --version
+
+      - name: Self-test the duplication check
+        run: python3 scripts/check_duplication.py --self-test
+
+      - name: Check the duplicated-line share
+        run: python3 scripts/check_duplication.py --pmd /tmp/pmd-bin-7.30.0/bin/pmd

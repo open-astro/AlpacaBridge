@@ -1,0 +1,3 @@
+### Changed
+
+- **Sky-Watcher AbortSlew stop check on the shared verified stop**, issue #2966 (part of #2698, #2651). After AbortSlew the Sky-Watcher driver now checks the stop with `util::run_verified_stop()` instead of its own re-send loop. A `:f` that reads the axes stopped is no longer enough: two axis-angle reads 500 ms apart must also agree, and a failed read is not "stopped". The stop goes out again at the end of each 1 s round instead of at each 250 ms poll, still 3 stops in all within 3 s, and a braking axis is no longer exempt from the resend. A stop that never verifies now always makes Slewing raise "AbortSlew: the mount still reports motion after 3 stops"; the old "after N stops" count and the "status reads failed" text are gone.

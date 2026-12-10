@@ -12,10 +12,12 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::ioptron {
@@ -50,10 +52,16 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel(int device_number, co
  * @param wheel_index 0-based index into the list of detected wheels
  * @param model "iefw15" (default) or "iefw18": sets the reported device name
  * @param clock TaskClock as for create_iefw_filterwheel()
+ * @param roots where the connect-time scan looks (enumerate_iefw_ports()); tests point it at a fake tree
  * @return Unique pointer to filter wheel driver
  */
-std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(
-    int device_number, int wheel_index = 0, const std::string& model = "iefw15",
-    util::TaskClock& clock = util::default_task_clock());
+std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_number, int wheel_index = 0,
+                                                                    const std::string& model = "iefw15",
+                                                                    util::TaskClock& clock = util::default_task_clock(),
+                                                                    const catalog::AttachedDeviceRoots& roots = {});
+
+/// Test seam: reads and clears the wheel's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
+/// `driver` must come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_iefw_link_lost_at_for_testing(FilterWheelDriver& driver);
 
 }  // namespace alpacacore::vendor::ioptron

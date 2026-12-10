@@ -1,0 +1,3 @@
+### Changed
+
+- **Default park position, SynScan and Celestron NexStar**, issue #3204. `Park` with no `SetPark` before it no longer parks where the mount was at the first Park of the driver's life. Each Park now goes to a default position: Az 0, Alt 0 on an Alt-Az mount, and the visible celestial pole with the counterweights down (hour angle 6 h) on an equatorial mount or a mount whose alignment the handset does not report. With no site known, the hemisphere is unknown, so Park parks at the current position and logs a warning. `SetPark` still overrides the default. Covered on the fake handsets in `AlpacaCore/tests/test_synscan_async_park.cpp` and `AlpacaCore/tests/test_celestron_async_park.cpp`.

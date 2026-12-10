@@ -29,7 +29,9 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::gemini {
 
@@ -74,12 +76,13 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    GeminiFlatPanelDriver(int device_number, FlatPanelConnectionConfig config)
+    GeminiFlatPanelDriver(int device_number, FlatPanelConnectionConfig config,
+                          util::TaskClock& clock = util::default_task_clock())
         : AsyncConnectable("Gemini"),
           device_number_(device_number),
           config_(std::move(config)),
           connected_(false),
-          protocol_() {}
+          protocol_(clock) {}
 
     ~GeminiFlatPanelDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
@@ -134,20 +137,11 @@ public:
     // Decision 0009 rule 5: the loss reason, kept after the link is lost; never waits on the wire.
     std::string get_link_fault() const override { return protocol_.link_fault(); }
 
-    void connect() override { start_connection_task(true); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
-    void disconnect() override {
-        // Disconnect synchronously -- closing the port is trivial and ASCOM
-        // clients expect Connected to be false immediately after.
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("Gemini", "Flat panel disconnect error: " + std::string(e.what()));
-        }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
     }
-
-    bool get_connecting() const override { return connection_task_active(); }
 
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -248,26 +242,6 @@ public:
         }
     }
 
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
     // --- CoverCalibrator interface: calibrator ---
 
     int get_max_brightness() const override {
@@ -356,19 +330,22 @@ public:
         return false;
     }
 
-    // No motorized cover on this model -- a structurally absent capability,
-    // not a connection-state matter, so these throw unconditionally (matches
-    // the same pattern as e.g. Celestron/Bisque's SlewToAltAz on mounts that
-    // don't support it: MethodNotImplemented regardless of Connected).
+    // No motorized cover on this model: connection check first, then
+    // MethodNotImplemented (issue #1919). ICoverCalibratorV2 lists both
+    // exceptions with no order, and CoverState only reports NotPresent after a
+    // connect, so a disconnected client gets NotConnected like every other member.
     void open_cover() override {
+        ensure_connected();
         throw AlpacaException("This Gemini Flat Panel has no motorized cover", AlpacaError::MethodNotImplemented);
     }
 
     void close_cover() override {
+        ensure_connected();
         throw AlpacaException("This Gemini Flat Panel has no motorized cover", AlpacaError::MethodNotImplemented);
     }
 
     void halt_cover() override {
+        ensure_connected();
         throw AlpacaException("This Gemini Flat Panel has no motorized cover", AlpacaError::MethodNotImplemented);
     }
 
@@ -443,6 +420,15 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel(int device_number
     return std::make_unique<GeminiFlatPanelDriver>(device_number, std::move(config));
 }
 
+std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel(int device_number, const std::string& serial_port,
+                                                               int baud_rate, util::TaskClock& clock) {
+    FlatPanelConnectionConfig config;
+    config.type = FlatPanelConnectionType::Serial;
+    config.serial_port = serial_port;
+    config.baud_rate = baud_rate;
+    return std::make_unique<GeminiFlatPanelDriver>(device_number, std::move(config), clock);
+}
+
 std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_by_index(int device_number, int panel_index) {
     // Defer the (blocking) port scan to connect time, which runs on the
     // driver's background connection thread -- doing it here would block the
@@ -454,6 +440,32 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_by_index(int devi
 }
 
 // --- Astro Automatic FlatPanel v2 (Rev2, motorized cover) ---
+
+namespace {
+using SlotSpawn = std::function<std::thread(std::string_view, std::function<void()>)>;
+std::mutex g_slot_spawn_mutex;
+SlotSpawn g_slot_spawn;  // set_gemini_flatpanel_slot_spawn_for_testing(); guarded by g_slot_spawn_mutex
+std::function<void()> g_calibrator_queued_hook;  // set_gemini_flatpanel_calibrator_queued_hook_for_testing(); same
+
+void run_calibrator_queued_hook() {
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
+        hook = g_calibrator_queued_hook;
+    }
+    if (hook) hook();
+}
+}  // namespace
+
+void set_gemini_flatpanel_calibrator_queued_hook_for_testing(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
+    g_calibrator_queued_hook = std::move(hook);
+}
+
+void set_gemini_flatpanel_slot_spawn_for_testing(SlotSpawn spawn) {
+    std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
+    g_slot_spawn = std::move(spawn);
+}
 
 class GeminiFlatPanelV2Driver : public CoverCalibratorDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -467,7 +479,19 @@ public:
           device_number_(device_number),
           config_(std::move(config)),
           connected_(false),
-          protocol_() {}
+          protocol_(clock) {
+        SlotSpawn spawn;
+        {
+            std::lock_guard<std::mutex> lock(g_slot_spawn_mutex);
+            spawn = g_slot_spawn;
+        }
+        if (spawn) {
+            cover_op_.set_spawn_for_testing(
+                [spawn](std::function<void()> body) { return spawn("cover", std::move(body)); });
+            calibrator_op_.set_spawn_for_testing(
+                [spawn](std::function<void()> body) { return spawn("calibrator", std::move(body)); });
+        }
+    }
 
     ~GeminiFlatPanelV2Driver() override {
         // Cancel and join the cover and calibrator bodies first: both touch
@@ -536,19 +560,15 @@ public:
     // Decision 0009 rule 5: the loss reason, kept after the link is lost; never waits on the wire.
     std::string get_link_fault() const override { return protocol_.link_fault(); }
 
-    void connect() override { start_connection_task(true); }
+    // disconnect() is asynchronous: this model's protocol_.disconnect() takes the port mutex that
+    // open_cover()/close_cover() and calibrator_on()/off() can hold for up to kCoverMoveTimeoutS while a
+    // wire command is in flight, so a synchronous call could block the HTTP handler for up to 30 s. The
+    // base runs set_connected(false) on its background thread instead, and catches and logs a throw.
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
-    // Async, not synchronous like the Lite driver's disconnect(): this
-    // model's protocol_.disconnect() takes the same port mutex that
-    // open_cover()/close_cover() (and now calibrator_on()/off()) can hold for
-    // up to kCoverMoveTimeoutS while a wire command is in flight, so a
-    // synchronous call here could block the HTTP handler for up to 30s.
-    // Routing through start_connection_task() (as ZWOTelescopeDriver does)
-    // runs set_connected(false) on the base class's background thread
-    // instead -- run_connection_task() already catches and logs exceptions.
-    void disconnect() override { start_connection_task(false); }
-
-    bool get_connecting() const override { return connection_task_active(); }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
+    }
 
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -652,26 +672,6 @@ public:
             teardown_locked();
             ALPACA_LOG_INFO("Gemini", "Flat panel v2 disconnected");
         }
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // --- CoverCalibrator interface: calibrator ---
@@ -1170,6 +1170,7 @@ private:
             calibrator_queue_.push_back({id, on, brightness});
             calibrator_pending_count_.fetch_add(1);
         }
+        run_calibrator_queued_hook();
         try {
             calibrator_op_.start([this](util::OperationContext& ctx) { drain_calibrator_queue(ctx); });
         } catch (...) {
@@ -1195,7 +1196,11 @@ private:
             }
             return;
         }
-        calibrator_idle_cv_.notify_all();  // a replaced body waiting for the port returns
+        // A replaced body waiting for the port returns. start() set its superseded
+        // flag under the slot's own mutex, so take and drop calibrator_idle_mutex_
+        // first: a body between its predicate check and its wait cannot miss this.
+        { std::lock_guard<std::mutex> idle_lock(calibrator_idle_mutex_); }
+        calibrator_idle_cv_.notify_all();
     }
 
     struct CalibratorCommand {
@@ -1328,6 +1333,11 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_pro(int device_nu
     config.baud_rate = baud_rate;
     config.model = FlatPanelModel::Pro;
     return std::make_unique<GeminiFlatPanelV2Driver>(device_number, std::move(config), clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver) {
+    if (auto* lite = dynamic_cast<GeminiFlatPanelDriver*>(&driver)) return lite->consume_link_lost_at_for_testing();
+    return dynamic_cast<GeminiFlatPanelV2Driver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::gemini

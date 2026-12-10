@@ -25,6 +25,11 @@
 #include <alpacacore/util/serial_read.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/qhy/qhy_cfw3_protocol_wrapper.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <termios.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -38,14 +43,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-#ifndef _WIN32
-#include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <termios.h>
-#include <unistd.h>
-#endif
 
 namespace alpacacore::vendor::qhy {
 
@@ -72,29 +69,31 @@ constexpr int kMaxSlot = 15;  // 'F'
 // is "not this device" to the probe and a failed exchange naming the replug on the link.
 constexpr int kDrainTimeoutMs = 500;
 
-std::string printable(const std::string& raw) {
-    std::string out;
-    out.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        out += std::isprint(ch) ? static_cast<char>(ch) : '.';
+// Edits its own copy in place: a local built and returned here left a closing line that only its exception
+// cleanup runs (#2887).
+std::string printable(std::string raw) {
+    for (char& ch : raw) {
+        if (!std::isprint(static_cast<unsigned char>(ch))) ch = '.';
     }
-    return out;
+    return raw;
 }
 
-#ifndef _WIN32
 // 9600 8N1 raw. HUPCL is left as the port has it: the wheel resets on the
 // DTR edge of the OPEN, and clearing HUPCL did not prevent that (see
 // connect()). The fd stays non-blocking (SerialLink); reads go through
-// util::tty_read() and writes through util::tty_write_all(), which waits out
-// an EAGAIN on an idle USB endpoint instead of failing (the Q-Focuser lesson).
+// util::read_until(SerialLink&, ...) and writes through SerialLink::write_all()
+// (util::tty_read() and util::tty_write_all() underneath, so an EAGAIN on an
+// idle USB endpoint is waited out instead of failing, the Q-Focuser lesson),
+// and the link judges every failure (#2262).
 void configure_tty(struct termios& tty) { util::make_raw_8n1(tty, B9600); }
 
 // Read up to `max_len` bytes: wait up to `first_byte_ms` for the first byte,
 // then keep collecting until `max_len` is reached or the line has been idle
-// for kReplyIdleMs (util::read_until, IdleGap). Sets link_dead when the port
-// is gone (a hangup, EOF, or EIO/ENXIO/ENODEV/EBADF) so the caller fails the transaction at once instead
-// of re-polling to the deadline.
-std::string read_reply(int fd, int first_byte_ms, std::size_t max_len, bool& link_dead) {
+// for kReplyIdleMs (util::read_until, IdleGap). The read goes through @p link,
+// whose verdict judges a failure (util::SerialLink, #2262: a hangup, EOF, or
+// EIO/ENXIO/ENODEV/EBADF); link_dead is that verdict, so the caller fails the
+// transaction at once instead of re-polling to the deadline.
+std::string read_reply(util::SerialLink& link, int first_byte_ms, std::size_t max_len, bool& link_dead) {
     // Bounded by poll() on the non-blocking fd: a retune to VMIN=1 by another
     // program cannot park this read (#1202). A hangup reads as LinkDead, never
     // as a quiet timeout. The reply is raw bytes, so nothing is skipped; the
@@ -114,8 +113,8 @@ std::string read_reply(int fd, int first_byte_ms, std::size_t max_len, bool& lin
     spec.first_byte_timeout = std::chrono::milliseconds(first_byte_ms);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(first_byte_ms) +
                           static_cast<std::int64_t>(max_len) * std::chrono::milliseconds(kReplyIdleMs);
-    util::ReadResult reply = util::read_until(fd, spec, deadline);
-    link_dead = reply.outcome == util::ReadOutcome::LinkDead;
+    util::ReadResult reply = util::read_until(link, spec, deadline);
+    link_dead = link.lost();
     return std::move(reply.bytes);
 }
 
@@ -124,14 +123,14 @@ std::string read_reply(int fd, int first_byte_ms, std::size_t max_len, bool& lin
 // nullopt when nothing arrived (the port did not reset -- a pty, or a bridge
 // that kept DTR steady). Any preceding noise is skipped; the LAST valid slot
 // character wins so a repeated byte is harmless.
-std::optional<int> wait_for_boot_byte(int fd, int timeout_ms, bool& link_dead) {
+std::optional<int> wait_for_boot_byte(util::SerialLink& link, int timeout_ms, bool& link_dead) {
     link_dead = false;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
     std::optional<int> position;
     while (std::chrono::steady_clock::now() < deadline) {
         const auto remaining =
             std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-        const std::string chunk = read_reply(fd, static_cast<int>(remaining), 8, link_dead);
+        const std::string chunk = read_reply(link, static_cast<int>(remaining), 8, link_dead);
         if (link_dead) return std::nullopt;
         if (chunk.empty()) break;  // deadline with nothing more
         for (char ch : chunk) {
@@ -141,7 +140,6 @@ std::optional<int> wait_for_boot_byte(int fd, int timeout_ms, bool& link_dead) {
     }
     return position;
 }
-#endif
 
 }  // namespace
 
@@ -162,7 +160,6 @@ std::optional<int> cfw3_parse_slot(char reply) {
 // The probe claim (#1202) is held for exactly the probe: a port a connected
 // device holds is refused before it is opened (DEBUG log, "not found").
 static bool probe_port(const std::string& port_path, int boot_timeout_ms, Cfw3DeviceInfo& info) {
-#ifndef _WIN32
     std::string error;
     util::SerialLink link =
         util::SerialLink::open(port_path, util::SerialClaimKind::Probe, kSerialOwner, configure_tty, &error);
@@ -173,19 +170,17 @@ static bool probe_port(const std::string& port_path, int boot_timeout_ms, Cfw3De
     const int fd = link.fd();
     tcflush(fd, TCIOFLUSH);
     bool link_dead = false;
-    const auto boot = wait_for_boot_byte(fd, boot_timeout_ms, link_dead);
-    if (link_dead) {
-        return false;
-    }
+    const auto boot = wait_for_boot_byte(link, boot_timeout_ms, link_dead);
+    // A link that died in the boot wait (or in any ask) sends nothing more; the probe then fails on the empty replies.
     auto ask = [&](const char* cmd, std::size_t max_len) -> std::string {
         tcflush(fd, TCIFLUSH);
-        if (!util::tty_write_all(fd, cmd, std::char_traits<char>::length(cmd))) return {};
+        if (!link.write_all(cmd, std::char_traits<char>::length(cmd))) return {};
         // A bridge that stops taking data never empties the TX queue (#2030 on the Q-Focuser; #2038 here): a
         // bare tcdrain() would park the probe forever with the port held. Not draining is "not this device".
         if (!util::tty_drain_bounded(fd, kDrainTimeoutMs)) return {};
-        return read_reply(fd, 3000, max_len, link_dead);
+        return read_reply(link, 3000, max_len, link_dead);
     };
-    const std::string vrs = ask("VRS", kFirmwareReplyLen);
+    const std::string vrs = link_dead ? std::string() : ask("VRS", kFirmwareReplyLen);
     const std::string mxp = link_dead ? std::string() : ask("MXP", 1);
     const std::string now = link_dead ? std::string() : ask("NOW", 1);
     link.close();
@@ -198,31 +193,22 @@ static bool probe_port(const std::string& port_path, int boot_timeout_ms, Cfw3De
     info.position = *pos;  // NOW is the fresher of the two; the boot byte only proves the reset happened
     (void)boot;
     return true;
-#else
-    (void)port_path;
-    (void)boot_timeout_ms;
-    (void)info;
-    return false;
-#endif
 }
 
-#ifndef _WIN32
 namespace {
 // The raw /dev/ttyUSBn fallback has no by-id name to filter on; restrict it
 // to the Silicon Labs CP210x class the wheel ships with so the scan never
 // DTR-resets an unrelated adapter (a CH340 mount cable, an FTDI focuser).
-bool raw_port_looks_like_cfw3_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_cfw3_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, {"10c4", "Silicon Labs", "CP210"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, cfw3_usb_tokens());
 }
 }  // namespace
-#endif
 
-std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms) {
+std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms, const catalog::AttachedDeviceRoots& roots) {
     std::vector<Cfw3PortInfo> results;
 
-#ifndef _WIN32
     std::set<std::string> probed;
 
     struct Candidate {
@@ -252,9 +238,8 @@ std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms) {
         }
     };
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+    if (alpacacore::util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
             // udev name seen on hardware:
             // usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
@@ -275,13 +260,13 @@ std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms) {
     // (absent) serial number collide on their by-id name and only one gets a
     // symlink. Descriptor-filtered and deduped against the by-id pass.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
         if (!alpacacore::util::path_exists(port)) continue;
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_cfw3_candidate(resolved)) continue;
+        if (!raw_port_looks_like_cfw3_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         add_candidate(resolved, "");
     }
@@ -320,9 +305,6 @@ std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms) {
                                      ")");
         results.push_back({c.path, c.name, infos[i]});
     }
-#else
-    (void)boot_timeout_ms;
-#endif
 
     return results;
 }
@@ -359,7 +341,6 @@ public:
         Cfw3DeviceInfo info;
         in_connect_ = true;
         try {
-#ifndef _WIN32
             if (held) {
                 // A reconnect can land while the wheel is still finishing the
                 // move the last session cancelled its wait on (PR #536 review).
@@ -371,14 +352,14 @@ public:
                 // check below catch one that lands later.
                 tcflush(serial_fd_, TCIOFLUSH);
                 bool link_dead = false;
-                const std::string stale = read_reply(serial_fd_, kReconnectSettleMs, 64, link_dead);
+                const std::string stale = read_reply(link_, kReconnectSettleMs, 64, link_dead);
                 if (link_dead) fail_link_locked();
                 ALPACA_LOG_DEBUG(kLogTag, "QHYCFW3 port " + config_.serial_port +
                                               " held open since the last session; no reset, no boot wait" +
                                               (stale.empty() ? "" : "; drained " + printable(stale)));
             } else {
                 bool link_dead = false;
-                const auto boot = wait_for_boot_byte(serial_fd_, config_.boot_timeout_ms, link_dead);
+                const auto boot = wait_for_boot_byte(link_, config_.boot_timeout_ms, link_dead);
                 if (link_dead) fail_link_locked();
                 if (boot) {
                     ALPACA_LOG_INFO(kLogTag,
@@ -389,7 +370,6 @@ public:
                                                   " ms; assuming the port did not reset it");
                 }
             }
-#endif
             // VRS is optional: firmware before 201409 answers none of the
             // three queries, and a wheel that answers MXP/NOW but not VRS
             // still works. MXP and NOW are required -- without them there is
@@ -427,9 +407,12 @@ public:
         } catch (...) {
             in_connect_ = false;
             close_port_locked();
+            link_.clear_loss();  // a failed connect keeps no reason (the loss during it was not latched)
             throw;
         }
         in_connect_ = false;
+        // A loss seen inside the handshake failed it above; a connect that got here starts with a clear verdict.
+        link_.clear_loss();
         connected_ = true;
         ALPACA_LOG_INFO(kLogTag, "QHYCFW3 connected on " + config_.serial_port + " (" +
                                      std::to_string(info.slot_count) + " slots, firmware " +
@@ -445,13 +428,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         connected_ = false;
         clear_link_loss();
-#ifndef _WIN32
         if (serial_fd_ >= 0) {
             ALPACA_LOG_INFO(kLogTag, "QHYCFW3 disconnected; " + config_.serial_port +
                                          " stays open (and reserved) so the next connect skips the wheel's "
                                          "~17 s reset. Remove the device to release the port");
         }
-#endif
     }
 
     bool is_connected() const {
@@ -489,7 +470,6 @@ public:
             throw AlpacaException("Filter position out of range for the QHYCFW3 protocol (max 16 slots)",
                                   AlpacaError::InvalidValue);
         }
-#ifndef _WIN32
         if (serial_fd_ < 0) fail_link_locked();
         tcflush(serial_fd_, TCIFLUSH);
         write_locked(&*cmd, 1);
@@ -502,7 +482,7 @@ public:
                 throw AlpacaException("QHYCFW3 move wait cancelled", AlpacaError::InvalidOperation);
             }
             bool link_dead = false;
-            const std::string reply = read_reply(serial_fd_, kMoveSliceMs, 1, link_dead);
+            const std::string reply = read_reply(link_, kMoveSliceMs, 1, link_dead);
             if (link_dead) fail_link_locked();
             if (reply.empty()) continue;
             const auto arrived = cfw3_parse_slot(reply[0]);
@@ -525,10 +505,6 @@ public:
         throw AlpacaException("QHYCFW3 did not report arrival at slot " + std::to_string(slot + 1) + " within " +
                                   std::to_string(config_.move_timeout_ms) + " ms",
                               AlpacaError::DriverException);
-#else
-        (void)cancel;
-        throw AlpacaException("QHYCFW3 driver is Linux-only", AlpacaError::DriverException);
-#endif
     }
 
 private:
@@ -544,7 +520,6 @@ private:
     // and with it the registry claim and TIOCEXCL, is held across logical
     // disconnects exactly as the fd is (see connect()).
     void open_port_locked() {
-#ifndef _WIN32
         std::string error;
         link_ = util::SerialLink::open(config_.serial_port, util::SerialClaimKind::Link, kSerialOwner, configure_tty,
                                        &error);
@@ -554,19 +529,14 @@ private:
         serial_fd_ = link_.fd();
         opened_port_config_ = config_.serial_port;
         tcflush(serial_fd_, TCIOFLUSH);
-#else
-        throw AlpacaException("QHYCFW3 driver is Linux-only", AlpacaError::DriverException);
-#endif
     }
 
     // Release the port for real: the alias and the held-port record first,
     // then the link (TIOCNXCL, close, registry claim).
     void close_port_locked() {
-#ifndef _WIN32
         serial_fd_ = -1;
         opened_port_config_.clear();
         link_.close();
-#endif
     }
 
     // The port is gone (unplug / re-enumeration): release the fd so a
@@ -588,11 +558,12 @@ private:
         throw AlpacaException("QHYCFW3 link lost on " + config_.serial_port, AlpacaError::NotConnected);
     }
 
-#ifndef _WIN32
+    // A write the link judges lost (a hung-up tty, or EBADF on its fd: util::SerialLink, #2262) is a lost link;
+    // any other failure stays a DriverException.
     void write_locked(const char* data, std::size_t len) {
-        if (!util::tty_write_all(serial_fd_, data, len)) {
+        if (!link_.write_all(data, len)) {
             const int err = errno;
-            if (err == EIO || err == ENXIO || err == ENODEV || err == EBADF) fail_link_locked();
+            if (link_.lost()) fail_link_locked();
             throw AlpacaException("QHYCFW3 write failed: " + util::errno_string(err), AlpacaError::DriverException);
         }
         // Bounded (#2038, the Q-Focuser's #2030 shape): the kernel queued the command and nothing clocked it out.
@@ -603,38 +574,36 @@ private:
                                   AlpacaError::DriverException);
         }
     }
-#endif
 
     // Send a query and read its reply (up to `max_len` bytes, ending on line
     // idle). Empty when the wheel stayed silent for `timeout_ms`.
     std::string transact_locked(const char* cmd, std::size_t max_len, int timeout_ms) {
-#ifndef _WIN32
         if (serial_fd_ < 0) fail_link_locked();
         ALPACA_LOG_TRACE(kLogTag, std::string("QHYCFW3 command: ") + cmd);
         tcflush(serial_fd_, TCIFLUSH);
         write_locked(cmd, std::char_traits<char>::length(cmd));
         bool link_dead = false;
-        const std::string reply = read_reply(serial_fd_, timeout_ms, max_len, link_dead);
+        const std::string reply = read_reply(link_, timeout_ms, max_len, link_dead);
         if (link_dead) fail_link_locked();
         ALPACA_LOG_TRACE(kLogTag, "QHYCFW3 reply: " + printable(reply));
         return reply;
-#else
-        (void)cmd;
-        (void)max_len;
-        (void)timeout_ms;
-        throw AlpacaException("QHYCFW3 driver is Linux-only", AlpacaError::DriverException);
-#endif
     }
 
-    // A new Connect or a Disconnect ends the outage: drop the reason, and the stamp (no #521 consumer yet).
+    // A new Connect or a Disconnect ends the outage: drop the reason, the stamp (no #521 consumer yet) and the
+    // link's own verdict (decision 0009 rule 5; the link is held across a logical disconnect).
     void clear_link_loss() {
         link_lost_.store(false);
+        link_.clear_loss();
         std::lock_guard<std::mutex> lock(fault_mutex_);
         link_fault_.clear();
         link_lost_at_.consume();
     }
 
     mutable std::mutex mutex_;
+    // The wrapper publishes its own latch and text rather than read link_.lost() and link_.fault(): the client sees
+    // the vendor text ("QHYCFW3 link lost on <port>") and a LinkLostStamp stamped before the latch, a closed port
+    // (serial_fd_ < 0) is a loss with no errno, and a loss inside connect() is not latched. The errno verdict itself
+    // is the link's (util::SerialLink, #2262); this wrapper keeps no errno list.
     mutable std::mutex fault_mutex_;  // leaf: guards link_fault_
     std::string link_fault_;
     util::TaskClock& clock_;
@@ -642,12 +611,10 @@ private:
     Cfw3ConnectionConfig config_;
     bool connected_ = false;
     std::atomic<bool> link_lost_{false};
-    bool in_connect_ = false;  // guarded by mutex_
-#ifndef _WIN32
+    bool in_connect_ = false;         // guarded by mutex_
     util::SerialLink link_;           // held across logical disconnects (see connect())
     int serial_fd_ = -1;              // link_.fd() while the link is open, else -1
     std::string opened_port_config_;  // config path the held link was opened from
-#endif
 };
 
 Cfw3ProtocolWrapper::Cfw3ProtocolWrapper(util::TaskClock& clock) : impl_(std::make_unique<Impl>(clock)) {}
@@ -663,5 +630,10 @@ std::optional<std::chrono::steady_clock::time_point> Cfw3ProtocolWrapper::consum
 }
 int Cfw3ProtocolWrapper::get_position() { return impl_->get_position(); }
 int Cfw3ProtocolWrapper::goto_slot(int slot, const std::atomic<bool>& cancel) { return impl_->goto_slot(slot, cancel); }
+
+const std::vector<std::string>& cfw3_usb_tokens() {
+    static const std::vector<std::string> tokens{"10c4", "Silicon Labs", "CP210"};
+    return tokens;
+}
 
 }  // namespace alpacacore::vendor::qhy

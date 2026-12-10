@@ -10,7 +10,9 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
@@ -18,18 +20,27 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
+#include <filesystem>
 #include <functional>
+#include <future>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
 #include "driver_rig.h"
 #include "fake_ioptron_ieaf.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
+#include "ioptron_refill_clock.h"
 
 namespace {
 
@@ -77,7 +88,7 @@ TEST_CASE("iOptron iEAF Focuser Driver - Not connected throws", "[ioptron][focus
 TEST_CASE("iOptron iEAF Focuser Driver - Unsupported actions", "[ioptron][focuser][unit]") {
     auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, "/dev/ttyUSB0");
 
-    CHECK(driver->get_supported_actions().empty());
+    CHECK(driver->get_supported_actions() == std::vector<std::string>{"SetZero"});
     CHECK(driver->can_action("anything") == false);
     require_alpaca_error([&]() { driver->action("test", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
     require_alpaca_error([&]() { driver->command_blind("test", false); },
@@ -181,6 +192,7 @@ TEST_CASE("iOptron iEAF Focuser Driver - connects and moves over the fake", "[io
     auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     CHECK(fake.connects() == 1);
+    CHECK(driver->get_device_firmware() == std::optional<std::string>{"100"});
     CHECK(driver->get_position() == 1000);
     CHECK(driver->get_max_step() == 99999);
     CHECK(driver->get_max_increment() == 99999);
@@ -188,6 +200,30 @@ TEST_CASE("iOptron iEAF Focuser Driver - connects and moves over the fake", "[io
     CHECK(fake.count(":FM") == 1);
     driver->set_connected(false);
     CHECK(driver->get_connected() == false);
+}
+
+TEST_CASE("iOptron iEAF Focuser Driver - The SetZero action makes the current position 0 without moving",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
+    CHECK(driver->can_action("setZero"));
+    require_alpaca_error([&]() { driver->action("SetZero", ""); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    CHECK(driver->get_position() == 1000);  // cached frame: SetZero must drop it
+
+    SECTION("an idle focuser is zeroed in place") {
+        CHECK(driver->action("SETZERO", "") == "");
+        CHECK(fake.count(":FZ#") == 1);
+        CHECK(fake.count(":FM") == 0);
+        CHECK(driver->get_position() == 0);
+    }
+    SECTION("a moving focuser is refused and keeps its position") {
+        fake.set_focuser_moving(true);
+        require_alpaca_error([&]() { driver->action("SetZero", ""); }, alpacacore::AlpacaError::InvalidOperation);
+        CHECK(fake.count(":FZ#") == 0);
+        CHECK(fake.position() == 1000);
+    }
+    driver->set_connected(false);
 }
 
 // #1590: the 100 ms status cache ages by the driver's TaskClock.
@@ -207,6 +243,46 @@ TEST_CASE("iOptron iEAF Focuser Driver - the status cache ages by the TaskClock"
     (void)driver->get_position();
     CHECK(fake.count(":FI#") == polls + 1);  // past STATUS_CACHE_TTL: polled again
     driver->set_connected(false);
+}
+
+// Falsified by: ioptron_ieaf_focuser_driver.cpp retaining cached status after Move or Halt.
+TEST_CASE("iOptron iEAF Focuser Driver - Move and Halt invalidate cached status", "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_position(1000);
+    auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path(), "ieaf", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_position() == 1000);
+
+    driver->move(1500);
+    CHECK(driver->get_position() == 1500);
+
+    clock.advance(std::chrono::milliseconds(150));
+    fake.set_focuser_moving(true);
+    REQUIRE(driver->get_is_moving());
+    driver->halt();
+    fake.set_focuser_moving(false);
+    CHECK_FALSE(driver->get_is_moving());
+}
+
+// Falsified by: ioptron_ieaf_focuser_driver.cpp publishing a zero build or retaining firmware on disconnect.
+TEST_CASE("iOptron iEAF Focuser Driver - only a live nonzero firmware build is published", "[ioptron][focuser][unit]") {
+    const int build = GENERATE(0, 4321);
+    CAPTURE(build);
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_firmware_build(build);
+    auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+
+    driver->set_connected(true);
+    if (build == 0) {
+        CHECK_FALSE(driver->get_device_firmware().has_value());
+    } else {
+        CHECK(driver->get_device_firmware().value_or("") == std::to_string(build));
+    }
+
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_device_firmware().has_value());
 }
 
 // A position is never refused: the connection check is the first thing a Move does (issue #2028).
@@ -332,28 +408,7 @@ namespace {
 using alpacacore::test::ReplugPort;
 using std::chrono::milliseconds;
 
-// Real time: these waits are for the fake's reader thread to see a command on the wire.
-template <typename Pred>
-bool wait_until(Pred pred, milliseconds limit) {
-    const auto deadline = std::chrono::steady_clock::now() + limit;
-    while (!pred()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(milliseconds(2));
-    }
-    return true;
-}
-
-// The AlpacaException code fn threw, or 0. Safe on a non-test thread.
-int alpaca_code_of(const std::function<void()>& fn) {
-    try {
-        fn();
-    } catch (const alpacacore::AlpacaException& ex) {
-        return ex.error_code();
-    } catch (...) {
-        return -1;
-    }
-    return 0;
-}
+using alpacacore::test::wait_until;
 
 constexpr int kNotConnected = static_cast<int>(alpacacore::AlpacaError::NotConnected);
 
@@ -365,8 +420,13 @@ void require_lost(alpacacore::FocuserDriver& driver, const std::string& old_pts)
     require_alpaca_error([&] { (void)driver.get_is_moving(); }, kNotConnected);
     require_alpaca_error([&] { (void)driver.get_temperature(); }, kNotConnected);
     require_alpaca_error([&] { (void)driver.get_max_step(); }, kNotConnected);
-    require_alpaca_error([&] { driver.move(1200); }, kNotConnected);
-    require_alpaca_error([&] { driver.halt(); }, kNotConnected);
+    constexpr std::string_view reconnect = "Focuser link lost; Connect again once the focuser is back";
+    const auto lost_message = [](const auto& call) {
+        return alpacacore::test::alpaca_error_message(call, alpacacore::AlpacaError::NotConnected);
+    };
+    CHECK(lost_message([&] { driver.move(1200); }) == reconnect);
+    CHECK(lost_message([&] { driver.halt(); }) == reconnect);
+    CHECK(lost_message([&] { (void)driver.action("SetZero", ""); }) == reconnect);
     // The wrapper released the port: no claim is left on the dead node. Connected reads the wrapper's lock-free
     // lost latch, which the read sets before the thread that met the hangup closes the port, so wait for the
     // release (#2466, as the Gemini flat panel's #2402).
@@ -393,7 +453,7 @@ TEST_CASE("iEAF Link - a cable pulled during a status read loses the link at onc
     const int polls = fake.count(":FI#");
     fake.hold_next_reply(milliseconds(300));  // the focuser sits on the :FI# reply while the cable is pulled
     std::atomic<int> code{0};
-    std::thread caller([&] { code.store(alpaca_code_of([&] { (void)driver->get_position(); })); });
+    std::thread caller([&] { code.store(alpacacore::test::worker_code_of([&] { (void)driver->get_position(); })); });
     REQUIRE(wait_until([&] { return fake.count(":FI#") == polls + 1; }, milliseconds(2000)));
     const auto pulled = std::chrono::steady_clock::now();
     fake.unplug();
@@ -429,7 +489,7 @@ TEST_CASE("iEAF Link - a cable pulled before a move's ack loses the link at once
     // The ack is optional (a silent firmware only costs the ack wait), but a hangup there is not silence.
     fake.hold_next_reply(milliseconds(300));
     std::atomic<int> code{0};
-    std::thread caller([&] { code.store(alpaca_code_of([&] { driver->move(1500); })); });
+    std::thread caller([&] { code.store(alpacacore::test::worker_code_of([&] { driver->move(1500); })); });
     REQUIRE(wait_until([&] { return fake.count(":FM") == 1; }, milliseconds(2000)));
     fake.unplug();
     caller.join();
@@ -455,6 +515,29 @@ TEST_CASE("iEAF Link - a write to a pulled focuser loses the link at once and Di
     CHECK(driver->get_link_fault() == "iEAF serial link lost (errno 5)");
     REQUIRE_NOTHROW(driver->set_connected(false));
     CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());  // a Disconnect clears the reason
+}
+
+// Issue #2262: EBADF on the focuser's own fd is a lost link, as on every serial vendor (the shared util::SerialLink
+// verdict). Before #2262 the wrapper said "EBADF is not one": the write failed with DriverException "Write failed"
+// and Connected kept reading true over a dead fd.
+TEST_CASE("iEAF Link - EBADF on a command write loses the link at once",
+          "[ioptron][focuser][unit][fake][link-lost][issue2262]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path(), "ieaf", clock);
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_unwritable(fd));
+
+    require_alpaca_error([&] { driver->halt(); }, kNotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault() == "iEAF serial link lost (errno 9)");
+    CHECK(alpacacore::test::fds_open_on(fake.slave_path()) == before);  // the port was released
+    REQUIRE_NOTHROW(driver->set_connected(false));
     CHECK(driver->get_link_fault().empty());  // a Disconnect clears the reason
 }
 
@@ -512,7 +595,7 @@ TEST_CASE("iEAF Link - a cable pulled during the connect handshake fails the Con
 
     fake.hold_next_reply(milliseconds(300));  // the first :DeviceInfo# reply is held while the cable goes
     std::atomic<int> code{0};
-    std::thread connecting([&] { code.store(alpaca_code_of([&] { driver->set_connected(true); })); });
+    std::thread connecting([&] { code.store(alpacacore::test::worker_code_of([&] { driver->set_connected(true); })); });
     REQUIRE(wait_until([&] { return fake.connects() == 1; }, milliseconds(2000)));
     fake.unplug();
     connecting.join();  // the handshake's own retries (about 2 s), then the failure
@@ -579,4 +662,614 @@ TEST_CASE("iOptron iEAF - a code naming another iOptron product is refused (#220
     auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
     CHECK_THROWS_AS(driver->set_connected(true), alpacacore::AlpacaException);
     CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: inventing the reported model or warning for every model or none.
+TEST_CASE("iOptron iEAF identity preserves reported fields and warns only for an unlisted model",
+          "[ioptron][focuser][unit][fake]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_position(4321);
+    fake.set_firmware_build(1077);
+    fake.override_reply(":DeviceInfo#", "+1234502#");  // position and model, no build field
+
+    alpacacore::vendor::ioptron::IeafDeviceInfo probe;
+    REQUIRE(alpacacore::vendor::ioptron::probe_ieaf_port(fake.slave_path(), probe));
+    CHECK(fake.connects() == 2);
+    CHECK(probe.position == 4321);
+    CHECK(probe.model == 2);
+    CHECK(probe.firmware == 1077);
+
+    std::vector<std::string> model_warnings;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("Focuser reports an unlisted model code")) {
+            model_warnings.emplace_back(message);
+        }
+    });
+    alpacacore::vendor::ioptron::IeafProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    CHECK(wrapper.connect(config).model == 2);
+    CHECK(model_warnings.empty());
+    wrapper.disconnect();
+
+    fake.set_model(7);
+    const auto unlisted = wrapper.connect(config);
+    CHECK(unlisted.position == 4321);
+    CHECK(unlisted.model == 7);
+    CHECK(unlisted.firmware == 1077);
+    CHECK(model_warnings ==
+          std::vector<std::string>{
+              "Focuser reports an unlisted model code 7; connecting as iOptron Focuser, unvalidated"});
+    wrapper.disconnect();
+}
+
+// --- Auto-detect scan over a fake /dev tree (enumerate_ieaf_ports(roots)) ---
+
+TEST_CASE("iOptron iEAF scan - finds focusers by by-id name and raw node and counts a sibling without a probe",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeIoptronIeaf by_id_focuser;  // model 2, the iEAF
+    alpacacore::test::FakeIoptronIeaf raw_focuser;
+    raw_focuser.set_model(3);                 // the iAFS2/3
+    alpacacore::test::FakeIoptronIeaf wheel;  // model 99: the same handshake, refused
+    wheel.set_model(99);
+    alpacacore::test::FakeIoptronIeaf sibling;  // a connected focuser: counted, never probed
+    alpacacore::test::FakeIoptronIeaf held;     // another device's link: never opened
+    alpacacore::test::FakeIoptronIeaf other;    // an FTDI adapter: never opened
+    const char* by_id = "usb-Prolific_Technology_Inc._USB-Serial_Controller-if00-port0";
+    tree.add_linked_port("ttyUSB4", by_id_focuser.slave_path(), "067b", "Prolific Technology Inc.",
+                         "USB-Serial Controller", by_id);
+    tree.add_linked_port("ttyUSB1", raw_focuser.slave_path(), "067b", "Prolific Technology Inc.", "ATEN Serial Bridge");
+    tree.add_linked_port("ttyUSB2", wheel.slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
+    tree.add_linked_port("ttyUSB3", sibling.slave_path(), "067b", "Prolific Technology Inc.", "ATEN Serial Bridge");
+    tree.add_linked_port("ttyUSB5", held.slave_path(), "067b", "Prolific Technology Inc.", "ATEN Serial Bridge");
+    tree.add_linked_port("ttyUSB0", other.slave_path(), "0403", "FTDI", "FT232R USB UART",
+                         "usb-FTDI_FT232R_UART_A1-if00-port0");  // a by-id name no Prolific token matches
+    tree.add_port("ttyUSB7", "067b", "Prolific Technology Inc.", "USB-Serial Controller",
+                  "usb-Prolific_Technology_Inc._USB-Serial_Controller_F-if00-port0");  // a plain file: open fails
+    tree.add_by_id_link("usb-Prolific_Technology_Inc._USB-Serial_Controller_gone-if00-port0",
+                        (tree.dev() / "ttyUSB9").string());  // unplugged mid-scan
+
+    alpacacore::vendor::ioptron::IeafProtocolWrapper connected;
+    alpacacore::vendor::ioptron::IeafConnectionConfig cfg;
+    cfg.serial_port = sibling.slave_path();
+    connected.connect(cfg);
+    REQUIRE(sibling.connects() == 1);
+    auto other_claim = alpacacore::util::SerialPortClaim::acquire(
+        held.slave_path(), alpacacore::util::SerialClaimKind::Link, "Other device");
+    REQUIRE(other_claim.held());
+
+    const auto ports = alpacacore::vendor::ioptron::enumerate_ieaf_ports(tree.roots());
+
+    const auto canonical = [](const std::string& path) { return std::filesystem::canonical(path).string(); };
+    REQUIRE(ports.size() == 3);
+    CHECK(ports[0].port_path == canonical(by_id_focuser.slave_path()));
+    CHECK(ports[0].device_id == by_id);
+    CHECK(ports[0].info.model == 2);
+    CHECK(ports[1].port_path == canonical(raw_focuser.slave_path()));
+    CHECK(ports[1].device_id.empty());
+    CHECK(ports[1].info.model == 3);
+    CHECK(ports[2].port_path == canonical(sibling.slave_path()));
+    CHECK(ports[2].info.model == 0);  // counted without a probe
+    CHECK(by_id_focuser.connects() == 1);
+    CHECK(sibling.connects() == 1);
+    CHECK(wheel.connects() >= 1);
+    CHECK(held.commands().empty());
+    CHECK(other.commands().empty());
+    connected.disconnect();
+}
+
+// Falsified by: scanning ttyUSB10 or treating a raw node with no USB descriptor as a candidate.
+TEST_CASE("iOptron iEAF scan requires raw descriptors and stops after ttyUSB9", "[ioptron][focuser][unit][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeIoptronIeaf last_supported;
+    alpacacore::test::FakeIoptronIeaf beyond_limit;
+    alpacacore::test::FakeIoptronIeaf missing_descriptor;
+    tree.add_linked_port("ttyUSB9", last_supported.slave_path(), "067b", "Prolific", "USB-Serial");
+    tree.add_linked_port("ttyUSB10", beyond_limit.slave_path(), "067b", "Prolific", "USB-Serial");
+    std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB0");
+
+    const auto ports = alpacacore::vendor::ioptron::enumerate_ieaf_ports(tree.roots());
+    REQUIRE(ports.size() == 1);
+    CHECK(ports.front().port_path == std::filesystem::canonical(last_supported.slave_path()).string());
+    CHECK(last_supported.connects() == 1);
+    CHECK(beyond_limit.commands().empty());
+    CHECK(missing_descriptor.commands().empty());
+}
+
+// Falsified by: queuing a probe after canonicalizing a by-id link or raw node fails.
+TEST_CASE("iOptron iEAF scan skips nodes that disappear before canonicalization", "[ioptron][focuser][unit][fake]") {
+    const bool by_id = GENERATE(false, true);
+    CAPTURE(by_id);
+    alpacacore::test::FakeUsbSerialTree tree;
+    const auto target = tree.dev() / "removed";
+    struct OpenFile {
+        int fd;
+        ~OpenFile() {
+            if (fd >= 0) close(fd);
+        }
+    } held{open(target.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600)};
+    REQUIRE(held.fd >= 0);
+    REQUIRE(std::filesystem::remove(target));
+
+    const auto node = tree.dev() / (by_id ? "unlinked" : "ttyUSB0");
+    std::filesystem::create_symlink("/proc/self/fd/" + std::to_string(held.fd), node);
+    REQUIRE(std::filesystem::exists(node));
+    std::error_code error;
+    CHECK(std::filesystem::canonical(node, error).empty());
+    REQUIRE(error);
+    if (by_id) tree.add_by_id_link("usb-Prolific_unlinked-if00", node.string());
+    // An empty basename would match this descriptor if it reached the raw lookup.
+    tree.add_linked_port("unused", "/", "067b", "Prolific", "USB-Serial");
+
+    bool probed = false;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.starts_with("Probing ")) probed = true;
+    });
+    CHECK(alpacacore::vendor::ioptron::enumerate_ieaf_ports(tree.roots()).empty());
+    CHECK_FALSE(probed);
+}
+
+// Falsified by: sizing the per-candidate identity or result vector to 42 instead of the candidate count.
+TEST_CASE("iOptron iEAF scan retains the result after 42 connected siblings", "[ioptron][focuser][unit][fake]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::vector<alpacacore::util::SerialPortClaim> claims;
+    for (int i = 0; i < 42; ++i) {
+        const auto suffix = std::to_string(i);
+        const auto path = tree.add_port("held" + suffix, "067b", "Prolific", "USB-Serial", "usb-Prolific-" + suffix);
+        claims.push_back(alpacacore::util::SerialPortClaim::acquire(path, alpacacore::util::SerialClaimKind::Link,
+                                                                    "iOptron focuser"));
+        REQUIRE(claims.back().held());
+    }
+    alpacacore::test::FakeIoptronIeaf last;
+    last.set_model(3);
+    last.set_position(3201);
+    tree.add_linked_port("ttyUSB0", last.slave_path(), "067b", "Prolific", "USB-Serial");
+
+    const auto ports = alpacacore::vendor::ioptron::enumerate_ieaf_ports(tree.roots());
+    REQUIRE(ports.size() == 43);
+    CHECK(ports.back().port_path == std::filesystem::canonical(last.slave_path()).string());
+    CHECK(ports.back().info.model == 3);
+    CHECK(ports.back().info.position == 3201);
+    CHECK(last.connects() == 1);
+}
+
+TEST_CASE("iOptron iEAF scan - resolve by index picks the port and refuses an index or a tree with none",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::FakeIoptronIeaf focuser;
+    tree.add_linked_port("ttyUSB0", focuser.slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
+    using alpacacore::vendor::ioptron::resolve_ieaf_focuser_by_index;
+
+    const auto config = resolve_ieaf_focuser_by_index(0, "iafs2", tree.roots());
+    CHECK(config.serial_port == std::filesystem::canonical(focuser.slave_path()).string());
+    CHECK(config.model == "iafs2");
+
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)resolve_ieaf_focuser_by_index(1, "ieaf", tree.roots()); },
+                                          &message) == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(message == "Focuser index 1 out of range (detected 1)");
+    CHECK(alpacacore::test::error_code_of([&] { (void)resolve_ieaf_focuser_by_index(-1, "ieaf", tree.roots()); }) ==
+          static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    alpacacore::test::FakeUsbSerialTree empty;
+    CHECK(alpacacore::test::error_code_of([&] { (void)resolve_ieaf_focuser_by_index(0, "ieaf", empty.roots()); },
+                                          &message) == static_cast<int>(alpacacore::AlpacaError::NotConnected));
+    CHECK(message == alpacacore::util::serial_auto_detect_failed_message("iOptron iEAF focuser"));
+}
+
+TEST_CASE(
+    "iOptron iEAF protocol wrapper - a refused ack is logged and an overlong or garbled reply is a DriverException",
+    "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
+    alpacacore::vendor::ioptron::IeafConnectionConfig cfg;
+    cfg.serial_port = fake.slave_path();
+    focuser.connect(cfg);
+
+    fake.override_reply(":FQ#", "0");
+    REQUIRE_NOTHROW(focuser.halt());
+    CHECK(fake.count(":FQ#") == 1);
+
+    std::string message;
+    fake.override_reply(":FI#", std::string(40, '1'));
+    CHECK(alpacacore::test::error_code_of([&] { (void)focuser.get_status(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message == "iEAF response too long");
+    fake.override_reply(":FI#", "ERR#");
+    CHECK(alpacacore::test::error_code_of([&] { (void)focuser.get_status(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message == "Failed to parse iEAF status: ERR#");
+    CHECK(alpacacore::test::error_code_of([&] { focuser.move_to(100000); }) ==
+          static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+    CHECK(fake.count(":FM") == 0);
+    CHECK(focuser.link_alive());
+    focuser.disconnect();
+}
+
+TEST_CASE("iOptron iEAF Focuser Driver - connected StepSize and temperature compensation members and Halt",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->set_connected(true));  // already connected: no second handshake
+    CHECK(fake.connects() == 1);
+    require_alpaca_error([&] { (void)driver->get_step_size(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    CHECK_FALSE(driver->get_temp_comp_available());
+    CHECK_FALSE(driver->get_temp_comp());
+    require_alpaca_error([&] { driver->set_temp_comp(true); }, alpacacore::AlpacaError::NotImplemented);
+    CHECK(std::abs(driver->get_temperature() - 20.0) < 0.01);  // 29315 K x 100
+    REQUIRE_NOTHROW(driver->halt());
+    CHECK(fake.count(":FQ#") == 1);
+
+    int disconnects = 0;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "iEAF focuser disconnected") {
+                                                     ++disconnects;
+                                                 }
+                                             });
+    driver->set_connected(false);
+    CHECK(disconnects == 1);
+    driver->set_connected(false);
+    CHECK(disconnects == 1);
+}
+
+TEST_CASE("iOptron iEAF Focuser Driver - a throw from the destructor's disconnect is logged and the port released",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    std::vector<std::string> warnings;
+    bool thrown = false;
+    {
+        // The teardown has run when it logs; a throw there leaves the destructor's catch to report it.
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                               if (message == "iEAF focuser disconnected" && !thrown) {
+                                                   thrown = true;
+                                                   throw std::runtime_error("boom");
+                                               }
+                                               if (level == alpacacore::logging::LogLevel::Warn) {
+                                                   warnings.emplace_back(message);
+                                               }
+                                           });
+        CHECK_NOTHROW(driver.reset());
+    }
+    CHECK(thrown);
+    CHECK(std::find(warnings.begin(), warnings.end(), "Error during iEAF destruction: boom") != warnings.end());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("iOptron iEAF protocol wrapper - a garbled handshake is retried and a missing ack or connection is reported",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.override_reply(":DeviceInfo#", "garbage#");
+    alpacacore::vendor::ioptron::IeafDeviceInfo info;
+    REQUIRE(alpacacore::vendor::ioptron::probe_ieaf_port(fake.slave_path(), info));  // the second attempt answers
+    CHECK(fake.connects() == 2);
+    CHECK(info.model == 2);
+
+    alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
+    require_alpaca_error([&] { (void)focuser.get_status(); }, alpacacore::AlpacaError::NotConnected);
+    alpacacore::vendor::ioptron::IeafConnectionConfig cfg;
+    cfg.serial_port = fake.slave_path();
+    focuser.connect(cfg);
+    fake.set_silent(true);
+    REQUIRE_NOTHROW(focuser.halt());  // the ack is optional: silence only costs the ack wait
+    CHECK(focuser.link_alive());
+    fake.set_silent(false);
+    focuser.disconnect();
+    CHECK(alpacacore::test::error_code_of([] {
+              (void)alpacacore::vendor::ioptron::create_ieaf_focuser_deferred(0, {});
+          }) == static_cast<int>(alpacacore::AlpacaError::InvalidValue));
+}
+
+// Falsified by: letting serial discovery make a third attempt after two incomplete replies.
+TEST_CASE("iOptron iEAF discovery stops after two incomplete identities", "[ioptron][focuser][unit][fake]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.override_reply(":DeviceInfo#", "+1234502#", 2);  // a third request would get a valid reply
+
+    alpacacore::vendor::ioptron::IeafDeviceInfo info;
+    info.position = 42;
+    CHECK_FALSE(alpacacore::vendor::ioptron::probe_ieaf_port(fake.slave_path(), info));
+    CHECK(fake.connects() == 2);
+    CHECK(info.position == 42);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+// Falsified by: letting the discovery probe read byte 33 of a device identity.
+TEST_CASE("iOptron iEAF discovery keeps the 32-byte identity limit", "[ioptron][focuser][unit][fake]") {
+    const bool past_limit = GENERATE(false, true);
+    CAPTURE(past_limit);
+    alpacacore::test::FakeIoptronIeaf fake;
+    // Put the first firmware digit at byte 32 or 33. The preceding position and model fit in either case.
+    fake.override_reply(":DeviceInfo#", std::string(past_limit ? 24 : 23, ' ') + "+00123029#", 2);
+
+    alpacacore::vendor::ioptron::IeafDeviceInfo info;
+    const bool found = alpacacore::vendor::ioptron::probe_ieaf_port(fake.slave_path(), info);
+    CHECK(found == !past_limit);
+    CHECK(fake.connects() == (past_limit ? 2 : 1));
+    if (found) {
+        CHECK(info.position == 123);
+        CHECK(info.model == 2);
+        CHECK(info.firmware == 9);
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+TEST_CASE("iOptron iEAF protocol wrapper - malformed identity replies exhaust the handshake retries",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.override_reply(":DeviceInfo#", "garbage#", 4);
+
+    alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    CHECK_THROWS_WITH(focuser.connect(config), "iEAF handshake failed after 3 attempts");
+    CHECK(fake.connects() == 3);
+    CHECK_FALSE(focuser.is_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+}
+
+// Falsified by: ioptron_ieaf_protocol_wrapper.cpp allowing a three-second handshake read or reversing the retry delay.
+TEST_CASE("iOptron iEAF protocol wrapper - a delayed identity reply triggers a retry", "[ioptron][focuser][unit]") {
+    const bool delayed = GENERATE(false, true);
+    CAPTURE(delayed);
+    alpacacore::test::FakeIoptronIeaf fake;
+    if (delayed) {
+        fake.hold_reply_to(":DeviceInfo#", std::chrono::milliseconds(2500));
+    } else {
+        fake.override_reply(":DeviceInfo#", "garbage#");
+    }
+    alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    std::vector<std::chrono::steady_clock::time_point> requests;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "iEAF command: :DeviceInfo#") {
+                                                     requests.push_back(std::chrono::steady_clock::now());
+                                                 }
+                                             });
+
+    CHECK(focuser.connect(config).model == 2);
+    CHECK(fake.connects() == 2);
+    REQUIRE(requests.size() == 2);
+    if (!delayed) {
+        CHECK(requests[1] - requests[0] >= std::chrono::milliseconds(750));
+    }
+}
+
+// Falsified by: dropping the five-millisecond settling delay before reading iEAF replies.
+TEST_CASE("iOptron iEAF protocol wrapper preserves the command settling delay", "[ioptron][focuser][unit][fake]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_position(4321);
+    alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    REQUIRE(focuser.connect(config).model == 2);
+
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto status = focuser.get_status();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        CHECK(status.position == 4321);
+        CHECK(elapsed >= std::chrono::milliseconds(5));
+    }
+}
+
+// Falsified by: ioptron_ieaf_protocol_wrapper.cpp allowing byte 33 of a live response.
+TEST_CASE("iOptron iEAF protocol wrapper - a status terminator must fit inside the reply limit",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    focuser.connect(config);
+    fake.override_reply(":FI#", std::string(32, '0') + '#');
+
+    CHECK(alpacacore::test::alpaca_error_message([&] { (void)focuser.get_status(); },
+                                                 alpacacore::AlpacaError::DriverException) == "iEAF response too long");
+    CHECK(focuser.get_status().position == 1000);
+}
+
+TEST_CASE("iOptron iEAF protocol wrapper - status reports a reversed focuser and subzero Celsius temperature",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    alpacacore::vendor::ioptron::IeafProtocolWrapper focuser;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    focuser.connect(config);
+    REQUIRE(focuser.is_connected());
+
+    // Position 1234, moving, 268.90 K, direction zero.
+    fake.override_reply(":FI#", "+0012341268900#");
+    const auto status = focuser.get_status();
+    CHECK(status.position == 1234);
+    CHECK(status.moving);
+    CHECK(status.temperature_c == Catch::Approx(-4.25));
+    CHECK(status.reversed);
+    CHECK_FALSE(focuser.get_status().reversed);
+}
+
+TEST_CASE("iOptron iEAF Focuser Driver - a Disconnect before the connect task runs takes effect immediately",
+          "[ioptron][focuser][unit]") {
+    const bool initially_connected = GENERATE(false, true);
+    CAPTURE(initially_connected);
+    alpacacore::test::FakeIoptronIeaf fake;
+    auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
+    if (initially_connected) {
+        driver->set_connected(true);
+    }
+    // Hold the task before it reaches set_connected(true) so the test observes what Disconnect does itself.
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+    held.release();
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.connects() == (initially_connected ? 1 : 0));
+}
+
+// Falsified by: ioptron_ieaf_focuser_driver.cpp consuming a pending Disconnect while already connected.
+TEST_CASE("iOptron iEAF Focuser Driver - a no-op Connect still honors a queued asynchronous Disconnect",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    auto driver = alpacacore::vendor::ioptron::create_ieaf_focuser(0, fake.slave_path());
+    driver->set_connected(true);
+    alpacacore::test::Latch held;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "run_connection_task: entry connect=true") {
+                                                     held.block();
+                                                 }
+                                             });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->disconnect();
+    CHECK(driver->get_connected());
+    held.release();
+
+    CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+    CHECK(fake.connects() == 1);
+}
+
+// Falsified by: ioptron_ieaf_protocol_wrapper.cpp dropping the receive flush before a query or a blind command.
+TEST_CASE("iOptron iEAF protocol wrapper - discards stale input before the next command", "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_position(1234);
+    alpacacore::vendor::ioptron::IeafProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = fake.slave_path();
+    wrapper.connect(config);
+
+    fake.override_reply(":FQ#", "19#");  // one ack byte followed by a stale frame
+    wrapper.halt();
+    SECTION("Status query") { CHECK(wrapper.get_status().position == 1234); }
+    SECTION("Blind command") {
+        std::vector<std::string> warnings;
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn,
+            [&](alpacacore::logging::LogLevel, std::string_view message) { warnings.emplace_back(message); });
+        wrapper.halt();
+        CHECK(fake.count(":FQ#") == 2);
+        CHECK(warnings.empty());
+    }
+    SECTION("Refused blind command") {
+        fake.override_reply(":FQ#", "0");
+        std::vector<std::string> warnings;
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Warn,
+            [&](alpacacore::logging::LogLevel, std::string_view message) { warnings.emplace_back(message); });
+        wrapper.halt();
+        REQUIRE(warnings.size() == 1);
+        CHECK(warnings.front() == "iEAF unexpected ack byte: 0");
+    }
+}
+
+TEST_CASE("iOptron iEAF protocol wrapper - a write that fails without losing the port throws DriverException",
+          "[ioptron][focuser][unit]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    alpacacore::vendor::ioptron::IeafProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IeafConnectionConfig cfg;
+    cfg.serial_port = fake.slave_path();
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    wrapper.connect(cfg);
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));  // a short write is EINVAL, not a loss errno
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)wrapper.get_status(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message == "Write failed: " + alpacacore::util::errno_string(EINVAL));
+    CHECK(wrapper.link_alive());
+    wrapper.disconnect();
+}
+
+// Decision 0009 rule 3 (#3251): the stamp is set at the loss, a second failure while lost does not move it, and
+// the next Connect clears it. Each Connect here gets a fresh fake behind the same path.
+// Falsified by: ioptron_ieaf_focuser_driver.cpp:LossStamp::~LossStamp delete the
+// link_lost_at_.note(driver.clock_.now()) call (no stamp at the loss); the (void)link_lost_at_.consume() call in
+// set_connected() (the stamp survives the Connect).
+TEST_CASE("iOptron iEAF - a lost link is stamped once on the task clock and the next Connect clears it",
+          "[ioptron][focuser][unit][fake][link-lost]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    const auto one = std::chrono::seconds(1);
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf first;
+    alpacacore::test::FakeIoptronIeaf second;
+    alpacacore::test::FakeIoptronIeaf third;
+    alpacacore::test::ReplugPort port(first);
+    auto driver = ioptron::create_ieaf_focuser(0, port.path.string(), "ieaf", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE_NOTHROW(driver->get_position());
+    CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
+
+    clock.advance(one);
+    const auto lost_at = clock.now();
+    first.unplug();
+    require_alpaca_error([&] { driver->halt(); }, kNotConnected);  // the write meets the dead port
+    clock.advance(10 * one);
+    require_alpaca_error([&] { driver->move(1200); }, kNotConnected);  // fails again, lost
+    CHECK(ioptron::consume_ieaf_link_lost_at_for_testing(*driver) == lost_at);
+
+    port.replug(second);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    clock.advance(one);
+    second.unplug();
+    require_alpaca_error([&] { driver->halt(); }, kNotConnected);
+    port.replug(third);
+    driver->set_connected(true);  // the stamp of the second loss is still held: this Connect consumes it
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_position(); }, kNotConnected);
+    CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
+}
+
+// Falsified by: stamping a lost focuser after Disconnect has cleared its connection flag.
+TEST_CASE("iOptron iEAF - Halt during teardown cannot stamp the old loss",
+          "[ioptron][focuser][unit][fake][link-lost]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    alpacacore::test::RefillClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    auto driver = ioptron::create_ieaf_focuser(0, fake.slave_path(), "ieaf", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    clock.inner.advance(std::chrono::seconds(1));
+    clock.hold = true;
+    auto read = std::async(std::launch::async,
+                           [&] { return alpacacore::test::worker_code_of([&] { (void)driver->get_position(); }); });
+    REQUIRE(clock.refill.wait_entered());
+
+    fake.unplug();
+    require_alpaca_error([&] { driver->halt(); }, kNotConnected);
+    REQUIRE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    CHECK(alpacacore::test::wait_until(
+        [&] {
+            std::string message;
+            const auto code = alpacacore::test::error_code_of([&] { (void)driver->get_step_size(); }, &message);
+            return code == kNotConnected && message == "Focuser not connected";
+        },
+        std::chrono::seconds(1)));
+    CHECK(disconnect.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+    CHECK_FALSE(driver->get_link_fault().empty());
+    require_alpaca_error([&] { driver->halt(); }, kNotConnected);
+    CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
+    clock.refill.release();
+    CHECK(read.get() == kNotConnected);
+    disconnect.get();
 }

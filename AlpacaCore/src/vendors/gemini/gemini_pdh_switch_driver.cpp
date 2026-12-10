@@ -15,6 +15,7 @@
 #include <alpacacore/util/device_location_store.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/gemini/gemini_pdh_protocol_wrapper.h>
 #include <alpacacore/vendor/gemini/gemini_pdh_switch_driver.h>
 #include <alpacacore/version.h>
@@ -64,11 +65,10 @@ enum PdhSwitchId : std::uint8_t {
 };
 
 // Wire channel (>O<n>#/>C<n>#) for the switchable outputs: USB A-F = 6..11,
-// DC1 = 1 (never sent: read-only), DC2-DC5 = 2..5.
+// DC1 = 1 (never sent: read-only), DC2-DC5 = 2..5. dispatch_write() calls it for USB A-F and DC2-DC5 only.
 int output_channel(int id) {
     if (id >= kUsbA && id <= kUsbF) return 6 + (id - kUsbA);
-    if (id >= kDc1AlwaysOn && id <= kDc5) return 1 + (id - kDc1AlwaysOn);
-    return -1;
+    return 1 + (id - kDc1AlwaysOn);
 }
 
 struct PdhSwitchInfo {
@@ -135,8 +135,12 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    GeminiPdhSwitchDriver(int device_number, PdhConnectionConfig config)
-        : AsyncConnectable("Gemini"), device_number_(device_number), config_(std::move(config)), connected_(false) {
+    GeminiPdhSwitchDriver(int device_number, PdhConnectionConfig config, util::TaskClock& clock)
+        : AsyncConnectable("Gemini"),
+          device_number_(device_number),
+          config_(std::move(config)),
+          connected_(false),
+          protocol_(clock) {
         for (int i = 0; i < kPdhSwitchCount; ++i) {
             switch_names_[static_cast<std::size_t>(i)] = kSwitches[static_cast<std::size_t>(i)].name;
         }
@@ -182,49 +186,60 @@ public:
     // disconnected, because both disconnect sites call protocol_.clear_firmware()
     // BEFORE storing connected_ = false. The wrapper's own clear inside
     // protocol_.disconnect() comes only after the reader join, up to 500 ms
-    // later, which is why it cannot be the one relied on. The only window is
-    // the sub-microsecond one on connect (firmware set before the store(true)).
+    // later, which is why it cannot be the one relied on. A lost link clears the
+    // cache before link_alive() turns false (decision 0009, one critical section
+    // in the wrapper). The only window is the sub-microsecond one on connect
+    // (firmware set before the store(true)).
     std::optional<std::string> get_device_firmware() const override { return protocol_.get_firmware(); }
 
     int get_interface_version() const override { return 3; }
 
-    bool get_connected() const override { return connected_.load(); }
+    // Connected follows the serial link (decision 0009 rule 2): a hangup on the
+    // port, or a link fault that has stood for util::kLinkStalenessBound, makes
+    // the wrapper release the port and report link_alive() false. Lock-free.
+    bool get_connected() const override { return connected_.load() && protocol_.link_alive(); }
 
-    // Latched link fault, read under the wrapper's narrow state_mutex_.
+    // The latched link fault, or after a loss its reason, kept until the next
+    // Connect or Disconnect (decision 0009 rule 5); read under the wrapper's
+    // narrow state_mutex_, never the wire.
     std::string get_link_fault() const override {
         const auto fault = protocol_.link_fault();
         return fault ? *fault : std::string{};
     }
 
-    void connect() override { start_connection_task(true); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
-    void disconnect() override {
-        // Disconnect synchronously -- closing the port + joining the reader is
-        // quick and ASCOM clients expect Connected to be false immediately.
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("Gemini", "Power hub disconnect error: " + std::string(e.what()));
-        }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
     }
-
-    bool get_connecting() const override { return connection_task_active(); }
 
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
+        const bool live = connected_.load() && protocol_.link_alive();
         // Base gates BEFORE the idempotency check (see the WandererBox driver
-        // for the race this prevents).
+        // for the race this prevents). The disconnect gate reads the raw flag,
+        // so Disconnect over a lost link still runs the teardown (and a
+        // Disconnect queued against an in-flight Connect still reaches it);
+        // the connect gate reads the link-aware value, so Connect over a lost
+        // link reconnects instead of taking the idempotency return (decision
+        // 0009 rule 4).
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        // Over a lost link the pending disconnect is consumed here without a
+        // teardown, so the raw connected_ may stay true. That is harmless: the
+        // port is already released, Connected reads false, and the next
+        // Disconnect or Connect runs teardown_locked().
+        if (connected && consume_pending_disconnect(live)) {
             return;
         }
-        if (connected == connected_.load()) {
+        if (connected ? live : !connected_.load()) {
             return;
         }
         if (connected) {
+            if (connected_.load()) {
+                teardown_locked();  // a lost link: drop it before reconnecting (no Disconnect needed first)
+            }
             // Resolve auto-detect here (on the background connection thread),
             // not at registration. A local copy keeps config_ as the durable
             // intent so a later reconnect resolves the port again (remembered port first, then the scan).
@@ -265,6 +280,16 @@ public:
                     AlpacaError::NotConnected);
             }
             protocol_.connect(effective);
+            // A port that died between the wrapper's connect and here fails this
+            // connect: Connected must not go true over a released port. The
+            // disconnect() also clears the wrapper's loss reason: a connect that
+            // never completed is not a lost session, and the reason reaches the
+            // client in this error instead (decision 0009, as the flat panel).
+            if (!protocol_.link_alive()) {
+                protocol_.clear_firmware();
+                protocol_.disconnect();
+                throw AlpacaException("Gemini power hub link lost during connect", AlpacaError::NotConnected);
+            }
             // Remember the port only after the handshake held: a port the user configured is never stored.
             if (auto_detected) {
                 util::DeviceLocationStore::save(util::location_key(get_unique_id(), effective.auto_detect_index),
@@ -279,38 +304,28 @@ public:
             connected_.store(true);
             ALPACA_LOG_INFO("Gemini", "Power & Data Hubs Advanced 3 connected");
         } else {
-            // Driver state first, SDK close second (driver-lifecycle.instructions.md, issue #387): a
-            // throwing close must not leave the driver reporting connected on
-            // a closed port. disconnect() cannot throw today; the order is
-            // the contract, not the current wrapper's behaviour. The cached
-            // firmware goes before the store so the driver is never seen
-            // disconnected beside a stale string (the teardown's own clear is
-            // behind a reader join of up to 500 ms).
-            protocol_.clear_firmware();
-            connected_.store(false);
-            protocol_.disconnect();  // joins the reader, closes the port
+            teardown_locked();
             ALPACA_LOG_INFO("Gemini", "Power & Data Hubs Advanced 3 disconnected");
         }
     }
 
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
+    // The disconnect body, shared by the explicit disconnect and the
+    // lost-link reconnect. Caller holds transition_mutex_.
+    void teardown_locked() {
+        // Driver state first, SDK close second (driver-lifecycle.instructions.md, issue #387): a
+        // throwing close must not leave the driver reporting connected on
+        // a closed port. disconnect() cannot throw today; the order is
+        // the contract, not the current wrapper's behaviour. The cached
+        // firmware goes before the store so the driver is never seen
+        // disconnected beside a stale string (the teardown's own clear is
+        // behind a reader join of up to 500 ms).
+        protocol_.clear_firmware();
+        connected_.store(false);
+        protocol_.disconnect();  // joins the reader, closes the port, clears a kept loss reason
+        std::lock_guard<std::mutex> lock(state_mutex_);
+        for (auto& c : commanded_) {
+            c.reset();
+        }
     }
 
     // --- Switch interface ---
@@ -437,9 +452,15 @@ public:
     }
 
 private:
+    // NotConnected while disconnected and once the link is lost (decision 0009
+    // rule 3), before any fault check; lock-free, so a getter never waits.
     void ensure_connected() const {
         if (!connected_.load()) {
             throw AlpacaException("Gemini power hub not connected", AlpacaError::NotConnected);
+        }
+        if (!protocol_.link_alive()) {
+            throw AlpacaException("Gemini power hub link lost; Connect again once the hub is back",
+                                  AlpacaError::NotConnected);
         }
     }
 
@@ -448,10 +469,14 @@ private:
     // fail with EIO. Once the wrapper latches a link fault, every value read
     // and write throws (iOptron "communications compromised" convention,
     // DriverException rather than NotConnected because Connected is still
-    // true) until status frames resume. Static metadata (names, descriptions,
+    // true) until status frames resume; a fault that stands for
+    // util::kLinkStalenessBound loses the link, and ensure_connected() answers
+    // NotConnected first. Static metadata (names, descriptions,
     // ranges, CanWrite) keeps answering: it does not depend on the hub.
     void ensure_link_up() const {
         if (const auto fault = protocol_.link_fault()) {
+            // A loss latched since the caller's ensure_connected() is NotConnected, not a fault (#2451).
+            ensure_connected();
             throw AlpacaException("Gemini power hub communications compromised: " + *fault,
                                   AlpacaError::DriverException);
         }
@@ -523,10 +548,8 @@ private:
                 return s.lens_temp;
             case kAht20Attached:
                 return s.aht20_attached ? 1.0 : 0.0;
-            case kDs18b20Attached:
+            default:  // kDs18b20Attached, the last id: validate_switch_id gates ids
                 return s.ds18b20_attached ? 1.0 : 0.0;
-            default:
-                return 0.0;  // unreachable -- validate_switch_id gates ids
         }
     }
 
@@ -584,8 +607,8 @@ private:
                 }
                 break;
             }
-            case kDew6Mode:
-            case kDew7Mode: {
+            default: {
+                // kDew6Mode, kDew7Mode: the only other writable ids (set_switch_value_locked refuses read-only ones).
                 const int channel = (id == kDew6Mode) ? kPdhDewChannelFirst : kPdhDewChannelLast;
                 const PdhDewMode mode = mode_from_value(value);
                 if (mode == PdhDewMode::Auto) {
@@ -603,9 +626,6 @@ private:
                 protocol_.set_dew_mode(channel, mode);
                 break;
             }
-            default:
-                // Read-only ids are rejected in set_switch_value before here.
-                throw AlpacaException("Switch is read-only", AlpacaError::NotImplemented);
         }
         // Pull a fresh frame right after the write so the next status read
         // reflects the new state sooner than the periodic poll would.
@@ -637,20 +657,25 @@ private:
     std::mutex transition_mutex_;  // serializes set_connected() transitions
 };
 
-std::unique_ptr<SwitchDriver> create_gemini_pdh_switch(int device_number, const std::string& serial_port,
-                                                       int baud_rate) {
+std::unique_ptr<SwitchDriver> create_gemini_pdh_switch(int device_number, const std::string& serial_port, int baud_rate,
+                                                       util::TaskClock& clock) {
     PdhConnectionConfig config;
     config.serial_port = serial_port;
     config.baud_rate = baud_rate;
-    return std::make_unique<GeminiPdhSwitchDriver>(device_number, std::move(config));
+    return std::make_unique<GeminiPdhSwitchDriver>(device_number, std::move(config), clock);
 }
 
-std::unique_ptr<SwitchDriver> create_gemini_pdh_switch_by_index(int device_number, int hub_index) {
+std::unique_ptr<SwitchDriver> create_gemini_pdh_switch_by_index(int device_number, int hub_index,
+                                                                util::TaskClock& clock) {
     // Defer the (blocking) port scan to connect time, which runs on the driver's
     // background connection thread -- never on the HTTP registration thread.
     PdhConnectionConfig config;
     config.auto_detect_index = hub_index;
-    return std::make_unique<GeminiPdhSwitchDriver>(device_number, std::move(config));
+    return std::make_unique<GeminiPdhSwitchDriver>(device_number, std::move(config), clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<GeminiPdhSwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::gemini

@@ -130,14 +130,12 @@ public:
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         if (connected_.load()) {
-            try {
-                // Tear down directly rather than via the virtual set_connected(),
-                // which must not be dispatched during destruction.
-                protocol_.disconnect();
-                connected_.store(false);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("WandererAstro", "Error during WandererBox destruction: " + std::string(e.what()));
-            }
+            // Tear down directly rather than via the virtual set_connected(),
+            // which must not be dispatched during destruction. The wrapper's
+            // disconnect() does not throw: it joins its own thread, takes its
+            // own locks and closes through the noexcept SerialLink::close().
+            protocol_.disconnect();
+            connected_.store(false);
         }
     }
 
@@ -165,46 +163,54 @@ public:
 
     int get_interface_version() const override { return 3; }
 
-    bool get_connected() const override { return connected_.load(); }
+    // Connected follows the serial link (decision 0009, issue #1988): once the
+    // wrapper has lost the link (a hangup, or a fault standing past
+    // util::kLinkStalenessBound) it has released the port. Both reads are
+    // lock-free.
+    bool get_connected() const override { return connected_.load() && protocol_.link_alive(); }
 
+    // Decision 0009 point 5: the fault text while faulted, the loss reason
+    // after a loss until the next Connect or Disconnect.
     std::string get_link_fault() const override {
         const auto fault = protocol_.link_fault();
         return fault ? *fault : std::string{};
     }
 
-    void connect() override { start_connection_task(true); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
-    void disconnect() override {
-        // Disconnect synchronously — closing the port + joining the reader
-        // is quick and ASCOM clients expect Connected to be false immediately.
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("WandererAstro", "WandererBox disconnect error: " + std::string(e.what()));
-        }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
     }
-
-    bool get_connecting() const override { return connection_task_active(); }
 
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
         // driver for the race this prevents).
         std::lock_guard<std::mutex> transition(transition_mutex_);
+        const bool live = get_connected();
         // Base gates BEFORE the idempotency check: a sync disconnect during an
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
-        // newer pending disconnect by staying down.
+        // newer pending disconnect by staying down. The disconnect gate reads
+        // the raw flag, so a lost link still runs the teardown; the connect
+        // gate reads the link-aware value, so Connect over a lost link
+        // reconnects (decision 0009 point 4).
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        // Over a lost link the pending disconnect is consumed here without a
+        // teardown, so the raw connected_ may stay true. That is harmless: the
+        // port is already released, Connected reads false, and the next
+        // Disconnect or Connect runs teardown().
+        if (connected && consume_pending_disconnect(live)) {
             return;
         }
-        if (connected == connected_.load()) {
+        if (connected ? live : !connected_.load()) {
             return;
         }
         if (connected) {
+            if (connected_.load()) {
+                teardown();  // a lost link: drop it before reconnecting, never reopen it as it was
+            }
             // Resolve an auto-detect request here (on the background connection
             // thread), not at registration: enumerate the ports and pick the
             // requested match. A local copy keeps config_ as the durable intent
@@ -243,33 +249,19 @@ public:
                     c.reset();
                 }
             }
+            if (!protocol_.link_alive()) {
+                // The port died before the session was published: fail this
+                // connect. disconnect() also clears the loss reason, so a
+                // connect that never completed leaves get_link_fault() empty.
+                protocol_.disconnect();
+                throw AlpacaException("WandererBox link lost during connect", AlpacaError::NotConnected);
+            }
             connected_.store(true);
             ALPACA_LOG_INFO("WandererAstro", "WandererBox connected");
         } else {
-            protocol_.disconnect();  // joins the reader, clears cached firmware
-            connected_.store(false);
+            teardown();
             ALPACA_LOG_INFO("WandererAstro", "WandererBox disconnected");
         }
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // --- Switch interface ---
@@ -405,10 +397,24 @@ public:
     }
 
 private:
+    // NotConnected while disconnected and once the link is lost (decision
+    // 0009 point 3), before the fault check or the state cache is reached.
     void ensure_connected() const {
         if (!connected_.load()) {
             throw AlpacaException("WandererBox not connected", AlpacaError::NotConnected);
         }
+        if (!protocol_.link_alive()) {
+            throw AlpacaException("WandererBox link lost; Connect again once the box is back",
+                                  AlpacaError::NotConnected);
+        }
+    }
+
+    // Driver state first, then the wrapper teardown (joins the reader, clears
+    // the cached state, firmware date and loss reason, closes the port if the
+    // loss has not already released it). Caller holds transition_mutex_.
+    void teardown() {
+        connected_.store(false);
+        protocol_.disconnect();
     }
 
     // Issue #237: reads are served from the reader thread's cache, so a dead
@@ -418,6 +424,10 @@ private:
     // frames resume. Static metadata keeps answering.
     void ensure_link_up() const {
         if (const auto fault = protocol_.link_fault()) {
+            // A loss that latched after ensure_connected() passed: the wrapper
+            // stores its reason and link_lost_ under one lock, so link_alive()
+            // is already false and this is NotConnected (decision 0009 point 3).
+            ensure_connected();
             throw AlpacaException("WandererBox communications compromised: " + *fault, AlpacaError::DriverException);
         }
     }
@@ -479,9 +489,8 @@ private:
             case kProbe2Temp:
                 return s.probe_temps[1];
             case kProbe3Temp:
+            default:  // validate_switch_id() gates ids: only kProbe3Temp gets here
                 return s.probe_temps[2];
-            default:
-                return 0.0;  // unreachable — validate_switch_id gates ids
         }
     }
 
@@ -511,11 +520,11 @@ private:
             case kUsb31_3:
             case kUsb20_13:
             case kUsb20_46:
+            default:
+                // set_switch_value() rejects read-only ids before here; any other
+                // id is outside the USB groups, which set_usb() refuses.
                 protocol_.set_usb(id - kUsb31_1, on);
                 break;
-            default:
-                // Read-only ids are rejected in set_switch_value before here.
-                throw AlpacaException("Switch is read-only", AlpacaError::NotImplemented);
         }
     }
 
@@ -550,6 +559,10 @@ std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int devic
     BoxConnectionConfig config;
     config.auto_detect_index = box_index;
     return std::make_unique<WandererBoxSwitchDriver>(device_number, std::move(config));
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
+    return dynamic_cast<WandererBoxSwitchDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

@@ -13,6 +13,7 @@
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/filterwheel_slots.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_driver.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_protocol_wrapper.h>
@@ -39,11 +40,10 @@ public:
           config_(std::move(config)),
           connected_(false),
           protocol_(clock) {
-        // The whole Wanderer lineup is 8-slot, so slot-sized state can be built
-        // at construction rather than at connect (unlike SDK-enumerated wheels).
-        filter_names_.assign(kFilterWheelSlotCount, std::string());
-        apply_default_names_locked();
-        focus_offsets_.assign(kFilterWheelSlotCount, 0);
+        // The whole Wanderer lineup is 8-slot, so the count is published at
+        // construction and never cleared: names and offsets are length-checked
+        // even while disconnected (unlike SDK-enumerated wheels, issue #1991).
+        slots_.publish_slot_count(kFilterWheelSlotCount, "WandererAstro");
     }
 
     ~WandererFilterWheelDriver() override {
@@ -51,14 +51,12 @@ public:
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         if (connected_.load()) {
-            try {
-                // Tear down directly rather than via the virtual set_connected(),
-                // which must not be dispatched during destruction.
-                protocol_.disconnect();
-                connected_.store(false);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("WandererAstro", "Error during filter wheel destruction: " + std::string(e.what()));
-            }
+            // Tear down directly rather than via the virtual set_connected(),
+            // which must not be dispatched during destruction. The wrapper's
+            // disconnect() does not throw: it joins its own thread, takes its
+            // own locks and closes through the noexcept SerialLink::close().
+            protocol_.disconnect();
+            connected_.store(false);
         }
     }
 
@@ -109,20 +107,11 @@ public:
         return fault ? *fault : std::string{};
     }
 
-    void connect() override { start_connection_task(true); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
-    void disconnect() override {
-        // Disconnect synchronously — closing the port + stopping the reader is
-        // trivial and ASCOM clients expect Connected to be false immediately.
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("WandererAstro", "Filter wheel disconnect error: " + std::string(e.what()));
-        }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
     }
-
-    bool get_connecting() const override { return connection_task_active(); }
 
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
@@ -180,6 +169,15 @@ public:
                     AlpacaError::NotConnected);
             }
             const std::string model = protocol_.connect(effective);
+            if (!protocol_.link_alive()) {
+                // The port died before the session was published: fail this
+                // connect. disconnect() also clears the loss reason, so a
+                // connect that never completed leaves get_link_fault() empty.
+                // A loss after this check fails the calibrate below, or reads
+                // as Connected false once published (decision 0009 point 4).
+                protocol_.disconnect();
+                throw AlpacaException("Wanderer filter wheel link lost during connect", AlpacaError::NotConnected);
+            }
             try {
                 // Home the wheel once per connect, matching the vendor's INDI
                 // reference. Fire-and-forget: the wheel does not move on it,
@@ -198,39 +196,12 @@ public:
                 protocol_.disconnect();
                 throw;
             }
-            if (!protocol_.link_alive()) {
-                // The port died before the session was published: fail this
-                // connect. disconnect() also clears the loss reason, so a
-                // connect that never completed leaves get_link_fault() empty.
-                protocol_.disconnect();
-                throw AlpacaException("Wanderer filter wheel link lost during connect", AlpacaError::NotConnected);
-            }
             connected_.store(true);
             ALPACA_LOG_INFO("WandererAstro", "Filter wheel connected");
         } else {
             teardown();
             ALPACA_LOG_INFO("WandererAstro", "Filter wheel disconnected");
         }
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // --- FilterWheel interface ---
@@ -240,16 +211,13 @@ public:
         ensure_link_up();  // -1 would masquerade as "moving" (issue #237)
         const FilterWheelStatus s = protocol_.get_status();
         std::lock_guard<std::mutex> lock(state_mutex_);
-        if (!s.valid) {
-            // Connected but no frame yet (shouldn't happen — connect() waits for
-            // one) — report "moving/unknown" per the IFilterWheel contract
-            // rather than inventing a slot.
+        // ASCOM: Position is -1 while the wheel is moving. So is a frame the
+        // link fault invalidated after ensure_link_up() read the link: report
+        // "moving/unknown" per the IFilterWheel contract rather than invent a slot.
+        if (!s.valid || (moving_ && s.position != target_slot_)) {
             return -1;
         }
         if (moving_) {
-            if (s.position != target_slot_) {
-                return -1;  // ASCOM: Position is -1 while the wheel is moving
-            }
             // Arrived: latch idle so a later out-of-band position change (e.g.
             // a manual recalibration) is reported as the live slot, not as a
             // never-ending move.
@@ -293,31 +261,22 @@ public:
 
     std::vector<int> get_focus_offsets() const override {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        return focus_offsets_;
+        return slots_.offsets();
     }
 
     void set_focus_offsets(const std::vector<int>& offsets) override {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        validate_slot_count_locked(static_cast<int>(offsets.size()), "focusOffsets");
-        focus_offsets_ = offsets;
+        slots_.set_offsets(offsets);
     }
 
     std::vector<std::string> get_names() const override {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        return filter_names_;
+        return slots_.names();
     }
 
     void set_names(const std::vector<std::string>& names) override {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        // Expand a single-token shorthand ("LRGBSHOC" -> L,R,G,B,S,H,O,C)
-        // before validating the count, then stage on a local copy so a
-        // validation throw leaves the existing names untouched (matches the
-        // ZWO/PlayerOne filter wheel drivers).
-        std::vector<std::string> staged = names;
-        expand_shorthand_locked(staged);
-        validate_slot_count_locked(static_cast<int>(staged.size()), "names");
-        filter_names_ = std::move(staged);
-        apply_default_names_locked();
+        slots_.set_names(names);
     }
 
 private:
@@ -362,42 +321,6 @@ private:
         }
     }
 
-    // Expand a single delimiter-less token into per-slot single-character names
-    // ("LRGBSHOC" -> L,R,G,B,S,H,O,C) only when it looks like a shorthand code
-    // (no lowercase letters), so ordinary names like "Clear" are left intact.
-    void expand_shorthand_locked(std::vector<std::string>& names) const {
-        if (names.size() != 1) {
-            return;
-        }
-        const std::string& candidate = names[0];
-        const bool has_lowercase = candidate.find_first_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos;
-        if (candidate.size() == static_cast<std::size_t>(kFilterWheelSlotCount) && !has_lowercase &&
-            candidate.find_first_of(",; \t") == std::string::npos) {
-            std::vector<std::string> expanded;
-            expanded.reserve(candidate.size());
-            for (char ch : candidate) {
-                expanded.emplace_back(1, ch);
-            }
-            names = std::move(expanded);
-        }
-    }
-
-    void apply_default_names_locked() {
-        for (std::size_t i = 0; i < filter_names_.size(); ++i) {
-            if (filter_names_[i].empty()) {
-                filter_names_[i] = "Filter " + std::to_string(i + 1);
-            }
-        }
-    }
-
-    void validate_slot_count_locked(int provided_size, std::string_view field_name) const {
-        if (provided_size != kFilterWheelSlotCount) {
-            throw AlpacaException(
-                "Invalid " + std::string(field_name) + " length: expected " + std::to_string(kFilterWheelSlotCount),
-                AlpacaError::InvalidValue);
-        }
-    }
-
     int device_number_;
     FilterWheelConnectionConfig config_;
     std::atomic<bool> connected_;
@@ -410,8 +333,7 @@ private:
     // moving_ is mutable so the arrival latch can run in const get_position().
     mutable bool moving_ = false;
     int target_slot_ = 0;
-    std::vector<std::string> filter_names_;
-    std::vector<int> focus_offsets_;
+    util::FilterWheelSlots slots_;  // names and offsets; guarded by state_mutex_
 
     std::mutex transition_mutex_;  // serializes set_connected() connect/disconnect transitions
 };
@@ -430,6 +352,10 @@ std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(int
     FilterWheelConnectionConfig config;
     config.auto_detect_index = filterwheel_index;
     return std::make_unique<WandererFilterWheelDriver>(device_number, std::move(config));
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<WandererFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

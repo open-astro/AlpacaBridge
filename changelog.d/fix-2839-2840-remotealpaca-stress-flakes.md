@@ -1,0 +1,3 @@
+### Fixed (tooling)
+
+- **The newer remotealpaca stress cases also storm until their check has happened** (AlpacaCore tests, issues #2839 and #2840): the Dome, Camera, CoverCalibrator and FilterWheel cases that check a command reached a connected upstream (SlewToAzimuth, AbortSlew, StartExposure with ImageArray, OpenCover, HaltCover, the Position write) merged after #2816 and still ran one 750 ms storm. Under ASan + UBSan the Dome case spent a whole storm without a SlewToAzimuth and failed the 2026-11-28 nightly sanitizer job. They now use the same `storm_until()` as the other cases, up to eight storms.

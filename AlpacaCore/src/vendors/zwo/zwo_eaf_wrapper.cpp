@@ -12,6 +12,7 @@
 
 #include <EAF_focuser.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/zwo/zwo_eaf_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_slots.h>
 
@@ -24,58 +25,56 @@ namespace {
 
 std::string error_code_to_string(EAF_ERROR_CODE code) {
     switch (code) {
-    case EAF_SUCCESS:
-        return "EAF_SUCCESS";
-    case EAF_ERROR_INVALID_INDEX:
-        return "EAF_ERROR_INVALID_INDEX";
-    case EAF_ERROR_INVALID_ID:
-        return "EAF_ERROR_INVALID_ID";
-    case EAF_ERROR_INVALID_VALUE:
-        return "EAF_ERROR_INVALID_VALUE";
-    case EAF_ERROR_REMOVED:
-        return "EAF_ERROR_REMOVED";
-    case EAF_ERROR_MOVING:
-        return "EAF_ERROR_MOVING";
-    case EAF_ERROR_ERROR_STATE:
-        return "EAF_ERROR_ERROR_STATE";
-    case EAF_ERROR_GENERAL_ERROR:
-        return "EAF_ERROR_GENERAL_ERROR";
-    case EAF_ERROR_NOT_SUPPORTED:
-        return "EAF_ERROR_NOT_SUPPORTED";
-    case EAF_ERROR_CLOSED:
-        return "EAF_ERROR_CLOSED";
-    case EAF_ERROR_BATTER_INFO:
-        return "EAF_ERROR_BATTER_INFO";
-    case EAF_ERROR_INVALID_LENGTH:
-        return "EAF_ERROR_INVALID_LENGTH";
-    case EAF_BLE_READ_DATA_FAILED:
-        return "EAF_BLE_READ_DATA_FAILED";
-    case EAF_BLE_SEND_DATA_FAILED:
-        return "EAF_BLE_SEND_DATA_FAILED";
-    case EAF_BLE_CONNECT_FAILED:
-        return "EAF_BLE_CONNECT_FAILED";
-    case EAF_BLE_DISCONNECT:
-        return "EAF_BLE_DISCONNECT";
-    case EAF_BLE_PAIR_FAILED:
-        return "EAF_BLE_PAIR_FAILED";
-    case EAF_BLE_CLEAR_PAIR_FAILED:
-        return "EAF_BLE_CLEAR_PAIR_FAILED";
-    case EAF_BLE_PAIRING_TIMEOUT:
-        return "EAF_BLE_PAIRING_TIMEOUT";
-    case EAF_BLE_RECEIVE_TIMEOUT:
-        return "EAF_BLE_RECEIVE_TIMEOUT";
-    case EAF_BLE_DEVICE_NOT_EXISTS:
-        return "EAF_BLE_DEVICE_NOT_EXISTS";
-    case EAF_BLE_INVALID_CALLBACK:
-        return "EAF_BLE_INVALID_CALLBACK";
-    case EAF_BLE_NEW_PAIR_REQUEST:
-        return "EAF_BLE_NEW_PAIR_REQUEST";
-    case EAF_BLE_DATA_BUSY:
-        return "EAF_BLE_DATA_BUSY";
-    case EAF_BLE_CHECK_SIZE_FAILED:
-        return "EAF_BLE_CHECK_SIZE_FAILED";
-    default:
-        return "EAF_ERROR_UNKNOWN";
+        case EAF_ERROR_INVALID_INDEX:
+            return "EAF_ERROR_INVALID_INDEX";
+        case EAF_ERROR_INVALID_ID:
+            return "EAF_ERROR_INVALID_ID";
+        case EAF_ERROR_INVALID_VALUE:
+            return "EAF_ERROR_INVALID_VALUE";
+        case EAF_ERROR_REMOVED:
+            return "EAF_ERROR_REMOVED";
+        case EAF_ERROR_MOVING:
+            return "EAF_ERROR_MOVING";
+        case EAF_ERROR_ERROR_STATE:
+            return "EAF_ERROR_ERROR_STATE";
+        case EAF_ERROR_GENERAL_ERROR:
+            return "EAF_ERROR_GENERAL_ERROR";
+        case EAF_ERROR_NOT_SUPPORTED:
+            return "EAF_ERROR_NOT_SUPPORTED";
+        case EAF_ERROR_CLOSED:
+            return "EAF_ERROR_CLOSED";
+        case EAF_ERROR_BATTER_INFO:
+            return "EAF_ERROR_BATTER_INFO";
+        case EAF_ERROR_INVALID_LENGTH:
+            return "EAF_ERROR_INVALID_LENGTH";
+        case EAF_BLE_READ_DATA_FAILED:
+            return "EAF_BLE_READ_DATA_FAILED";
+        case EAF_BLE_SEND_DATA_FAILED:
+            return "EAF_BLE_SEND_DATA_FAILED";
+        case EAF_BLE_CONNECT_FAILED:
+            return "EAF_BLE_CONNECT_FAILED";
+        case EAF_BLE_DISCONNECT:
+            return "EAF_BLE_DISCONNECT";
+        case EAF_BLE_PAIR_FAILED:
+            return "EAF_BLE_PAIR_FAILED";
+        case EAF_BLE_CLEAR_PAIR_FAILED:
+            return "EAF_BLE_CLEAR_PAIR_FAILED";
+        case EAF_BLE_PAIRING_TIMEOUT:
+            return "EAF_BLE_PAIRING_TIMEOUT";
+        case EAF_BLE_RECEIVE_TIMEOUT:
+            return "EAF_BLE_RECEIVE_TIMEOUT";
+        case EAF_BLE_DEVICE_NOT_EXISTS:
+            return "EAF_BLE_DEVICE_NOT_EXISTS";
+        case EAF_BLE_INVALID_CALLBACK:
+            return "EAF_BLE_INVALID_CALLBACK";
+        case EAF_BLE_NEW_PAIR_REQUEST:
+            return "EAF_BLE_NEW_PAIR_REQUEST";
+        case EAF_BLE_DATA_BUSY:
+            return "EAF_BLE_DATA_BUSY";
+        case EAF_BLE_CHECK_SIZE_FAILED:
+            return "EAF_BLE_CHECK_SIZE_FAILED";
+        default:
+            return "EAF_ERROR_UNKNOWN";
     }
 }
 
@@ -120,10 +119,11 @@ std::string read_serial_number(int focuser_id) {
     return oss.str();
 }
 
-ZWOEAFFocuserInfo convert_focuser_info(const EAF_INFO& info) {
-    ZWOEAFFocuserInfo out;
+// `out` is a by-value parameter, not a local: gcov charges a returned local's exception cleanup to the closing
+// brace, a line no case can reach (#2878, as #2894).
+ZWOEAFFocuserInfo convert_focuser_info(const EAF_INFO& info, ZWOEAFFocuserInfo out = {}) {
     out.focuser_id = info.ID;
-    out.name = info.Name;
+    out.name = util::sdk_text(info.Name);
     out.max_step = info.MaxStep;
     return out;
 }
@@ -229,6 +229,10 @@ void ZWOEAFSDKWrapper::stop(int focuser_id) {
     pimpl_->table_.call(focuser_id, [&] { throw_on_error(EAFStop(focuser_id), "EAFStop"); });
 }
 
+void ZWOEAFSDKWrapper::reset_position(int focuser_id, int position) {
+    pimpl_->table_.call(focuser_id, [&] { throw_on_error(EAFResetPostion(focuser_id, position), "EAFResetPostion"); });
+}
+
 int ZWOEAFSDKWrapper::get_max_step(int focuser_id) {
     int max_step = 0;
     pimpl_->table_.call(focuser_id, [&] { throw_on_error(EAFGetMaxStep(focuser_id, &max_step), "EAFGetMaxStep"); });
@@ -265,6 +269,12 @@ std::string ZWOEAFSDKWrapper::get_firmware_version(int focuser_id) {
     std::ostringstream oss;
     oss << static_cast<int>(major) << "." << static_cast<int>(minor) << "." << static_cast<int>(build);
     return oss.str();
+}
+
+std::string ZWOEAFSDKWrapper::get_type(int focuser_id) {
+    EAF_TYPE type{};
+    pimpl_->table_.call(focuser_id, [&] { throw_on_error(EAFGetType(focuser_id, &type), "EAFGetType"); });
+    return util::sdk_text(type.type);
 }
 
 std::string ZWOEAFSDKWrapper::get_sdk_version() {

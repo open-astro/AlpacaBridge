@@ -98,20 +98,27 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   the handle in that window. `with_handle()` (mirroring ToupTek's helper of the same name) takes
   `mutex_` for the whole validate-then-call sequence; `handle_value()` no longer exists; if a
   future property setter needs the SDK handle, go through `with_handle()`, not a bare handle copy.
-- **`with_handle()`/`mutex_` alone does not serialize against the exposure worker thread** (review
-  PR #485 round 3) — `run_exposure()` (the `exposure_thread_` body) makes its libgphoto2 calls
-  (`gp_camera_capture()`/bulb loop) *without* holding `mutex_`, and `exposure_active_` is cleared
-  to `false` *before* the thread has actually left the SDK in two places: `stop_exposure()` stores
-  `false` then joins, and the `get_camera_state()` watchdog force-clears it with no join at all
-  (a truly wedged capture has no cancel primitive in libgphoto2, so that one stays a documented,
-  accepted gap). A setter like `set_gain()` that only checked `exposure_active_.load()` under
-  `with_handle()`'s `mutex_` could still slip an SDK call in during the narrow window after
-  `stop_exposure()` clears the flag but before `exposure_thread_.join()` returns, corrupting the
-  shared PTP session. Fix: `set_gain()` now takes `exposure_lifecycle_mutex_` (same mutex
-  `start_exposure()`/`stop_exposure()` hold for their setup-or-join duration, same lock order as
-  everywhere else in this class — lifecycle mutex first, then `mutex_`) before its `with_handle()`
-  call, so it blocks until any in-flight `exposure_thread_` has actually been joined. Any future
-  SDK-touching setter needs the same `exposure_lifecycle_mutex_` guard, not just `with_handle()`.
+- **The exposure runs in a `util::CaptureSession`** ([decision 0020](../../docs/decisions/0020-capture-session.md),
+  issues #1982 and #3331; row `adopted`). The body (`run_exposure()`) makes its libgphoto2 calls
+  (`gp_camera_capture()`, the bulb and mirror lock-up pumps) *without* holding `mutex_`, and libgphoto2
+  serves one caller per handle, so `with_handle()`/`mutex_` alone does not keep a setter off the handle
+  the body is using (review PR #485 round 3). The session's settings lock does: `set_gain()` refuses with
+  `InvalidOperation` while `session_.settings_locked()` (a start reserved, Exposing, or a body a stop or
+  the watchdog ended that is still returning with no frame), checked under `mutex_`, the lock
+  `start_exposure()` reserves its start under; the ROI and bin setters call
+  `session_.ensure_settings_unlocked()` there too. `start_exposure()` refuses the same way before its
+  mirror lock-up read, so that SDK call never runs beside a body still inside libgphoto2. libgphoto2 has
+  no capture-cancel primitive: a body the watchdog failed or an abort cancelled inside a native
+  `gp_camera_capture()` stays there until the call returns. So AbortExposure and StopExposure call
+  `session_.cancel()` and return (rule 5, the ZWO pattern); StartExposure (after its reservation, so an
+  abort during the wait is recorded and a disconnect raises NotConnected, rules 8 and 9) and each of those
+  setters first wait for that body with `session_.wait_until_idle()`, without `mutex_`, up to `kBodyStopWait` (40 s:
+  the 30 s longest native shutter plus the download, which also covers the 15 s aborted bulb frame wait;
+  not measured on a rig), and refuse only if it outlasts that; a disconnect joins it. Each bulb and mirror
+  lock-up pump slice is the poll step, and every pass goes through a zero `CaptureControl::wait_for`, so
+  the watchdog deadline ends the exposure with no getter (rule 4). Any future SDK-touching setter checks
+  the settings lock the same way, after the same wait, not just `with_handle()`. LastExposureDuration is the actual length (rule 7): the native shutter speed
+  set, or the held open-to-close time, passed to `CaptureControl::image_ready()`.
 - **`fallback_unique_id()` keys on `device_number_`, not the libgphoto2 USB port string** (review PR
   #485 round 4). Since [decision 0018](../../docs/decisions/0018-persisted-unique-id.md) the
   `UniqueID` a client sees is the ID the router stores for the configured device; this fallback
@@ -141,8 +148,8 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   named/discrete gain lists. If a future non-ISO-list camera type is added to this vendor, don't
   reflexively copy this shape — it exists because ISO specifically is a fixed list on this
   hardware class.
-- **Offset is unsupported** (`PropertyNotImplemented`/`NotImplemented`, unconditionally, no
-  `ensure_connected()` gate) — DSLRs have no analog-offset register concept over PTP.
+- **Offset is unsupported** (`NotConnected` while disconnected, issue #1919, then
+  `NotImplemented`) — DSLRs have no analog-offset register concept over PTP.
 - **Bulb capture has two mechanisms: the standalone `"bulb"` toggle widget (Nikon) or, on Canon
   bodies without it, the `eosremoterelease` press/release pair (`Press Full MF` / `Release` on the bundled libgphoto2 2.5.34, `Press Full` / `Release Full` before it) plus the
   shutter-speed `"bulb"` choice (see the Canon paragraph below).** The toggle path (confirmed present in
@@ -237,3 +244,7 @@ no prebuilt binary under `external/`, so Step 4's SDK cleanup checklist does not
   throws `NotImplemented` once connected (matches `CanPulseGuide=false`).
 - **`HasShutter=true`** — the one camera vendor in this project where that's actually true (every
   CMOS SDK camera here reports `false`); a DSLR has a real mechanical shutter.
+
+### Testing the libgphoto2 wrapper
+
+The isolated C API fake selects a camera by port. Use `fail_next(Call, result)` to inject one failure and `resources()` to check the live counts of handles, initialized sessions, widgets and files. Inspect `device(port)` for camera-specific widget, image and event state. The counts establish resource balance across the fake. They do not identify which camera received an individual call. These controls are the libgphoto2 alternative to the scripted return sequences and per-call ledger described in the shared testing instructions.

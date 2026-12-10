@@ -11,8 +11,10 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
+#include <alpacacore/util/camera_frame_request.h>
+#include <alpacacore/util/capture_session.h>
+#include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
-#include <alpacacore/util/last_exposure.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/gphoto/gphoto_camera_driver.h>
@@ -30,13 +32,13 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <thread>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -45,6 +47,20 @@ namespace alpacacore::vendor::gphoto {
 namespace {
 
 constexpr const char* kLogTag = "GPhoto";
+
+// The frame-request texts (#2261) in GPhoto's words. A DSLR bins 1 only.
+constexpr util::CameraRequestTexts kRequestTexts = [] {
+    util::CameraRequestTexts texts;
+    texts.duration_overflow = "Exposure duration out of range";
+    texts.bin_not_positive = "Binning not supported by DSLR cameras";
+    texts.bin_not_supported = "Binning not supported by DSLR cameras";
+    texts.start_negative = "ROI start must be non-negative";
+    texts.frame_size_not_positive = "ROI is not valid for exposure";
+    texts.frame_above_sensor = "ROI extends beyond sensor bounds";
+    return texts;
+}();
+static_assert(util::all_texts_set(kRequestTexts), "every frame-request text is set");
+constexpr int kDslrBins[] = {1};
 
 std::string to_lower(std::string_view s) {
     std::string out(s);
@@ -136,6 +152,10 @@ std::optional<CachedSensorGeometry> load_cached_sensor_geometry(const std::strin
     return std::nullopt;
 }
 
+CachedSensorGeometry cached_geometry_of(const DecodedFrame& d) {
+    return {d.width, d.height, d.bayer_offset_x, d.bayer_offset_y, d.max_adu};
+}
+
 void store_cached_sensor_geometry(const std::string& model, const CachedSensorGeometry& g) {
     if (model.find('\t') != std::string::npos || model.find('\n') != std::string::npos) {
         return;  // Defensive: a model string can't corrupt the flat-file format.
@@ -185,8 +205,15 @@ void store_cached_sensor_geometry(const std::string& model, const CachedSensorGe
 // under different regional names, so they appear as separate entries here
 // with identical values -- libgphoto2 reports whichever name matches the
 // camera's actual USB product ID, which varies by region for some bodies.
-const std::unordered_map<std::string, double>& known_pixel_size_um_table() {
-    static const std::unordered_map<std::string, double> table = {
+// A constant array, not a map built at first use: nothing runs to construct it. Searched in order; each model
+// appears once.
+struct KnownPixelSize {
+    std::string_view model;
+    double um;
+};
+
+std::span<const KnownPixelSize> known_pixel_size_um_table() {
+    static constexpr KnownPixelSize table[] = {
         {"Canon Digital Rebel XT", 6.4},
         {"Canon EOS 1000D", 5.7},
         {"Canon EOS 100D", 4.3},
@@ -366,12 +393,16 @@ std::string strip_connection_mode_suffix(const std::string& model) {
     return model;
 }
 
+std::optional<double> find_known_pixel_size_um(std::string_view model) {
+    for (const auto& entry : known_pixel_size_um_table()) {
+        if (entry.model == model) return entry.um;
+    }
+    return std::nullopt;
+}
+
 double lookup_known_pixel_size_um(const std::string& model) {
-    const auto& table = known_pixel_size_um_table();
-    auto it = table.find(model);
-    if (it != table.end()) return it->second;
-    it = table.find(strip_connection_mode_suffix(model));
-    return it != table.end() ? it->second : 0.0;
+    if (const auto um = find_known_pixel_size_um(model)) return *um;
+    return find_known_pixel_size_um(strip_connection_mode_suffix(model)).value_or(0.0);
 }
 
 }  // namespace
@@ -389,16 +420,17 @@ public:
           sdk_(sdk),
           decoder_(decoder),
           clock_(clock),
-          options_(options) {
+          options_(options),
+          session_(kLogTag, clock_, kWatchdogMargin, kBodyStopWait) {
         preload_camera_info_locked();
     }
 
     ~GPhotoCameraDriver() override {
         shutdown_connection();
-        stop_exposure_thread();
+        session_.disconnect_and_join();  // the body is gone before the camera closes
         if (connected_.load()) {
             try {
-                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall)
+                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall): most-derived class
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN(kLogTag, "Error during destruction: " + std::string(e.what()));
             }
@@ -412,7 +444,8 @@ public:
     std::string get_name() const override {
         const_cast<GPhotoCameraDriver*>(this)->refresh_cached_camera_info_if_needed();
         std::lock_guard<std::mutex> lock(mutex_);
-        return camera_info_valid_ ? camera_info_.model : "DSLR / Mirrorless Camera";
+        // libgphoto2's model starts with the camera's maker, so it is brand + model once its qualifiers are gone.
+        return camera_info_valid_ ? util::without_qualifiers(camera_info_.model) : "GPhoto Camera";
     }
 
     DeviceType get_device_type() const override { return DeviceType::Camera; }
@@ -431,7 +464,14 @@ public:
         return "GPHOTO_" + std::to_string(device_number_);
     }
 
-    std::string get_description() const override { return "DSLR / Mirrorless Camera Driver"; }
+    // A qualifier the Name drops ("(Control)") is kept here, with the model as libgphoto2 reports it.
+    std::string get_description() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (camera_info_valid_ && util::without_qualifiers(camera_info_.model) != camera_info_.model) {
+            return "DSLR / Mirrorless Camera Driver, " + camera_info_.model;
+        }
+        return "DSLR / Mirrorless Camera Driver";
+    }
     std::string get_driver_info() const override { return "AlpacaCore GPhoto Camera Driver"; }
     std::string get_driver_version() const override { return alpacacore::kVersion; }
 
@@ -444,18 +484,20 @@ public:
     int get_interface_version() const override { return 4; }  // ICameraV4 (Platform 7)
 
     bool get_connected() const override { return connected_.load(); }
-    void connect() override { start_connection_task(true); }
-    void disconnect() override { start_connection_task(false); }
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
         // Decision 0016 rule 4 and driver-lifecycle #528: transition_mutex_ serialises every sync transition, so the
         // handshake and the close run with mutex_ released and getters answer meanwhile. No getter takes it.
         std::lock_guard<std::mutex> transition_lock(transition_mutex_);
-        std::unique_lock<std::mutex> lifecycle_lock(exposure_lifecycle_mutex_, std::defer_lock);
-        if (!connected) {
-            lifecycle_lock.lock();
-            stop_exposure_thread();
+        // Join the exposure body before mutex_ (decision 0020 rules 6 and 8): a disconnect always does, so the body
+        // is gone before the close and a StartExposure in the gap raises NotConnected from the closed session. A
+        // connect from disconnected does too: a camera that left the USB bus keeps its failed body and its message
+        // until this reconnect clears them. libgphoto2 has no capture cancel, so the join waits for a native
+        // capture to return, and for a stopped bulb or mirror lock-up body's brief wait for its discarded frame
+        // (decision 0020 rule 5). transition_mutex_ keeps it apart from the connect's session_.open().
+        if (!connected || !connected_.load()) {
+            session_.disconnect_and_join();
         }
         std::unique_lock<std::mutex> lock(mutex_);
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
@@ -529,7 +571,7 @@ public:
             camera_info_valid_ = true;
             pixel_size_um_ = lookup_known_pixel_size_um(info.model);
             apply_widget_config_locked(std::move(config));
-            reset_exposure_state_locked();
+            session_.open();
 
             // connected_ is published last on every path (review PR #485): AsyncConnectable's pending-disconnect
             // contract reads connected_==true as "this connect's work is done", and ensure_connected() keeps every
@@ -569,37 +611,14 @@ public:
         // Disconnecting: publish disconnected before closing the SDK handle
         // so a racing operational call fails fast at its connection check
         // instead of hitting a just-closed camera (driver-lifecycle.instructions.md disconnect
-        // rule). The exposure worker is already joined, and exposure_lifecycle_mutex_ stays held across the
-        // close, so no exposure starts in the gap; the close then runs with mutex_ released.
+        // rule). The exposure body is already joined and the session closed, so no exposure starts in the gap; the
+        // close then runs with mutex_ released.
+        // connected_ was true, so handle_ is the open handle: the two change together under mutex_.
         const int close_handle = handle_;
         handle_ = -1;
-        reset_exposure_state_locked();
         connected_.store(false);
-        if (close_handle < 0) {
-            return;
-        }
         lock.unlock();
         sdk.close_camera(close_handle);
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // --- CameraDriver: sensor geometry ---
@@ -618,30 +637,27 @@ public:
     // for the history of this tradeoff.
 
     int get_bayer_offset_x() const override {
+        ensure_connected();  // NotConnected before the geometry answer (#1919)
         std::lock_guard<std::mutex> lock(mutex_);
         require_geometry_known_locked();
         return bayer_offset_x_;
     }
 
     int get_bayer_offset_y() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         require_geometry_known_locked();
         return bayer_offset_y_;
     }
 
     int get_bin_x() const override { return 1; }
-    void set_bin_x(int bin_x) override { reject_non_unity_bin(bin_x); }
+    void set_bin_x(int bin_x) override { set_bin(bin_x); }
     int get_bin_y() const override { return 1; }
-    void set_bin_y(int bin_y) override { reject_non_unity_bin(bin_y); }
+    void set_bin_y(int bin_y) override { set_bin(bin_y); }
 
     CameraState get_camera_state() const override {
         ensure_connected();
-        if (exposure_active_.load()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (expire_exposure_locked()) return CameraState::Idle;
-            return CameraState::Exposing;
-        }
-        return CameraState::Idle;
+        return session_.camera_state();
     }
 
     int get_camera_x_size() const override {
@@ -740,34 +756,19 @@ public:
     }
 
     void set_gain(int gain) override {
-        ensure_connected();
-        // Review PR #485 round 3: exposure_active_ alone is not a safe "is
-        // the SDK busy" gate -- stop_exposure() and the get_camera_state()
-        // watchdog both clear it *before* run_exposure()'s thread has
-        // actually left libgphoto2 (stop_exposure() clears it, then joins;
-        // the watchdog clears it with no join at all). A set_gain() that
-        // only checked the flag could slip an SDK call in on the same
-        // handle while the exposure thread was still inside
-        // gp_camera_capture(), corrupting the shared PTP session.
-        //
-        // Taking exposure_lifecycle_mutex_ here -- the same mutex
-        // start_exposure()/stop_exposure() hold for their setup-or-join
-        // duration -- blocks set_gain() until any in-flight
-        // exposure_thread_ has actually been joined, matching the lock
-        // order used everywhere else in this class (lifecycle mutex,
-        // then mutex_). This closes the ordinary StopExposure/SetGain
-        // race. It does not (and cannot) close the watchdog's forced-idle
-        // case: libgphoto2 has no capture-cancel primitive, so a thread
-        // truly wedged inside the SDK past the watchdog deadline is a
-        // pre-existing, documented limitation (see the watchdog's own log
-        // message in get_camera_state()), not something a mutex can fix.
-        std::lock_guard<std::mutex> lifecycle_lock(exposure_lifecycle_mutex_);
+        // The connection check is with_handle's, under mutex_. The ISO write is an SDK call on the handle the exposure
+        // body uses, and libgphoto2 serves one caller per handle (review PR #485 round 3). The session's settings lock
+        // covers a start being reserved, Exposing, and a body that a stop or the watchdog ended but that is still
+        // inside the SDK (libgphoto2 has no capture cancel), so the write never runs beside the body: it first waits
+        // up to kBodyStopWait for such a body (decision 0020 rule 5), without mutex_, and is refused if the body
+        // outlasts that. Checked under mutex_, the lock start_exposure reserves its start under (rule 9).
+        (void)session_.wait_until_idle();
         with_handle([&](int handle) {
             require_iso_supported_locked();
             if (gain < 0 || gain >= static_cast<int>(iso_choices_.size())) {
                 throw AlpacaException("Gain index out of range", AlpacaError::InvalidValue);
             }
-            if (exposure_active_.load()) {
+            if (session_.settings_locked()) {
                 throw AlpacaException("Cannot change ISO during an exposure", AlpacaError::InvalidOperation);
             }
             const std::string& choice = iso_choices_[static_cast<std::size_t>(gain)];
@@ -806,37 +807,26 @@ public:
 
     ImageArray get_image_array() const override {
         ensure_connected();
-        std::lock_guard<std::mutex> lock(mutex_);
-        throw_if_exposure_failed_locked();
-        if (!last_exposure_valid_ || !image_ready_ || !image_cached_) {
-            throw AlpacaException::asked_too_early("Image not ready");
-        }
-        return last_image_;
+        return *session_.image();
     }
 
     std::string get_image_array_variant() const override { return "Int32"; }
 
     bool get_image_ready() const override {
         ensure_connected();
-        std::lock_guard<std::mutex> lock(mutex_);
-        throw_if_exposure_failed_locked();
-        return last_exposure_valid_ && image_ready_ && image_cached_;
+        return session_.image_ready();
     }
 
     bool get_is_pulse_guiding() const override { return false; }
 
     double get_last_exposure_duration() const override {
         ensure_connected();
-        std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected();
-        return published_exposure_.duration();
+        return session_.last_exposure_duration();
     }
 
     std::chrono::system_clock::time_point get_last_exposure_start_time() const override {
         ensure_connected();
-        std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected();
-        return published_exposure_.start_time();
+        return session_.last_exposure_start_time();
     }
 
     int get_max_adu() const override {
@@ -851,13 +841,13 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return num_x_;
     }
-    void set_num_x(int num_x) override { set_roi_dimension_locked(&num_x_, num_x); }
+    void set_num_x(int num_x) override { set_roi_dimension_locked(&num_x_, num_x, util::check_frame_size); }
 
     int get_num_y() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         return num_y_;
     }
-    void set_num_y(int num_y) override { set_roi_dimension_locked(&num_y_, num_y); }
+    void set_num_y(int num_y) override { set_roi_dimension_locked(&num_y_, num_y, util::check_frame_size); }
 
     int get_offset() const override {
         ensure_connected();
@@ -882,15 +872,7 @@ public:
 
     double get_percent_completed() const override {
         ensure_connected();
-        if (!exposure_active_.load()) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            return image_ready_ ? 100.0 : 0.0;
-        }
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (last_exposure_duration_ <= 0.0 || !pending_progress_start_) return 0.0;
-        double elapsed = std::chrono::duration<double>(clock_.now() - *pending_progress_start_).count();
-        double percent = (elapsed / last_exposure_duration_) * 100.0;
-        return std::clamp(percent, 0.0, 100.0);
+        return session_.percent_completed();  // against the requested duration, from the shutter open
     }
 
     // 0.0 (ASCOM "unknown") unless this exact model is in the static
@@ -937,13 +919,13 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return start_x_;
     }
-    void set_start_x(int start_x) override { set_roi_dimension_locked(&start_x_, start_x); }
+    void set_start_x(int start_x) override { set_roi_dimension_locked(&start_x_, start_x, util::check_frame_start); }
 
     int get_start_y() const override {
         std::lock_guard<std::mutex> lock(mutex_);
         return start_y_;
     }
-    void set_start_y(int start_y) override { set_roi_dimension_locked(&start_y_, start_y); }
+    void set_start_y(int start_y) override { set_roi_dimension_locked(&start_y_, start_y, util::check_frame_start); }
 
     double get_sub_exposure_duration() const override {
         ensure_connected();
@@ -965,19 +947,12 @@ public:
     void start_exposure(double duration, bool light) override {
         (void)light;  // A DSLR's mechanical shutter always opens; dark frames require capping the lens.
 
-        if (!std::isfinite(duration) || duration < 0.0) {
-            throw AlpacaException("Exposure duration must be finite and non-negative", AlpacaError::InvalidValue);
-        }
+        // #2259 canonical order (util/camera_frame_request.h), then GPhoto's static 3600 s cap (a vendor limit), all
+        // before the connection check.
+        util::check_exposure_duration(duration, kRequestTexts);
         if (duration > 3600.0) {
             throw AlpacaException("Exposure duration out of range", AlpacaError::InvalidValue);
         }
-
-        std::lock_guard<std::mutex> lifecycle_lock(exposure_lifecycle_mutex_);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            validate_exposure_locked(duration);
-        }
-        stop_exposure_thread();
 
         int active_handle;
         std::string shutter_choice;
@@ -985,18 +960,43 @@ public:
         double actual_duration;
         bool use_bulb;
         bool use_mlu;
+        std::chrono::nanoseconds margin;
+        // Decision 0020 rule 9: reserved under mutex_ first, so an ISO or ROI write cannot slip in before
+        // session_.start() publishes Exposing, a closed session raises NotConnected (rule 8), and an AbortExposure
+        // that arrives during the wait below is recorded, not lost. A refused or throwing start releases it.
+        util::CaptureReservation reservation;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             validate_exposure_locked(duration);
+            reservation = session_.reserve();
+        }
+        // An aborted body still in libgphoto2 (rule 5), waited for without mutex_ (rule 6), the reservation held.
+        const bool idle = session_.wait_until_idle();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            // A disconnect during the wait dropped the reservation (rule 8); its join keeps the session busy, so this
+            // comes before the body check below.
+            if (!session_.starting()) {
+                throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
+            }
+            ensure_connected();
+            // The mirror lock-up read below is an SDK call, and libgphoto2 serves one caller per handle: a body that
+            // the watchdog failed, or that an abort cancelled, can still be inside it past kBodyStopWait (there is no
+            // capture cancel), so the start is refused rather than read beside it. A body that has published its
+            // frame makes no more SDK calls, and session_.start() waits for it to return.
+            if (!idle && (session_.failure() || !session_.image_ready())) {
+                throw AlpacaException("GPhoto: an exposure is in progress or still finishing; try again",
+                                      AlpacaError::InvalidOperation);
+            }
             active_handle = handle_;
             // Follow the camera's own mirror lock-up menu setting; the driver never writes it. With it on, the
             // body answers gp_camera_capture only after a 60 s timeout, so the shutter is fired with two
             // eosremoterelease press/release pairs (mlu_capture_with_abort). A body that cannot do that must
-            // fail here, before the worker starts, rather than stall.
+            // fail here, before the exposure starts, rather than stall.
             try {
                 use_mlu = mirror_lockup_on(active_handle);
             } catch (const GPhotoDeviceGoneException& e) {
-                // Same teardown as a worker that finds the camera gone (#1064): report disconnected so the
+                // Same teardown as an exposure body that finds the camera gone (#1064): report disconnected so the
                 // client reconnects, instead of leaving Connected true on a dead handle.
                 mark_device_gone_locked(active_handle);
                 throw AlpacaException(std::string("Camera is no longer connected: ") + e.what(),
@@ -1027,63 +1027,52 @@ public:
             }
             shutter_widget_name = shutter_widget_name_;
 
-            last_exposure_duration_ = duration;
-            pending_progress_start_.reset();
-            last_exposure_valid_ = true;
-            image_ready_ = false;
-            image_cached_ = false;
-            exposure_failed_ = false;
-            exposure_error_.clear();
-            abort_requested_.store(false);
-            // Generous watchdog margin over the requested duration: USB
-            // transfer of a 20+MB RAW file plus libgphoto2/PTP overhead. A
-            // bulb capture also gets the whole window bulb_capture_with_abort
-            // may spend waiting for the frame after the shutter closes, so
-            // the watchdog never declares Idle while that wait is still
-            // legitimately running. A mirror lock-up exposure waits for its
-            // frame the same way (it has no gp_camera_capture to return it) and
-            // also spends the settle between its two presses.
-            auto duration_margin = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                                       std::chrono::duration<double>(duration)) +
-                                   std::chrono::seconds(60);
+            // The watchdog margin over the requested duration (decision 0020 rule 4, #1979): USB transfer of a
+            // 20+MB RAW file plus libgphoto2/PTP overhead. A bulb capture also gets the whole window
+            // bulb_capture_with_abort may spend waiting for the frame after the shutter closes, so the watchdog
+            // never fails the exposure while that wait is still legitimately running. A mirror lock-up exposure
+            // waits for its frame the same way (it has no gp_camera_capture to return it) and also spends the
+            // settle between its two presses.
+            margin = kWatchdogMargin;
             if (use_bulb || use_mlu) {
-                duration_margin += bulb_file_wait_for(duration);
+                margin += bulb_file_wait_for(duration);
             }
             if (use_mlu) {
-                duration_margin +=
-                    std::chrono::duration_cast<std::chrono::steady_clock::duration>(options_.mirror_lockup_settle);
+                margin += options_.mirror_lockup_settle;
             }
-            exposure_deadline_ = clock_.now() + duration_margin;
-            exposure_deadline_valid_ = true;
-            exposure_active_.store(true);
         }
 
-        exposure_thread_ = std::thread(
-            [this, active_handle, shutter_choice, shutter_widget_name, use_bulb, use_mlu, duration, actual_duration]() {
-                run_exposure(active_handle, shutter_choice, shutter_widget_name, use_bulb, use_mlu, duration,
-                             actual_duration);
-            });
+        // With no driver mutex held (decision 0020 rule 6). A start the session refuses (closed by a disconnect,
+        // or the previous body still finishing past kStartTimeout) runs no body. PercentCompleted runs against the
+        // requested duration; LastExposureDuration is the actual one the body reports (rule 7).
+        if (session_.start(
+                std::move(reservation), duration,
+                [this, active_handle, shutter_choice, shutter_widget_name, use_bulb, use_mlu, duration,
+                 actual_duration](util::CaptureControl& c) {
+                    run_exposure(c, active_handle, shutter_choice, shutter_widget_name, use_bulb, use_mlu, duration,
+                                 actual_duration);
+                },
+                margin)) {
+            ALPACA_LOG_DEBUG(kLogTag, "StartExposure ended by an AbortExposure that arrived while it started");
+        }
     }
 
+    // AbortExposure and StopExposure are one call. libgphoto2 has no capture-cancel primitive, so there is no SDK
+    // stop, and the body's own stop can outlast one poll step: cancel() ends the exposure and returns without joining
+    // the body (decision 0020 rule 5, the ZWO pattern). The body ends on its own thread. A bulb or mirror lock-up body
+    // sees the stop at its next event pump slice, closes the shutter early (a mirror lock-up stop cuts the settle
+    // short and still fires the second press/release pair, the mirror being up), then waits up to
+    // kAbortedBulbFileWait for the frame and discards it. A native gp_camera_capture() returns after its shutter and
+    // download. StartExposure and a refused setting wait up to kBodyStopWait for that body; a disconnect joins it.
+    // With nothing exposing it stops nothing: a Ready frame, LastExposure* and a kept failure stay (rule 3).
     void stop_exposure() override {
         ensure_connected();
-        std::lock_guard<std::mutex> lifecycle_lock(exposure_lifecycle_mutex_);
-        // For a bulb capture this closes the shutter early (checked inside
-        // the sleep loop in run_exposure). For a native shutter-speed
-        // capture, libgphoto2 has no capture-cancel primitive: gp_camera_
-        // capture() is a single blocking call, so "abort" here can only wait
-        // for it to finish naturally (bounded by the longest native shutter
-        // choice, typically <=30s) rather than truly interrupt it. A mirror
-        // lock-up exposure has no such call: an abort cuts the settle short and
-        // still fires the second press/release pair (the mirror is up), then
-        // run_exposure discards the frame.
-        stop_exposure_thread();
-        std::lock_guard<std::mutex> lock(mutex_);
-        image_ready_ = false;
-        image_cached_ = false;
-        exposure_failed_ = false;
-        exposure_error_.clear();
-        exposure_deadline_valid_ = false;
+        // A StartExposure between its reservation and Exposing: the session records the abort and that start applies
+        // it as it publishes, so no body runs (rule 9).
+        if (session_.record_abort()) {
+            return;
+        }
+        session_.cancel();
     }
 
 private:
@@ -1157,26 +1146,20 @@ private:
     int start_x_{0};
     int start_y_{0};
 
-    mutable bool image_ready_{false};
-    mutable bool image_cached_{false};
-    mutable ImageArray last_image_{};
-    double last_exposure_duration_{0.0};  // requested; PercentCompleted's denominator
-    std::optional<util::TaskClock::clock::time_point> pending_progress_start_;
-    bool last_exposure_valid_{false};
-    // Last successful image only; in-flight timing stays local to the exposure worker.
-    util::LastExposure published_exposure_;
     std::optional<double> sensor_temperature_;
 
-    mutable std::atomic<bool> exposure_active_{false};
-    // Set when the exposure worker fails or its deadline expires; cleared by StartExposure, AbortExposure and
-    // disconnect. Both guarded by mutex_.
-    mutable bool exposure_failed_{false};
-    mutable std::string exposure_error_;
-    std::atomic<bool> abort_requested_{false};
-    std::thread exposure_thread_;
-    std::mutex exposure_lifecycle_mutex_;
-    mutable std::chrono::steady_clock::time_point exposure_deadline_{};
-    mutable bool exposure_deadline_valid_{false};
+    // The watchdog margin over the requested duration; a bulb or mirror lock-up exposure adds its file wait and
+    // settle per start (start_exposure).
+    static constexpr std::chrono::seconds kWatchdogMargin{60};
+    // The session's start bound (decision 0020 rules 2 and 5): how long StartExposure and a setting refused while the
+    // session is busy wait for a body an abort cancelled. A native gp_camera_capture runs to the end of its shutter
+    // (30 s, the longest native speed of every body tested) plus the RAW download; a stopped bulb or mirror lock-up
+    // body sends its close and waits up to kAbortedBulbFileWait (15 s) for the discarded frame. Not measured on a
+    // rig (#3331); a body that outlasts it is refused with InvalidOperation.
+    static constexpr std::chrono::milliseconds kBodyStopWait{40000};
+    // The exposure: state, frame, LastExposure*, watchdog and kept failure (decision 0020). Its mutex is a leaf under
+    // mutex_. Declared last, so it is destroyed first; the destructor has already joined its body.
+    util::CaptureSession session_;
 
     void ensure_connected() const {
         if (!connected_.load()) {
@@ -1193,7 +1176,9 @@ private:
     template <typename Fn>
     auto with_handle(Fn&& fn) const -> decltype(fn(0)) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (handle_ < 0) {
+        // Under mutex_, so a disconnect cannot land between the check and the call. connected_ (not just handle_)
+        // keeps the call off the handle while a connect is still priming it.
+        if (!connected_.load() || handle_ < 0) {
             throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
         }
         return fn(handle_);
@@ -1212,54 +1197,28 @@ private:
         }
     }
 
-    static void reject_non_unity_bin(int value) {
-        if (value != 1) {
-            throw AlpacaException("Binning not supported by DSLR cameras", AlpacaError::InvalidValue);
-        }
-    }
-
-    void reset_exposure_state_locked() {
-        image_ready_ = false;
-        image_cached_ = false;
-        last_exposure_duration_ = 0.0;
-        pending_progress_start_.reset();
-        last_exposure_valid_ = false;
-        published_exposure_.clear();
-        exposure_active_.store(false);
-        exposure_deadline_valid_ = false;
-        exposure_failed_ = false;
-        exposure_error_.clear();
-        abort_requested_.store(false);
-    }
-
-    void stop_exposure_thread() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            abort_requested_.store(true);
-            exposure_active_.store(false);
-        }
-        if (exposure_thread_.joinable()) {
-            exposure_thread_.join();
-        }
+    // The DSLR's one bin is known without the camera, so the supported-bin check runs with no connection check.
+    // Then the exposing check (#2259 step 4), which a disconnected camera passes: its session is idle.
+    void set_bin(int value) {
+        util::check_bin(value, kRequestTexts);
+        util::check_bin_supported(value, kDslrBins, kRequestTexts);
+        (void)session_.wait_until_idle();  // an aborted body (rule 5); refused below if it outlasts kBodyStopWait
+        std::lock_guard<std::mutex> lock(mutex_);
+        session_.ensure_settings_unlocked();
     }
 
     double get_exposure_max_locked() const { return has_bulb_ ? 3600.0 : max_native_shutter_seconds_; }
 
+    // ExposureMax stays GPhoto's own check (vendor reason): the duration maps to the nearest shutter speed, not to
+    // microseconds. The frame is checked once the sensor size is known (the priming capture or a first exposure).
     void validate_exposure_locked(double duration) const {
         ensure_connected();
         if (duration > get_exposure_max_locked()) {
             throw AlpacaException("Exposure duration out of range", AlpacaError::InvalidValue);
         }
         if (geometry_known_) {
-            if (num_x_ <= 0 || num_y_ <= 0) {
-                throw AlpacaException("ROI is not valid for exposure", AlpacaError::InvalidValue);
-            }
-            if (start_x_ < 0 || start_y_ < 0 || start_x_ >= camera_x_size_ || start_y_ >= camera_y_size_) {
-                throw AlpacaException("Start position outside sensor bounds", AlpacaError::InvalidValue);
-            }
-            if (start_x_ + num_x_ > camera_x_size_ || start_y_ + num_y_ > camera_y_size_) {
-                throw AlpacaException("ROI extends beyond sensor bounds", AlpacaError::InvalidValue);
-            }
+            util::check_frame_on_sensor(util::CameraFrame{1, 1, num_x_, num_y_, start_x_, start_y_}, camera_x_size_,
+                                        camera_y_size_, kRequestTexts);
         }
     }
 
@@ -1279,12 +1238,15 @@ private:
         return *best;
     }
 
-    void set_roi_dimension_locked(int* field, int value) {
+    // #2259 canonical order: the static value check (util/camera_frame_request.h, check_frame_size for NumX/NumY,
+    // check_frame_start for StartX/StartY) precedes the connection check, and the exposing check follows it, under the
+    // mutex_ start_exposure reserves its start under (decision 0020 rule 9). The sensor bound stays at StartExposure.
+    void set_roi_dimension_locked(int* field, int value, void (*check)(int, const util::CameraRequestTexts&)) {
+        check(value, kRequestTexts);
         ensure_connected();
+        (void)session_.wait_until_idle();  // an aborted body (rule 5); refused below if it outlasts kBodyStopWait
         std::lock_guard<std::mutex> lock(mutex_);
-        if (value < 0) {
-            throw AlpacaException("ROI value must be non-negative", AlpacaError::InvalidValue);
-        }
+        session_.ensure_settings_unlocked();
         *field = value;
     }
 
@@ -1454,7 +1416,7 @@ private:
     // Called once, without mutex_ held, right after a brand-new camera model
     // (never before cached on this rig) finishes connecting. Takes one
     // throwaway capture purely to learn geometry via libraw, discards the
-    // pixel data (never touches last_image_/image_ready_ -- this must not
+    // pixel data (never touches the exposure session -- this must not
     // look like a real exposure to the ASCOM client), and persists the
     // result so this cost is never paid again for this model. Best-effort:
     // on any failure, geometry simply stays unknown until the caller's own
@@ -1484,50 +1446,7 @@ private:
             set_geometry_locked(decoded.width, decoded.height, decoded.bayer_offset_x, decoded.bayer_offset_y,
                                 decoded.max_adu, decoded.sensor_type);
         }
-        store_cached_sensor_geometry(model, CachedSensorGeometry{decoded.width, decoded.height, decoded.bayer_offset_x,
-                                                                 decoded.bayer_offset_y, decoded.max_adu});
-    }
-
-    // Requires mutex_ held. A failed exposure is reported by ImageReady and ImageArray while CameraState stays
-    // Idle, so the next StartExposure can run: a sticky Error poisoned every later operation on the ZWO driver,
-    // which reports a failure the same way (issue #1204).
-    void throw_if_exposure_failed_locked() const {
-        if (exposure_failed_) {
-            throw AlpacaException("Exposure failed: " + exposure_error_, AlpacaError::DriverException);
-        }
-    }
-
-    // Requires mutex_ held; late frames fail admission even if no client polled the watchdog.
-    bool expire_exposure_locked() const {
-        if (!exposure_active_.load() || !exposure_deadline_valid_ || clock_.now() < exposure_deadline_) return false;
-        exposure_error_ = "Exposure deadline exceeded";
-        exposure_failed_ = true;
-        image_ready_ = false;
-        image_cached_ = false;
-        exposure_active_.store(false);
-        exposure_deadline_valid_ = false;
-        ALPACA_LOG_WARN(kLogTag,
-                        "Exposure deadline exceeded; discarding frame. "
-                        "Exposure thread may still be blocked inside libgphoto2.");
-        return true;
-    }
-
-    // Record the failure so ImageReady and ImageArray say why. A camera that left the USB bus
-    // (auto power-off) is also reported disconnected, so the client reconnects; reconnecting enumerates the
-    // camera again. Runs on the exposure worker; stop_exposure()/set_connected(false) join it before they
-    // close handle_, so handle_ only changes under mutex_ (here and in mark_device_gone_locked, which
-    // start_exposure also calls from the caller's thread). A stop in progress is not a failure.
-    void record_exposure_failure(int handle, const char* what, bool device_gone) {
-        if (abort_requested_.load()) return;
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!exposure_failed_) {
-            exposure_error_ = what;
-            exposure_failed_ = true;
-        }
-        exposure_active_.store(false);
-        exposure_deadline_valid_ = false;
-        if (!device_gone) return;
-        mark_device_gone_locked(handle);
+        store_cached_sensor_geometry(model, cached_geometry_of(decoded));
     }
 
     // Requires mutex_ held. The camera behind `handle` left the USB bus: forget the handle, report
@@ -1538,18 +1457,21 @@ private:
         connected_.store(false);
         try {
             sdk_.close_camera(handle);
-        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the device is gone
             // The handle belongs to a device that is gone; a close failure adds nothing the caller can act on.
         }
     }
 
-    struct ExposureTiming {
-        double duration{0.0};
-        std::chrono::system_clock::time_point start;
-    };
-
-    void run_exposure(int handle, const std::string& shutter_choice, const std::string& shutter_widget_name,
-                      bool use_bulb, bool use_mlu, double duration, double actual_duration) {
+    // The exposure body, on the session's thread (decision 0020). It keeps the SDK sequence: the shutter choice write,
+    // the native, bulb or mirror lock-up capture, the decode. A stop (AbortExposure, a disconnect, the watchdog) shows
+    // as c.stop_reason(): the bulb pumps see it at their CaptureControl::wait_for on every pass (decision 0020 rule
+    // 4), and a native capture_and_download, which libgphoto2 cannot cancel, returns first (rule 5: AbortExposure
+    // cancels without joining). A stopped body publishes nothing and its failure is not a failure. LastExposureDuration
+    // is the actual length (rule 7): the native shutter speed set, or the held open-to-close time on the task clock for
+    // a bulb or mirror lock-up hold.
+    void run_exposure(util::CaptureControl& c, int handle, const std::string& shutter_choice,
+                      const std::string& shutter_widget_name, bool use_bulb, bool use_mlu, double duration,
+                      double actual_duration) {
         auto& sdk = sdk_;
         try {
             if (!shutter_choice.empty() && !shutter_widget_name.empty()) {
@@ -1557,46 +1479,48 @@ private:
             }
 
             GPhotoCaptureResult capture;
-            ExposureTiming timing{actual_duration, {}};
+            double exposed = actual_duration;
             if (use_mlu) {
-                capture = mlu_capture_with_abort(handle, duration, use_bulb, timing);
+                capture = mlu_capture_with_abort(c, handle, duration, use_bulb, exposed);
             } else if (use_bulb) {
-                capture = bulb_capture_with_abort(handle, duration, timing);
+                capture = bulb_capture_with_abort(c, handle, duration, exposed);
             } else {
                 // Host trigger-call boundary, not a measured photon edge; the camera clock's EXIF time is not UTC.
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    pending_progress_start_ = clock_.now();
-                    timing.start = std::chrono::system_clock::now();
-                }
+                c.exposure_started();
                 capture = sdk.capture_and_download(handle);
             }
-
-            if (!exposure_active_.load()) {
-                // Aborted while the (uncancellable) capture call was still
-                // in flight; discard the frame that arrived after the fact.
-                return;
+            if (stopped(c)) {
+                return;  // stopped while the (uncancellable) capture was in flight: discard the late frame
             }
 
             DecodedFrame decoded = decoder_.decode(capture.data);
-
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (expire_exposure_locked() || !exposure_active_.load()) {
-                // Aborted or expired while the frame was decoding: the image is discarded,
-                // so nothing is applied or published.
-                return;
+            if (stopped(c)) {
+                return;  // stopped while the frame decoded: nothing is applied or published
             }
-            apply_decoded_frame_locked(decoded);
-            image_cached_ = true;
-            image_ready_ = true;
-            published_exposure_.commit(timing.duration, timing.start);
-            exposure_active_.store(false);
-            exposure_deadline_valid_ = false;
+            ImageArray image;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                image = apply_decoded_frame_locked(decoded);
+            }
+            // False when a stop or the watchdog landed since the check: the frame is dropped, and the geometry just
+            // applied is sensor fact and stays.
+            (void)c.image_ready(std::make_shared<const ImageArray>(std::move(image)), exposed);
         } catch (const std::exception& e) {
+            if (stopped(c)) {
+                return;  // a stop in progress is not a failure (the abort's own close may raise, #1064)
+            }
             ALPACA_LOG_WARN(kLogTag, "Exposure failed: " + std::string(e.what()));
-            record_exposure_failure(handle, e.what(), dynamic_cast<const GPhotoDeviceGoneException*>(&e) != nullptr);
+            // A camera that left the USB bus (auto power-off) is also reported disconnected, so the client
+            // reconnects; reconnecting enumerates the camera again. The session keeps the message below.
+            if (dynamic_cast<const GPhotoDeviceGoneException*>(&e) != nullptr) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                mark_device_gone_locked(handle);
+            }
+            throw AlpacaException("Exposure failed: " + std::string(e.what()), AlpacaError::DriverException);
         }
     }
+
+    static bool stopped(const util::CaptureControl& c) { return c.stop_reason() != util::StopReason::None; }
 
     // How long to keep polling for the frame after a bulb (or mirror lock-up) shutter closes. A
     // body with long-exposure noise reduction on holds the file for a second
@@ -1615,21 +1539,23 @@ private:
     // after the close). run_exposure() discards whatever arrives.
     static constexpr auto kAbortedBulbFileWait = std::chrono::seconds(15);
 
-    // Pumps the camera's event queue in short slices for `duration_s` on the TaskClock, or until an abort. The
-    // slices (instead of a sleep) keep a Nikon body seeing the host poll for the whole bulb exposure the way the
-    // gphoto2 CLI's --wait-event does between bulb=1 and bulb=0 (issue #569), and let stop_exposure()/
-    // abort_exposure() end the hold well before the requested time. The hold calls into the SDK, so unlike the
-    // sleep it replaced it can throw. A throw that skipped the close would leave the shutter open, the exact
-    // wedge issue #569 is about, so `close` runs on every way out of the hold and the original failure is
+    // Pumps the camera's event queue in short slices for `duration_s` on the TaskClock, or until the body is stopped.
+    // The slices (instead of a sleep) keep a Nikon body seeing the host poll for the whole bulb exposure the way the
+    // gphoto2 CLI's --wait-event does between bulb=1 and bulb=0 (issue #569), and let a stop (AbortExposure,
+    // StopExposure, a disconnect, the watchdog) end the hold well before the requested time. Each slice is the poll
+    // step, and every pass goes through a zero CaptureControl::wait_for, which applies the watchdog deadline
+    // (decision 0020 rule 4, as the SVBONY camera's read loop). The hold calls into the
+    // SDK, so unlike the sleep it replaced it can throw. A throw that skipped the close would leave the shutter open,
+    // the exact wedge issue #569 is about, so `close` runs on every way out of the hold and the original failure is
     // rethrown afterwards.
-    void hold_with_events(int handle, std::chrono::steady_clock::duration duration,
+    void hold_with_events(util::CaptureControl& c, int handle, std::chrono::steady_clock::duration duration,
                           const std::function<void()>& close) {
         constexpr auto kHoldSlice = std::chrono::milliseconds(100);
         const auto hold_deadline = clock_.now() + duration;
         try {
-            while (!abort_requested_.load()) {
+            while (true) {
                 const auto now = clock_.now();
-                if (now >= hold_deadline) break;
+                if (now >= hold_deadline || !c.wait_for(std::chrono::nanoseconds::zero())) break;
                 const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(hold_deadline - now);
                 sdk_.drain_events(handle, std::min(remaining, std::chrono::milliseconds(kHoldSlice)));
             }
@@ -1644,20 +1570,22 @@ private:
         close();
     }
 
-    // After the shutter closes, polls for the frame in slices up to bulb_file_wait_for(duration_s), checking the
-    // abort flag between slices.
-    GPhotoCaptureResult wait_for_bulb_file(int handle, double duration_s, const char* what = "Bulb capture") {
+    // After the shutter closes, polls for the frame in slices up to bulb_file_wait_for(duration_s). Every pass goes
+    // through a zero CaptureControl::wait_for (decision 0020 rule 4): once it is false (a stop, or the watchdog
+    // deadline) only the short aborted window is left, to consume the discarded frame.
+    GPhotoCaptureResult wait_for_bulb_file(util::CaptureControl& c, int handle, double duration_s,
+                                           const char* what = "Bulb capture") {
         auto& sdk = sdk_;
         using clock = util::TaskClock::clock;
         constexpr auto kFilePollSlice = std::chrono::seconds(1);
 
-        bool aborted = abort_requested_.load();
+        bool aborted = !c.wait_for(std::chrono::nanoseconds::zero());
         auto file_deadline =
             clock_.now() + (aborted ? clock::duration(kAbortedBulbFileWait) : bulb_file_wait_for(duration_s));
         while (true) {
             const auto now = clock_.now();
             if (now >= file_deadline) break;
-            if (!aborted && abort_requested_.load()) {
+            if (!aborted && !c.wait_for(std::chrono::nanoseconds::zero())) {
                 aborted = true;
                 file_deadline = std::min(file_deadline, now + clock::duration(kAbortedBulbFileWait));
             }
@@ -1679,7 +1607,8 @@ private:
 
     // Bulb capture with early-abort support: open the shutter, hold_with_events() for the exposure, close it,
     // then wait_for_bulb_file().
-    GPhotoCaptureResult bulb_capture_with_abort(int handle, double duration_s, ExposureTiming& timing) {
+    GPhotoCaptureResult bulb_capture_with_abort(util::CaptureControl& c, int handle, double duration_s,
+                                                double& held_s) {
         auto& sdk = sdk_;
         using clock = util::TaskClock::clock;
 
@@ -1694,16 +1623,10 @@ private:
         };
         // Elapsed host open/close command boundaries include event-pump overruns, not file wait or decode.
         // Physical shutter latency is camera-dependent and needs rig measurement.
-        util::TaskClock::clock::time_point opened_at;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            opened_at = clock_.now();
-            timing.start = std::chrono::system_clock::now();
-            pending_progress_start_ = opened_at;
-        }
+        c.exposure_started();
         util::TaskClock::clock::time_point held_from;
         const auto shutter_close = [&] {
-            timing.duration = std::chrono::duration<double>(clock_.now() - held_from).count();
+            held_s = std::chrono::duration<double>(clock_.now() - held_from).count();
             if (use_remote_release) {
                 sdk.set_choice_value(handle, "eosremoterelease", remote_release_choice_);
             } else {
@@ -1714,9 +1637,10 @@ private:
         shutter_open();
         // The open command's own round trip (about 80 ms on a Canon EOS 70D, #3201) is not counted as exposure.
         held_from = clock_.now();
-        hold_with_events(handle, std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)),
+        hold_with_events(c, handle,
+                         std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)),
                          shutter_close);
-        return wait_for_bulb_file(handle, duration_s);
+        return wait_for_bulb_file(c, handle, duration_s);
     }
 
     // The eosremoterelease sequence for a body with mirror lock-up on (never gp_camera_capture, which times out
@@ -1727,7 +1651,8 @@ private:
     // The settle runs on the TaskClock and pumps events like the hold. An abort cuts it short but does not skip
     // the second pair: the mirror is up, and a body left there would fire on the NEXT exposure's first press.
     // The frame it takes is discarded by run_exposure().
-    GPhotoCaptureResult mlu_capture_with_abort(int handle, double duration_s, bool hold, ExposureTiming& timing) {
+    GPhotoCaptureResult mlu_capture_with_abort(util::CaptureControl& c, int handle, double duration_s, bool hold,
+                                               double& held_s) {
         using clock = util::TaskClock::clock;
         auto& sdk = sdk_;
         const auto press = [&] { sdk.set_choice_value(handle, "eosremoterelease", remote_release_pair_->first); };
@@ -1735,26 +1660,20 @@ private:
 
         press();
         release();  // the mirror is up
-        hold_with_events(handle, options_.mirror_lockup_settle, [] {});
-        util::TaskClock::clock::time_point opened_at;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            opened_at = clock_.now();
-            timing.start = std::chrono::system_clock::now();
-            pending_progress_start_ = opened_at;
-        }
+        hold_with_events(c, handle, options_.mirror_lockup_settle, [] {});
+        c.exposure_started();
         press();
         const auto held_from = clock_.now();  // the press's round trip is not exposure (#3201)
         if (hold) {
             hold_with_events(
-                handle, std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)), [&] {
-                    timing.duration = std::chrono::duration<double>(clock_.now() - held_from).count();
+                c, handle, std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(duration_s)), [&] {
+                    held_s = std::chrono::duration<double>(clock_.now() - held_from).count();
                     release();
                 });
         } else {
             release();
         }
-        return wait_for_bulb_file(handle, duration_s, "Mirror lock-up capture");
+        return wait_for_bulb_file(c, handle, duration_s, "Mirror lock-up capture");
     }
 
     // Reads only the SDK: start_exposure calls it under mutex_, the connect with mutex_ released (the handle is not
@@ -1806,7 +1725,7 @@ private:
 
     // Requires mutex_ held. Populates the geometry properties (CameraXSize/
     // YSize, BayerOffsetX/Y, MaxADU) shared by both a real decoded exposure
-    // and a cache-hit/priming-capture result that never touches last_image_.
+    // and a cache-hit/priming-capture result that never touches the exposure session.
     void set_geometry_locked(int width, int height, int bayer_offset_x, int bayer_offset_y, int max_adu,
                              SensorType sensor_type = SensorType::RGGB) {
         bool first_frame = !geometry_known_;
@@ -1826,10 +1745,10 @@ private:
         }
     }
 
-    // Requires mutex_ held; applies a freshly decoded frame, cropping to the
+    // Requires mutex_ held; applies a freshly decoded frame's geometry and returns it cropped to the
     // client-requested software ROI (StartX/StartY/NumX/NumY), clamped to
     // the frame bounds.
-    void apply_decoded_frame_locked(const DecodedFrame& frame) {
+    ImageArray apply_decoded_frame_locked(const DecodedFrame& frame) {
         set_geometry_locked(frame.width, frame.height, frame.bayer_offset_x, frame.bayer_offset_y, frame.max_adu,
                             frame.sensor_type);
         sensor_temperature_ = frame.sensor_temperature;
@@ -1839,25 +1758,31 @@ private:
         int origin_x = std::clamp(start_x_, 0, frame.width - 1);
         int origin_y = std::clamp(start_y_, 0, frame.height - 1);
 
+        return ImageArray{crop_pixels(frame, origin_x, origin_y, crop_w, crop_h), crop_w, crop_h, 2};
+    }
+
+    // The frame's pixels inside the crop rectangle, row by row.
+    static std::vector<std::int32_t> crop_pixels(const DecodedFrame& frame, int origin_x, int origin_y, int crop_w,
+                                                 int crop_h) {
         if (crop_w == frame.width && crop_h == frame.height && origin_x == 0 && origin_y == 0) {
-            last_image_.data = frame.pixels;
-        } else {
-            last_image_.data.resize(static_cast<std::size_t>(crop_w) * crop_h);
-            for (int row = 0; row < crop_h; ++row) {
-                const std::int32_t* src_row =
-                    frame.pixels.data() + static_cast<std::size_t>(row + origin_y) * frame.width + origin_x;
-                std::int32_t* dst_row = last_image_.data.data() + static_cast<std::size_t>(row) * crop_w;
-                std::copy(src_row, src_row + crop_w, dst_row);
-            }
+            return frame.pixels;
         }
-        last_image_.width = crop_w;
-        last_image_.height = crop_h;
-        last_image_.rank = 2;
+        std::vector<std::int32_t> out(static_cast<std::size_t>(crop_w) * crop_h);
+        for (int row = 0; row < crop_h; ++row) {
+            const std::int32_t* src_row =
+                frame.pixels.data() + static_cast<std::size_t>(row + origin_y) * frame.width + origin_x;
+            std::copy(src_row, src_row + crop_w, out.data() + static_cast<std::size_t>(row) * crop_w);
+        }
+        return out;
     }
 };
 
 DecodedFrame LibRawDecoder::decode(const std::vector<std::uint8_t>& raw_bytes) {
-    LibRaw processor;
+    // On the heap: a LibRaw is about 750 KB. Built with Ubuntu 24.04's gcc 13 (stack-clash protection and the stack
+    // protector on by default), a throw out of a function holding one on the stack is not unwound and ends the
+    // process in std::terminate, so a frame libraw refuses (a camera left on JPEG) killed the server (#2883).
+    const auto owner = std::make_unique<LibRaw>();
+    LibRaw& processor = *owner;
     int rc = processor.open_buffer(raw_bytes.data(), raw_bytes.size());
     if (rc != LIBRAW_SUCCESS) {
         throw AlpacaException(std::string("libraw failed to open captured frame: ") + libraw_strerror(rc),

@@ -43,6 +43,11 @@ if(ALPACACORE_ENABLE_GPHOTO)
 
     add_library(alpacacore_gphoto STATIC ${GPHOTO_SOURCES})
 
+    # The isolated fake C API test compiles the wrapper with the bundled headers.
+    set_target_properties(alpacacore_gphoto PROPERTIES
+        ALPACACORE_SDK_WRAPPER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/gphoto_sdk_wrapper.cpp"
+        ALPACACORE_SDK_INCLUDE_DIRS "${GPHOTO_BUNDLE_DIR}/include")
+
     target_include_directories(alpacacore_gphoto PRIVATE
         ${CMAKE_SOURCE_DIR}/include
     )

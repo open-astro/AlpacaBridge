@@ -37,7 +37,36 @@ cmake --build . --clean-first --parallel
 ### Build Options
 
 - `ALPACAHTTP_BUILD_TESTS`: Enable test suite (default: ON)
-- `ALPACAHTTP_ENABLE_DISCOVERY`: Enable Alpaca Discovery (default: ON)
+- `ALPACAHTTP_BUILD_FUZZERS`: Build the Clang libFuzzer target (default: OFF)
+
+### HTTP request parser fuzzing
+
+On Linux arm64, use Clang with its libFuzzer and sanitizer runtimes installed.
+Build the parser harness and replay the checked-in requests from the repository root.
+
+```bash
+cmake -G Ninja -S AlpacaHTTP -B AlpacaHTTP/build-fuzz \
+  -DCMAKE_CXX_COMPILER=clang++ -DALPACAHTTP_BUILD_FUZZERS=ON \
+  -DALPACAHTTP_BUILD_TESTS=OFF -DALPACACORE_BUILD_TESTS=OFF \
+  -DALPACACORE_ENABLE_ALL_VENDORS=OFF
+cmake --build AlpacaHTTP/build-fuzz --target fuzz_request_parse
+AlpacaHTTP/build-fuzz/fuzz_request_parse -runs=0 AlpacaHTTP/fuzz/corpus/request_parse
+```
+
+Use a copy of the seed directory for a timed local run so libFuzzer can add
+inputs without changing the checked-in files.
+
+```bash
+mkdir -p AlpacaHTTP/build-fuzz/artifacts AlpacaHTTP/build-fuzz/corpus
+cp -a AlpacaHTTP/fuzz/corpus/request_parse/. AlpacaHTTP/build-fuzz/corpus/
+AlpacaHTTP/build-fuzz/fuzz_request_parse -max_total_time=300 -timeout=10 \
+  -artifact_prefix=AlpacaHTTP/build-fuzz/artifacts/ AlpacaHTTP/build-fuzz/corpus
+```
+
+The nightly workflow uploads failing inputs under `request-fuzz-findings`.
+Reproduce the failure locally with the input file as the only argument to the
+fuzzer. Add the input to `AlpacaHTTP/fuzz/corpus/request_parse/` in the fix PR
+so CI replays it on future changes.
 
 ## Configuration
 
@@ -69,6 +98,8 @@ int main() {
 - `GET /management/v1/description` - Server description
 - `GET /management/v1/configureddevices` - List configured devices that registered
 - `GET /management/v1/faileddevices` - Web UI extension (not an ASCOM path): saved devices that failed to load, in the `configureddevices` row shape with `LoadError: true`, the `UniqueID` stored in the entry (decision 0018) and the saved `Config`
+- `GET /management/v1/attacheddevices` - AlpacaBridge extension (not an ASCOM path): every detected serial port, HID device and listed camera of the built vendors, each with the catalog entries it could be (`Candidates`, each with the `Config` a `configuredevice` call needs), `Configured`/`ConfiguredAs` when a configured device already uses it, and an `Errors` list for a lister that failed. Serial ports come from `/dev/serial/by-id` and sysfs; no port is opened and no serial claim is taken. Any other verb is 405 (issue #2312)
+- `GET /management/v1/networkadapters?vendor=celestron` - AlpacaBridge extension (not an ASCOM path): listens 5 s for the beacons of the network adapters a vendor's devices use (the Celestron SkyPortal WiFi adapter) and lists each as `{Host, Ssid, Module}`; it sends nothing. One search runs at a time: a second request meanwhile answers `InvalidOperation` at once. An unknown vendor is `InvalidValue`, any other verb 405
 
 ### Device API
 

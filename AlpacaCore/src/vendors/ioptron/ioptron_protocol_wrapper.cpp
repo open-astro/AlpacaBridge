@@ -14,11 +14,14 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/util/units.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
 #include <arpa/inet.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netdb.h>
@@ -37,20 +40,13 @@
 #include <cmath>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <iomanip>
-#include <limits>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <thread>
 #include <unordered_set>
-
-#ifndef _WIN32
-#include <alpacacore/util/serial_link.h>
-#include <alpacacore/util/serial_port_registry.h>
-#include <alpacacore/util/serial_read.h>
-
-#include <filesystem>
-#endif
 
 namespace alpacacore::vendor::ioptron {
 
@@ -84,20 +80,32 @@ constexpr std::chrono::milliseconds kPulseGuideAckWait{20};
 // the read slice over TCP: the window of the old byte-at-a-time recv() loop.
 constexpr int kSocketTimeoutMs = 200;
 
-#ifndef _WIN32
 // 8N1 raw at @p speed. The mount reads through tty_read(), so VMIN/VTIME
 // are not set here (SerialLink keeps the fd non-blocking).
 util::SerialLineConfigure mount_line(speed_t speed) {
     return [speed](struct termios& tty) { util::make_raw_8n1(tty, speed); };
 }
-#endif
+
+// :MountInfo# returns exactly four ASCII digits without a terminator on USB and TCP.
+std::string read_probe_model_code(int fd, ConnectionType type, std::chrono::milliseconds timeout) {
+    util::ReadSpec spec;
+    spec.stop = util::ReadSpec::Stop::Length;
+    spec.length = 4;
+    spec.skip.clear();
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto reply = type == ConnectionType::Serial ? util::read_until(fd, spec, deadline)
+                                                      : util::read_until_socket(fd, spec, deadline);
+    if (reply.outcome != util::ReadOutcome::Length) return {};
+    const bool digits =
+        std::all_of(reply.bytes.begin(), reply.bytes.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+    return digits ? reply.bytes : std::string{};
+}
 
 // Probe a serial port for an iOptron mount by sending :MountInfo# and checking
 // for a valid 4-digit model code response.
 // iOptron returns exactly 4 ASCII digits with no '#' terminator.
 // Returns the model code (e.g. "0025") on success, empty string on failure.
 std::string probe_ioptron_port(const std::string& port_path) {
-#ifndef _WIN32
     // The probe claim waits out another scan's probe of this port (the iEAF
     // and iEFW scans match the same Prolific adapters) and is held until this
     // function returns.
@@ -116,164 +124,105 @@ std::string probe_ioptron_port(const std::string& port_path) {
         return "";
     }
 
-    // iOptron :MountInfo# returns exactly 4 ASCII digit bytes, no terminator.
-    util::ReadSpec spec;
-    spec.stop = util::ReadSpec::Stop::Length;
-    spec.length = 4;
-    spec.skip.clear();  // all four bytes count, CR/LF included
-    const auto reply = util::read_until(fd, spec, std::chrono::steady_clock::now() + std::chrono::seconds(3));
-
-    link.close();
-
-    if (reply.outcome == util::ReadOutcome::Length) {
-        const bool all_digit = std::all_of(reply.bytes.begin(), reply.bytes.end(),
-                                           [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0; });
-        if (all_digit) {
-            return reply.bytes;
-        }
-    }
-
-    return "";
-#else
-    (void)port_path;
-    return "";
-#endif
+    return read_probe_model_code(fd, ConnectionType::Serial, std::chrono::seconds(3));
 }
 
-// Probe a TCP host:port for an iOptron mount by sending :MountInfo# over a
-// non-blocking socket with a short timeout. Returns the 4-digit model code on
-// success, empty string on failure.
+// Probe a TCP host:port for an iOptron mount by sending :MountInfo# with a
+// short timeout. The connect is util::connect_tcp() (#2712), bounded by the same
+// timeout. Returns the 4-digit model code on success, empty string on failure.
 std::string probe_ioptron_network(const std::string& host, int port, int timeout_ms = 1500) {
-#ifndef _WIN32
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) {
+    const util::TcpConnectResult connected = util::connect_tcp(host, port, timeout_ms);
+    if (connected.fd < 0) {
         return "";
     }
-
-    if (!util::set_nonblocking(fd)) {
-        close(fd);
-        return "";
-    }
-
-    sockaddr_in addr{};
-    std::memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(static_cast<uint16_t>(port));
-
-    if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1) {
-        close(fd);
-        return "";
-    }
-
-    int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-    if (rc < 0 && errno != EINPROGRESS) {
-        close(fd);
-        return "";
-    }
-
-    if (rc < 0) {
-        struct pollfd pfd{};
-        pfd.fd = fd;
-        pfd.events = POLLOUT;
-        int poll_rc = poll(&pfd, 1, timeout_ms);
-        if (poll_rc <= 0) {
-            close(fd);
-            return "";
-        }
-        int sock_err = 0;
-        socklen_t len = sizeof(sock_err);
-        getsockopt(fd, SOL_SOCKET, SO_ERROR, &sock_err, &len);
-        if (sock_err != 0) {
-            close(fd);
-            return "";
-        }
-    }
-
-    // Restore blocking mode for the synchronous request/response below. If this
-    // fails the socket stays non-blocking and write_all()/read would spuriously
-    // report the mount absent, so treat it as a probe failure.
-    if (!util::clear_nonblocking(fd)) {
-        close(fd);
-        return "";
-    }
+    struct ProbeSocket {
+        int fd;
+        ~ProbeSocket() { close(fd); }
+    } socket{connected.fd};
 
     struct timeval tv{};
     tv.tv_sec = timeout_ms / 1000;
     tv.tv_usec = (timeout_ms % 1000) * 1000;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(socket.fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     const char cmd[] = ":MountInfo#";
-    // This is a TCP socket, not a serial fd: use send_all with MSG_NOSIGNAL so a
-    // probed host closing the connection mid-send can't SIGPIPE-kill the server.
-    if (!util::send_all(fd, cmd, sizeof(cmd) - 1, MSG_NOSIGNAL)) {
-        close(fd);
-        return "";
-    }
-
-    char resp[4] = {};
-    int total = 0;
-    auto start = std::chrono::steady_clock::now();
-    while (total < 4) {
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - start).count();
-        if (elapsed > timeout_ms) {
-            break;
-        }
-        char ch = 0;
-        ssize_t r = read(fd, &ch, 1);
-        if (r == 1) {
-            resp[total++] = ch;
-        } else if (r == 0) {
-            break;
-        } else {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
-                continue;
-            }
-            break;
-        }
-    }
-
-    close(fd);
-
-    if (total == 4) {
-        bool all_digit = true;
-        for (int i = 0; i < 4; ++i) {
-            if (!std::isdigit(static_cast<unsigned char>(resp[i]))) {
-                all_digit = false;
-                break;
-            }
-        }
-        if (all_digit) {
-            return std::string(resp, 4);
-        }
-    }
-
-    return "";
-#else
-    (void)host;
-    (void)port;
-    (void)timeout_ms;
-    return "";
-#endif
+    // MSG_NOSIGNAL keeps a host that disappears mid-probe from terminating the server.
+    if (!util::send_all(socket.fd, cmd, sizeof(cmd) - 1, MSG_NOSIGNAL)) return {};
+    return read_probe_model_code(socket.fd, ConnectionType::Network, std::chrono::milliseconds(timeout_ms));
 }
 
-struct LocalSubnet {
-    uint32_t base;
-    uint32_t mask;
-    uint32_t self;
-    std::string iface_name;
-};
-
-std::vector<LocalSubnet> get_local_subnets() {
-    std::vector<LocalSubnet> subnets;
-#ifndef _WIN32
+std::vector<iOptronScanSubnet> get_local_subnets() {
+    std::vector<iOptronScanSubnet> subnets;
     struct ifaddrs* ifaddr = nullptr;
     if (getifaddrs(&ifaddr) != 0) {
         return subnets;
     }
+    const std::unique_ptr<ifaddrs, decltype(&freeifaddrs)> interfaces(ifaddr, &freeifaddrs);
+    ioptron_subnets_from_interfaces(interfaces.get(), subnets);
+    return subnets;
+}
 
-    for (struct ifaddrs* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
+struct KnownIOptronAddress {
+    const char* host;
+    int port;
+};
+
+// Well-known default IPs used by iOptron WiFi modules.
+// The mount acts as an AP and always assigns itself a fixed address.
+static constexpr KnownIOptronAddress KNOWN_IOPTRON_ADDRESSES[] = {
+    {"10.10.100.254", 8899},
+    {"10.10.100.254", 4030},
+    {"10.10.100.1",   8899},
+    {"10.10.100.1",   4030},
+    {"192.168.100.1",  8899},
+    {"192.168.100.1",  4030},
+};
+
+// Read default gateway for a given interface from /proc/net/route.
+// Returns the gateway IP in host byte order, or 0 if not found.
+uint32_t get_interface_gateway(const std::string& iface_name, const std::string& route_table) {
+    FILE* fp = fopen(route_table.c_str(), "r");
+    if (!fp) {
+        return 0;
+    }
+
+    char line[256];
+    // Skip header
+    if (!fgets(line, sizeof(line), fp)) {
+        fclose(fp);
+        return 0;
+    }
+
+    while (fgets(line, sizeof(line), fp)) {
+        char iface[64];
+        unsigned int dest, gw;
+        if (sscanf(line, "%63s %x %x", iface, &dest, &gw) == 3) {
+            if (iface_name == iface && dest == 0 && gw != 0) {
+                fclose(fp);
+                return ntohl(gw);
+            }
+        }
+    }
+
+    fclose(fp);
+    return 0;
+}
+
+// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
+// on, so without this check it would open EVERY serial device on the box --
+// unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
+// ttyUSB namespace -- not just iOptron-shaped USB-serial hardware. Filters
+// the raw fallback exactly as narrowly as the by-id loop below.
+bool raw_port_looks_like_ioptron_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
+    if (!descriptor) return false;
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, ioptron_mount_usb_tokens());
+}
+
+} // anonymous namespace
+
+void ioptron_subnets_from_interfaces(const struct ifaddrs* list, std::vector<iOptronScanSubnet>& subnets) {
+    for (const struct ifaddrs* ifa = list; ifa != nullptr; ifa = ifa->ifa_next) {
         if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) {
             continue;
         }
@@ -305,77 +254,7 @@ std::vector<LocalSubnet> get_local_subnets() {
             subnets.push_back({base, mask, ip, name});
         }
     }
-
-    freeifaddrs(ifaddr);
-#endif
-    return subnets;
 }
-
-struct KnownIOptronAddress {
-    const char* host;
-    int port;
-};
-
-// Well-known default IPs used by iOptron WiFi modules.
-// The mount acts as an AP and always assigns itself a fixed address.
-static constexpr KnownIOptronAddress KNOWN_IOPTRON_ADDRESSES[] = {
-    {"10.10.100.254", 8899},
-    {"10.10.100.254", 4030},
-    {"10.10.100.1",   8899},
-    {"10.10.100.1",   4030},
-    {"192.168.100.1",  8899},
-    {"192.168.100.1",  4030},
-};
-
-// Read default gateway for a given interface from /proc/net/route.
-// Returns the gateway IP in host byte order, or 0 if not found.
-uint32_t get_interface_gateway(const std::string& iface_name) {
-#ifndef _WIN32
-    FILE* fp = fopen("/proc/net/route", "r");
-    if (!fp) {
-        return 0;
-    }
-
-    char line[256];
-    // Skip header
-    if (!fgets(line, sizeof(line), fp)) {
-        fclose(fp);
-        return 0;
-    }
-
-    while (fgets(line, sizeof(line), fp)) {
-        char iface[64];
-        unsigned int dest, gw;
-        if (sscanf(line, "%63s %x %x", iface, &dest, &gw) == 3) {
-            if (iface_name == iface && dest == 0 && gw != 0) {
-                fclose(fp);
-                return ntohl(gw);
-            }
-        }
-    }
-
-    fclose(fp);
-#else
-    (void)iface_name;
-#endif
-    return 0;
-}
-
-#ifndef _WIN32
-// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
-// on, so without this check it would open EVERY serial device on the box --
-// unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
-// ttyUSB namespace -- not just iOptron-shaped USB-serial hardware. Filters
-// the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_ioptron_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(
-        *descriptor, {"Prolific", "PL2303", "067b", "FTDI", "CP210", "Silicon_Labs", "USB_Serial", "USB-Serial"});
-}
-#endif  // _WIN32
-
-} // anonymous namespace
 
 std::string model_code_to_name(const std::string& code) {
     // Current v3 protocol assignments (from INDI ioptronv3 driver).
@@ -444,7 +323,6 @@ std::string model_code_to_name(const std::string& code) {
     return "";
 }
 
-#ifndef _WIN32
 namespace {
 // A port another connected device holds is never opened. One the connected
 // iOptron mount holds keeps its place in the list (no probe, model unknown),
@@ -468,7 +346,6 @@ bool skip_or_count_held_port(const std::string& resolved, const std::string& nam
     return false;
 }
 }  // namespace
-#endif
 
 namespace {
 iOptronScanHooks& scan_hooks() {
@@ -489,18 +366,16 @@ std::string probe_ioptron_network_host(const std::string& host, int tcp_port) {
     return probe_ioptron_network(host, tcp_port, 2500);
 }
 
-std::vector<iOptronPortInfo> enumerate_ioptron_ports() {
+std::vector<iOptronPortInfo> enumerate_ioptron_ports(const catalog::AttachedDeviceRoots& roots) {
     if (const auto& enumerate = scan_hooks().enumerate_ports) return enumerate();
     std::vector<iOptronPortInfo> results;
 
-#ifndef _WIN32
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::unordered_set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+    if (alpacacore::util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
 
             bool is_candidate =
@@ -548,14 +423,14 @@ std::vector<iOptronPortInfo> enumerate_ioptron_ports() {
     // resolved canonical path so a port already tried via by-id isn't opened
     // a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_ioptron_candidate(resolved)) continue;
+        if (!raw_port_looks_like_ioptron_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         if (skip_or_count_held_port(resolved, "", results)) continue;
 
@@ -575,7 +450,6 @@ std::vector<iOptronPortInfo> enumerate_ioptron_ports() {
             results.push_back({resolved, "", code});
         }
     }
-#endif
 
     return results;
 }
@@ -590,13 +464,36 @@ iOptronNetworkHostInfo try_known_address(const char* host, int port, int timeout
     return {"", 0, ""};
 }
 
+// Start one pending IPv4 connection for either discovery phase. An immediate error
+// leaves the caller with no descriptor to poll or close.
+static int start_scan_connect(in_addr address, int port) {
+    const int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) return -1;
+    sockaddr_in endpoint{};
+    endpoint.sin_family = AF_INET;
+    endpoint.sin_port = htons(static_cast<uint16_t>(port));
+    endpoint.sin_addr = address;
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&endpoint), sizeof(endpoint)) == 0 || errno == EINPROGRESS) {
+        return fd;
+    }
+    close(fd);
+    return -1;
+}
+
 std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
     if (const auto& enumerate = scan_hooks().enumerate_hosts) return enumerate();
     std::vector<iOptronNetworkHostInfo> results;
 
-#ifndef _WIN32
-    static constexpr int PROBE_PORTS[] = {8899, 4030};
-    static constexpr int NUM_PROBE_PORTS = 2;
+    const iOptronScanHooks& hooks = scan_hooks();
+    std::vector<std::pair<std::string, int>> known_addresses;
+    if (hooks.known_addresses) {
+        known_addresses = *hooks.known_addresses;
+    } else {
+        for (const auto& addr : KNOWN_IOPTRON_ADDRESSES) known_addresses.emplace_back(addr.host, addr.port);
+    }
+    const std::vector<int> PROBE_PORTS = hooks.probe_ports ? *hooks.probe_ports : std::vector<int>{8899, 4030};
+    const std::size_t NUM_PROBE_PORTS = PROBE_PORTS.size();
+    const std::string route_table = hooks.route_table.empty() ? "/proc/net/route" : hooks.route_table;
     static constexpr int CONNECT_BATCH_SIZE = 256;
     static constexpr int CONNECT_TIMEOUT_MS = 1200;
     static constexpr int PROBE_TIMEOUT_MS = 2500;
@@ -611,34 +508,13 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
     {
         struct PendingConnect { int fd; std::string host; int port; };
         std::vector<PendingConnect> pending;
-        pending.reserve(sizeof(KNOWN_IOPTRON_ADDRESSES) / sizeof(KNOWN_IOPTRON_ADDRESSES[0]));
+        pending.reserve(known_addresses.size());
 
-        for (const auto& addr : KNOWN_IOPTRON_ADDRESSES) {
-            int fd = socket(AF_INET, SOCK_STREAM, 0);
-            if (fd < 0) {
-                continue;
-            }
-
-            // Non-blocking connect for the poll-with-timeout scan; if we can't
-            // set it, connect() would block for the full OS TCP timeout (~127s)
-            // and stall the whole subnet scan, so skip this candidate instead.
-            if (!util::set_nonblocking(fd)) {
-                close(fd);
-                continue;
-            }
-
-            sockaddr_in sin{};
-            std::memset(&sin, 0, sizeof(sin));
-            sin.sin_family = AF_INET;
-            sin.sin_port = htons(static_cast<uint16_t>(addr.port));
-            inet_pton(AF_INET, addr.host, &sin.sin_addr);
-
-            int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&sin), sizeof(sin));
-            if (rc == 0 || errno == EINPROGRESS) {
-                pending.push_back({fd, addr.host, addr.port});
-            } else {
-                close(fd);
-            }
+        for (const auto& [host, port] : known_addresses) {
+            in_addr address{};
+            inet_pton(AF_INET, host.c_str(), &address);
+            const int fd = start_scan_connect(address, port);
+            if (fd >= 0) pending.push_back({fd, host, port});
         }
 
         if (!pending.empty()) {
@@ -679,7 +555,7 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
     ALPACA_LOG_INFO("iOptron", "Network discovery: scanning local subnets for additional mounts...");
 
     // --- Phase 2: Enumerate local subnets and scan ---
-    auto subnets = get_local_subnets();
+    auto subnets = hooks.local_subnets ? hooks.local_subnets() : get_local_subnets();
     if (subnets.empty()) {
         ALPACA_LOG_INFO("iOptron", "Network discovery: no local network interfaces found");
         return results;
@@ -703,7 +579,7 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
                         " (" + std::to_string(host_bits > 1 ? host_bits - 1 : 0) + " scannable hosts)");
 
         // Try the gateway address first — on mount WiFi networks, the mount IS the gateway
-        uint32_t gw = get_interface_gateway(subnet.iface_name);
+        uint32_t gw = get_interface_gateway(subnet.iface_name, route_table);
         if (gw != 0 && gw != subnet.self) {
             struct in_addr gw_addr{};
             gw_addr.s_addr = htonl(gw);
@@ -770,34 +646,13 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
 
             for (std::size_t ci = batch_start; ci < batch_end; ++ci) {
                 const auto& c = candidates[ci];
-                int fd = socket(AF_INET, SOCK_STREAM, 0);
-                if (fd < 0) {
-                    continue;
-                }
-
-                // Non-blocking connect for the poll-with-timeout scan; if we
-                // can't set it, connect() would block for the full OS TCP
-                // timeout and stall the scan, so skip this candidate.
-                if (!util::set_nonblocking(fd)) {
-                    close(fd);
-                    continue;
-                }
-
-                sockaddr_in addr{};
-                std::memset(&addr, 0, sizeof(addr));
-                addr.sin_family = AF_INET;
-                addr.sin_port = htons(static_cast<uint16_t>(c.port));
-                addr.sin_addr.s_addr = htonl(c.ip);
-
-                int rc = ::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-                if (rc == 0 || errno == EINPROGRESS) {
-                    struct in_addr a{};
-                    a.s_addr = htonl(c.ip);
+                in_addr address{};
+                address.s_addr = htonl(c.ip);
+                const int fd = start_scan_connect(address, c.port);
+                if (fd >= 0) {
                     char ip_str[INET_ADDRSTRLEN];
-                    inet_ntop(AF_INET, &a, ip_str, sizeof(ip_str));
+                    inet_ntop(AF_INET, &address, ip_str, sizeof(ip_str));
                     pending.push_back({fd, std::string(ip_str), c.port});
-                } else {
-                    close(fd);
                 }
             }
 
@@ -860,7 +715,6 @@ std::vector<iOptronNetworkHostInfo> enumerate_ioptron_network_hosts() {
         }
         results = std::move(deduped);
     }
-#endif
 
     return results;
 }
@@ -888,8 +742,8 @@ int64_t parse_int64_field(const std::string& text, const char* context) {
     try {
         std::size_t consumed = 0;
         int64_t value = std::stoll(text, &consumed);
-        if (consumed == 0) {
-            throw std::invalid_argument("empty");
+        if (consumed != text.size()) {
+            throw std::invalid_argument("unexpected trailing byte");
         }
         return value;
     } catch (const std::exception&) {
@@ -908,8 +762,8 @@ public:
     ~Impl() {
         disconnect();
     }
-    
-    bool connect(const ConnectionInfo& info) {
+
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
         ALPACA_LOG_INFO("iOptron", "Impl::connect() called");
         
         // Validate connection info before proceeding
@@ -957,7 +811,7 @@ public:
             // Make a copy of host to ensure it's valid
             std::string host_copy = info.host;
             ALPACA_LOG_INFO("iOptron", "Made copy of host, calling connect_network()...");
-            success = connect_network(host_copy, info.tcp_port);
+            success = connect_network(host_copy, info.tcp_port, cancel);
             ALPACA_LOG_INFO("iOptron", "connect_network() returned: " + std::string(success ? "true" : "false"));
         }
         
@@ -990,6 +844,11 @@ public:
     }
 
     bool link_alive() const noexcept { return !link_lost_.load(); }
+
+    void set_send_fault(std::function<int(const std::string&)> hook) {
+        std::lock_guard<std::mutex> lock(send_fault_mutex_);
+        send_fault_ = std::move(hook);
+    }
 
     std::string link_fault() const {
         std::lock_guard<std::mutex> lock(fault_mutex_);
@@ -1051,18 +910,12 @@ public:
         const bool reply_overdue = reply_overdue_;
         reply_overdue_ = false;
         if (connection_type_ == ConnectionType::Serial) {
-#ifndef _WIN32
             if (link_) {
                 if (reply_overdue) {
                     drain_serial_stale(late_reply_drain_ms());
                 }
                 tcflush(link_.fd(), TCIFLUSH);
             }
-#else
-            if (serial_handle_ != INVALID_HANDLE_VALUE) {
-                PurgeComm(serial_handle_, PURGE_RXCLEAR);
-            }
-#endif
         } else {
             drain_network_stale(reply_overdue ? late_reply_drain_ms() : 0);
         }
@@ -1144,7 +997,6 @@ public:
     // all drained. A silent mount is the expected "no ack" for a blind command;
     // a hangup is not silence: it loses the link like any other read.
     void drain_serial_stale(int wait_ms) {
-#ifndef _WIN32
         util::ReadSpec spec;
         spec.stop = util::ReadSpec::Stop::IdleGap;
         spec.idle_gap = std::chrono::milliseconds(100);
@@ -1152,48 +1004,21 @@ public:
         spec.skip.clear();  // every byte is an ack byte, CR/LF included
         spec.max_len = kMaxReplyLen;
         // The deadline only caps a line that never goes idle: max_len bytes, each within one idle gap.
-        const auto r = util::read_until(link_.fd(), spec,
+        const auto r = util::read_until(link_, spec,
                                         std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms) +
                                             spec.idle_gap * static_cast<int>(spec.max_len));
         if (r.outcome == util::ReadOutcome::LinkDead) {
             throw_link_lost(r.err);
         }
-#else
-        (void)wait_ms;
-#endif
     }
 
     void drain_network_stale(int wait_ms) {
-#ifndef _WIN32
-        struct pollfd pfd{};
-        pfd.fd = socket_fd_;
-        pfd.events = POLLIN;
-        while (true) {
-            int ret = poll(&pfd, 1, wait_ms);
-            if (ret <= 0) break;
-            char ch;
-            ssize_t n = recv(socket_fd_, &ch, 1, 0);
-            if (n <= 0) break;
-            wait_ms = 0;
+        char byte;
+        ssize_t result = util::socket_read_byte(socket_fd_, &byte, wait_ms);
+        while (result == 1) {
+            result = util::socket_read_byte(socket_fd_, &byte, 0);
         }
-#else
-        fd_set readfds;
-        FD_ZERO(&readfds);
-        FD_SET(socket_handle_, &readfds);
-        timeval tv{};
-        tv.tv_sec = 0;
-        tv.tv_usec = wait_ms * 1000;
-        while (true) {
-            int ret = select(0, &readfds, nullptr, nullptr, &tv);
-            if (ret <= 0) break;
-            char ch;
-            int n = recv(socket_handle_, &ch, 1, 0);
-            if (n <= 0) break;
-            tv.tv_usec = 0;
-            FD_ZERO(&readfds);
-            FD_SET(socket_handle_, &readfds);
-        }
-#endif
+        if (result < 0 && util::socket_hangup_errno(errno)) throw_link_lost(errno);
     }
 
     void flush_input() {
@@ -1202,15 +1027,9 @@ public:
             return;
         }
         if (connection_type_ == ConnectionType::Serial) {
-#ifndef _WIN32
             if (link_) {
                 tcflush(link_.fd(), TCIFLUSH);
             }
-#else
-            if (serial_handle_ != INVALID_HANDLE_VALUE) {
-                PurgeComm(serial_handle_, PURGE_RXCLEAR);
-            }
-#endif
         } else {
             // Up to 16 stale bytes, each waited for one read slice (the old
             // 200 ms receive timeout per byte): a quiet slice ends it, so a
@@ -1222,71 +1041,18 @@ public:
             spec.first_byte_timeout = read_slice();
             spec.skip.clear();
             spec.max_len = kMaxStale;
-            (void)read_reply(spec, std::chrono::steady_clock::now() + kMaxStale * read_slice());
+            const auto r = read_reply(spec, std::chrono::steady_clock::now() + kMaxStale * read_slice());
+            if (r.outcome == util::ReadOutcome::LinkDead) throw_link_lost(r.err);
         }
     }
 
 private:
     bool connect_serial(const std::string& port_path, int baud_rate) {
-        ALPACA_LOG_INFO("iOptron", "connect_serial() called with port: [" + port_path + "], baud: " + std::to_string(baud_rate));
-#ifdef _WIN32
-        ALPACA_LOG_INFO("iOptron", "Windows serial port path");
-        // Windows serial port
-        std::wstring wport_path(port_path.begin(), port_path.end());
-        serial_handle_ = CreateFileW(
-            wport_path.c_str(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            nullptr,
-            OPEN_EXISTING,
-            0,
-            nullptr
-        );
-        
-        if (serial_handle_ == INVALID_HANDLE_VALUE) {
-            return false;
-        }
-        
-        DCB dcb = {0};
-        dcb.DCBlength = sizeof(DCB);
-        if (!GetCommState(serial_handle_, &dcb)) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-            return false;
-        }
-        
-        dcb.BaudRate = baud_rate;
-        dcb.ByteSize = 8;
-        dcb.Parity = NOPARITY;
-        dcb.StopBits = ONESTOPBIT;
-        dcb.fDtrControl = DTR_CONTROL_ENABLE;
-        dcb.fRtsControl = RTS_CONTROL_ENABLE;
-        
-        if (!SetCommState(serial_handle_, &dcb)) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-            return false;
-        }
-        
-        // Set timeouts
-        COMMTIMEOUTS timeouts = {0};
-        timeouts.ReadIntervalTimeout = 50;
-        timeouts.ReadTotalTimeoutConstant = 100;
-        timeouts.ReadTotalTimeoutMultiplier = 10;
-        timeouts.WriteTotalTimeoutConstant = 100;
-        timeouts.WriteTotalTimeoutMultiplier = 10;
-        SetCommTimeouts(serial_handle_, &timeouts);
-        
-        return true;
-#else
+        ALPACA_LOG_INFO("iOptron",
+                        "connect_serial() called with port: [" + port_path + "], baud: " + std::to_string(baud_rate));
         // Linux/macOS serial port
         ALPACA_LOG_INFO("iOptron", "Opening serial port: [" + port_path + "]");
-        
-        // Validate port_path is not empty
-        if (port_path.empty()) {
-            ALPACA_LOG_ERROR("iOptron", "Port path is empty!");
-            return false;
-        }
+        // connect(), the only caller, has refused an empty port_path already.
 
         // Set baud rate
         speed_t speed = B9600;
@@ -1310,18 +1076,11 @@ private:
             return false;
         }
         ALPACA_LOG_INFO("iOptron", "Serial port configured successfully");
-        
+
         return true;
-#endif
     }
-    
+
     void disconnect_serial() {
-#ifdef _WIN32
-        if (serial_handle_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-        }
-#else
         if (link_) {
             const int fd = link_.fd();
             // Let any queued TX bytes reach the mount and discard unread RX
@@ -1338,139 +1097,31 @@ private:
             tcflush(fd, TCIFLUSH);
             link_.close();  // releases TIOCEXCL and the registry claim
         }
-#endif
     }
-    
-    bool connect_network(const std::string& host, int port) {
-        ALPACA_LOG_INFO("iOptron", "connect_network() called with host: [" + host + "], port: " + std::to_string(port));
-#ifdef _WIN32
-        if (port < 0 || port > static_cast<int>(std::numeric_limits<u_short>::max())) {
-            ALPACA_LOG_ERROR("iOptron", "Network port out of range: " + std::to_string(port));
-            return false;
-        }
-        const u_short port_value = static_cast<u_short>(port);
-        socket_handle_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-        if (socket_handle_ == INVALID_SOCKET) {
-            return false;
-        }
-        
-        sockaddr_in addr{};
-        std::memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(port_value);
-        
-        // Resolve hostname
-        addrinfo hints{};
-        std::memset(&hints, 0, sizeof(hints));
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        addrinfo* result = nullptr;
-        
-        if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0) {
-            closesocket(socket_handle_);
-            socket_handle_ = INVALID_SOCKET;
-            return false;
-        }
-        
-        addr.sin_addr = ((sockaddr_in*)result->ai_addr)->sin_addr;
-        freeaddrinfo(result);
-        
-        if (::connect(socket_handle_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
-            closesocket(socket_handle_);
-            socket_handle_ = INVALID_SOCKET;
-            return false;
-        }
 
-        configure_network_timeouts();
-        
-        // Set socket to blocking mode
-        u_long mode = 0;
-        ioctlsocket(socket_handle_, FIONBIO, &mode);
-        
-        return true;
-#else
+    // One deadline for the lookup and the connect, and @p cancel (#2711, #2712): this runs under the wrapper lock,
+    // and a bare blocking connect() to an unreachable host would hold it for the kernel's ~127 s.
+    bool connect_network(const std::string& host, int port, const std::atomic<bool>* cancel) {
         constexpr int kConnectTimeoutMs = 7000;
-        socket_fd_ = socket(AF_INET, SOCK_STREAM, 0);
-        if (socket_fd_ < 0) {
+        const util::TcpConnectResult connected = util::connect_tcp(host, port, kConnectTimeoutMs, cancel);
+        if (connected.fd < 0) {
+            last_connect_error_ = "could not connect to " + host + ":" + std::to_string(port) + ": " + connected.error;
+            // Client-triggerable, so below WARNING (decision 0007 rule 9); the client gets the reason.
+            ALPACA_LOG_INFO("iOptron", "Network connect failed: " + last_connect_error_);
             return false;
         }
-
-        sockaddr_in addr{};
-        std::memset(&addr, 0, sizeof(addr));
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(port);
-
-        // Resolve hostname — getaddrinfo is the reentrant replacement for
-        // gethostbyname (mirrors the Windows branch above).
-        addrinfo hints{};
-        std::memset(&hints, 0, sizeof(hints));
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        addrinfo* result = nullptr;
-        if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || !result) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        addr.sin_addr = reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr;
-        freeaddrinfo(result);
-
-        // Non-blocking connect with a bounded poll timeout: this runs under the
-        // driver mutex, and a bare blocking connect() to an unreachable host
-        // would stall every GET (and disconnect) for the full OS TCP timeout
-        // (~127 s). Same pattern as the network prober above.
-        if (!util::set_nonblocking(socket_fd_)) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        int rc = ::connect(socket_fd_, (struct sockaddr*)&addr, sizeof(addr));
-        if (rc < 0 && errno != EINPROGRESS) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        if (rc < 0) {
-            struct pollfd pfd {};
-            pfd.fd = socket_fd_;
-            pfd.events = POLLOUT;
-            int poll_rc = poll(&pfd, 1, kConnectTimeoutMs);
-            int sock_err = 0;
-            socklen_t len = sizeof(sock_err);
-            if (poll_rc <= 0 || getsockopt(socket_fd_, SOL_SOCKET, SO_ERROR, &sock_err, &len) != 0 || sock_err != 0) {
-                close(socket_fd_);
-                socket_fd_ = -1;
-                return false;
-            }
-        }
-        // Restore blocking mode for the synchronous request/response I/O below;
-        // a stuck-non-blocking fd would make every recv spin with EAGAIN.
-        if (!util::clear_nonblocking(socket_fd_)) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-
+        socket_fd_ = connected.fd;
         configure_network_timeouts();
-
         return true;
-#endif
     }
-    
+
     void disconnect_network() {
-#ifdef _WIN32
-        if (socket_handle_ != INVALID_SOCKET) {
-            closesocket(socket_handle_);
-            socket_handle_ = INVALID_SOCKET;
-        }
-#else
         if (socket_fd_ >= 0) {
             close(socket_fd_);
             socket_fd_ = -1;
         }
-#endif
     }
-    
+
     bool write_data(const std::string& data) {
         if (connection_type_ == ConnectionType::Serial) {
             return write_serial(data);
@@ -1478,96 +1129,59 @@ private:
             return write_network(data);
         }
     }
-    
+
     bool write_serial(const std::string& data) {
-#ifdef _WIN32
-        const auto data_size = data.size();
-        if (data_size > std::numeric_limits<DWORD>::max()) {
-            return false;
-        }
-        // Loop until the whole payload is written so a short WriteFile (which can
-        // return TRUE with bytes_written < requested under backpressure) can't
-        // drop trailing bytes and corrupt framing (mirrors POSIX write_all).
-        std::size_t total = 0;
-        while (total < data_size) {
-            DWORD bytes_written = 0;
-            if (!WriteFile(serial_handle_, data.c_str() + total, static_cast<DWORD>(data_size - total), &bytes_written,
-                           nullptr) ||
-                bytes_written == 0) {
-                return false;
-            }
-            total += bytes_written;
-        }
-        return true;
-#else
-        return util::tty_write_all(link_.fd(), data.c_str(), data.length());
-#endif
+        return link_.write_all(data);  // the util::SerialLink verdict judges a failure (#2262); errno is kept
     }
 
     bool write_network(const std::string& data) {
-#ifdef _WIN32
-        const auto data_size = data.size();
-        if (data_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        if (const int err = send_fault_for(data)) {
+            errno = err;  // as a failed send() leaves it, for fail_link_if_gone_locked()
             return false;
         }
-        // Loop over short sends so partial bytes can't corrupt the next command's
-        // framing (mirrors the POSIX send_all path below).
-        std::size_t total = 0;
-        while (total < data_size) {
-            int bytes_sent = send(socket_handle_, data.c_str() + total, static_cast<int>(data_size - total), 0);
-            if (bytes_sent <= 0) {
-                return false;
-            }
-            total += static_cast<std::size_t>(bytes_sent);
-        }
-        return true;
-#else
         // MSG_NOSIGNAL: a peer disconnect mid-send must not deliver SIGPIPE and
         // kill the server. send_all loops over short sends so partial bytes
         // can't corrupt the next command's framing on this connection.
         return util::send_all(socket_fd_, data.c_str(), data.length(), MSG_NOSIGNAL);
-#endif
+    }
+
+    int send_fault_for(const std::string& data) const {
+        std::function<int(const std::string&)> hook;
+        {
+            std::lock_guard<std::mutex> lock(send_fault_mutex_);
+            hook = send_fault_;
+        }
+        return hook ? hook(data) : 0;
     }
 
     // One reply read for both transports: util::read_until on the tty or
     // util::read_until_socket on the TCP fd. The wait is poll()-bounded, so the
     // old 10 ms pacing sleep is gone.
     util::ReadResult read_reply(const util::ReadSpec& spec, std::chrono::steady_clock::time_point deadline) {
-#ifndef _WIN32
         if (connection_type_ == ConnectionType::Serial) {
-            return util::read_until(link_.fd(), spec, deadline);
+            return util::read_until(link_, spec, deadline);
         }
         return util::read_until_socket(socket_fd_, spec, deadline);
-#else
-        (void)spec;
-        (void)deadline;
-        throw AlpacaException("iOptron mount reads are Linux-only");
-#endif
     }
 
-    // A hangup on a read. Over serial the port is gone (decision 0009 rule 2a): the link is lost at once. Over TCP it
-    // stays a DriverException, and the driver's fault latch and staleness bound decide.
+    // A hangup on a read (decision 0009 rule 2a): the port is gone over serial, the peer closed or reset the stream
+    // over TCP (EOF reads as ECONNRESET). Either way the link is lost at once.
     [[noreturn]] void throw_link_lost(int err) {
-        const std::string reason = std::string("iOptron mount ") +
-                                   (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
-                                   " link lost (hangup): " + util::errno_string(err);
-        if (connection_type_ == ConnectionType::Serial) {
-            fail_link_locked(reason);
-        }
-        throw AlpacaException(reason);
+        fail_link_locked(std::string("iOptron mount ") +
+                         (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
+                         " link lost (hangup): " + util::errno_string(err));
     }
 
-    // A failed serial write with EIO/ENXIO/ENODEV (`err`, the write's errno) is the port gone: the link is lost at
-    // once. EBADF is not one (a write meets it only on an fd we closed), nor is a write timeout; a TCP send fails with
-    // a socket errno instead, so the network link keeps its fault latch.
+    // A failed write that says the link is gone (`err` the write's errno) loses it at once: over serial the
+    // util::SerialLink verdict (EIO/ENXIO/ENODEV/EBADF, #2262), over TCP util::socket_hangup_errno() (EPIPE,
+    // ECONNRESET, ENOTCONN, EBADF, ENOTSOCK). A write timeout, EHOSTUNREACH or ENETUNREACH is not: that stays a failed
+    // exchange for the fault latch.
     void fail_link_if_gone_locked(int err) {
-#ifndef _WIN32
-        if (connection_type_ == ConnectionType::Serial && (err == EIO || err == ENXIO || err == ENODEV)) {
-            fail_link_locked("iOptron mount serial link lost (write): " + util::errno_string(err));
+        if (connection_type_ == ConnectionType::Serial ? link_.lost() : util::socket_hangup_errno(err)) {
+            fail_link_locked(std::string("iOptron mount ") +
+                             (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
+                             " link lost (write): " + util::errno_string(err));
         }
-#else
-        (void)err;
-#endif
     }
 
     // Decision 0009 rule 2a: release the port so a replugged mount can be reopened, latch link_lost_ for the driver
@@ -1580,7 +1194,6 @@ private:
 
     // Caller holds mutex_ and the link is connected.
     void latch_link_lost_locked(const std::string& reason) {
-        // Record and release before logging: a log sink that throws must not leave the port open (#3088).
         set_fault(reason);
         link_lost_.store(true);
         disconnect_locked();
@@ -1645,22 +1258,12 @@ private:
 
     void configure_network_timeouts() {
         int nodelay = 1;
-#ifdef _WIN32
-        DWORD timeout = kSocketTimeoutMs;
-        setsockopt(socket_handle_, SOL_SOCKET, SO_RCVTIMEO,
-                   reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        setsockopt(socket_handle_, SOL_SOCKET, SO_SNDTIMEO,
-                   reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-        setsockopt(socket_handle_, IPPROTO_TCP, TCP_NODELAY,
-                   reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-#else
         timeval timeout{};
         timeout.tv_sec = 0;
         timeout.tv_usec = kSocketTimeoutMs * 1000;
         setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
         setsockopt(socket_fd_, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
         setsockopt(socket_fd_, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
-#endif
     }
 
 public:
@@ -1723,16 +1326,14 @@ private:
     // getter never waits on the wire.
     mutable std::mutex fault_mutex_;
     std::string fault_;
+    // set_send_fault_for_testing() (#2753); empty in production. Its own leaf mutex, never held across the hook.
+    mutable std::mutex send_fault_mutex_;
+    std::function<int(const std::string&)> send_fault_;
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
-    
-#ifdef _WIN32
-    HANDLE serial_handle_;
-    SOCKET socket_handle_;
-#else
+
     util::SerialLink link_;
     int socket_fd_;
-#endif
     std::string last_connect_error_;  // operator-facing reason the last connect failed (guarded by mutex_)
 };
 
@@ -1750,8 +1351,8 @@ iOptronProtocolWrapper::iOptronProtocolWrapper()
 
 iOptronProtocolWrapper::~iOptronProtocolWrapper() = default;
 
-bool iOptronProtocolWrapper::connect(const ConnectionInfo& info) {
-    return pimpl_->connect(info);
+bool iOptronProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
+    return pimpl_->connect(info, cancel);
 }
 
 void iOptronProtocolWrapper::disconnect() {
@@ -1767,6 +1368,10 @@ bool iOptronProtocolWrapper::is_connected() const {
 bool iOptronProtocolWrapper::link_alive() const noexcept { return pimpl_->link_alive(); }
 
 std::string iOptronProtocolWrapper::link_fault() const { return pimpl_->link_fault(); }
+
+void iOptronProtocolWrapper::set_send_fault_for_testing(std::function<int(const std::string& command)> hook) {
+    pimpl_->set_send_fault(std::move(hook));
+}
 
 void iOptronProtocolWrapper::lose_link(const std::string& reason) { pimpl_->lose_link(reason); }
 
@@ -1786,26 +1391,20 @@ void iOptronProtocolWrapper::flush_input() {
 
 // Mount information queries
 MountInfo iOptronProtocolWrapper::get_mount_info() {
-    MountInfo info;
     try {
         std::string response = send_command(":MountInfo", false);
-        info.model_code = response;
-        info.model_name = model_code_to_name(response);
-        info.has_encoder = (response == "0027" || response == "0029" ||
-                            response == "0030" || response == "0032" ||
-                            response == "0034" || response == "0037" ||
-                            response == "0039" || response == "0041" ||
-                            response == "0045" || response == "0047" ||
-                            response == "0049" || response == "0051" ||
-                            response == "0054" || response == "0056" ||
-                            response == "0061" || response == "0063" ||
-                            response == "0065" || response == "0067" ||
-                            response == "0069" || response == "0071" ||
-                            response == "0072" || response == "0121" ||
-                            response == "0122");
-    } catch (const std::exception&) {
+        auto name = model_code_to_name(response);
+        const bool encoder = (response == "0027" || response == "0029" || response == "0030" || response == "0032" ||
+                              response == "0034" || response == "0037" || response == "0039" || response == "0041" ||
+                              response == "0045" || response == "0047" || response == "0049" || response == "0051" ||
+                              response == "0054" || response == "0056" || response == "0061" || response == "0063" ||
+                              response == "0065" || response == "0067" || response == "0069" || response == "0071" ||
+                              response == "0072" || response == "0121" || response == "0122");
+        return {std::move(response), std::move(name), encoder};
+    } catch (const std::exception& e) {
+        ALPACA_LOG_DEBUG("iOptron", "Mount info unavailable: " + std::string(e.what()));
+        return {};
     }
-    return info;
 }
 
 Position iOptronProtocolWrapper::get_position() {
@@ -1936,18 +1535,25 @@ SiteInfo iOptronProtocolWrapper::get_site_location() {
 
 SiteInfo iOptronProtocolWrapper::get_site_info() {
     SiteInfo site = get_site_location();
-    std::string gut_response = strip_status_prefix(send_command(":GUT"));
+    apply_gut_site_fields(site, strip_status_prefix(send_command(":GUT")));
+    return site;
+}
 
+SiteInfo iOptronProtocolWrapper::get_site_info(const std::string& gut_reply) {
+    SiteInfo site = get_site_location();
+    apply_gut_site_fields(site, gut_reply);
+    return site;
+}
+
+// Timezone and DST from a :GUT# reply (status prefix stripped). Only the first 17 characters must be there: the
+// UTC field after them is parse_utc_time()'s to judge, so an unusable UTC still leaves usable site fields.
+void iOptronProtocolWrapper::apply_gut_site_fields(SiteInfo& site, const std::string& gut_response) {
     if (gut_response.length() < 17) {
         throw AlpacaException("Invalid site info response from mount");
     }
-
-    // Timezone and DST from :GUT#
     std::string tz_str = gut_response.substr(0, 4);  // Sign + 3 digits
     site.timezone_offset_minutes = static_cast<int>(pimpl_->parse_signed_int(tz_str));
     site.dst_observed = (gut_response[4] == '1');
-
-    return site;
 }
 
 AltAz iOptronProtocolWrapper::get_park_position() {
@@ -2060,7 +1666,7 @@ bool iOptronProtocolWrapper::park(bool zero_distance_workaround) {
             zero_distance =
                 std::fabs(current.altitude_degrees - park_pos.altitude_degrees) < kEpsDeg &&
                 std::fabs(std::remainder(current.azimuth_degrees - park_pos.azimuth_degrees, 360.0)) < kEpsDeg;
-        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch)
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a plain park follows
             // Position unavailable — proceed with a plain park attempt.
         }
 
@@ -2166,10 +1772,16 @@ void iOptronProtocolWrapper::set_utc_time(std::chrono::system_clock::time_point 
 }
 
 std::chrono::system_clock::time_point iOptronProtocolWrapper::get_utc_time() {
+    return parse_utc_time(read_utc_reply());
+}
+
+std::string iOptronProtocolWrapper::read_utc_reply() {
     // Some mounts reply to :GUT without a trailing '#', so allow responses
     // that omit the terminator.
-    std::string response = send_command(":GUT", false);
-    response = strip_status_prefix(std::move(response));
+    return strip_status_prefix(send_command(":GUT", false));
+}
+
+std::chrono::system_clock::time_point iOptronProtocolWrapper::parse_utc_time(const std::string& response) {
     if (response.length() != 18 || (response[0] != '+' && response[0] != '-') ||
         (response[4] != '0' && response[4] != '1') ||
         !std::all_of(response.begin() + 1, response.end(), [](char c) { return c >= '0' && c <= '9'; })) {
@@ -2220,18 +1832,6 @@ void iOptronProtocolWrapper::set_tracking_rate(int rate) {
     send_command_blind(cmd.str());
 }
 
-double iOptronProtocolWrapper::get_custom_tracking_rate() {
-    std::string response = send_command(":GTR");
-    if (response.length() < 5) {
-        throw AlpacaException("Invalid custom tracking rate response");
-    }
-    
-    // Response is nnnnn# representing n.nnnn × sidereal
-    // e.g., "10000" = 1.0000, "12000" = 1.2000
-    int value = static_cast<int>(parse_int64_field(response, ":GTR rate"));
-    return value / 10000.0;
-}
-
 void iOptronProtocolWrapper::set_custom_tracking_rate(double rate_multiplier) {
     if (rate_multiplier < 0.1000 || rate_multiplier > 1.9000) {
         throw AlpacaException("Custom tracking rate must be 0.1000 to 1.9000");
@@ -2247,11 +1847,11 @@ void iOptronProtocolWrapper::set_custom_tracking_rate(double rate_multiplier) {
 
 // Guiding rate commands
 std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
-    std::string response = send_command(":AG");
-    if (response.length() < 4) {
+    const std::string response = send_command(":AG");
+    if (response.size() != 4 || response.find_first_not_of("0123456789") != std::string::npos) {
         throw AlpacaException("Invalid guide rate response");
     }
-    
+
     // Response is nnnn#: first 2 digits = RA rate (0.nn), last 2 = Dec rate (0.nn)
     std::string ra_str = response.substr(0, 2);
     std::string dec_str = response.substr(2, 2);
@@ -2268,6 +1868,21 @@ std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
     #if defined(__GNUC__) && !defined(_MSC_VER)
     #pragma GCC diagnostic pop
     #endif
+}
+
+int iOptronProtocolWrapper::get_altitude_limit() {
+    // "snn" once the '#' is stripped (RS-232 v3.10 :GAL#). Anything else is no limit at all, never 0 (issue #2766).
+    const std::string response = send_command(":GAL");
+    const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    if (response.size() != 3 || (response[0] != '+' && response[0] != '-') || !digit(response[1]) ||
+        !digit(response[2])) {
+        throw AlpacaException("Invalid altitude limit response");
+    }
+    const int magnitude = (response[1] - '0') * 10 + (response[2] - '0');
+    if (magnitude > 89) {
+        throw AlpacaException("Invalid altitude limit response");
+    }
+    return response[0] == '-' ? -magnitude : magnitude;
 }
 
 void iOptronProtocolWrapper::set_guide_rates(double ra_rate, double dec_rate) {
@@ -2287,6 +1902,12 @@ void iOptronProtocolWrapper::set_guide_rates(double ra_rate, double dec_rate) {
         << std::setfill('0') << std::setw(2) << dec_value << "#";
     // Some mounts do not respond to :RG; fire-and-forget to avoid timeouts.
     send_command_blind(cmd.str());
+}
+
+const std::vector<std::string>& ioptron_mount_usb_tokens() {
+    static const std::vector<std::string> tokens{"Prolific", "PL2303",       "067b",       "FTDI",
+                                                 "CP210",    "Silicon_Labs", "USB_Serial", "USB-Serial"};
+    return tokens;
 }
 
 } // namespace alpacacore::vendor::ioptron

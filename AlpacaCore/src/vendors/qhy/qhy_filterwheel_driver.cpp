@@ -12,8 +12,11 @@
 
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/filterwheel_slots.h>
 #include <alpacacore/util/link_epoch.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/vendor/qhy/detail/qhy_enumeration.h>
 #include <alpacacore/vendor/qhy/qhy_filterwheel_driver.h>
 #include <alpacacore/vendor/qhy/qhy_sdk_wrapper.h>
 #include <alpacacore/version.h>
@@ -57,10 +60,6 @@ public:
           camera_id_(std::move(camera_id)),
           camera_index_(camera_index),
           camera_model_(),
-          slot_count_(0),
-          slot_count_valid_(false),
-          filter_names_(),
-          focus_offsets_(),
           cached_position_(),
           pending_target_(),
           connected_(false) {}
@@ -84,13 +83,9 @@ public:
 
     int get_device_number() const override { return device_number_; }
 
-    std::string get_name() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!camera_model_.empty()) {
-            return camera_model_ + " CFW";
-        }
-        return "QHY CFW";
-    }
+    // Brand + model (decision 0024): the wheel is a QHY CFW whatever camera drives it; the camera is in
+    // the Description.
+    std::string get_name() const override { return "QHY CFW"; }
 
     DeviceType get_device_type() const override { return DeviceType::FilterWheel; }
 
@@ -102,7 +97,13 @@ public:
         return "QHY_CFW_" + std::to_string(device_number_);
     }
 
-    std::string get_description() const override { return "QHY integrated color filter wheel driver"; }
+    std::string get_description() const override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!camera_model_.empty()) {
+            return "QHY color filter wheel on " + camera_model_;
+        }
+        return "QHY integrated color filter wheel driver";
+    }
 
     std::string get_driver_info() const override { return "AlpacaCore QHY Filter Wheel Driver"; }
 
@@ -119,9 +120,11 @@ public:
         return link_fault_;
     }
 
-    void connect() override { start_connection_task(true); }
-    void disconnect() override { start_connection_task(false); }
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
 
     void set_connected(bool connected) override {
         // Whole transitions are serialised here, and no getter takes this lock
@@ -155,26 +158,6 @@ public:
             return;
         }
         teardown();
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // ── FilterWheelDriver ────────────────────────────────────────────────────
@@ -218,6 +201,18 @@ public:
             return *cached;
         }
         const int pos = on_link(word, [&] { return sdk_.get_cfw_position(id); });
+        // The wrapper answers -1 for a failed status read as well as a moving wheel, so a bare pull reads as a wheel
+        // that never arrives. A move past its deadline asks the SDK's camera list before it is called a failed move.
+        if (pos < 0) {
+            bool overdue = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                overdue = pending_target_.has_value() && clock_.now() >= move_deadline_;
+            }
+            if (overdue) {
+                (void)lose_if_unlisted(id, word);
+            }
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         // A disconnect between the check above and here cleared the state; do
         // not write a reading back into it. A reconnect cannot have run: it
@@ -290,10 +285,7 @@ public:
         util::LinkEpoch::Word word = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            validate_position_locked(position);
-            if (!camera_id_.has_value()) {
-                throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
-            }
+            validate_position_locked(position);  // NotConnected without a camera id
             id = *camera_id_;
             word = link_.load();
             // Set BEFORE issuing the move (not after): if move_cfw throws mid-
@@ -310,47 +302,47 @@ public:
         }
         try {
             on_link(word, [&] { sdk_.move_cfw(id, position); });
-        } catch (...) {
+        } catch (const std::exception& e) {
             // The move failed, so no pending target exists: Position goes back
             // to live reads instead of -1 until a slot that can never match.
-            std::lock_guard<std::mutex> lock(mutex_);
-            pending_target_.reset();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                pending_target_.reset();
+            }
+            // A bare pull answers the generic error, not a removal code: ask the SDK's camera list (issue #3254).
+            if (!util::is_link_loss(e)) {
+                if (const std::string lost = lose_if_unlisted(id, word); !lost.empty()) {
+                    throw AlpacaException(lost, AlpacaError::NotConnected);
+                }
+            }
             throw;
         }
         // Timed from the order's acceptance: move_cfw can wait behind a frame
         // download on the shared handle, and no read can run until this I/O lock
         // is released.
         std::lock_guard<std::mutex> lock(mutex_);
-        move_deadline_ = clock_.now() + std::max(kMoveDeadlineFloor, kMoveTimePerSlot * slot_count_);
+        move_deadline_ =
+            clock_.now() + std::max(kMoveDeadlineFloor, kMoveTimePerSlot * slots_.slot_count().value_or(0));
     }
 
     std::vector<int> get_focus_offsets() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        return focus_offsets_;
+        return slots_.offsets();
     }
 
     void set_focus_offsets(const std::vector<int>& offsets) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (slot_count_valid_ && slot_count_ > 0) {
-            validate_slot_count_locked(static_cast<int>(offsets.size()), "focusOffsets");
-        }
-        focus_offsets_ = offsets;
+        slots_.set_offsets(offsets);
     }
 
     std::vector<std::string> get_names() const override {
         std::lock_guard<std::mutex> lock(mutex_);
-        return filter_names_;
+        return slots_.names();
     }
 
     void set_names(const std::vector<std::string>& names) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        std::vector<std::string> staged = names;
-        expand_shorthand_locked(staged);
-        if (slot_count_valid_ && slot_count_ > 0) {
-            validate_slot_count_locked(static_cast<int>(staged.size()), "names");
-        }
-        filter_names_ = std::move(staged);
-        apply_default_names_locked();
+        slots_.set_names(names);
     }
 
 private:
@@ -390,10 +382,35 @@ private:
             return fn();
         } catch (const std::exception& e) {
             if (util::is_link_loss(e) && link_.mark_lost(word)) {
+                // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
+                link_lost_at_.note(clock_.now());
                 lose_link(e.what());
             }
             throw;
         }
+    }
+
+    // True unless the SDK's camera list is readable and no longer holds @p id: a scan that failed is no evidence.
+    bool camera_listed(const std::string& id) const {
+        try {
+            return sdk_.is_camera_listed(id);
+        } catch (const std::exception&) {
+            return true;
+        }
+    }
+
+    // Decision 0009 point 2: a camera the SDK no longer lists has left the bus. Latches the loss like a removal code
+    // and returns its reason, or "" when the camera is listed. Caller holds io_mutex_, not mutex_.
+    std::string lose_if_unlisted(const std::string& id, util::LinkEpoch::Word word) const {
+        if (camera_listed(id)) {
+            return {};
+        }
+        const std::string reason = detail::unlisted_reason(id);
+        if (link_.mark_lost(word)) {
+            link_lost_at_.note(clock_.now());
+            lose_link(reason);
+        }
+        return reason;
     }
 
     // The link is lost (decision 0009 point 3): the reason stays for
@@ -440,7 +457,7 @@ private:
                 // fixed across reconnects instead.
                 camera_id_.reset();
             }
-            slot_count_valid_ = false;
+            slots_.clear_slot_count();
             cached_position_.reset();
             pending_target_.reset();
             rest_candidate_.reset();
@@ -466,10 +483,10 @@ private:
         if (!get_connected() || !camera_id_.has_value()) {
             throw AlpacaException("Camera ID not set", AlpacaError::NotConnected);
         }
-        if (!slot_count_valid_ || slot_count_ <= 0) {
-            throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
-        }
-        if (position >= slot_count_) {
+        // Published (at least 1: the connect refuses a lower count) before Connected goes true, and cleared by
+        // teardown with it, both under mutex_.
+        const int slot_count = slots_.slot_count().value_or(0);
+        if (position >= slot_count) {
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         // Protocol ceiling, checked BEFORE any state mutation (PR #142 bot
@@ -491,6 +508,7 @@ private:
     // published under mutex_ at the end, then Connected flips (decision 0016).
     void connect_locked() {
         link_.begin_transition();
+        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
         std::lock_guard<std::mutex> io(io_mutex_);
         std::optional<std::string> known_id;
         {
@@ -512,10 +530,9 @@ private:
             ALPACA_LOG_INFO("QHY", "CFW resolved camera index " + std::to_string(index) + " → ID: " + info.camera_id);
             id = info.camera_id;
             enumerated_model = info.model;
-        } else if (known_id.has_value()) {
-            id = known_id.value();
         } else {
-            throw AlpacaException("Camera ID not specified", AlpacaError::InvalidValue);
+            // The factories give an id or an index, and a by-index driver keeps the id it resolved until teardown.
+            id = known_id.value_or("");
         }
 
         // Shared, reference-counted open — coexists with the paired camera
@@ -559,28 +576,20 @@ private:
             const int initial_pos = sdk_.get_cfw_position(id);
 
             std::lock_guard<std::mutex> lock(mutex_);
-            // Publish with a rollback: normalize_slot_data_locked() can throw
-            // (allocation), and a half-published slot count must not outlive a
-            // connect that fails.
+            // Publish with a rollback: the copies can throw (allocation), and a
+            // half-published identity must not outlive a connect that fails. The
+            // slot data commits all or nothing on its own (FilterWheelSlots).
             const auto saved_id = camera_id_;
             const auto saved_model = camera_model_;
-            const auto saved_names = filter_names_;
-            const auto saved_offsets = focus_offsets_;
             try {
                 camera_id_ = id;
                 if (!enumerated_model.empty()) {
                     camera_model_ = enumerated_model;
                 }
-                slot_count_ = slots;
-                slot_count_valid_ = true;
-                normalize_slot_data_locked();
+                slots_.publish_slot_count(slots, "QHY");
             } catch (...) {
                 camera_id_ = saved_id;
                 camera_model_ = saved_model;
-                filter_names_ = saved_names;
-                focus_offsets_ = saved_offsets;
-                slot_count_valid_ = false;
-                slot_count_ = 0;
                 throw;
             }
             if (initial_pos >= 0) {
@@ -604,81 +613,14 @@ private:
         }
     }
 
-    void normalize_slot_data_locked() {
-        if (!slot_count_valid_ || slot_count_ <= 0) {
-            return;
-        }
-        const std::size_t slots = static_cast<std::size_t>(slot_count_);
-        expand_shorthand_locked(filter_names_);
-        if (filter_names_.empty()) {
-            filter_names_.assign(slots, std::string());
-        } else if (filter_names_.size() != slots) {
-            ALPACA_LOG_WARN("QHY", "Configured filterNames count (" + std::to_string(filter_names_.size()) +
-                                       ") does not match CFW slot count (" + std::to_string(slots) +
-                                       "); resizing to match the wheel");
-            filter_names_.resize(slots);
-        }
-        apply_default_names_locked();
-        if (focus_offsets_.empty()) {
-            focus_offsets_.assign(slots, 0);
-        } else if (focus_offsets_.size() != slots) {
-            ALPACA_LOG_WARN("QHY", "Configured focusOffsets count (" + std::to_string(focus_offsets_.size()) +
-                                       ") does not match CFW slot count (" + std::to_string(slots) +
-                                       "); resizing to match the wheel");
-            focus_offsets_.resize(slots);
-        }
-    }
-
-    // Expand a single delimiter-less token into per-slot single-character names
-    // ("LRGB" -> L,R,G,B) only when it looks like a shorthand code (no lowercase
-    // letters), so ordinary names like "Clear" or "Ha_NB" that happen to match
-    // the slot count are left intact. No-op until the slot count is known.
-    void expand_shorthand_locked(std::vector<std::string>& names) const {
-        if (!slot_count_valid_ || slot_count_ <= 0 || names.size() != 1) {
-            return;
-        }
-        const std::size_t slots = static_cast<std::size_t>(slot_count_);
-        const std::string& candidate = names[0];
-        const bool has_lowercase = candidate.find_first_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos;
-        if (candidate.size() == slots && !has_lowercase && candidate.find_first_of(",; \t") == std::string::npos) {
-            std::vector<std::string> expanded;
-            expanded.reserve(slots);
-            for (char ch : candidate) {
-                expanded.emplace_back(1, ch);
-            }
-            names = std::move(expanded);
-        }
-    }
-
-    void apply_default_names_locked() {
-        for (std::size_t i = 0; i < filter_names_.size(); ++i) {
-            if (filter_names_[i].empty()) {
-                filter_names_[i] = "Filter " + std::to_string(i + 1);
-            }
-        }
-    }
-
-    void validate_slot_count_locked(int provided_size, std::string_view field_name) const {
-        if (!slot_count_valid_ || slot_count_ <= 0) {
-            throw AlpacaException("Filter wheel slot count unavailable", AlpacaError::DriverException);
-        }
-        if (provided_size != slot_count_) {
-            throw AlpacaException(
-                "Invalid " + std::string(field_name) + " length: expected " + std::to_string(slot_count_),
-                AlpacaError::InvalidValue);
-        }
-    }
-
     QHYSDK& sdk_;
     util::TaskClock& clock_;
     int device_number_;
     std::optional<std::string> camera_id_;
     std::optional<int> camera_index_;
     std::string camera_model_;
-    int slot_count_;
-    bool slot_count_valid_;
-    std::vector<std::string> filter_names_;
-    std::vector<int> focus_offsets_;
+    // Names, focus offsets and the slot count they are checked against (guarded by mutex_).
+    util::FilterWheelSlots slots_;
     // Settled-position cache: valid until the next set_position() invalidates
     // it (see get_position()/set_position() for the reasoning). Declared
     // mutable so the const get_position() can populate it on a cache miss.
@@ -701,6 +643,8 @@ private:
     // connect, closed by a loss or a transition. mutable: a const Position read
     // can lose the link.
     mutable util::LinkEpoch link_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    mutable util::LinkLostStamp link_lost_at_;
     // Guarded by mutex_. The id whose shared-handle reference this driver holds,
     // set at the end of a connect and taken by whichever comes first, the loss
     // or the teardown, so the reference is released exactly once.
@@ -749,6 +693,11 @@ std::unique_ptr<FilterWheelDriver> create_qhy_filterwheel(int device_number, con
 
 std::unique_ptr<FilterWheelDriver> create_qhy_filterwheel_by_index(int device_number, int camera_index, QHYSDK& sdk) {
     return std::make_unique<QHYFilterWheelDriver>(device_number, std::nullopt, camera_index, sdk);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_integrated_wheel_link_lost_at_for_testing(
+    FilterWheelDriver& driver) {
+    return dynamic_cast<QHYFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::qhy

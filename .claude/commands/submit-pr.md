@@ -190,7 +190,11 @@ Falsified-by questions (the commits were already reviewed on the branch). The `f
 and pre-flight gate 2b2 skip a merge down through `scripts/merge_down.py`, only when the head name,
 the base it names and the commits all match: a commit that is not already on `stable/X.Y` (other
 than the merge commit) puts the PR back under the gate. The body fills
-`.github/PULL_REQUEST_TEMPLATE.md` (what the tag carried; "No issue exists"). Merge it with
+`.github/PULL_REQUEST_TEMPLATE.md`: what the tag carried; under Linked Issues, `Refs #N` for
+the issues the merged commits fixed, or the `**Problem**` / `**Proposed change**` /
+`**Alternatives considered**` labels with content ("No issue exists" alone fails `pr-template`);
+under Falsified by, `- None: merge down, the fix PRs listed the cases` (`pr-template` still needs the section);
+the merge and conflict checks, with their results, in a fenced block under Verification. Merge it with
 `/pr-checker`, which uses the merge-commit method, **never squash**: squashing would hide the
 branch history and make the next merge down conflict again. The head is deleted on merge, as
 intended; `stable/X.Y` is untouched.
@@ -337,17 +341,16 @@ Confirm the push succeeded before proceeding.
 Build the body from the branch's commits and diffs. The body is
 `.github/PULL_REQUEST_TEMPLATE.md` filled in:
 
-- Every section has real content (Thinking Path, Linked Issues or Issue Description, What Changed, Verification, Risks, Model Used, Checklist).
+- Every section has real content (Thinking Path, Linked Issues or Issue Description, What Changed, Falsified by, Decision records, Verification, Risks, Model Used).
 - Delete the HTML comments.
-- Tick a checklist box only when it is true. Leave "All CI gates are green" and "Claude Review passes with no open P1, P2s, recommendations, or follow-ups" unticked when you open the PR.
 - Driver PRs: the vendor and device model, the unit-test case and assertion counts, the ConformU result and the report path (`AlpacaCore/conformu/<Vendor>/<Model>/<arch>/`) go under **Verification**.
 - Web UI Before / After tables go under **Verification**.
-- The body ends with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
+- Do not add a "🤖 Generated with Claude Code" footer; the **Model Used** section is the AI disclosure.
 - Check the shape before you submit: save the body to a file and run `python3 scripts/check_pr_template.py --body-file <file>` (pre-flight runs it when `PR_BODY_FILE` is set). The `pr-template` job in `.github/workflows/pr-body.yml` runs the same check on the PR.
 
 ### Falsified by (new test cases)
 
-Run `python3 scripts/check_falsified_by.py --base <merge-base>` first; it lists each new or renamed test case in the diff. For every one, draft a line under a `## Falsified by` heading placed after `## What Changed` in the body: `- "<case name>": <production path>:<line> <the one edit that makes the case fail>`. Read the code the case exercises to propose the mutation, then ask the user to confirm or correct each one. Never invent a mutation you have not read in the code. No new cases: omit the section. Before submitting, save the body to a file and run `PR_BODY_FILE=<file> ./scripts/ci_preflight.sh` (or `python3 scripts/check_falsified_by.py --body-file <file>`); the `falsified-by` job in `.github/workflows/pr-body.yml` runs the same check on the PR.
+Run `python3 scripts/check_falsified_by.py --base <merge-base>` first; it lists each new or renamed test case in the diff. For every one, draft a line under a `## Falsified by` heading placed after `## What Changed` in the body: `- "<case name>": <production path>:<line> <the one edit that makes the case fail>`. Read the code the case exercises to propose the mutation, then ask the user to confirm or correct each one. Never invent a mutation you have not read in the code. No new cases: keep the section with one line that gives the reason, such as `- None: docs-only change` (`pr-template` refuses a missing section or a bare `None`). Before submitting, save the body to a file and run `PR_BODY_FILE=<file> ./scripts/ci_preflight.sh` (or `python3 scripts/check_falsified_by.py --body-file <file>`); the `falsified-by` job in `.github/workflows/pr-body.yml` runs the same check on the PR.
 
 ### Present for approval
 
@@ -378,7 +381,7 @@ After submission, display the PR URL to the user.
 ## Step 8 — Watch for the review bot (poll every three minutes)
 
 The bot (`.github/workflows/claude-review.yml`) runs automatically on every push to a **same-repo**
-PR branch. On a **fork** PR it runs only once a maintainer applies the `safe-to-review` label
+PR branch, and to a **fork** PR whose author has write access. On any other **fork** PR it runs only once a maintainer applies the `safe-to-review` label
 (`pull_request_target`, gated per-PR — see `.github/instructions/ci-gates.instructions.md` § "Review bot on fork PRs" for why). It is
 NOT limited to any one maintainer's own PRs; a fork contributor listed in `allowed_non_write_users`
 in that workflow gets reviewed the same way once labeled. Determine which flow applies from the
@@ -386,7 +389,10 @@ Step 2 repo detection:
 
 - **Same-repo PR** (origin = `open-astro/AlpacaBridge`): the bot is already running. Follow this
   step and Step 9 as written — poll immediately.
-- **Fork PR**: check whether `safe-to-review` is already on the PR:
+- **Fork PR by an author with write access**
+  (`gh api repos/open-astro/AlpacaBridge/collaborators/<author>/permission --jq .permission` is
+  `admin` or `write`): the bot is already running, as for a same-repo PR.
+- **Other fork PR**: check whether `safe-to-review` is already on the PR:
 
   ```bash
   gh pr view <number> --json labels --jq '.labels[].name'
@@ -573,8 +579,6 @@ Match the established pattern (e.g. issues #135–#137 from PR #134). One issue 
 gh issue create --title "<component>: <concise defect summary>" --body "$(cat <<'EOF'
 From the PR #<N> review (a Note, non-blocking): <full technical description of the finding,
 including file/function references and the suggested fix direction from the review comment>.
-
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
 EOF
 )"
 ```

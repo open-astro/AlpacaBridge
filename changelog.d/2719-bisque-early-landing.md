@@ -1,0 +1,3 @@
+### Fixed
+
+- **A short asynchronous slew reports landed as soon as TheSkyX reports it complete** (Bisque telescope, issue #2719): the status poll and the retarget guard no longer wait for the 8 s Slewing hold before they ask `IsSlewComplete` (decision 0022 rule 3), and every landing clears the hold. A "complete" read off target while the mount is far from its target, still at its start position, or at a start the driver does not know (after a retarget) is not a landing until the slew is 8 s old, so a TheSkyX that reports complete before the motion starts neither fails a good slew as a far miss nor ends a short centering slew before it moves. Fake evidence only.

@@ -12,6 +12,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 #include <alpacacore/version.h>
 
@@ -20,8 +21,13 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <numbers>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -63,7 +69,7 @@ TEST_CASE("SkyWatcher Telescope Driver - Defaults", "[skywatcher][telescope][uni
     REQUIRE(driver->get_device_type() == DeviceType::Telescope);
     REQUIRE_FALSE(driver->get_connected());
     // Disconnected: no ":e" mount code has been read yet, so the name is generic.
-    CHECK(driver->get_name() == "Sky-Watcher Mount (EQMOD)");
+    CHECK(driver->get_name() == "Sky-Watcher Telescope");
 
     REQUIRE(driver->get_can_slew());
     REQUIRE(driver->get_can_slew_async());
@@ -87,7 +93,7 @@ TEST_CASE("SkyWatcher Telescope Driver - Device metadata", "[skywatcher][telesco
     auto driver = make_driver(3);
 
     CHECK(driver->get_device_number() == 3);
-    CHECK(driver->get_description() == "Sky-Watcher EQMOD Direct Mount Driver");
+    CHECK(driver->get_description() == "Sky-Watcher EQMOD direct mount");
     CHECK(driver->get_driver_info() == "AlpacaCore EQMOD Direct Driver v0.1");
     CHECK(driver->get_driver_version() == alpacacore::kVersion);
     CHECK(driver->get_interface_version() == 4);
@@ -123,13 +129,13 @@ TEST_CASE("SkyWatcher Telescope Driver - Unsupported actions", "[skywatcher][tel
 
     CHECK(driver->get_supported_actions().empty());
     CHECK(driver->can_action("anything") == false);
-    CHECK_THROWS_AS(driver->action("test", ""), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_blind("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_bool("test", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_string("test", false), alpacacore::AlpacaException);
+    require_alpaca_error([&] { driver->action("test", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
+    require_alpaca_error([&] { driver->command_blind("test", false); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->command_bool("test", false); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->command_string("test", false); }, alpacacore::AlpacaError::NotConnected);
 }
 
-TEST_CASE("SkyWatcher Telescope Driver - Target persistence", "[skywatcher][telescope][unit]") {
+TEST_CASE("SkyWatcher Telescope Driver - Target and site members while disconnected", "[skywatcher][telescope][unit]") {
     auto driver = make_driver(0);
 
     // open-astro#391: the target getters answer NotConnected before
@@ -154,9 +160,10 @@ TEST_CASE("SkyWatcher Telescope Driver - Target persistence", "[skywatcher][tele
     driver->set_site_elevation(35.0);
     CHECK(driver->get_site_elevation() == 35.0);
 
-    CHECK(driver->get_slew_settle_time() == 0);
-    driver->set_slew_settle_time(2);
-    CHECK(driver->get_slew_settle_time() == 2);
+    // SlewSettleTime is an ASCOM member: NotConnected while disconnected (the optics too).
+    require_alpaca_error([&] { (void)driver->get_slew_settle_time(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_slew_settle_time(2); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_focal_length(); }, alpacacore::AlpacaError::NotConnected);
 
     CHECK_FALSE(driver->get_tracking_rates().empty());
     require_alpaca_error([&] { (void)driver->get_tracking_rate(); }, alpacacore::AlpacaError::NotConnected);
@@ -264,11 +271,12 @@ TEST_CASE("SkyWatcher Telescope Driver - Unsupported methods", "[skywatcher][tel
     // FindHome is supported (goto to the power-on index); unconnected it
     // must raise NotConnected like every other motion method.
     require_alpaca_error([&] { driver->find_home(); }, alpacacore::AlpacaError::NotConnected);
-    require_alpaca_error([&] { driver->slew_to_alt_az(45.0, 180.0); }, alpacacore::AlpacaError::MethodNotImplemented);
-    require_alpaca_error([&] { driver->slew_to_alt_az_async(45.0, 180.0); },
-                         alpacacore::AlpacaError::MethodNotImplemented);
-    require_alpaca_error([&] { driver->sync_to_alt_az(45.0, 180.0); }, alpacacore::AlpacaError::MethodNotImplemented);
-    require_alpaca_error([&] { driver->set_side_of_pier(0); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    // Unsupported members check the connection first (#1919); their connected answer is pinned in
+    // "connected unsupported members keep their NotImplemented answers".
+    require_alpaca_error([&] { driver->slew_to_alt_az(45.0, 180.0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->slew_to_alt_az_async(45.0, 180.0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->sync_to_alt_az(45.0, 180.0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_side_of_pier(0); }, alpacacore::AlpacaError::NotConnected);
     // Rate offsets are supported; like every motion method they raise
     // NotConnected when unconnected.
     require_alpaca_error([&] { driver->set_declination_rate(1.0); }, alpacacore::AlpacaError::NotConnected);
@@ -313,6 +321,19 @@ TEST_CASE("SkyWatcher Telescope Driver - non-finite guide rate is rejected",
     require_alpaca_error([&]() { driver->set_guide_rate({nan, 0.004}); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->set_guide_rate({0.004, nan}); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->set_guide_rate({inf, 0.004}); }, alpacacore::AlpacaError::InvalidValue);
+}
+
+// #2287: the rate-offset setters refuse a non-finite rate before the connection
+// check. The sweep probes NaN; this pins +/-Inf, which the same isfinite check refuses.
+TEST_CASE("SkyWatcher Telescope Driver - infinite rate offsets are rejected before NotConnected",
+          "[skywatcher][telescope][unit][nonfinite]") {
+    auto driver = make_driver();
+
+    const double inf = std::numeric_limits<double>::infinity();
+    for (double bad : {inf, -inf}) {
+        require_alpaca_error([&] { driver->set_right_ascension_rate(bad); }, alpacacore::AlpacaError::InvalidValue);
+        require_alpaca_error([&] { driver->set_declination_rate(bad); }, alpacacore::AlpacaError::InvalidValue);
+    }
 }
 
 // open-astro#1786: the guide-rate range check (0 to 1x sidereal, per axis) ran
@@ -418,10 +439,30 @@ TEST_CASE("SkyWatcher Telescope Driver spec audit - DestinationSideOfPier reject
 TEST_CASE("SkyWatcher Telescope Driver spec audit - DoesRefraction is not implemented",
           "[skywatcher][telescope][unit][spec-audit]") {
     auto driver = make_driver(0);
-    // The driver applies no refraction correction: ITelescopeV4 has it raise on read and on write.
+    // The driver applies no refraction correction: ITelescopeV4 has it raise on read and on write. While
+    // disconnected the connection check answers first (#1919); the connected answer is pinned below.
+    require_alpaca_error([&] { (void)driver->get_does_refraction(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_does_refraction(true); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_does_refraction(false); }, alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("Sky-Watcher Telescope Driver - connected unsupported members keep their NotImplemented answers",
+          "[skywatcher][telescope][unit]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount));
+    REQUIRE_NOTHROW(driver->set_connected(true));
+    REQUIRE(driver->get_connected());
+
+    // Falsified by: skywatcher_telescope_driver.cpp sync_to_alt_az() without its MethodNotImplemented throw.
+    require_alpaca_error([&] { driver->set_side_of_pier(0); }, alpacacore::AlpacaError::PropertyNotImplemented);
     require_alpaca_error([&] { (void)driver->get_does_refraction(); }, alpacacore::AlpacaError::PropertyNotImplemented);
     require_alpaca_error([&] { driver->set_does_refraction(true); }, alpacacore::AlpacaError::PropertyNotImplemented);
-    require_alpaca_error([&] { driver->set_does_refraction(false); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { driver->slew_to_alt_az(45.0, 180.0); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { driver->slew_to_alt_az_async(45.0, 180.0); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { driver->sync_to_alt_az(45.0, 180.0); }, alpacacore::AlpacaError::MethodNotImplemented);
+    driver->set_connected(false);
 }
 
 TEST_CASE("SkyWatcher Telescope Driver - CanMoveAxis connected (#1869)", "[skywatcher][telescope][unit]") {
@@ -477,5 +518,163 @@ TEST_CASE("SkyWatcher Telescope Driver - findhomeissensorsearch follows the home
     CHECK(driver->action("findhomeissensorsearch", "") ==
           (wave ? "{\"sensor_search\":true,\"method\":\"home_index_search\",\"model\":\"\"}"
                 : "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}"));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - a driver that never connected reports no firmware",
+          "[skywatcher][telescope][unit]") {
+    auto driver = make_driver(0);
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - the deferred factory refuses an empty resolver",
+          "[skywatcher][telescope][unit]") {
+    std::string message;
+    CHECK(alpacacore::test::error_code_of(
+              [] { (void)sw::create_skywatcher_telescope_deferred(0, {}, std::nullopt, std::nullopt, std::nullopt); },
+              &message) == alpacacore::AlpacaError::InvalidValue);
+    CHECK(message == "Sky-Watcher telescope: a connection resolver is required");
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - AxisRates lists one range per mount axis and none for the third",
+          "[skywatcher][telescope][unit]") {
+    auto driver = make_driver(0);
+    for (int axis : {0, 1}) {
+        const auto ranges = driver->get_axis_rate_ranges(axis);
+        REQUIRE(ranges.size() == 1);
+        CHECK(ranges[0] == driver->get_axis_rate_range(axis));
+        CHECK(ranges[0].first == 0.0);
+        CHECK(ranges[0].second > 0.0);
+    }
+    CHECK(driver->get_axis_rate_ranges(2).empty());
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - CommandBool reads whether the board accepted the frame",
+          "[skywatcher][telescope][unit]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount));
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->command_bool(":e1", false));
+    mount.answer_next('e', "!0");
+    CHECK_FALSE(driver->command_bool(":e1", false));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - AbortSlew is refused while parked", "[skywatcher][telescope][unit]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount));
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->park();  // the default park is home, where the mount starts
+    REQUIRE(alpacacore::test::wait_until([&] { return driver->get_at_park(); }));
+    const int stops = mount.stop_count(1) + mount.stop_count(2);
+    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::InvalidWhileParked);
+    CHECK(mount.stop_count(1) + mount.stop_count(2) == stops);
+    CHECK(driver->get_at_park());
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - a DeclinationRate whose Dec start the board refuses throws",
+          "[skywatcher][telescope][unit]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), 39.7392, -104.9903, 1609.0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_tracking(true);
+    mount.reject_start_motion(2, 10);
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_declination_rate(5.0); }) ==
+          alpacacore::AlpacaError::DriverException);
+    mount.reject_start_motion(2, 0);
+    CHECK_FALSE(mount.axis_running(2));
+    CHECK(driver->get_tracking());
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - a serial port that opens but is no tty is refused, not re-scanned",
+          "[skywatcher][telescope][unit]") {
+    int scans = 0;
+    auto driver = sw::create_skywatcher_telescope_deferred(0, [&scans] {
+        ++scans;
+        sw::ConnectionInfo info;
+        info.type = sw::ConnectionType::Serial;
+        info.port_path = "/dev/null";
+        return info;
+    });
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(message.find("Could not open /dev/null for the Sky-Watcher mount: ") == 0);
+    }
+    CHECK(scans == 1);  // the endpoint is there, so the second connect retries it rather than scanning again
+    CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - a board that refuses the feature inquiry connects without AutoHome",
+          "[skywatcher][telescope][unit][findhome-sensor]") {
+    FakeSkyWatcherMount mount;  // a Wave: the home index sensor, when ':q' answers
+    REQUIRE(mount.ok());
+    mount.answer_next('q', "!0");
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), -33.856784, 151.215297, 42.0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->action("findhomeissensorsearch", "") ==
+          "{\"sensor_search\":false,\"method\":\"goto_stored_home\",\"model\":\"\"}");
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - a Wi-Fi connect whose setup read is refused fails with the board's answer",
+          "[skywatcher][telescope][unit]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    mount.answer_next('a', "!0");
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount));
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { driver->set_connected(true); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message == "Motor controller rejected 'a1': Unknown command");
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(true);  // the next connect starts clean
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - a failed position warm-up does not fail the connect",
+          "[skywatcher][telescope][unit]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    mount.answer_next('j', "!0");  // the connect reads no position before its warm-up
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount));
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(mount.frames_seen('j') >= 1);
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher Telescope Driver - an axis found running at connect is described with its blocked flag",
+          "[skywatcher][telescope][unit][relink]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    mount.answer_next('f', "=131");  // the connect's first status read: RA in speed mode, running, blocked
+    auto driver = sw::create_skywatcher_telescope(0, endpoint(mount));
+    std::mutex logged_mutex;
+    std::vector<std::string> messages;
+    {
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                           [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                               std::lock_guard<std::mutex> lock(logged_mutex);
+                                               messages.emplace_back(message);
+                                           });
+        driver->set_connected(true);
+    }
+    CHECK(driver->get_connected());
+    std::lock_guard<std::mutex> lock(logged_mutex);
+    CHECK(std::any_of(messages.begin(), messages.end(), [](const std::string& m) {
+        return m.find("axis 1 (speed mode, blocked)") != std::string::npos;
+    }));
     driver->set_connected(false);
 }

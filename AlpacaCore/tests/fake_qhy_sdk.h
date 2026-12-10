@@ -17,18 +17,24 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#include "fake_timed_completion.h"
 
 namespace alpacacore::test {
 
@@ -66,23 +72,21 @@ namespace alpacacore::test {
  *
  * TWO RULES THIS FAKE MUST KEEP (they are not stylistic):
  *
- * 1. NOTHING HERE MAY BLOCK. The camera driver's exposure, temperature,
- *    cooler-off and telemetry workers join with a bounded timeout and DETACH
- *    on expiry (telemetry since issue #323, so the rule is load-bearing for
- *    it too), and its pulse-guide worker is detached by design. A fake that blocks turns
- *    those into detached threads still calling into it after the test body
- *    has moved on — i.e. a use-after-free of the fake itself. The ONE
+ * 1. NOTHING HERE MAY BLOCK. The camera driver's exposure body (its
+ *    util::CaptureSession) and its slot bodies (temperature, telemetry,
+ *    cooler-off, pulse guide) are joined with no time bound (issue #1736), so a
+ *    blocking fake hangs the driver's disconnect or teardown. The ONE
  *    sanctioned exception is `before_call`, null in every ordinary test: a
  *    case that sets it to block a named method owns the consequences and
  *    must release the block before its driver is destroyed (the three #339
  *    cases). LockedQHYSDK::slowest_call_ms() is the mechanical check that no
- *    method has quietly gained a block; the forward sweep asserts it.
- * 2. THE FAKE MUST OUTLIVE EVERY DRIVER BUILT ON IT, including those
- *    detachable workers, which reach the SDK through a captured QHYSDK*
- *    rather than through the driver's `sdk_` member. (Exposure and polling workers
- *    still capture `this` too and can touch it after the SDK call returns, so
- *    they are not safe to outlive the driver either -- the capture narrows
- *    that window, it does not remove it.) Declare the fake before the driver
+ *    method has quietly gained a block; the forward sweep asserts it. The one
+ *    timed block is opt-in too: set_timing_clock(), null in every ordinary
+ *    test, makes guide() block for its pulse as ControlQHYCCDGuide does
+ *    (#2693); the ConformU host sets it, so its disconnect waits at most one
+ *    pulse.
+ * 2. THE FAKE MUST OUTLIVE EVERY DRIVER BUILT ON IT: the driver and every
+ *    body it joins reach the SDK through its `sdk_` reference. Declare the fake before the driver
  *    (locals destroy in reverse order); never stash a driver beyond the
  *    fake's scope. QHYSeamFixture (locked_qhy_sdk.h, #338) owns fake,
  *    decorator and driver in that order so a case cannot get this wrong.
@@ -121,10 +125,21 @@ namespace alpacacore::test {
  *   here, while the same change on hardware would flip has_cooler. Set the
  *   struct field (or use default_cooled_camera()) instead. Tracked in
  *   issue #337.
- * - get_single_frame() sizes its fake copy from bits_, even when frame_bpp
- *   overrides the returned metadata. This is safe for malformed-format tests
- *   because the driver rejects the metadata before consuming the frame; don't
- *   use that override to model a valid frame with different byte packing.
+ * - get_single_frame() sizes its fake copy from the bpp and channels it
+ *   returns (frame_bpp/frame_channels overrides included), still clamped to
+ *   the last get_mem_length(); a valid 3-channel 8-bit frame therefore also
+ *   needs mem_length_override set to width * height * 3.
+ * - exposure_remaining defaults to 0 (the exposure is over), so a case that
+ *   does not set it gets the frame call straight after the arm, where a real
+ *   camera reports the remaining time during the exposure (#2721). With
+ *   set_timing_clock() the fake reports the time left in microseconds until
+ *   the EXPOSURE param has passed since start_single_frame (#2693); the SDK
+ *   documents no unit, and microseconds never end the wait early.
+ * - get_single_frame() never blocks (rule 1), where the real call waits for
+ *   the exposure; the driver's own exposure-remaining poll is the wait.
+ * - move_cfw() lands the wheel at once unless cfw_reads_per_slot is set, where
+ *   the real wheel passes every slot between at about a second each; with it
+ *   set the turn is counted in reads, not in time.
  *
  * ROI UNITS — `roi_` is in BINNED pixels, matching the only caller: the driver
  * passes max_width / bin_x to set_resolution() from set_bin_locked(), and
@@ -164,6 +179,21 @@ public:
     void clear_fail_from() {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
         sync_.failing_fn.clear();
+    }
+
+    /// Like remove_from, but locked, so a case may set and clear it while the driver's workers run (issue #3254).
+    void remove_now(const std::string& fn) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.removing_fn = fn;
+    }
+
+    /// A bare USB pull (issue #3254): every later call except enumerate_cameras(), is_camera_listed() and
+    /// close_camera() throws the generic DriverException, as the SDK's QHYCCD_ERROR does on the rig (#1985), and the
+    /// camera list holds nothing.
+    /// Locked, so a case may pull and restore the camera while the driver's workers run.
+    void set_pulled(bool pulled) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.pulled = pulled;
     }
 
     /// Test-only hook, run at the top of every forward (open-astro#339).
@@ -224,8 +254,17 @@ public:
     std::vector<std::string> readout_modes{"Full Resolution", "Linearity HDR"};
     // Consumed by get_cfw_position; -1 = in motion. Last entry repeats.
     std::deque<int> cfw_position_script;
+    /// 0, the default: move_cfw lands on its slot at once. Above 0, move_cfw scripts the turn instead: the slot it
+    /// leaves and each slot it passes read that many times, the wrap from the last slot to 0 reads -1 once, then the
+    /// target (the ConformU host sets it, #2697). Read-counted, not timed, so nothing blocks (rule 1).
+    int cfw_reads_per_slot = 0;
     bool read_directly = false;  // start_single_frame's return
     bool frame_ok = true;        // get_single_frame's return
+    uint32_t exposure_remaining = 0;  // get_exposure_remaining's return; 100 or less: the exposure is over (#2721)
+    /// Times the exposure and the guide pulse on `clock` (nullptr, the default: both at once). Set before a driver
+    /// uses the fake: start_single_frame() arms the EXPOSURE param, get_exposure_remaining() reports the time left
+    /// and guide() blocks for its pulse (#2693).
+    void set_timing_clock(util::TaskClock* clock) { timing_.set_clock(clock); }
     // When set, get_single_frame throws this NotConnected text instead of returning, as the real wrapper does for a
     // handle closed under the call (#2292).
     std::optional<std::string> frame_throw;
@@ -368,7 +407,23 @@ public:
     std::vector<QHYCameraInfo> enumerate_cameras() override {
         hit("enumerate_cameras");
         require_resource();
+        {
+            std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+            if (sync_.pulled) return {};
+        }
         return cameras;
+    }
+
+    // Issue #3254. The real wrapper throws when the scan itself failed (set throw_from "is_camera_listed"), and a
+    // pulled camera is not listed.
+    bool is_camera_listed(const std::string& camera_id) override {
+        hit("is_camera_listed");
+        require_resource();
+        {
+            std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+            if (sync_.pulled) return false;
+        }
+        return known_id(camera_id);
     }
 
     bool get_camera_model(const std::string& camera_id, std::string& model) override {
@@ -397,14 +452,13 @@ public:
             // at this call, only "the open failed".
             throw AlpacaException("fake: unknown QHY camera id '" + camera_id + "'", AlpacaError::DriverException);
         }
-        // open-astro#324: model QHYSDKWrapper::open_camera()'s zombie-worker
-        // refusal (qhy_sdk_wrapper.cpp, the PR #201 finding). A previous
-        // exposure worker that timed out its join and was DETACHED can still
-        // be blocked inside GetQHYCCDSingleFrame on the old handle after
-        // close_camera() erased the entry; opening a second handle to the same
-        // physical device then is undefined territory for the vendor SDK, and
-        // is reachable from either the camera driver or the paired CFW driver
-        // reconnecting.
+        // open-astro#324: model QHYSDKWrapper::open_camera()'s refusal while a
+        // registered exposure flag is still true (qhy_sdk_wrapper.cpp, the PR
+        // #201 finding): opening a second handle to a physical device with an
+        // exposure call still in flight on the old one is undefined territory
+        // for the vendor SDK, from either the camera driver or the paired CFW
+        // driver reconnecting. Since #1736 the camera driver joins its exposure
+        // body before it closes, so only a misbehaving caller reaches it.
         //
         // exposure_workers_ was written and never read, so the fake could not
         // fail a reconnect storm here -- and a reconnect storm is the single
@@ -590,7 +644,20 @@ public:
     bool start_single_frame(const std::string& camera_id) override {
         hit("start_single_frame");
         require_open(camera_id);
+        const auto exposure_us = params.find(vendor::qhy::control::EXPOSURE);  // find(), not operator[] (#510)
+        timing_.start(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::duration<double, std::micro>(exposure_us == params.end() ? 0.0 : exposure_us->second)));
         return read_directly;
+    }
+
+    uint32_t get_exposure_remaining(const std::string& camera_id) override {
+        hit("get_exposure_remaining");
+        require_open(camera_id);
+        if (!timing_.ready()) {
+            const auto left = std::chrono::ceil<std::chrono::microseconds>(timing_.remaining()).count();
+            return static_cast<uint32_t>(std::min<std::int64_t>(left, std::numeric_limits<uint32_t>::max()));
+        }
+        return exposure_remaining;
     }
 
     bool get_single_frame(const std::string& camera_id, uint8_t* buffer, uint32_t& width, uint32_t& height,
@@ -599,8 +666,8 @@ public:
         require_open(camera_id);
         if (frame_throw) throw AlpacaException(*frame_throw, AlpacaError::NotConnected);
         // Returns IMMEDIATELY — see rule 1 in the class comment. The real call
-        // blocks for the whole exposure; a fake that did would strand the
-        // driver's detachable exposure worker.
+        // blocks for the whole exposure; a fake that did would hang the driver's
+        // join of its exposure body.
         width = roi_.width;
         height = roi_.height;
         bpp = bits_;
@@ -610,7 +677,7 @@ public:
         if (frame_bpp) bpp = *frame_bpp;
         if (frame_channels) channels = *frame_channels;
         if (frame_ok && buffer != nullptr) {
-            const uint32_t bytes_per_px = (bits_ > 8) ? 2U : 1U;
+            const uint32_t bytes_per_px = ((bpp > 8) ? 2U : 1U) * channels;
             const uint32_t current = width * height * bytes_per_px;
             // open-astro#328: the real GetQHYCCDSingleFrame has no length
             // parameter either -- the vendor SDK trusts the caller to have
@@ -651,10 +718,11 @@ public:
     void guide(const std::string& camera_id, uint32_t qhy_direction, uint16_t duration_ms) override {
         hit("guide");
         require_open(camera_id);
-        // The real call blocks for the full pulse duration; this must not.
         last_guide_id = camera_id;
         last_guide_direction = qhy_direction;
         last_guide_duration_ms = duration_ms;
+        // The real call blocks for the full pulse; this does only on a timing clock (rule 1).
+        timing_.block_for(std::chrono::milliseconds(duration_ms));
     }
 
     void control_temp(const std::string& camera_id, double target_temp_c) override {
@@ -691,22 +759,33 @@ public:
 
     void move_cfw(const std::string& camera_id, int position) override {
         hit("move_cfw");
-        // open-astro#324 (absorbed from #327): the CFW wire protocol is one
-        // ASCII digit, so QHYSDKWrapper::move_cfw() throws InvalidValue above
-        // 9. The fake accepted any int, so the filter-wheel case "A slot above
-        // the protocol ceiling issues no move" passed on the DRIVER's own copy
-        // of the guard and would have stayed green if that copy were narrowed.
-        // Same order as production: the ceiling is checked before the handle
-        // lookup, so a closed camera with position 10 answers InvalidValue,
-        // not NotConnected.
-        if (position > 9) {
+        // Mirror the wrapper's single-digit range and validate it before
+        // looking up the handle, including for a closed camera (#324, #2899).
+        if (position < 0 || position > 9) {
             throw AlpacaException("Filter position out of range for QHY CFW protocol (max 9)",
                                   AlpacaError::InvalidValue);
         }
         require_open(camera_id);
         last_cfw_target = position;
-        cfw_position_ = position;
         cfw_position_script.clear();
+        const auto slots = params.find(vendor::qhy::control::CFWSLOTSNUM);
+        const int slot_count = slots == params.end() ? 0 : static_cast<int>(slots->second);
+        if (cfw_reads_per_slot <= 0 || slot_count <= 0 || position >= slot_count || cfw_position_ == position) {
+            cfw_position_ = position;
+            return;
+        }
+        // The wheel turns one way from the slot it leaves through every slot between, as GetQHYCCDCFWStatus reports
+        // them (a 4 -> 3 move on the miniCam8M read 4,5,6,-1,0,1,2,3): each for cfw_reads_per_slot reads, -1 at the
+        // wrap. The first reads are the slot it leaves, the stale reading failure 0001 cached.
+        const int from = cfw_position_ < 0 ? 0 : cfw_position_;
+        cfw_position_script.insert(cfw_position_script.end(), static_cast<std::size_t>(cfw_reads_per_slot), from);
+        for (int slot = from; slot != position;) {
+            slot = (slot + 1) % slot_count;
+            if (slot == 0) cfw_position_script.push_back(-1);
+            if (slot == position) break;
+            cfw_position_script.insert(cfw_position_script.end(), static_cast<std::size_t>(cfw_reads_per_slot), slot);
+        }
+        cfw_position_script.push_back(position);  // the last entry repeats: the wheel is at rest
     }
 
     int get_cfw_position(const std::string& camera_id) override {
@@ -784,6 +863,8 @@ private:
     // across, and the moved-from object stays fully usable.
     struct Sync {
         mutable std::mutex calls_mutex;
+        bool pulled = false;
+        std::string removing_fn;
         std::string failing_fn;  // fail_from(), guarded by calls_mutex
 
         Sync() = default;
@@ -818,10 +899,20 @@ private:
         bool failing = false;
         {
             std::lock_guard<std::mutex> lock(sync_.calls_mutex);
-            failing = sync_.failing_fn == fn;
+            failing = sync_.failing_fn == fn ||
+                      (sync_.pulled && std::string_view(fn) != "enumerate_cameras" &&
+                       std::string_view(fn) != "is_camera_listed" && std::string_view(fn) != "close_camera");
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);
+        }
+        bool removing = false;
+        {
+            std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+            removing = !sync_.removing_fn.empty() && sync_.removing_fn == fn;
+        }
+        if (removing) {
+            throw AlpacaException(std::string(fn) + " failed (code=0xfffffffd)", AlpacaError::NotConnected);
         }
         if (remove_from.count(fn) != 0) {
             throw AlpacaException(std::string(fn) + " failed (code=0xfffffffd)", AlpacaError::NotConnected);
@@ -877,6 +968,8 @@ private:
     // would buy nothing and would cost FakeQHYSDK its move constructor, which
     // the default_camera()/make_fake() factories return by value.
     uint32_t last_mem_length_ = 0;
+    // The exposure and guide timing (#2693), guarded like last_mem_length_; cancel_exposure() does not touch it.
+    FakeTimedCompletion timing_;
     ROI roi_{};
     uint32_t wbin_ = 1;
     uint32_t hbin_ = 1;

@@ -83,8 +83,8 @@ function markupDefault(tag, control, attrs, rest) {
 
 // Every <input>, <select> and <textarea> inside <form id="device-form">, in
 // document order: { id, name, tag, control, vendor, deviceType, configKey,
-// manual, readOnly, path, markupDefault }. path lists the ids of the enclosing
-// <div>s, outermost first. For a mapped control, every key but name, tag and
+// manual, save, blank, readOnly, path, markupDefault }. path lists the ids of the enclosing
+// <div>s, outermost first. For a mapped control, every key but tag and
 // markupDefault is also what readFormFields in app.js builds.
 function formFields(html) {
     const form = deviceFormHtml(html);
@@ -126,6 +126,8 @@ function formFields(html) {
             deviceType: nearest(attr(attrs, 'data-device-type'), 'deviceType'),
             configKey: attr(attrs, 'data-config-key'),
             manual: attr(attrs, 'data-config-fill') === 'manual',
+            save: attr(attrs, 'data-config-save'),
+            blank: attr(attrs, 'data-config-blank'),
             readOnly: hasAttr(attrs, 'readonly'),
             path: stack.map((s) => s.id).filter(Boolean),
             markupDefault: markupDefault(tag, control, attrs, form.slice(re.lastIndex)),
@@ -141,7 +143,17 @@ function vendorOptions(html) {
     return [...body.matchAll(/<option value="([^"]*)"/g)].map((m) => m[1]).filter(Boolean);
 }
 
+// Catalog dependencies of the real submit handler when exercised with a FormData stub.
+function submitCatalogScope() {
+    return {
+        catalogData: readCatalogFixture(),
+        readFormFields: () => formFields(readWeb('index.html')).filter(field => field.configKey),
+        saveAssignments: require(path.join(WEB, 'catalog_schema.js')).saveAssignments,
+    };
+}
+
 module.exports = {
+    submitCatalogScope,
     WEB,
     readWeb,
     readCatalogFixture,

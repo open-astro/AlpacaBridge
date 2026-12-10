@@ -81,20 +81,19 @@ public:
           clock_(clock),
           device_number_(device_number),
           model_(ifr_model_for(model)),
-          session_(std::move(config), std::move(resolver)),
+          session_(std::move(config), std::move(resolver), clock),
           status_cache_(kCacheLabel, kStatusTtl, 3, "iOptron", clock) {}
 
     ~IfrRotatorDriver() override {
+        // Join the connection task while all its state is alive. The session holder releases this device's
+        // shared reference on destruction. The last holder's SerialLink closes the port.
         shutdown_connection();
-        try {
-            std::lock_guard<std::mutex> transition(transition_mutex_);
-            teardown_locked();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "Error during iFR rotator destruction: " + std::string(e.what()));
-        }
     }
 
     int get_device_number() const override { return device_number_; }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return session_.consume_link_lost_at();
+    }
     std::string get_name() const override {
         return unlisted_model_.load() ? "iOptron Rotator" : std::string("iOptron ") + model_.label + " Rotator";
     }
@@ -123,18 +122,7 @@ public:
         return status_cache_.fault();
     }
 
-    void connect() override { start_connection_task(true); }
-
-    void disconnect() override {
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "iFR rotator disconnect error: " + std::string(e.what()));
-        }
-    }
-
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
@@ -148,6 +136,7 @@ public:
             return;
         }
         teardown_locked();
+        (void)session_.consume_link_lost_at();  // the relink consumes the loss stamp (decision 0009 rule 3)
         std::shared_ptr<IfrLink> link = session_.open();
         unlisted_model_.store(!is_ifr_model(link->info().model));
         try {
@@ -170,21 +159,6 @@ public:
         connected_.store(true);
     }
 
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-    bool can_action(std::string_view) const override { return false; }
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
     // --- Rotator ---
 
     bool get_can_reverse() const override { return true; }
@@ -192,6 +166,7 @@ public:
     bool get_reverse() const override { return read_status().reversed; }
 
     void set_reverse(bool reverse) override {
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         ensure_link_healthy(*link);
         IfrAck ack = IfrAck::Silent;
@@ -246,6 +221,7 @@ public:
     }
 
     void halt() override {
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         lose_link_if_fault_stale(*link);
         {
@@ -289,6 +265,7 @@ public:
 
     void sync(double position) override {
         validate_angle(position);
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         ensure_link_healthy(*link);
         const double target = wrap(position);
@@ -309,7 +286,12 @@ public:
                 try {
                     ack = link->rotator_sync(wrap(360.0 - target));
                 } catch (...) {
-                    restore_reverse(*link);
+                    try {
+                        restore_reverse(*link);
+                    } catch (const AlpacaException& ex) {
+                        ALPACA_LOG_ERROR("iOptron",
+                                         std::string("iFR rotator: Reverse restore failed after Sync: ") + ex.what());
+                    }
                     throw;
                 }
                 restore_reverse(*link);
@@ -337,6 +319,7 @@ private:
     void ensure_connected() const {
         if (!connected_.load()) throw AlpacaException("Rotator not connected", AlpacaError::NotConnected);
         if (!session_.alive()) {
+            session_.note_if_lost();
             throw AlpacaException("iFR link lost; Connect again once the unit is back", AlpacaError::NotConnected);
         }
     }
@@ -349,6 +332,7 @@ private:
     }
 
     IfrRotatorStatus read_status() const {
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         try {
             return status_cache_.get([&link] { return link->rotator_status(); });
@@ -395,6 +379,7 @@ private:
     }
 
     void start_move(const std::shared_ptr<IfrLink>& link, double target) {
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         ensure_link_healthy(*link);
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -470,6 +455,10 @@ std::unique_ptr<RotatorDriver> create_ifr_rotator_deferred(int device_number,
 std::unique_ptr<RotatorDriver> create_ifr_rotator_by_index(int device_number, int index, const std::string& model,
                                                            util::TaskClock& clock) {
     return create_ifr_rotator_deferred(device_number, [index] { return resolve_ifr_by_index(index); }, model, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_ifr_rotator_link_lost_at_for_testing(RotatorDriver& driver) {
+    return dynamic_cast<IfrRotatorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::ioptron

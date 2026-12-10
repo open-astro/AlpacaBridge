@@ -21,11 +21,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -42,7 +44,13 @@ namespace alpacacore::test {
 // link is NotConnected before the fake is touched. The raw_* bodies below are the unchecked fake; the public methods of
 // the same name without the prefix run them under the table. get_data_after_exposure() runs unserialised, so a held
 // download never blocks the table. The attached units are camera.camera_id with `serial`, or the id -> serial map of
-// set_units() and replug(); every unit answers with the one `camera` state.
+// set_units() and replug(); every unit answers with the one `camera` state. KNOWN PARITY GAPS: a TargetTemperature
+// write outside the control's range is refused, where the SDK clamps it and returns success (ASICamera2.h:443).
+// get_camera_info_by_id() answers only an open camera, where ZWOSDKWrapper's works on a closed one (#738).
+// With a CameraModel: an ASI533 exposure under 1 s stopped in its first fifth answered on the rig in 200 ms with a
+// status other than Success, not recorded which; the model answers Failed, the harsher one (decision 0015 rule 4).
+// A model's blocking stop holds a Locked decorator's mutex for the whole block (decision 0015 decision 5), so keep
+// models out of [stress] cases.
 class FakeZWOSDK final : public vendor::zwo::ZWOSDK {
 public:
     using CameraInfo = vendor::zwo::ZWOCameraInfo;
@@ -114,12 +122,19 @@ public:
     // runs with the register at 100 ms or under. The rig's other early times (about 40 ms early) are not modelled.
     bool stale_after_long_stop{false};
     static constexpr std::chrono::milliseconds kStaleAfterStopEarly{390};
-    static constexpr long kSlowClockAboveUs{100'000};  // SDK 1.41: a longer register runs the slowest clock
     // The driver's early-frame tolerance (ZWOCameraDriver::early_frame_tolerance()): 20 ms plus 0.1 % of the exposure.
     static constexpr long kEarlyFrameToleranceUs{20'000};
     static constexpr long kEarlyFrameToleranceDivisor{1000};
     static constexpr std::chrono::milliseconds kUsb2FailWindow{500};
     static constexpr long kUsb2FailMinExposureUs{3'000'000};
+    // Issue #2850 (ASI120MM Mini, SDK 1.41 debug log, Raspberry Pi 4): an exposure register above 100 ms runs the
+    // sensor at its slowest clock (24, against 41 at 10 ms). A bin 2 format written at one clock and snapped at the
+    // other never delivered its frame (EXP_FAILED), and every later frame at any bin failed until a power cycle;
+    // reconnects did not clear it. On a camera whose is_usb3 is false such a start reports Failed and wedges the fake
+    // until replug(), the only reset. Bin 1 failed the same way after a delivered frame and a frame-size change (the
+    // #2862 collaborator run on the Pi 4); a bin 1 format written with no frame before it, or at the same size, is
+    // exempt: its format written at the fast clock serves a long exposure (#2417).
+    static constexpr long kSlowClockAboveUs{100'000};
 
     static CameraInfo default_camera() {
         CameraInfo info;
@@ -137,6 +152,117 @@ public:
         info.is_usb3 = true;
         return info;
     }
+
+    // Measured behaviour of one real camera (the rig's ASI533MC Pro and ASI120MM Mini, Raspberry Pi 5, SDK 1.41, direct
+    // SDK probes with the service stopped on 2026-11-26 and 2026-11-29). apply_model() makes the fake answer with it;
+    // without one the fake keeps its plain behaviour. Geometry (camera.max_width and friends) is left to the test.
+    struct CameraModel {
+        std::vector<ControlCaps> caps;  // the camera's own control list, replacing the fake's default one
+        // Ready time = exposure + overhead: the overhead of the last row whose exposure_us the exposure reaches.
+        std::vector<std::pair<long, std::chrono::milliseconds>> overhead;
+        // The ASI120MM Mini free-runs once its format is written with a long exposure register: the first start
+        // after such a write delivers a frame it began itself, this fraction of the exposure after the start.
+        double early_frame_fraction{0.0};
+        // ASIStopExposure during an exposure blocks: for an exposure of at least stop_long_from, stop_long; shorter,
+        // or with stop_waits_exposure, the time left plus stop_extra (capped at stop_cap). Afterwards the status
+        // reads Success: the frame is there.
+        std::chrono::milliseconds stop_long_from{0};
+        std::chrono::milliseconds stop_long{0};
+        bool stop_waits_exposure{false};
+        std::chrono::milliseconds stop_extra{0};
+        std::chrono::milliseconds stop_cap{0};
+        // A stop within this fraction of an exposure shorter than stop_long_from: blocks stop_early, then Failed.
+        double stop_early_fraction{0.0};
+        std::chrono::milliseconds stop_early{0};
+        // Cooler, in degrees C per second and cooler power percent per degree below the ambient temperature (the
+        // Temperature control's value when the model is applied).
+        double cool_rate{0.0};
+        double warm_rate{0.0};
+        double power_per_degree{0.0};
+    };
+
+    // ASI533MC Pro (USB 3.0, cooled). Overhead: 1-10 ms -> 422-439 ms, 100 ms-1 s -> 381-396 ms, 2-5 s -> 693-701 ms
+    // (1-2 s not measured). No early frame. Stop: 395 ms from 3 s and 10 s exposures; a 500 ms exposure 200-631 ms.
+    // Cooler from 26.0 C to a 21 C target: -3.0 C in 60 s at up to 12 % power; off, +0.8 C in 30 s.
+    static CameraModel asi533mc_pro() {
+        CameraModel m;
+        m.caps = {{ControlType::Gain, "Gain", "Gain", 0, 600, 200, true, true},
+                  {ControlType::Exposure, "Exposure", "Exposure Time(us)", 32, 2'000'000'000L, 10'000, true, true},
+                  {ControlType::Offset, "Offset", "offset", 0, 100, 1, false, true},
+                  {ControlType::BandwidthOverload, "BandWidth", "The total data transfer rate percentage", 40, 100, 50,
+                   true, true},
+                  {ControlType::Temperature, "Temperature", "Sensor temperature(degrees Celsius)", -500, 1000, 20,
+                   false, false},
+                  {ControlType::CoolerPower, "CoolPowerPerc", "Cooler power percent", 0, 100, 0, false, false},
+                  {ControlType::TargetTemperature, "TargetTemp", "Target temperature(cool camera only)", -40, 30, 0,
+                   false, true},
+                  {ControlType::CoolerOn, "CoolerOn", "turn on/off cooler(cool camera only)", 0, 1, 0, false, true}};
+        m.overhead = {{0, std::chrono::milliseconds(425)},
+                      {100'000, std::chrono::milliseconds(385)},
+                      {2'000'000, std::chrono::milliseconds(700)}};
+        m.stop_long_from = std::chrono::milliseconds(1000);
+        m.stop_long = std::chrono::milliseconds(395);
+        m.stop_extra = std::chrono::milliseconds(380);
+        m.stop_cap = std::chrono::milliseconds(700);
+        m.stop_early_fraction = 0.2;  // the rig's 10 % stop of a 500 ms exposure; 50 % gave Success
+        m.stop_early = std::chrono::milliseconds(200);
+        m.cool_rate = 0.05;
+        m.warm_rate = 0.027;
+        m.power_per_degree = 4.0;
+        return m;
+    }
+
+    // ASI120MM Mini (USB 2.0, no cooler, ST4). Overhead: 1-10 ms -> 368-444 ms, 100 ms-2 s -> 511-512 ms. Early frame:
+    // with the register at 2 s when the format was written, frames came 434-2340 ms after the start (0.39 is the
+    // 780 ms one). Stop: waits out the exposure plus 470 ms (3 s exposure stopped at 10/50/90 %: 3171/1971/772 ms),
+    // at most 2.58 s (10 s exposures).
+    static CameraModel asi120mm_mini() {
+        CameraModel m;
+        m.caps = {{ControlType::Gain, "Gain", "Gain", 0, 100, 50, true, true},
+                  {ControlType::Exposure, "Exposure", "Exposure Time(us)", 64, 2'000'000'000L, 14'000, true, true},
+                  {ControlType::Offset, "Offset", "offset", 0, 20, 0, false, true},
+                  {ControlType::BandwidthOverload, "BandWidth", "The total data transfer rate percentage", 40, 100, 50,
+                   true, true},
+                  {ControlType::Temperature, "Temperature", "Sensor temperature(degrees Celsius)", -500, 1000, 20,
+                   false, false}};
+        m.overhead = {{0, std::chrono::milliseconds(370)}, {100'000, std::chrono::milliseconds(511)}};
+        m.early_frame_fraction = 0.39;
+        m.stop_waits_exposure = true;
+        m.stop_extra = std::chrono::milliseconds(470);
+        m.stop_cap = std::chrono::milliseconds(2580);
+        return m;
+    }
+
+    // Answers with @p model from now on, timed on @p clock (it also becomes exposure_clock). Call before the driver
+    // starts.
+    void apply_model(CameraModel model, util::TaskClock& clock) {
+        std::lock_guard lock(mutex_);
+        exposure_clock = &clock;
+        model_clock_ = &clock;
+        camera.has_cooler = std::any_of(model.caps.begin(), model.caps.end(),
+                                        [](const ControlCaps& c) { return c.type == ControlType::CoolerOn; });
+        ambient_c_ = static_cast<double>(controls_[ControlType::Temperature]) / 10.0;
+        cooler_temp_c_ = ambient_c_;
+        model_ = std::move(model);
+    }
+
+    // The camera the ConformU fake server serves (conformu_camera_factories.h): bins 1 to 4 listed under MaxBin 4 and a
+    // sensor whose binned size is a multiple of eight wide and even high at each of them, so every bin and the full
+    // frame at it is a frame the driver accepts (the default camera's 16 pixels leave 4 at bin 4, which the width
+    // alignment refuses). default_camera() keeps its 16 x 8 sensor: the unit cases pin its pixel patterns. USB 2.0, so
+    // ConformU's binned exposures go through the #2850 clock rule (kSlowClockAboveUs).
+    static CameraInfo conformu_camera() {
+        CameraInfo info = default_camera();
+        info.max_width = 192;
+        info.max_height = 96;
+        info.is_usb3 = false;
+        info.supported_bins = {1, 2, 3, 4};
+        return info;
+    }
+
+    // The TargetTemperature control's range in degrees C, the cooled ASI range (the control is in whole degrees).
+    static constexpr long kTargetTemperatureMin{-40};
+    static constexpr long kTargetTemperatureMax{30};
 
     void hold_download() {
         std::lock_guard lock(download_mutex_);
@@ -233,6 +359,7 @@ public:
         std::lock_guard lock(mutex_);
         units_ = std::move(units);
         open_ids_.clear();
+        clock_wedged_ = false;  // the power cycle (#2850)
         removed = false;
         pulled = false;
     }
@@ -261,6 +388,7 @@ public:
         for (const auto& [id, unit_serial] : listed_units_locked()) {
             cameras.push_back(camera);
             cameras.back().camera_id = id;
+            cameras.back().slot_index = static_cast<int>(cameras.size()) - 1;  // the SDK slot, as the wrapper sets it
         }
         return cameras;
     }
@@ -281,10 +409,13 @@ public:
         hit("get_camera_info_by_id");
         const auto unchecked = table_.lock_unchecked();
         std::lock_guard lock(mutex_);
-        if (listed_units_locked().count(camera_id) == 0) return false;
+        const auto units = listed_units_locked();
+        const auto unit = units.find(camera_id);
+        if (unit == units.end()) return false;
         require_open_locked(camera_id);
         info = camera;
         info.camera_id = camera_id;
+        info.slot_index = static_cast<int>(std::distance(units.begin(), unit));
         return true;
     }
 
@@ -296,6 +427,7 @@ public:
         if (camera_index < 0 || camera_index >= static_cast<int>(units.size())) return false;
         info = camera;
         info.camera_id = std::next(units.begin(), camera_index)->first;
+        info.slot_index = camera_index;
         return true;
     }
 
@@ -310,6 +442,7 @@ public:
     std::vector<ControlCaps> raw_get_control_caps(int camera_id) {
         std::lock_guard lock(mutex_);
         require_open_locked(camera_id);
+        if (model_) return model_->caps;
         std::vector<ControlCaps> caps = {
             {ControlType::Exposure, "Exposure", "Exposure time", exposure_min_us, 3'600'000'000L, 100'000, false, true},
             {ControlType::Gain, "Gain", "Gain", 0, 500, 100, false, true},
@@ -317,7 +450,8 @@ public:
             {ControlType::Temperature, "Temperature", "Temperature", -500, 500, 0, false, false},
             {ControlType::CoolerOn, "Cooler", "Cooler", 0, 1, 0, false, true},
             {ControlType::CoolerPower, "Cooler Power", "Cooler power", 0, 100, 0, false, false},
-            {ControlType::TargetTemperature, "Target Temperature", "Target temperature", -500, 300, 0, false, true},
+            {ControlType::TargetTemperature, "Target Temperature", "Target temperature", kTargetTemperatureMin,
+             kTargetTemperatureMax, 0, false, true},
             {ControlType::HighSpeedMode, "High Speed", "High speed", 0, 1, 0, false, true},
             {ControlType::AntiDewHeater, "Anti Dew", "Anti-dew heater", 0, 100, 0, false, true}};
         if (!report_cooler_controls) {
@@ -338,6 +472,7 @@ public:
             return false;  // the wrapper answers a generic code on this read as not readable
         }
         require_open_locked(camera_id);
+        advance_cooler_locked();
         value = controls_[type];
         if (type == ControlType::Temperature && temperature_reads_since_open_++ < zero_temperature_reads_after_open) {
             value = 0;
@@ -372,6 +507,13 @@ public:
             const auto exposure = controls_.find(ControlType::Exposure);
             exposure_at_bandwidth_writes_.push_back(exposure == controls_.end() ? 0 : exposure->second);
         }
+        // The SDK clamps a set point outside the control's range and returns success (ASICamera2.h:443); the fake
+        // refuses it as the harsher answer (decision 0015 rule 4), so a driver that skips its own caps check fails.
+        if (type == ControlType::TargetTemperature &&
+            (value < kTargetTemperatureMin || value > kTargetTemperatureMax)) {
+            throw AlpacaException("fake: TargetTemperature outside the control's range", AlpacaError::InvalidValue);
+        }
+        if (type == ControlType::CoolerOn || type == ControlType::TargetTemperature) advance_cooler_locked();
         controls_[type] = value;
     }
 
@@ -384,10 +526,15 @@ public:
     void raw_set_roi_format(int camera_id, int width, int height, int bin, ImageType type) {
         std::lock_guard lock(mutex_);
         require_open_locked(camera_id);
+        resized_after_frame_ = frame_delivered_ && (width != roi_.width || height != roi_.height);
         roi_ = {width, height, bin, type};
         if (exposure_register_locked() <= kSlowClockAboveUs) long_stopped_ = false;
         // ASISetROIFormat centres the ROI on the sensor; the caller sets the start position again after it.
         start_pos_ = {(camera.max_width / bin - width) / 2, (camera.max_height / bin - height) / 2};
+        format_at_slow_clock_ = exposure_register_locked() > kSlowClockAboveUs;
+        const auto exposure = controls_.find(ControlType::Exposure);
+        long_format_pending_ =
+            model_ && model_->early_frame_fraction > 0.0 && exposure != controls_.end() && exposure->second > 100'000;
     }
 
     StartPosition raw_get_start_pos(int camera_id) {
@@ -415,6 +562,15 @@ public:
             const auto exposure = controls_.find(ControlType::Exposure);
             std::chrono::nanoseconds ready_after =
                 std::chrono::microseconds(exposure == controls_.end() ? 0 : exposure->second);
+            if (model_) {
+                const long exposure_us = exposure == controls_.end() ? 0 : exposure->second;
+                ready_after += overhead_locked(exposure_us);
+                if (long_format_pending_) {
+                    ready_after = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::microseconds(exposure_us) * model_->early_frame_fraction);
+                }
+            }
+            long_format_pending_ = false;
             if (!ready_after_script_.empty()) {
                 ready_after = ready_after_script_.front();
                 ready_after_script_.pop_front();
@@ -422,9 +578,16 @@ public:
                 ready_after -= kStaleAfterStopEarly;
             }
             status_ = ExposureStatus::Working;
+            started_at_ = exposure_clock->now();
             ready_at_ = exposure_clock->now() + ready_after;
         }
         if (fail_every_exposure) status_ = ExposureStatus::Failed;
+        if (!camera.is_usb3) {
+            const bool snap_at_slow_clock = exposure_register_locked() > kSlowClockAboveUs;
+            const bool clock_bound_format = roi_.bin > 1 || resized_after_frame_;
+            if (clock_bound_format && snap_at_slow_clock != format_at_slow_clock_) clock_wedged_ = true;
+            if (clock_wedged_) status_ = ExposureStatus::Failed;
+        }
         if (usb2_settle_clock != nullptr) {
             const auto now = usb2_settle_clock->now();
             start_times_.push_back(now);
@@ -448,6 +611,25 @@ public:
     }
 
     void raw_stop_exposure(int camera_id) {
+        std::chrono::nanoseconds block{0};
+        bool early = false;
+        if (model_) {
+            std::lock_guard lock(mutex_);
+            require_open_locked(camera_id);
+            if (status_ == ExposureStatus::Working && ready_at_) block = stop_block_locked(early);
+        }
+        if (block.count() > 0) {
+            model_clock_->sleep_for(block);  // outside mutex_: the SDK call blocks, the fake does not
+            {
+                std::lock_guard lock(mutex_);
+                require_open_locked(camera_id);
+                // The frame is there (rig, #2721 probe), except after an early stop (see KNOWN PARITY GAPS).
+                status_ = early ? ExposureStatus::Failed : ExposureStatus::Success;
+                ready_at_.reset();
+            }
+            if (stop_releases_download) release_download();
+            return;
+        }
         {
             std::lock_guard lock(mutex_);
             require_open_locked(camera_id);
@@ -502,6 +684,7 @@ public:
             if (error.empty()) {
                 const auto copy_size = std::min(static_cast<std::size_t>(buffer_size), frame_bytes.size());
                 if (copy_size > 0) std::memcpy(buffer, frame_bytes.data(), copy_size);
+                frame_delivered_ = true;
             }
         }
         {
@@ -667,6 +850,11 @@ private:
         if (fail_close) throw AlpacaException("scripted close failure", AlpacaError::DriverException);
     }
 
+    long exposure_register_locked() const {
+        const auto it = controls_.find(ControlType::Exposure);
+        return it == controls_.end() ? 0 : it->second;
+    }
+
     // An id that is no longer attached answers ASI_ERROR_INVALID_ID, which the wrapper maps to NotConnected on a
     // per-device call, as it does ASI_ERROR_CAMERA_REMOVED.
     void require_open_locked(int camera_id) const {
@@ -690,11 +878,64 @@ private:
     std::condition_variable download_cv_;
     std::map<std::string, int> calls_;
     mutable std::condition_variable calls_cv_;
+    std::chrono::nanoseconds overhead_locked(long exposure_us) const {
+        std::chrono::milliseconds overhead{0};
+        for (const auto& [from_us, ms] : model_->overhead) {
+            if (exposure_us >= from_us) overhead = ms;
+        }
+        return overhead;
+    }
+
+    std::chrono::nanoseconds stop_block_locked(bool& early) const {
+        const auto exposure = std::chrono::microseconds(
+            controls_.count(ControlType::Exposure) != 0 ? controls_.at(ControlType::Exposure) : 0);
+        const auto elapsed = model_clock_->now() - *started_at_;
+        const auto left = std::max(std::chrono::nanoseconds(0), exposure - elapsed);
+        if (!model_->stop_waits_exposure && exposure >= model_->stop_long_from) return model_->stop_long;
+        if (model_->stop_early_fraction > 0.0 &&
+            std::chrono::duration<double>(elapsed) <
+                std::chrono::duration<double>(exposure) * model_->stop_early_fraction) {
+            early = true;
+            return model_->stop_early;
+        }
+        return std::min<std::chrono::nanoseconds>(left + model_->stop_extra, model_->stop_cap);
+    }
+
+    // Moves the sensor temperature (tenths of a degree, as the SDK reports it) and the cooler power on the
+    // exposure clock: toward the target at cool_rate while the cooler is on, back toward ambient at warm_rate off.
+    void advance_cooler_locked() {
+        if (!model_ || model_->cool_rate <= 0.0) return;
+        const auto now = model_clock_->now();
+        const double dt = cooler_at_ ? std::chrono::duration<double>(now - *cooler_at_).count() : 0.0;
+        cooler_at_ = now;
+        // Kept as a double: rounding the stored tenths on every read threw away each step under 0.05 C.
+        double temp = cooler_temp_c_;
+        const bool on = controls_[ControlType::CoolerOn] != 0;
+        const double goal = on ? static_cast<double>(controls_[ControlType::TargetTemperature]) : ambient_c_;
+        const double step = (on ? model_->cool_rate : model_->warm_rate) * dt;
+        temp = temp > goal ? std::max(goal, temp - step) : std::min(goal, temp + step);
+        cooler_temp_c_ = temp;
+        controls_[ControlType::Temperature] = std::lround(temp * 10.0);
+        controls_[ControlType::CoolerPower] =
+            on ? std::lround(std::clamp((ambient_c_ - temp) * model_->power_per_degree, 0.0, 100.0)) : 0;
+    }
+
+    std::optional<CameraModel> model_;
+    util::TaskClock* model_clock_{nullptr};
+    double ambient_c_{15.0};
+    double cooler_temp_c_{15.0};  // the modelled sensor temperature, unrounded
+    std::optional<util::TaskClock::clock::time_point> cooler_at_;
+    std::optional<util::TaskClock::clock::time_point> started_at_;
+    bool long_format_pending_{false};  // ASI120 model: the format was written at a long register
     // Non-zero so a default connect+read takes the plain path; 0 is the #722 placeholder.
     std::map<ControlType, long> controls_{{ControlType::Temperature, 150}};
     bool bandwidth_auto_{false};
     std::vector<long> exposure_at_bandwidth_writes_;
     ROIDescription roi_{};
+    bool format_at_slow_clock_{false};  // the exposure register was above kSlowClockAboveUs at the last format write
+    bool clock_wedged_{false};          // #2850: every exposure fails until replug()
+    bool frame_delivered_{false};       // a frame was downloaded since the fake was built
+    bool resized_after_frame_{false};   // the last format write changed the frame size after a delivered frame
     StartPosition start_pos_{};
     ExposureStatus status_{ExposureStatus::Idle};
     std::deque<ExposureStatus> status_script_;
@@ -702,11 +943,6 @@ private:
     // When the exposure an auto-completing start began on exposure_clock turns Success.
     std::optional<util::TaskClock::clock::time_point> ready_at_;
     bool long_stopped_{false};  // #2912: a long exposure was stopped and no fast-clock format write followed
-
-    long exposure_register_locked() const {
-        const auto it = controls_.find(ControlType::Exposure);
-        return it == controls_.end() ? 0 : it->second;
-    }
     std::string exposure_status_error_;
     std::vector<util::TaskClock::clock::time_point> start_times_;
     std::optional<util::TaskClock::clock::time_point> last_download_time_;
@@ -767,6 +1003,16 @@ public:
     // Per SDK id; an id absent from a non-empty map has no heater / reads "FAKE1".
     std::map<int, bool> heater_by_id;
     std::map<int, std::string> serial_by_id;
+    // What get_camera_info_by_id() names an id-bound camera; empty = the info read fails.
+    std::string info_name;
+    // The heater control's IsWritable.
+    bool heater_writable{true};
+    // The slots enumerate_cameras_reporting_unreadable() reports it could not read.
+    std::vector<vendor::zwo::ZwoUnreadableSlot> unreadable;
+    // Null by default. Called first in every per-camera call with its name ("open", "close", "caps", "read", "write",
+    // "serial"); a hook that throws fails that call, after the table checked the caller's link. Set it before the
+    // driver calls in; it runs on the calling thread.
+    std::function<void(const std::string&)> before_call;
 
     /// Every camera id any per-camera call (info, open, init, close, caps,
     /// value read, serial) was made with.
@@ -779,19 +1025,29 @@ public:
         ++enumerations;
         return cameras;
     }
-    bool get_camera_info_by_id(int id, vendor::zwo::ZWOCameraInfo&) override {
+    std::vector<vendor::zwo::ZWOCameraInfo> enumerate_cameras_reporting_unreadable(
+        std::vector<vendor::zwo::ZwoUnreadableSlot>* slots) override {
+        if (slots != nullptr) *slots = unreadable;
+        return ZWODewHeaterSdk::enumerate_cameras_reporting_unreadable(slots);
+    }
+    bool get_camera_info_by_id(int id, vendor::zwo::ZWOCameraInfo& info) override {
         touch(id);
-        return false;
+        if (info_name.empty()) return false;
+        info.camera_id = id;
+        info.name = info_name;
+        return true;
     }
     vendor::zwo::SharedOpenTable::Opened open_camera_link(int id) override {
         const InFlight in_flight(*this, open_delay_ms, open_entered);
         touch(id);
+        hook("open");
         return table_.open(id);
     }
     void close_camera_link(int id, std::uint64_t link) override {
         if (busy.load() > 0) closed_while_busy = true;
         touch(id);
         table_.close(id, link);
+        hook("close");
     }
     void with_link(int id, std::uint64_t link, const std::function<void()>& fn) override {
         table_.with_link(id, link, fn);
@@ -799,6 +1055,7 @@ public:
     std::vector<vendor::zwo::ZWOControlCaps> get_control_caps(int id) override {
         table_.call(id, [] {});
         touch(id);
+        hook("caps");
         if (!heater_by_id.empty()) {
             const auto it = heater_by_id.find(id);
             if (it == heater_by_id.end() || !it->second) {
@@ -808,7 +1065,7 @@ public:
         vendor::zwo::ZWOControlCaps cap;
         cap.type = vendor::zwo::ZWOControlType::AntiDewHeater;
         cap.max_value = 100;
-        cap.is_writable = true;
+        cap.is_writable = heater_writable;
         return {cap};
     }
     bool get_control_value(int id, vendor::zwo::ZWOControlType, long& value, bool& is_auto) override {
@@ -817,6 +1074,7 @@ public:
         touch(id);
         ++reads;
         last_read_id = id;
+        hook("read");
         if (fail_reads) {
             return false;
         }
@@ -828,12 +1086,14 @@ public:
         table_.call(id, [] {});
         const InFlight in_flight(*this, write_delay_ms, write_entered);
         touch(id);
+        hook("write");
         heater = value;
     }
     std::string get_serial_number(int id) override {
         table_.call(id, [] {});
         touch(id);
         ++serial_reads;
+        hook("serial");
         const auto it = serial_by_id.find(id);
         return it == serial_by_id.end() ? "FAKE1" : it->second;
     }
@@ -855,6 +1115,9 @@ private:
     void touch(int id) {
         std::lock_guard<std::mutex> lock(call_mutex_);
         touched_.insert(id);
+    }
+    void hook(const std::string& call) const {
+        if (before_call) before_call(call);
     }
 
     mutable std::mutex call_mutex_;

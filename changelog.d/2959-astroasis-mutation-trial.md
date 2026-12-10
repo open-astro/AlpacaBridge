@@ -1,0 +1,3 @@
+### Added (tests)
+
+- **Astroasis tests from a Mull mutation trial** (tests, docs, issue #2959): 20 new cases kill the 38 mutants that a Mull run on the Astroasis focuser driver showed as real test gaps (reconnect and disconnect paths, the link fault after a disconnect, Halt on a lost link, the MaxStep clamp, the Move write-through, temperatures, positions above 65535, the auto-detect messages, the wire format of each report, the reply-length retries and the handshake nonce). The fake HID transport records the last report, the read lengths and the handshake nonce, and can return 0 from a write. `docs/development.md` describes how to run Mull on a vendor whose library is not installed.

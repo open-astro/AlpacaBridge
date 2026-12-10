@@ -11,34 +11,28 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
-#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_box_protocol_wrapper.h>
+#include <termios.h>
 
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
-#include <mutex>
+#include <functional>
 #include <optional>
 #include <set>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "wandererastro_serial_scan.h"
-
-#ifndef _WIN32
-#include <alpacacore/util/serial_link.h>
-#include <errno.h>
-#include <termios.h>
-#endif
+#include "wandererastro_stream_session.h"
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -60,23 +54,14 @@ constexpr int kBoxLinkSilenceMs = 10000;
 // (issue #1202), see enumerate_wandererbox_ports().
 constexpr const char* kSerialOwner = "WandererBox";
 
-// Each single read waits at most this long, the old VTIME=5 window. The fd is
-// non-blocking (SerialLink) and every read is bounded by poll(), so a retune
-// to VMIN=1/VTIME=0 by another program can no longer park the reader in
-// read() and hang Disconnect (#1202).
-constexpr int kReadWindowMs = 500;
-
 // Dew point from DHT22 humidity/temperature via the Magnus formula — same
 // expression as the INDI reference (and the vendor's WandererEmpire app).
+// Undefined at 0% RH: the one caller passes a humidity above 0 only.
 double magnus_dew_point(double temp_c, double humidity_pct) {
-    if (humidity_pct <= 0.0) {
-        return -273.15;  // undefined at 0% RH — report an obviously-floor value
-    }
     const double gamma = (17.27 * temp_c) / (237.7 + temp_c) + std::log(humidity_pct / 100.0);
     return (237.7 * gamma) / (17.27 - gamma);
 }
 
-#ifndef _WIN32
 // 19200 8N1 raw. HUPCL is cleared so DTR stays asserted on close: the CH340
 // adapter asserts DTR on open, which pulses the controller's MCU reset line;
 // keeping DTR high across close means a subsequent reopen does not reset the
@@ -86,52 +71,10 @@ void configure_line(struct termios& tty) {
     tty.c_cflag &= ~static_cast<tcflag_t>(HUPCL);  // keep DTR high on close — avoids CH340 MCU reset on reopen
 }
 
-// Read one 'A'-terminated token from the port, skipping CR/LF, within
-// timeout_ms. Returns std::nullopt on timeout or read error.
-//
-// @p carry holds partial token bytes across calls (a token straddling a poll
-// window must not lose its leading characters — the rotator wrapper lesson).
-// @p read_errno, when non-null, receives the errno of the last persistent
-// read failure so the caller can name it in a link-fault reason (issue #237).
-std::optional<std::string> read_token(int fd, int timeout_ms, std::string& carry, int* read_errno = nullptr) {
-    std::string token = std::move(carry);
-    carry.clear();
-    auto start = std::chrono::steady_clock::now();
-    while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() <
-           timeout_ms) {
-        char ch = 0;
-        // Intentional bounded read under the caller's lock: poll() caps each
-        // read at the read window whatever VMIN/VTIME the port carries.
-        ssize_t r = util::tty_read(fd, &ch, 1, kReadWindowMs);
-        if (r == 1) {
-            if (ch == 'A') {
-                return token;
-            }
-            if (ch == '\r' || ch == '\n') {
-                continue;
-            }
-            token += ch;
-            if (token.size() > MAX_TOKEN_LEN) {
-                token.clear();  // garbage — resynchronise on the next delimiter
-            }
-        } else if (r < 0) {
-            // Persistent read error (e.g. unplugged): the read window bounds
-            // only the no-data path, so back off to avoid spinning for the
-            // whole window.
-            if (read_errno != nullptr) *read_errno = errno;
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-    }
-    carry = std::move(token);  // preserve the partial token for the next call
-    return std::nullopt;
-}
-
-// Parse the 22 fields that follow the identity token into a BoxState.
+// Parse the 22 fields that follow the identity token into a BoxState. Both
+// callers pass exactly kBoxFrameFieldCount fields.
 // Returns std::nullopt on any malformed numeric field.
 std::optional<BoxState> parse_frame_fields(const std::vector<std::string>& f) {
-    if (f.size() != static_cast<std::size_t>(kBoxFrameFieldCount)) {
-        return std::nullopt;
-    }
     BoxState s;
     try {
         s.firmware_version = std::stoi(f[0]);
@@ -201,7 +144,9 @@ std::optional<BoxState> await_frame(int fd, int timeout_ms) {
     spec.terminators = "A";
     spec.max_len = MAX_TOKEN_LEN + 1;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    for (;;) {
+    // Checked per token: read_until() only times out on a quiet line, and a stream that never goes quiet would
+    // otherwise keep the loop going past the deadline.
+    while (std::chrono::steady_clock::now() < deadline) {
         const util::ReadResult reply = util::read_until(fd, spec, deadline);
         if (reply.outcome == util::ReadOutcome::Overflow) {
             continue;
@@ -270,24 +215,30 @@ bool probe_box_port(const std::string& port_path, BoxPortInfo& info) {
 // unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
 // ttyUSB namespace -- not just CH340/CH341-class box hardware. Filters the
 // raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_box_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_box_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, {"1a86", "CH340", "CH341", "USB_Serial"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, wandererbox_usb_tokens());
 }
-#endif  // _WIN32
+
+catalog::AttachedDeviceRoots& scan_roots() {
+    static catalog::AttachedDeviceRoots roots;
+    return roots;
+}
 
 }  // namespace
 
+void set_wandererbox_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) { scan_roots() = std::move(roots); }
+
 std::vector<BoxPortInfo> enumerate_wandererbox_ports() {
+    const catalog::AttachedDeviceRoots& roots = scan_roots();
     std::vector<BoxPortInfo> results;
 
-#ifndef _WIN32
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -330,14 +281,14 @@ std::vector<BoxPortInfo> enumerate_wandererbox_ports() {
     // never sees it. Deduplicated by resolved canonical path so a port
     // already tried via by-id isn't opened (and reset) a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code ec;
         std::string resolved = std::filesystem::canonical(port, ec).string();
         if (ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_box_candidate(resolved)) continue;
+        if (!raw_port_looks_like_box_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
 
         if (!detail::admit_serial_candidate(resolved, std::string(), kSerialOwner, results)) continue;
@@ -349,28 +300,16 @@ std::vector<BoxPortInfo> enumerate_wandererbox_ports() {
             results.push_back(info);
         }
     }
-#endif
 
     return results;
 }
 
 class WandererBoxProtocolWrapper::Impl {
 public:
-    explicit Impl(util::TaskClock& clock) : clock_(clock) {}
-
-    ~Impl() { disconnect(); }
+    explicit Impl(util::TaskClock& clock) : session_(clock, device()) {}
 
     std::string connect(const BoxConnectionConfig& config) {
-#ifdef _WIN32
-        (void)config;
-        throw AlpacaException("WandererBox serial support is POSIX-only", AlpacaError::DriverException);
-#else
-        std::lock_guard<std::mutex> lock(io_mutex_);
-        if (connected_) {
-            throw AlpacaException("WandererBox already connected; call disconnect() first",
-                                  AlpacaError::InvalidOperation);
-        }
-        // The protocol is fixed at 19200 8N1; configure_line() hardcodes
+        // The protocol is fixed at 19200 8N1; the session's line setup hardcodes
         // B19200, so reject any other configured rate instead of silently
         // ignoring it (the stored config value must not imply control it
         // doesn't have — PR #152 review).
@@ -378,91 +317,56 @@ public:
             throw AlpacaException("WandererBox baud rate is fixed at 19200, got " + std::to_string(config.baud_rate),
                                   AlpacaError::InvalidValue);
         }
-        config_ = config;
-        open_serial_locked();
-
         // The controller streams unprompted; wait up to the configured timeout
         // plus one frame period for the first complete frame.
-        auto state = await_frame(serial_link_.fd(), config_.serial_timeout_s * 1000 + 3500);
-        if (!state.has_value()) {
-            close_serial_locked();
+        const auto result = session_.handshake(config.serial_port, config.serial_timeout_s * 1000 + 3500,
+                                               frame_parser(), [] { return true; });
+        if (result != detail::StreamSession::Handshake::Ready) {
             throw AlpacaException(
-                "No WandererBox Pro V3 detected on " + config_.serial_port + " (no status frame received)",
+                "No WandererBox Pro V3 detected on " + config.serial_port + " (no status frame received)",
                 AlpacaError::NotConnected);
         }
-        if (state->firmware_version < kBoxCalibratedPowerMinFirmware) {
+        const BoxState state = get_state();  // no reader yet: nothing else writes the cache
+        if (state.firmware_version < kBoxCalibratedPowerMinFirmware) {
             // Not fatal (INDI behaviour): older firmware just lacks calibrated
             // current readings.
-            ALPACA_LOG_WARN("WandererAstro", "WandererBox firmware " + std::to_string(state->firmware_version) +
+            ALPACA_LOG_WARN("WandererAstro", "WandererBox firmware " + std::to_string(state.firmware_version) +
                                                  " predates calibrated power readings (min " +
                                                  std::to_string(kBoxCalibratedPowerMinFirmware) +
                                                  "); consider a firmware upgrade");
         }
-
-        {
-            std::lock_guard<std::mutex> state_lock(state_mutex_);
-            state_ = *state;
-            firmware_date_ = format_firmware_date(state->firmware_version);
-            link_.reset(clock_.now());
-        }
-        connected_ = true;
-        reader_running_.store(true);
-        reader_thread_ = std::thread([this] { reader_loop(); });
-        ALPACA_LOG_INFO("WandererAstro", "Connected to " + state->model + " (firmware " +
-                                             std::to_string(state->firmware_version) + ") on " + config_.serial_port);
-        return state->model;
-#endif
+        session_.publish();
+        ALPACA_LOG_INFO("WandererAstro", "Connected to " + state.model + " (firmware " +
+                                             std::to_string(state.firmware_version) + ") on " + config.serial_port);
+        return state.model;
     }
 
-    void disconnect() {
-        // Mark disconnected under io_mutex_ FIRST so a concurrent command can
-        // no longer write to the fd after we join. Then join WITHOUT holding
-        // io_mutex_ (the reader locks it each iteration to fetch the fd), and
-        // only then close the fd.
-        {
-            std::lock_guard<std::mutex> lock(io_mutex_);
-            connected_ = false;
-        }
-        stop_reader();
-        std::lock_guard<std::mutex> lock(io_mutex_);
-        {
-            std::lock_guard<std::mutex> state_lock(state_mutex_);
-            state_ = BoxState{};
-            firmware_date_.clear();
-            link_.reset(clock_.now());
-        }
-#ifndef _WIN32
-        close_serial_locked();
-#endif
-    }
+    void disconnect() { session_.disconnect(); }
 
-    bool is_connected() const {
-        std::lock_guard<std::mutex> lock(io_mutex_);
-        return connected_;
-    }
+    bool is_connected() const { return session_.is_connected(); }
 
-    std::optional<std::string> link_fault() const {
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        if (!link_.faulted()) {
-            return std::nullopt;
-        }
-        return link_.fault();
-    }
+    bool link_alive() const { return session_.link_alive(); }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return session_.consume_link_lost_at(); }
+
+    std::optional<std::string> link_fault() const { return session_.link_fault(); }
 
     BoxState get_state() const {
-        std::lock_guard<std::mutex> lock(state_mutex_);
+        const auto lock = session_.lock_state();
         return state_;
     }
 
     std::optional<std::string> get_firmware_date() const {
-        std::lock_guard<std::mutex> lock(state_mutex_);
+        const auto lock = session_.lock_state();
         if (firmware_date_.empty()) {
             return std::nullopt;
         }
         return firmware_date_;
     }
 
-    void set_dc3_4(bool on) { send_command(on ? "101" : "100"); }
+    void set_dc3_4(bool on) { session_.send(on ? "101" : "100"); }
+
+    void set_frame_hook(std::function<void()> hook) { session_.set_frame_hook(std::move(hook)); }
 
     void set_dc3_4_voltage(double volts) {
         if (volts < kBoxDc34VoltageMin || volts > kBoxDc34VoltageMax) {
@@ -471,7 +375,7 @@ public:
         }
         char cmd[8];
         std::snprintf(cmd, sizeof(cmd), "20%03d", static_cast<int>(std::lround(volts * 10.0)));
-        send_command(cmd);
+        session_.send(cmd);
     }
 
     void set_pwm(int channel, int value) {
@@ -485,12 +389,12 @@ public:
         }
         char cmd[8];
         std::snprintf(cmd, sizeof(cmd), "%d%03d", channel, value);
-        send_command(cmd);
+        session_.send(cmd);
     }
 
-    void set_dc8_9(bool on) { send_command(on ? "201" : "200"); }
+    void set_dc8_9(bool on) { session_.send(on ? "201" : "200"); }
 
-    void set_dc10_11(bool on) { send_command(on ? "211" : "210"); }
+    void set_dc10_11(bool on) { session_.send(on ? "211" : "210"); }
 
     void set_usb(int group, bool on) {
         // Command families 11x..15x: USB3.1-1, USB3.1-2, USB3.1-3,
@@ -500,29 +404,32 @@ public:
                                   AlpacaError::InvalidValue);
         }
         const std::string cmd = std::to_string(11 + group) + (on ? "1" : "0");
-        send_command(cmd);
+        session_.send(cmd);
     }
 
 private:
-    void ensure_connected_locked() const {
-        if (!connected_) {
-            throw AlpacaException("WandererBox not connected", AlpacaError::NotConnected);
-        }
-    }
-
-    void send_command(const std::string& code) {
-#ifndef _WIN32
-        std::lock_guard<std::mutex> lock(io_mutex_);
-        ensure_connected_locked();
-        const std::string payload = code + "\n";
-        ALPACA_LOG_TRACE("WandererAstro", "Box command: " + code);
-        if (!util::tty_write_all(serial_link_.fd(), payload)) {
-            throw AlpacaException("Serial write failed: " + util::errno_string(errno), AlpacaError::DriverException);
-        }
-#else
-        (void)code;
-        throw AlpacaException("WandererBox serial support is POSIX-only", AlpacaError::DriverException);
-#endif
+    detail::StreamDevice device() {
+        return {
+            .name = "WandererBox",
+            .log_name = "WandererBox",
+            .unit = "box",
+            .fault_note = " and reads will fail",
+            .serial_owner = kSerialOwner,
+            .terminator = '\n',
+            .land =
+                [this] {
+                    state_ = pending_;
+                    firmware_date_ = format_firmware_date(pending_.firmware_version);
+                    return true;
+                },
+            .clear =
+                [this] {
+                    state_ = BoxState{};
+                    firmware_date_.clear();
+                },
+            .invalidate = [this] { state_.valid = false; },
+            .silence_limit = [] { return std::chrono::milliseconds(kBoxLinkSilenceMs); },
+        };
     }
 
     static std::string format_firmware_date(int fw) {
@@ -540,129 +447,53 @@ private:
         return buf;
     }
 
-#ifndef _WIN32
-    // Consume the controller's continuous status stream: a rolling token
-    // stream resynchronising on the identity token, collecting 22 fields per
-    // frame and committing each complete, well-formed frame to the cache.
-    void reader_loop() {
-        std::string carry;  // partial-token bytes preserved across poll windows
-        std::vector<std::string> fields;
-        bool in_frame = false;
-        while (reader_running_.load()) {
-            int fd;
-            {
-                std::lock_guard<std::mutex> lock(io_mutex_);
-                fd = serial_link_.fd();
+    // The connection's frame parser: a rolling 'A'-terminated token stream (CR/LF skipped, an overlong token dropped)
+    // that resynchronises on the identity token and collects 22 fields per frame. Runs on the reading thread (the
+    // handshake's, then the reader's) with no lock held; a complete, well-formed frame waits in pending_ for land().
+    std::function<bool(char)> frame_parser() {
+        return [this, token = std::string{}, fields = std::vector<std::string>{}, model = std::string{},
+                in_frame = false](char ch) mutable {
+            if (ch == '\r' || ch == '\n') {
+                return false;
             }
-            if (fd < 0) {
-                return;  // disconnected under us
+            if (ch != 'A') {
+                token += ch;
+                if (token.size() > MAX_TOKEN_LEN) {
+                    token.clear();  // garbage — resynchronise on the next delimiter
+                }
+                return false;
             }
-            int read_errno = 0;
-            auto token = read_token(fd, 600, carry, &read_errno);
-            if (read_errno != 0) {
-                std::lock_guard<std::mutex> state_lock(state_mutex_);
-                link_.note_read_error(read_errno);
-            }
-            check_link_silence(fd);
-            if (!token.has_value()) {
-                continue;
-            }
-            if (is_box_model_token(*token)) {
+            std::string done;
+            done.swap(token);
+            if (is_box_model_token(done)) {
                 in_frame = true;
                 fields.clear();
-                continue;
+                model = done;
+                return false;
             }
             if (!in_frame) {
-                continue;
+                return false;  // mid-frame join — wait for the next identity token
             }
-            fields.push_back(*token);
-            if (fields.size() == static_cast<std::size_t>(kBoxFrameFieldCount)) {
-                auto state = parse_frame_fields(fields);
-                in_frame = false;
-                fields.clear();
-                if (state.has_value()) {
-                    bool restored = false;
-                    {
-                        std::lock_guard<std::mutex> state_lock(state_mutex_);
-                        state_ = *state;
-                        firmware_date_ = format_firmware_date(state->firmware_version);
-                        restored = link_.on_frame(clock_.now());
-                    }
-                    if (restored) {
-                        ALPACA_LOG_INFO("WandererAstro",
-                                        "WandererBox: serial link restored, status frames are flowing again");
-                    }
-                }
+            fields.push_back(done);
+            if (fields.size() != static_cast<std::size_t>(kBoxFrameFieldCount)) {
+                return false;
             }
-        }
-    }
-
-    // Issue #237: latch a link fault after kBoxLinkSilenceMs without a frame.
-    // The cache is invalidated (valid=false) and the driver refuses to serve
-    // it until the next frame clears the latch in reader_loop(). On the
-    // latching pass only, put back the line settings if another program
-    // retuned the port (#1202): a stream arriving at the wrong baud never
-    // times out a read, so tty_read()'s own restore would never run.
-    void check_link_silence(int fd) {
-        std::optional<std::string> latched;
-        {
-            std::lock_guard<std::mutex> state_lock(state_mutex_);
-            latched = link_.check_silence(clock_.now(), std::chrono::milliseconds(kBoxLinkSilenceMs));
-            if (latched.has_value()) {
-                state_.valid = false;
+            auto state = parse_frame_fields(fields);
+            in_frame = false;
+            fields.clear();
+            if (!state.has_value()) {
+                return false;  // malformed — resynchronise on the next identity token
             }
-        }
-        if (latched.has_value()) {
-            ALPACA_LOG_ERROR("WandererAstro",
-                             "WandererBox: serial link faulted (" + *latched +
-                                 "); cached status is invalid and reads will fail until frames resume");
-            util::restore_serial_line_settings(fd);
-        }
-    }
-#endif
-
-    void stop_reader() {
-        reader_running_.store(false);
-        if (reader_thread_.joinable()) {
-            reader_thread_.join();
-        }
+            state->model = model;
+            pending_ = *state;
+            return true;
+        };
     }
 
-#ifndef _WIN32
-    void open_serial_locked() {
-        // SerialLink claims the port before it opens it (a port another
-        // connected device holds is refused untouched, a scan's probe is waited
-        // for) and holds it exclusively until close_serial_locked() (#1202).
-        std::string error;
-        serial_link_ = util::SerialLink::open(config_.serial_port, util::SerialClaimKind::Link, kSerialOwner,
-                                              configure_line, &error);
-        if (!serial_link_) {
-            throw AlpacaException(error, AlpacaError::NotConnected);
-        }
-        tcflush(serial_link_.fd(), TCIOFLUSH);
-    }
-
-    void close_serial_locked() {
-        serial_link_.close();  // releases the port's claim with the fd
-    }
-#endif
-
-    mutable std::mutex io_mutex_;     // guards serial fd + connected_/config_
-    mutable std::mutex state_mutex_;  // guards state_ + firmware_date_
-    BoxConnectionConfig config_;
-    bool connected_ = false;
-
-    BoxState state_;
-    std::string firmware_date_;    // YYYY-MM-DD, from the status stream
-    util::StreamLinkHealth link_;  // issue #237; guarded by state_mutex_
-    util::TaskClock& clock_;       // link_ timing only (issue #730); outlives the wrapper
-
-    std::atomic<bool> reader_running_{false};
-    std::thread reader_thread_;
-
-#ifndef _WIN32
-    util::SerialLink serial_link_;  // the claimed, exclusively held port; guarded by io_mutex_
-#endif
+    BoxState pending_;               // the frame parser's last frame; the reading thread only
+    BoxState state_;                 // guarded by the session's state lock
+    std::string firmware_date_;      // YYYY-MM-DD, from the status stream; guarded by the session's state lock
+    detail::StreamSession session_;  // last: its destructor joins the reader before the cache dies
 };
 
 // --- WandererBoxProtocolWrapper public interface forwarding ---
@@ -683,6 +514,12 @@ std::optional<std::string> WandererBoxProtocolWrapper::get_firmware_date() const
 
 std::optional<std::string> WandererBoxProtocolWrapper::link_fault() const { return impl_->link_fault(); }
 
+bool WandererBoxProtocolWrapper::link_alive() const { return impl_->link_alive(); }
+
+std::optional<util::TaskClock::clock::time_point> WandererBoxProtocolWrapper::consume_link_lost_at() {
+    return impl_->consume_link_lost_at();
+}
+
 void WandererBoxProtocolWrapper::set_dc3_4(bool on) { impl_->set_dc3_4(on); }
 
 void WandererBoxProtocolWrapper::set_dc3_4_voltage(double volts) { impl_->set_dc3_4_voltage(volts); }
@@ -694,5 +531,14 @@ void WandererBoxProtocolWrapper::set_dc8_9(bool on) { impl_->set_dc8_9(on); }
 void WandererBoxProtocolWrapper::set_dc10_11(bool on) { impl_->set_dc10_11(on); }
 
 void WandererBoxProtocolWrapper::set_usb(int group, bool on) { impl_->set_usb(group, on); }
+
+void WandererBoxProtocolWrapper::set_frame_hook_for_testing(std::function<void()> hook) {
+    impl_->set_frame_hook(std::move(hook));
+}
+
+const std::vector<std::string>& wandererbox_usb_tokens() {
+    static const std::vector<std::string> tokens{"1a86", "CH340", "CH341", "USB_Serial"};
+    return tokens;
+}
 
 }  // namespace alpacacore::vendor::wandererastro

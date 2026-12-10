@@ -20,11 +20,14 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 
 using alpacacore::util::HostClock;
 using Outcome = HostClock::Outcome;
@@ -182,9 +185,8 @@ TEST_CASE("HostClock - a refused step latches, so callers know the clock is unco
     auto d = g.clock();
     CHECK(d.step_from_client(kNow + milliseconds(200), kNow).outcome == Outcome::SkippedSmall);
     CHECK_FALSE(d.step_ever_failed());
-    // A path that sets the clock itself (the synctime endpoint) reports its own
-    // refusal the same way, so an operator who only presses Sync Time on a host
-    // without CAP_SYS_TIME still trips the latch.
+    // A caller that sets the clock itself reports its own refusal the same way
+    // through mark_step_failed().
     CHECK_FALSE(d.stepped_by_client());
     d.mark_step_failed();
     CHECK(d.step_ever_failed());
@@ -269,8 +271,7 @@ TEST_CASE("HostClock - the RTC probe is primed at construction and never re-run 
     CHECK(probes == 2);
 }
 
-TEST_CASE("HostClock - an external clock set (synctime endpoint) is recorded as a client step",
-          "[util][hostclock][unit]") {
+TEST_CASE("HostClock - mark_stepped records an external clock set as a client step", "[util][hostclock][unit]") {
     Fake f;
     f.rtc = true;
     auto c = f.clock();
@@ -326,9 +327,9 @@ TEST_CASE("HostClock - default construction queries the real kernel without step
     CHECK(real.step_from_client(kNow, kNow).outcome == Outcome::SkippedDisabled);
 }
 
-TEST_CASE("HostClock - a manual sync marks the clock client-stepped", "[util][hostclock][unit]") {
-    // The web UI's Sync Time button sets the clock outside step_from_client;
-    // clock_settime leaves STA_UNSYNC set, so the readout must be told.
+TEST_CASE("HostClock - mark_stepped after a manual set marks the clock client-stepped", "[util][hostclock][unit]") {
+    // A caller that sets the clock itself, outside step_from_client, then calls
+    // mark_stepped(); clock_settime leaves STA_UNSYNC set, so the readout must be told.
     alpacacore::util::HostClock c([] { return false; },
                                   [](std::chrono::system_clock::time_point, std::string&) { return true; });
     CHECK(c.source() == "none");
@@ -580,11 +581,59 @@ TEST_CASE("HostClock - a client step writes the system time to the RTC (#296)", 
     CHECK(f.rtc_writes == 1);
 }
 
-TEST_CASE("HostClock - Sync Time (mark_stepped) writes the RTC (#296)", "[util][hostclock][unit]") {
+TEST_CASE("HostClock - mark_stepped writes the RTC (#296)", "[util][hostclock][unit]") {
     Fake f;
     auto c = f.clock();
     c.mark_stepped();
     CHECK(f.rtc_writes == 1);
+}
+
+TEST_CASE("HostClock - Sync Time sets the clock, writes the RTC and marks trust (#2479)", "[util][hostclock][unit]") {
+    alpacacore::util::HostClockTrust::reset_for_testing();
+    Fake f;
+    f.synchronized = true;  // the operator's request wins over NTP, unlike a client's
+    auto c = f.clock();
+    const auto r = c.set_from_operator(kNow + milliseconds(200), kNow);
+    CHECK(r.outcome == Outcome::Stepped);
+    REQUIRE(f.sets.size() == 1);
+    CHECK(f.sets[0] == kNow + milliseconds(200));
+    CHECK(f.rtc_writes == 1);
+    CHECK(alpacacore::util::HostClockTrust::latched());
+    alpacacore::util::HostClockTrust::reset_for_testing();
+}
+
+TEST_CASE("HostClock - a refused Sync Time latches the failure and trusts nothing (#2479)", "[util][hostclock][unit]") {
+    alpacacore::util::HostClockTrust::reset_for_testing();
+    Fake f;
+    f.set_ok = false;
+    auto c = f.clock();
+    const auto r = c.set_from_operator(kNow + seconds(120), kNow);
+    CHECK(r.outcome == Outcome::Failed);
+    CHECK(r.error == "EPERM");
+    CHECK(c.step_ever_failed());
+    CHECK(f.rtc_writes == 0);
+    CHECK_FALSE(alpacacore::util::HostClockTrust::latched());
+}
+
+TEST_CASE("HostClock - a UTCDate step marks trust only when it stepped or confirmed (#2479)",
+          "[util][hostclock][unit]") {
+    using alpacacore::util::HostClockTrust;
+    HostClockTrust::reset_for_testing();
+    Fake f;
+    auto c = f.clock();
+    CHECK(c.step_from_client(system_clock::time_point(seconds(HostClock::kMinEpoch - 1)), kNow).outcome ==
+          Outcome::SkippedOutOfRange);
+    CHECK_FALSE(HostClockTrust::latched());
+    f.set_ok = false;
+    CHECK(c.step_from_client(kNow + seconds(120), kNow).outcome == Outcome::Failed);
+    CHECK_FALSE(HostClockTrust::latched());
+    CHECK(c.step_from_client(kNow + milliseconds(200), kNow).outcome == Outcome::SkippedSmall);
+    CHECK(HostClockTrust::latched());
+    HostClockTrust::reset_for_testing();
+    f.set_ok = true;
+    CHECK(c.step_from_client(kNow + seconds(120), kNow).outcome == Outcome::Stepped);
+    CHECK(HostClockTrust::latched());
+    HostClockTrust::reset_for_testing();
 }
 
 TEST_CASE("HostClock - no RTC write unless the step happened (#296)", "[util][hostclock][unit]") {
@@ -607,6 +656,8 @@ TEST_CASE("HostClock - no RTC write unless the step happened (#296)", "[util][ho
 TEST_CASE("HostClock - a failed RTC write leaves the step result alone and warns once (#296)",
           "[util][hostclock][unit]") {
     using alpacacore::logging::LogLevel;
+    // A step now logs the trust latch once (#2479); latch it first so this test counts RTC lines only.
+    alpacacore::util::HostClockTrust::mark_set("test");
     const auto old_sink = alpacacore::logging::get_log_sink();
     int warns = 0;
     int infos = 0;
@@ -629,6 +680,7 @@ TEST_CASE("HostClock - a failed RTC write leaves the step result alone and warns
     c.mark_stepped();
     CHECK(infos == 1);
     alpacacore::logging::set_log_sink(old_sink);
+    alpacacore::util::HostClockTrust::reset_for_testing();
 }
 
 TEST_CASE("HostClock - no boot RTC means no probe invalidation (#296)", "[util][hostclock][unit]") {
@@ -655,7 +707,7 @@ TEST_CASE("HostClock - no boot RTC means no probe invalidation (#296)", "[util][
     fs::remove_all(root);
 }
 
-TEST_CASE("HostClock - Sync Time with the opt-out off does not write the RTC (#296)", "[util][hostclock][unit]") {
+TEST_CASE("HostClock - mark_stepped with the opt-out off does not write the RTC (#296)", "[util][hostclock][unit]") {
     Fake f;
     auto c = f.clock();
     c.set_enabled(false);
@@ -736,4 +788,144 @@ TEST_CASE("HostClockTrust - the kernel probe or the latch trusts the host clock,
         HostClockTrust::reset_for_testing();
         CHECK_FALSE(HostClockTrust::trusted());
     }
+}
+
+// open-astro#2896: the RTC probe's no-answer paths and its re-probe rate limit, over a temp sysfs tree.
+TEST_CASE("HostClock - an RTC tree with no usable answer reads no RTC and is re-read only past the rate limit",
+          "[util][hostclock][unit]") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("hostclock_2896_probe_" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    const auto put = [&](const char* file, const char* text) { std::ofstream(root / "rtc0" / file) << text; };
+
+    // A "no device" probe keeps the last answer, so settle it to false first: a battery-less RTC.
+    fs::create_directories(root / "rtc0");
+    put("hctosys", "1");
+    put("since_epoch", "946684800");
+    HostClock::set_sysfs_root_for_test(root.string());
+    HostClock::invalidate_rtc_probe();
+    REQUIRE_FALSE(HostClock::host_booted_from_rtc());
+
+    HostClock::set_sysfs_root_for_test((root / "absent").string());
+    HostClock::invalidate_rtc_probe();
+    CHECK_FALSE(HostClock::host_booted_from_rtc());  // no sysfs tree at all
+
+    fs::create_directories(root / "other");
+    put("hctosys", "0");  // present, but the kernel did not set the clock from it
+    put("since_epoch", "1900000000");
+    HostClock::set_sysfs_root_for_test(root.string());
+    HostClock::invalidate_rtc_probe();
+    CHECK_FALSE(HostClock::host_booted_from_rtc());
+
+    put("hctosys", "1");
+    fs::remove(root / "rtc0" / "since_epoch");  // a read that fails is "not answered yet"
+    HostClock::invalidate_rtc_probe();
+    CHECK_FALSE(HostClock::host_booted_from_rtc());
+
+    put("since_epoch", "1900000000");
+    CHECK_FALSE(HostClock::host_booted_from_rtc());  // inside kRtcProbeRateLimit: the cached answer
+    HostClock::invalidate_rtc_probe();
+    CHECK(HostClock::host_booted_from_rtc());
+
+    HostClock::set_sysfs_root_for_test("");
+    HostClock::invalidate_rtc_probe();
+    fs::remove_all(root);
+}
+
+TEST_CASE("HostClock - the kernel RTC write reports a node it cannot open or set", "[util][hostclock][unit]") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("hostclock_2896_write_" + std::to_string(::getpid()));
+    fs::remove_all(root);
+    fs::create_directories(root / "sys" / "rtc7");
+    fs::create_directories(root / "dev");
+    std::ofstream(root / "sys" / "rtc7" / "hctosys") << "1";
+    HostClock::set_sysfs_root_for_test((root / "sys").string());
+    HostClock::set_rtc_dev_root_for_test((root / "dev").string());
+
+    std::string device;
+    std::string error;
+    CHECK(HostClock::kernel_write_rtc(device, error) == HostClock::RtcWrite::Failed);  // no node
+    CHECK(device == (root / "dev" / "rtc7").string());
+    CHECK(error.find("open failed") != std::string::npos);
+
+    std::ofstream(root / "dev" / "rtc7") << "";  // a regular file: RTC_SET_TIME is ENOTTY, for root too
+    error.clear();
+    CHECK(HostClock::kernel_write_rtc(device, error) == HostClock::RtcWrite::Failed);
+    CHECK(error.find("RTC_SET_TIME failed") != std::string::npos);
+
+    HostClock::set_sysfs_root_for_test((root / "dev").string());  // no rtc entry with hctosys 1
+    CHECK(HostClock::kernel_write_rtc(device, error) == HostClock::RtcWrite::NoDevice);
+
+    HostClock::set_sysfs_root_for_test("");
+    HostClock::set_rtc_dev_root_for_test("");
+    HostClock::invalidate_rtc_probe();
+    fs::remove_all(root);
+}
+
+TEST_CASE("HostClock - a refused kernel clock set names the missing capability", "[util][hostclock][unit]") {
+    if (::geteuid() == 0) {
+        WARN("running as root: clock_settime would succeed, so the refusal cannot be shown");
+        return;
+    }
+    std::string error;
+    CHECK_FALSE(HostClock::kernel_set_time(system_clock::now(), error));
+    CHECK(error.find("requires CAP_SYS_TIME") != std::string::npos);
+}
+
+TEST_CASE("HostClock - a write_rtc hook that throws is a failed RTC write and warns", "[util][hostclock][unit]") {
+    std::vector<std::string> warnings;
+    const auto previous = alpacacore::logging::get_log_sink();
+    alpacacore::logging::set_log_sink(
+        [&warnings](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn) {
+                warnings.emplace_back(message);
+            }
+        });
+    const auto set_ok = [](system_clock::time_point, std::string&) { return true; };
+    HostClock std_throw(
+        [] { return false; }, set_ok, [] { return false; },
+        [](std::string&, std::string&) -> HostClock::RtcWrite { throw std::runtime_error("rtc bus fault"); });
+    HostClock other_throw([] { return false; }, set_ok, [] { return false; },
+                          [](std::string&, std::string&) -> HostClock::RtcWrite { throw 7; });
+    const auto stepped = std_throw.step_from_client(kNow + seconds(120), kNow).outcome;
+    other_throw.mark_stepped();
+    alpacacore::logging::set_log_sink(previous);
+
+    CHECK(stepped == Outcome::Stepped);
+    REQUIRE(warnings.size() == 2);
+    CHECK(warnings[0].find("rtc bus fault") != std::string::npos);
+    CHECK(warnings[1].find("unknown error") != std::string::npos);
+}
+
+TEST_CASE("HostClock - an outcome outside the enum is named unknown", "[util][hostclock][unit]") {
+    CHECK(std::string(HostClock::outcome_name(static_cast<Outcome>(99))) == "unknown");
+}
+
+TEST_CASE("HostClock - set_hooks with three hooks writes no RTC", "[util][hostclock][unit]") {
+    std::vector<std::string> lines;
+    const auto previous = alpacacore::logging::get_log_sink();
+    alpacacore::logging::set_log_sink(
+        [&lines](alpacacore::logging::LogLevel, std::string_view, std::string_view m) { lines.emplace_back(m); });
+    HostClock c([] { return false; }, [](system_clock::time_point, std::string&) { return true; });
+    c.set_hooks([] { return false; }, [](system_clock::time_point, std::string&) { return true; },
+                [] { return false; });
+    const auto outcome = c.step_from_client(kNow + seconds(120), kNow).outcome;
+    alpacacore::logging::set_log_sink(previous);
+
+    CHECK(outcome == Outcome::Stepped);
+    for (const std::string& line : lines) {
+        CHECK(line.find("hardware clock") == std::string::npos);
+    }
+}
+
+TEST_CASE("HostClockTrust - a log sink that throws does not undo the latch", "[util][hostclock][unit]") {
+    using alpacacore::util::HostClockTrust;
+    HostClockTrust::reset_for_testing();
+    {
+        const alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::NonStd);
+        HostClockTrust::mark_set("test");
+        CHECK(sink.thrown() == 1);
+    }
+    CHECK(HostClockTrust::latched());
+    HostClockTrust::reset_for_testing();
 }

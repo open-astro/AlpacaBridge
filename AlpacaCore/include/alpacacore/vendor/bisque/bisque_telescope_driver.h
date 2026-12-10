@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <thread>
 
 namespace alpacacore::vendor::bisque {
 
@@ -45,9 +46,13 @@ std::unique_ptr<TelescopeDriver> create_bisque_telescope_with_site(int device_nu
                                                                    std::optional<double> site_elevation_m,
                                                                    util::TaskClock& clock = util::default_task_clock());
 
+/// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
+/// come from the Bisque factories (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(TelescopeDriver& driver);
+
 /// Test seams of the status poll (decision 0010): stop or resume its ticks, and run one tick on the calling thread
-/// (paused or not; false when the connection is gone). `driver` must come from the factories above; anything else is
-/// ignored.
+/// (paused or not; false when the connection is gone). A pause holds across a reconnect. `driver` must come from the
+/// factories above; anything else is ignored.
 void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
 bool poll_status_now_for_testing(TelescopeDriver& driver);
 /// Runs `hook` on the SlewToCoordinates thread once IsSlewComplete has answered true and the position is published,
@@ -57,6 +62,37 @@ void set_slew_complete_hook_for_testing(TelescopeDriver& driver, std::function<v
 /// AbortSlew's first stop), before the driver takes its state lock again; only the initiator lock is held. An empty
 /// hook removes it.
 void set_stop_sent_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Test seam (issue #2651): replaces the thread factory of both MoveAxis cap slots (one per axis), so a case can make
+/// a cap body's start fail. Call only while no start is in flight. A driver not from the factories is ignored.
+void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
+                                         std::function<std::thread(std::function<void()>)> spawn);
+/// Test seams (#2880): replace the thread factory of the status poll slot (its start at the end of a Connect), of the
+/// Park and FindHome slot, and of the PulseGuide slot, so a case can make that start fail. Call only while the slot
+/// has no start in flight. A driver not from the factories is ignored.
+void set_status_poll_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+void set_motion_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+void set_pulse_guide_spawn_for_testing(TelescopeDriver& driver,
+                                       std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam (issue #2699): replaces the thread factory of the slew stop slot, so a case can make the slew stop's
+/// start fail. Call only while no start is in flight. A driver not from the factories is ignored.
+void set_slew_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+/// Test seam (issue #2651): `hook` runs on the thread of a non-zero MoveAxis, with the initiator lock released and the
+/// axis's cap body not yet started, so a case can land a second MoveAxis on the axis in that window. Pass an empty
+/// function to clear it, and release anything the hook blocks on first.
+void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Test seam (issue #2966): runs with no driver lock held, in the AbortSlew stop check's start gap (`where` is
+/// "before_start": the request is taken, the body not yet started) and before each status read of its body
+/// ("read_status"). Pass an empty function to clear it. A driver not from the factories is ignored.
+void set_abort_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(const char*)> hook);
+/// Whether the 8 s Slewing hold (decision 0022) is open now, on the driver's task clock. A Slewing read cannot tell
+/// once the slew's own flag is down, so the clear sites that lower it too (a disconnect, a landing) are pinned here.
+bool slew_hold_active_for_testing(TelescopeDriver& driver);
+/// Whether the 8 s hold was cleared rather than left to expire. A lost link is declared only once its fault has
+/// stood past util::kLinkStalenessBound (30 s), so the window has always expired by then and active() cannot show
+/// the lost-link Disconnect's clear; this reads the deadline itself.
+bool slew_hold_cleared_for_testing(TelescopeDriver& driver);
 /// Runs `hook` on the Park or FindHome caller after the command's state write, before its body starts on the
 /// operation slot; no driver lock is held. An empty hook removes it.
 void set_motion_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);

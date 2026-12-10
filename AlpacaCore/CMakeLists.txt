@@ -29,16 +29,34 @@ option(ALPACACORE_ENABLE_SYNSCAN "Enable SynScan vendor support" OFF)
 option(ALPACACORE_ENABLE_SKYWATCHER "Enable SkyWatcher motor controller vendor support" OFF)
 option(ALPACACORE_ENABLE_ONSTEP "Enable OnStep vendor support" OFF)
 option(ALPACACORE_ENABLE_WEEWX "Enable WeeWX vendor support" OFF)
+option(ALPACACORE_ENABLE_OPENWEATHER "Enable OpenWeather vendor support" OFF)
+option(ALPACACORE_ENABLE_REMOTEALPACA "Enable the remotealpaca upstream Alpaca client (decision 0023)" OFF)
 option(ALPACACORE_ENABLE_GEMINI "Enable Gemini vendor support (focuser, flat panel)" OFF)
 option(ALPACACORE_ENABLE_SVBONY "Enable SVBONY vendor support" OFF)
+# The SV241 power box speaks a serial protocol and needs no SDK, so it builds on any Linux, apart from the
+# arm64-only camera SDK above.
+option(ALPACACORE_ENABLE_SVBONY_POWER "Enable SVBONY SV241 power box (Switch) support" OFF)
 option(ALPACACORE_ENABLE_CELESTRON "Enable Celestron NexStar vendor support" OFF)
 option(ALPACACORE_ENABLE_BISQUE "Enable Bisque/Paramount (TheSkyX) telescope support" OFF)
 option(ALPACACORE_ENABLE_TOUPTEK "Enable ToupTek vendor support" OFF)
 option(ALPACACORE_ENABLE_ALTAIR "Enable Altair Astro camera support (requires ALPACACORE_ENABLE_TOUPTEK)" OFF)
 option(ALPACACORE_ENABLE_PLAYERONE "Enable Player One vendor support" OFF)
+
+# arm64 test builds put every function and object in its own section, so alpacacore_tests can drop the unused ones
+# at link time (tests/CMakeLists.txt). The all-vendors, coverage-instrumented alpacacore_tests carries about 136 MB of
+# .text on arm64, past the +/-128 MiB reach of a direct call (R_AARCH64_CALL26); adding the PrimaLuceLab tests made
+# CI's link fail with "relocation truncated to fit" while upstream main still linked. With unused sections gone the
+# binary is 2.5 MB smaller than main's. Directory-scoped, before the vendor libraries, so it reaches all of them; the
+# .deb builds with tests off and is not changed.
+if(ALPACACORE_BUILD_TESTS AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    add_compile_options(-ffunction-sections -fdata-sections)
+endif()
 option(ALPACACORE_ENABLE_WANDERERASTRO "Enable WandererAstro CoverCalibrator vendor support" OFF)
 option(ALPACACORE_ENABLE_ASTROASIS "Enable Astroasis Oasis Focuser vendor support" OFF)
+option(ALPACACORE_ENABLE_DEEPSKYDAD "Enable Deep Sky Dad flat panel (CoverCalibrator) vendor support" OFF)
+option(ALPACACORE_ENABLE_PRIMALUCELAB "Enable PrimaLuceLab ESATTO / SESTO SENSO 3 focuser and ARCO rotator support" OFF)
 option(ALPACACORE_ENABLE_GPHOTO "Enable libgphoto2 DSLR/mirrorless camera vendor support" OFF)
+option(ALPACACORE_ENABLE_JACKERY "Jackery Explorer power stations over Bluetooth LE (links libsystemd)" OFF)
 # The gphoto driver links the bundled libgphoto2 built by
 # scripts/build_bundled_gphoto.sh from AlpacaCore/external/libgphoto2/. PREFIX is
 # where the library lives (and is loaded from) at run time; STAGE is a DESTDIR
@@ -58,8 +76,11 @@ if(ALPACACORE_ENABLE_ALL_VENDORS)
     set(ALPACACORE_ENABLE_SKYWATCHER ON)
     set(ALPACACORE_ENABLE_ONSTEP ON)
     set(ALPACACORE_ENABLE_WEEWX ON)
+    set(ALPACACORE_ENABLE_OPENWEATHER ON)
+    set(ALPACACORE_ENABLE_REMOTEALPACA ON)
     set(ALPACACORE_ENABLE_GEMINI ON)
     set(ALPACACORE_ENABLE_SVBONY ON)
+    set(ALPACACORE_ENABLE_SVBONY_POWER ON)
     set(ALPACACORE_ENABLE_CELESTRON ON)
     set(ALPACACORE_ENABLE_BISQUE ON)
     set(ALPACACORE_ENABLE_TOUPTEK ON)
@@ -67,7 +88,10 @@ if(ALPACACORE_ENABLE_ALL_VENDORS)
     set(ALPACACORE_ENABLE_PLAYERONE ON)
     set(ALPACACORE_ENABLE_WANDERERASTRO ON)
     set(ALPACACORE_ENABLE_ASTROASIS ON)
+    set(ALPACACORE_ENABLE_DEEPSKYDAD ON)
+    set(ALPACACORE_ENABLE_PRIMALUCELAB ON)
     set(ALPACACORE_ENABLE_GPHOTO ON)
+    set(ALPACACORE_ENABLE_JACKERY ON)
 endif()
 
 # Compiler warnings (Linux)
@@ -81,7 +105,6 @@ set(ALPACACORE_CORE_SOURCES
     src/core/alpaca_defs.cpp
     src/core/device_capabilities.cpp
     src/core/util/logging.cpp
-    src/core/util/threading.cpp
     src/core/util/error_handling.cpp
     src/core/util/host_clock.cpp
     src/core/util/units.cpp
@@ -89,12 +112,14 @@ set(ALPACACORE_CORE_SOURCES
     src/core/util/atomic_file.cpp
     src/core/util/flat_number_file.cpp
     src/core/util/power_port_state_store.cpp
+    src/core/util/soft_pwm_ports.cpp
     src/core/util/rotator_sync_offset_store.cpp
     src/core/util/unique_id.cpp
     src/core/util/lock_gate.cpp
     src/core/util/thermal_camera_choice.cpp
     src/catalog/device_config.cpp
     src/catalog/device_catalog.cpp
+    src/catalog/attached_devices.cpp
 )
 
 # Management sources
@@ -116,6 +141,16 @@ target_include_directories(alpacacore PUBLIC
 # Create namespace alias for consistent target naming
 add_library(AlpacaCore::alpacacore ALIAS alpacacore)
 
+# The libcurl implementation of util::HttpClient, the one outbound HTTP seam a
+# vendor uses (decision 0023, issue #1753). Its own library so alpacacore keeps
+# no curl dependency: only a vendor that speaks HTTP (WeeWX, OpenWeather) links it. Built
+# whenever libcurl is found; a vendor that needs it requires it.
+find_package(CURL QUIET)
+if(CURL_FOUND)
+    add_library(alpacacore_http_client STATIC src/core/util/http_client.cpp)
+    target_link_libraries(alpacacore_http_client PUBLIC alpacacore PRIVATE CURL::libcurl)
+endif()
+
 # Built-in descriptor composition (open-astro#710): which vendor descriptors this
 # build registers. Kept out of alpacacore so the core links no vendor library and
 # the dependency runs one way: alpacacore <- alpacacore_<vendor> <- alpacacore_builtins.
@@ -126,8 +161,12 @@ add_library(alpacacore_builtins STATIC
     src/catalog/builtin_catalog.cpp
     src/vendors/altair/altair_schema.cpp
     src/vendors/astroasis/astroasis_schema.cpp
+    src/vendors/deepskydad/deepskydad_schema.cpp
+    src/vendors/primalucelab/primalucelab_schema.cpp
     src/vendors/skywatcher/skywatcher_schema.cpp
     src/vendors/weewx/weewx_schema.cpp
+    src/vendors/openweather/openweather_schema.cpp
+    src/vendors/remotealpaca/remotealpaca_schema.cpp
     src/vendors/svbony/svbony_schema.cpp
     src/vendors/gphoto/gphoto_schema.cpp
     src/vendors/playerone/playerone_schema.cpp
@@ -141,6 +180,7 @@ add_library(alpacacore_builtins STATIC
     src/vendors/wandererastro/wandererastro_schema.cpp
     src/vendors/zwo/zwo_schema.cpp
     src/vendors/ioptron/ioptron_schema.cpp
+    src/vendors/jackery/jackery_schema.cpp
 )
 target_link_libraries(alpacacore_builtins PUBLIC alpacacore)
 add_library(AlpacaCore::alpacacore_builtins ALIAS alpacacore_builtins)
@@ -219,11 +259,39 @@ if(ALPACACORE_ENABLE_WEEWX)
     endif()
 endif()
 
+if(ALPACACORE_ENABLE_OPENWEATHER)
+    add_subdirectory(src/vendors/openweather)
+    if(TARGET alpacacore_openweather)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_openweather)
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_OPENWEATHER)
+    endif()
+endif()
+
+# The remotealpaca proxied devices over the upstream Alpaca client (issue #1753).
+if(ALPACACORE_ENABLE_REMOTEALPACA)
+    add_subdirectory(src/vendors/remotealpaca)
+    if(TARGET alpacacore_remotealpaca)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_remotealpaca)
+        # register_builtin_factories() guards its remotealpaca factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_REMOTEALPACA)
+    endif()
+endif()
+
 if(ALPACACORE_ENABLE_GEMINI)
     add_subdirectory(src/vendors/gemini)
     if(TARGET alpacacore_gemini)
         target_link_libraries(alpacacore_builtins PRIVATE alpacacore_gemini)
         target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_GEMINI)
+    endif()
+endif()
+
+# Jackery Explorer power stations over Bluetooth LE through BlueZ (decision 0028); links libsystemd PRIVATE.
+if(ALPACACORE_ENABLE_JACKERY)
+    add_subdirectory(src/vendors/jackery)
+    if(TARGET alpacacore_jackery)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_jackery)
+        # register_builtin_factories() guards its Jackery factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_JACKERY)
     endif()
 endif()
 
@@ -235,12 +303,17 @@ if(ALPACACORE_ENABLE_WANDERERASTRO)
     endif()
 endif()
 
-if(ALPACACORE_ENABLE_SVBONY)
+if(ALPACACORE_ENABLE_SVBONY OR ALPACACORE_ENABLE_SVBONY_POWER)
     add_subdirectory(src/vendors/svbony)
     if(TARGET alpacacore_svbony)
         target_link_libraries(alpacacore_builtins PRIVATE alpacacore_svbony)
         # register_builtin_factories() guards its SVBONY factory behind this macro.
         target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_SVBONY)
+    endif()
+    if(TARGET alpacacore_svbony_power)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_svbony_power)
+        # register_builtin_factories() guards its SV241 factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_SVBONY_POWER)
     endif()
 endif()
 
@@ -306,6 +379,15 @@ if(ALPACACORE_ENABLE_PLAYERONE)
     endif()
 endif()
 
+if(ALPACACORE_ENABLE_PRIMALUCELAB)
+    add_subdirectory(src/vendors/primalucelab)
+    if(TARGET alpacacore_primalucelab)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_primalucelab)
+        # register_builtin_factories() guards its PrimaLuceLab factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_PRIMALUCELAB)
+    endif()
+endif()
+
 if(ALPACACORE_ENABLE_ASTROASIS)
     add_subdirectory(src/vendors/astroasis)
     if(TARGET alpacacore_astroasis)
@@ -314,6 +396,15 @@ if(ALPACACORE_ENABLE_ASTROASIS)
         # Astroasis factory registration behind this macro. Without it the
         # registration compiles empty even though alpacacore_astroasis links fine.
         target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_ASTROASIS)
+    endif()
+endif()
+
+if(ALPACACORE_ENABLE_DEEPSKYDAD)
+    add_subdirectory(src/vendors/deepskydad)
+    if(TARGET alpacacore_deepskydad)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_deepskydad)
+        # register_builtin_factories() guards its Deep Sky Dad factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_DEEPSKYDAD)
     endif()
 endif()
 
@@ -361,6 +452,15 @@ install(TARGETS alpacacore_builtins
     ARCHIVE DESTINATION lib
     RUNTIME DESTINATION bin
 )
+
+if(TARGET alpacacore_http_client)
+    install(TARGETS alpacacore_http_client
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
 
 # Install vendor libraries if they exist
 if(ALPACACORE_ENABLE_ZWO AND TARGET alpacacore_zwo)
@@ -426,8 +526,35 @@ if(ALPACACORE_ENABLE_WEEWX AND TARGET alpacacore_weewx)
     )
 endif()
 
+if(ALPACACORE_ENABLE_OPENWEATHER AND TARGET alpacacore_openweather)
+    install(TARGETS alpacacore_openweather
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
+if(ALPACACORE_ENABLE_REMOTEALPACA AND TARGET alpacacore_remotealpaca)
+    install(TARGETS alpacacore_remotealpaca
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
 if(ALPACACORE_ENABLE_GEMINI AND TARGET alpacacore_gemini)
     install(TARGETS alpacacore_gemini
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
+if(ALPACACORE_ENABLE_JACKERY AND TARGET alpacacore_jackery)
+    install(TARGETS alpacacore_jackery
         EXPORT AlpacaCoreTargets
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib
@@ -444,6 +571,15 @@ if(ALPACACORE_ENABLE_WANDERERASTRO AND TARGET alpacacore_wandererastro)
     )
 endif()
 
+if(ALPACACORE_ENABLE_PRIMALUCELAB AND TARGET alpacacore_primalucelab)
+    install(TARGETS alpacacore_primalucelab
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
 if(ALPACACORE_ENABLE_ASTROASIS AND TARGET alpacacore_astroasis)
     install(TARGETS alpacacore_astroasis
         EXPORT AlpacaCoreTargets
@@ -453,8 +589,26 @@ if(ALPACACORE_ENABLE_ASTROASIS AND TARGET alpacacore_astroasis)
     )
 endif()
 
+if(ALPACACORE_ENABLE_DEEPSKYDAD AND TARGET alpacacore_deepskydad)
+    install(TARGETS alpacacore_deepskydad
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
 if(ALPACACORE_ENABLE_SVBONY AND TARGET alpacacore_svbony)
     install(TARGETS alpacacore_svbony
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+
+if(ALPACACORE_ENABLE_SVBONY_POWER AND TARGET alpacacore_svbony_power)
+    install(TARGETS alpacacore_svbony_power
         EXPORT AlpacaCoreTargets
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib

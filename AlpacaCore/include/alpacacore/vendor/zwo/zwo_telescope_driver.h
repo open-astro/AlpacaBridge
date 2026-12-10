@@ -34,15 +34,36 @@ void set_goto_spawn_for_testing(TelescopeDriver& driver, std::function<std::thre
 /// Test-only: replaces the disconnect teardown slot's thread factory (call before the first Connected=false).
 void set_teardown_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test-only: replaces the pulse drain slot's thread factory (call before the first PulseGuide), so a test can refuse
+/// a start.
+void set_pulse_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
 /// Test-only: called with the frame prefix (":Sr", ":MS", ...) after a GOTO wire call is counted at the send gate and
-/// before it is sent (call before the first slew).
+/// before it is sent, with ":Mg" after a guide pulse step passed its check and before it is sent, and with ":Rv",
+/// ":hC" and ":hP" right before a MoveAxis jog's, a FindHome's and a Park's command (after its slew window is armed),
+/// and with ":Qe" or ":Qn" after a MoveAxis cap stop (#2651) on axis 0 or 1 is counted at its gate and before it is
+/// sent. A hook that throws at ":Mg", ":Rv", ":hC" or ":hP" stands for that command failing to send (call before the
+/// first slew or pulse). It must report that failure by throwing a std::exception, as the tests'
+/// injected_send_failure() does: the pulse drain catches only std::exception around its ":Mg" call.
 void set_goto_send_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook);
 
 /// Test-only: called with the initiator's name ("Park", "FindHome", "MoveAxis", "AbortSlew", "Unpark") after its GOTO
-/// fence and before its first wire command; with "PulseGuideQueue" after a PulseGuide's checks and before it queues its
-/// pulse, and with "PulseGuide" after it decided to start the pulse drain and before it starts it (call before
-/// connecting).
+/// fence and before its first wire command (a MoveAxis also calls it with "MoveAxis fenced" right after its fence,
+/// before it claims its axis), and with "<name> sent" ("Park sent", "FindHome sent", "MoveAxis sent" for
+/// a jog, "Unpark sent") right after that command; with "PulseGuideQueue" after a PulseGuide's checks and before it
+/// queues its pulse, and with "PulseGuide" after it decided to start the pulse drain and before it starts it (call
+/// before connecting).
 void set_initiator_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook);
+
+/// Test-only (#2651): replaces the thread factory of both MoveAxis cap slots (one per axis), so a case can make a cap
+/// body's start fail. Call only while no start is in flight. `driver` must come from the factories above; anything
+/// else is ignored.
+void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
+                                         std::function<std::thread(std::function<void()>)> spawn);
+
+/// Set the host clock re-sync thread factory before the first host clock event to exercise a refused start.
+void set_clock_resync_spawn_for_testing(TelescopeDriver& driver,
+                                        std::function<std::thread(std::function<void()>)> spawn);
 
 /// Test-only: the host clock re-sync body (open-astro#2419) calls it with no driver state lock held: "started" on
 /// entry, "decided" once it has read the client UTCDate write generation, "exchange" each time it holds the motion
@@ -52,6 +73,15 @@ void set_initiator_hook_for_testing(TelescopeDriver& driver, std::function<void(
 /// try_lock of the transition lock and setting the pending flag, and set_connected() with "released" once it has
 /// released that lock, before it looks for the flag (call before connecting).
 void set_clock_resync_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook);
+
+/// Test-only: after the periodic mount time read releases the wire and before publishing its UTC anchor.
+/// Install before connecting.
+void set_time_sampled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
+/// Test-only (#2966): the stop check calls it with no driver lock held, with "before_start" in its start gap (the
+/// request is taken, the body not yet started) and with "read_status" before each status read of its body (call
+/// before connecting).
+void set_stop_verify_hook_for_testing(TelescopeDriver& driver, std::function<void(std::string_view)> hook);
 
 std::unique_ptr<TelescopeDriver> create_zwo_telescope(int device_number, const ConnectionInfo& connection_info,
                                                       util::TaskClock& clock = util::default_task_clock());

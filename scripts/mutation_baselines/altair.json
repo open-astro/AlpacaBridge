@@ -1,0 +1,18 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/altair/altair_catalog.cpp",
+    "at": 33,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(factory));",
+    "classification": "misreport",
+    "reason": "Removing the factory registration by hand fails 'Builtin catalog - the Altair camera factory is available only when built' at view->available (#3145)."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/altair/altair_schema.cpp",
+    "at": 28,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "Removing the schema registration by hand fails 'Contract sweep - every registry entry of a catalog vendor has a descriptor' at described.count (#3145)."
+  }
+]

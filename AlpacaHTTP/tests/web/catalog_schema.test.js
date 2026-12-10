@@ -97,16 +97,16 @@ test('catalogLoader surfaces a failed load and fetches again on the next call', 
 // What updateVendorOptions offered per device type at upstream main bcb05e4975,
 // with the Gemini switch kept (see the next case).
 const OFFERED = {
-    camera: ['altair', 'gphoto', 'iguider', 'ioptron', 'playerone', 'qhy', 'svbony', 'touptek', 'zwo'],
-    covercalibrator: ['gemini', 'wandererastro'],
-    dome: [],
-    filterwheel: ['ioptron', 'playerone', 'qhy', 'touptek', 'wandererastro', 'zwo'],
-    focuser: ['astroasis', 'celestron', 'gemini', 'ifr', 'ioptron', 'qhy', 'touptek', 'zwo'],
-    observingconditions: ['weewx'],
-    rotator: ['ifr', 'wandererastro', 'zwo'],
-    safetymonitor: [],
-    switch: ['gemini', 'ioptron', 'playerone', 'touptek', 'wandererastro', 'zwo'],
-    telescope: ['bisque', 'celestron', 'ioptron', 'onstep', 'skywatcher', 'synscan', 'zwo'],
+    camera: ['altair', 'gphoto', 'iguider', 'ioptron', 'playerone', 'qhy', 'remotealpaca', 'svbony', 'touptek', 'zwo'],
+    covercalibrator: ['deepskydad', 'gemini', 'primalucelab', 'remotealpaca', 'wandererastro'],
+    dome: ['remotealpaca'],
+    filterwheel: ['ioptron', 'playerone', 'qhy', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
+    focuser: ['astroasis', 'celestron', 'gemini', 'ifr', 'ioptron', 'onstep', 'primalucelab', 'qhy', 'remotealpaca', 'touptek', 'zwo'],
+    observingconditions: ['openweather', 'primalucelab', 'remotealpaca', 'weewx'],
+    rotator: ['ifr', 'onstep', 'primalucelab', 'remotealpaca', 'wandererastro', 'zwo'],
+    safetymonitor: ['jackery', 'remotealpaca'],
+    switch: ['celestron', 'gemini', 'ioptron', 'jackery', 'onstep', 'playerone', 'remotealpaca', 'svbony', 'touptek', 'wandererastro', 'zwo'],
+    telescope: ['bisque', 'celestron', 'ioptron', 'onstep', 'remotealpaca', 'skywatcher', 'synscan', 'zwo'],
 };
 
 test('offeredVendors offers each available vendor for the device types it has a descriptor for', () => {
@@ -210,6 +210,7 @@ const INDEX_FIELDS_AT_BASE = [
     { fieldId: 'qhy-cfw3-index', vendor: 'qhy', deviceType: 'filterwheel', configKey: 'filterwheelIndex' },
     { fieldId: 'qhy-focuser-index', vendor: 'qhy', deviceType: 'focuser', configKey: 'focuserIndex' },
     { fieldId: 'svbony-camera-index', vendor: 'svbony', deviceType: 'camera', configKey: 'cameraIndex' },
+    { fieldId: 'svbony-sv241-index', vendor: 'svbony', deviceType: 'switch', configKey: 'sv241Index' },
     { fieldId: 'altair-camera-index', vendor: 'altair', deviceType: 'camera', configKey: 'cameraIndex' },
     { fieldId: 'gphoto-camera-index', vendor: 'gphoto', deviceType: 'camera', configKey: 'cameraIndex' },
     { fieldId: 'touptek-camera-index', vendor: 'touptek', deviceType: 'camera', configKey: 'cameraIndex' },
@@ -226,12 +227,17 @@ const INDEX_FIELDS_AT_BASE = [
     { fieldId: 'gemini-flatpanel-v2-index', vendor: 'gemini', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'gemini-flatpanel-pro-index', vendor: 'gemini', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'gemini-pdh-index', vendor: 'gemini', deviceType: 'switch', configKey: 'hubIndex' },
+    { fieldId: 'deepskydad-panel-index', vendor: 'deepskydad', deviceType: 'covercalibrator', configKey: 'panelIndex' },
     { fieldId: 'wandererastro-cover-index', vendor: 'wandererastro', deviceType: 'covercalibrator', configKey: 'coverIndex' },
     { fieldId: 'wandererastro-rotator-index', vendor: 'wandererastro', deviceType: 'rotator', configKey: 'rotatorIndex' },
     { fieldId: 'wandererastro-filterwheel-index', vendor: 'wandererastro', deviceType: 'filterwheel', configKey: 'wandererFilterwheelIndex' },
     { fieldId: 'wandererastro-box-index', vendor: 'wandererastro', deviceType: 'switch', configKey: 'boxIndex' },
     { fieldId: 'ifr-focuser-index', vendor: 'ifr', deviceType: 'focuser', configKey: 'ifrIndex' },
     { fieldId: 'ifr-rotator-index', vendor: 'ifr', deviceType: 'rotator', configKey: 'ifrIndex' },
+    { fieldId: 'primalucelab-focuser-index', vendor: 'primalucelab', deviceType: 'focuser', configKey: 'primaluceIndex' },
+    { fieldId: 'primalucelab-rotator-index', vendor: 'primalucelab', deviceType: 'rotator', configKey: 'primaluceIndex' },
+    { fieldId: 'primalucelab-ecco-index', vendor: 'primalucelab', deviceType: 'observingconditions', configKey: 'primaluceIndex' },
+    { fieldId: 'primalucelab-alto-index', vendor: 'primalucelab', deviceType: 'covercalibrator', configKey: 'primaluceIndex' },
 ];
 
 test('the index fields derived from index.html and the catalog are the ones app.js kept by hand', () => {
@@ -466,7 +472,7 @@ function deviceFormStub(source) {
 // index.html ties the two: each key the helper reports for a mapped control
 // (manual, readOnly, configKey, ...) must come out of app.js the same.
 test('readFormFields in app.js reports what the formFields helper reports for every mapped control', () => {
-    const helperOnly = ['name', 'tag', 'markupDefault'];
+    const helperOnly = ['tag', 'markupDefault'];
     const controls = deviceFormStub(html);
     const document = {
         querySelectorAll(selector) {
@@ -486,9 +492,17 @@ test('readFormFields in app.js reports what the formFields helper reports for ev
 const FORM_TYPES = ['camera', 'covercalibrator', 'dome', 'filterwheel', 'focuser', 'observingconditions', 'rotator',
     'switch', 'telescope'];
 
-test('offeredDeviceTypes hides dome, which the fixture catalog has no entry for, and offers the other 8 types', () => {
+// The catalog without its dome entries (the remotealpaca Dome is the only one).
+const noDome = () => catalog.filter((d) => d.deviceType !== 'dome');
+
+test('offeredDeviceTypes offers every form type the fixture catalog has an entry for, dome included', () => {
     const { offeredDeviceTypes } = schema();
-    assert.deepEqual(offeredDeviceTypes(catalog, FORM_TYPES), FORM_TYPES.filter((t) => t !== 'dome'));
+    assert.deepEqual(offeredDeviceTypes(catalog, FORM_TYPES), FORM_TYPES);
+});
+
+test('offeredDeviceTypes hides a type the catalog has no entry for, and offers the other 8 types', () => {
+    const { offeredDeviceTypes } = schema();
+    assert.deepEqual(offeredDeviceTypes(noDome(), FORM_TYPES), FORM_TYPES.filter((t) => t !== 'dome'));
 });
 
 test('offeredDeviceTypes hides a type whose only entries are not available, unless it is the edited type', () => {
@@ -502,8 +516,8 @@ test('offeredDeviceTypes hides a type whose only entries are not available, unle
 
 test('offeredDeviceTypes keeps a hidden edited type', () => {
     const { offeredDeviceTypes } = schema();
-    assert.ok(offeredDeviceTypes(catalog, FORM_TYPES, 'Dome').includes('dome'));
-    assert.equal(offeredDeviceTypes(catalog, FORM_TYPES, 'dome').length, 9);
+    assert.ok(offeredDeviceTypes(noDome(), FORM_TYPES, 'Dome').includes('dome'));
+    assert.equal(offeredDeviceTypes(noDome(), FORM_TYPES, 'dome').length, 9);
 });
 
 test('offeredDeviceTypes offers nothing for an empty or failed catalog, even for the edited type', () => {
@@ -516,4 +530,40 @@ test('app.js applies offeredDeviceTypes where the catalog loads and before an ed
     assert.match(app, /function updateDeviceTypeOptions\(\)[\s\S]*offeredDeviceTypes\(catalogData/);
     assert.match(app, /updateDeviceTypeOptions\(\);\s*updateVendorOptions\(\);\s*return catalogData;/);
     assert.match(app, /keepType = deviceType;\s*updateDeviceTypeOptions\(\);\s*setFormValue\('device-type'/);
+});
+
+// Issue #3195: a Secret field's form element says whether the server holds a value, from the device's SecretsSet;
+// a field that is not secret, another vendor's element and a missing list are left out or read as not set.
+test('secretStates marks each Secret field set or not set from SecretsSet', () => {
+    const { secretStates } = schema();
+    const descriptor = {
+        vendor: 'openweather', deviceType: 'observingconditions',
+        fields: [{ key: 'apiKey', type: 'string', role: 'Secret' }, { key: 'latitude', type: 'double', role: 'Plain' }]
+    };
+    const fields = [
+        { id: 'openweather-api-key', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'apiKey' },
+        { id: 'openweather-latitude', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'latitude' },
+        { id: 'other-api-key', vendor: 'weewx', deviceType: 'observingconditions', configKey: 'apiKey' }
+    ];
+    assert.deepEqual(secretStates(descriptor, fields, ['apiKey']),
+        [{ id: 'openweather-api-key', key: 'apiKey', set: true }]);
+    assert.deepEqual(secretStates(descriptor, fields, []), [{ id: 'openweather-api-key', key: 'apiKey', set: false }]);
+    assert.deepEqual(secretStates(descriptor, fields, undefined),
+        [{ id: 'openweather-api-key', key: 'apiKey', set: false }]);
+    assert.deepEqual(secretStates(undefined, fields, ['apiKey']), []);
+});
+
+// Issue #3195: the edit form never fills a Secret field from a config, even one that holds it.
+test('editAssignments leaves a Secret field out', () => {
+    const { editAssignments } = schema();
+    const descriptor = {
+        vendor: 'openweather', deviceType: 'observingconditions',
+        fields: [{ key: 'apiKey', type: 'string', role: 'Secret' }, { key: 'latitude', type: 'double', role: 'Plain' }]
+    };
+    const fields = [
+        { id: 'openweather-api-key', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'apiKey' },
+        { id: 'openweather-latitude', vendor: 'openweather', deviceType: 'observingconditions', configKey: 'latitude' }
+    ];
+    assert.deepEqual(editAssignments(descriptor, { apiKey: 'leaked', latitude: 48.07 }, fields).map(a => a.id),
+        ['openweather-latitude']);
 });

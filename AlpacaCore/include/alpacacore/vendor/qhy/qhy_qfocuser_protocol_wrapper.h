@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
+
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -88,9 +90,15 @@ std::map<std::string, std::string> parse_qfocuser_reply(std::string_view text);
  * Scans /dev/serial/by-id/ for the focuser's GigaDevice CDC-ACM interface,
  * then falls back to raw /dev/ttyACM0..9 nodes whose USB descriptor matches,
  * probing each with the {"cmd_id":1} handshake. Ports held open by another
- * connected device are skipped.
+ * connected device are skipped. @p roots names the by-id, raw node and sysfs
+ * tty directories the scan reads; tests point them at a fake tree.
  */
-std::vector<QFocuserPortInfo> enumerate_qfocuser_ports();
+std::vector<QFocuserPortInfo> enumerate_qfocuser_ports(const catalog::AttachedDeviceRoots& roots = {});
+
+/// The USB descriptor tokens of a Q-Focuser adapter: the raw-node filter of the scan above
+/// matches them, and the catalog registers them as the device's USB identity
+/// for the attacheddevices listing (#2312), so the two read one list.
+const std::vector<std::string>& qfocuser_usb_tokens();
 
 /**
  * @brief The scan's probe of one port: the {"cmd_id":1} handshake under a probe
@@ -131,20 +139,23 @@ public:
 
     /**
      * @brief False once a transaction has seen the port die (POLLHUP, EOF,
-     * EIO/ENXIO/ENODEV/EBADF) since the last connect(). The wrapper releases
-     * the fd at that moment; every later command throws NotConnected until a
-     * new connect(). Lock-free, safe from a FAST-timing getter (issue #527).
+     * EIO/ENXIO/ENODEV/EBADF: the util::SerialLink verdict, #2262) since the
+     * last connect(). The wrapper releases the fd at that moment; every later
+     * command throws NotConnected until a new connect(). Any disconnect() clears
+     * it too (decision 0009 rule 5), the driver's own on-lost release included,
+     * so the driver keeps Connected false through its PolledState, not through
+     * this flag. Lock-free, safe from a FAST-timing getter
+     * (issue #527).
      */
     bool link_alive() const noexcept;
 
     /** @brief {"cmd_id":5} -> "pos". Signed: the firmware allows negative positions. */
     std::int32_t get_position();
 
-    /** @brief {"cmd_id":4} -> temperatures and supply voltage. */
-    QFocuserTelemetry get_telemetry();
     /**
-     * @brief get_telemetry() with its own reply deadline. The firmware answers no telemetry for about
-     * 10 s after a move (#2031), so the state poll asks with a short one and treats a miss as a miss.
+     * @brief {"cmd_id":4} -> temperatures and supply voltage, within @p timeout_ms. The firmware answers no
+     * telemetry for about 10 s after a move (#2031), so the state poll asks with a short deadline and treats a
+     * miss as a miss.
      */
     QFocuserTelemetry get_telemetry(int timeout_ms);
 

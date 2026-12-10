@@ -11,29 +11,35 @@ to a second vendor belongs in the matching shared file, not in a vendor file.
 ### Review bot on fork PRs (`safe-to-review` label)
 
 The Claude review bot (`.github/workflows/claude-review.yml`) runs automatically on
-every push to a same-repo PR branch. It skips a draft PR, so pushes to a draft spend no review
-runs, and marking the PR ready (`ready_for_review`) starts its first review. Fork PRs are gated: the bot runs only while a
+every push to a same-repo PR branch, and on every push to a fork PR whose author has write
+access to the repository (admin, maintain or write; the workflow's `trust` job looks it up). It
+skips a draft PR, so pushes to a draft spend no review
+runs, and marking the PR ready (`ready_for_review`) starts its first review. Other fork PRs are gated: the bot runs only while a
 maintainer has applied the **`safe-to-review`** label — applying it triggers the
 first review immediately (once the PR is out of draft), later pushes keep reviewing while the label stays on, and
-removing the label stops the bot. The label is the maintainer's trust decision: the
+removing the label stops the bot. Write access or the label is the maintainer's trust decision: the
 workflow runs with `pull_request_target` (definition always taken from `main`, so a
 fork can't alter the bot's prompt/tools), and the residual risk of the bot *reading*
-hostile PR content is accepted per-PR by whoever applies the label.
+hostile PR content is accepted by granting write access (someone who could push the branch here
+anyway) or, per PR, by whoever applies the label. A failed permission lookup falls back to the label.
+The action step sets `allow_fork_prs: "true"`, without which the action skips every fork PR before
+the trust job's decision matters.
 
-Trusted fork contributors are also listed in the workflow's `allowed_non_write_users`
-input (specific usernames, never `*`): without it, a fork contributor's own push to a
-labeled PR fails the review job in seconds ("Actor does not have write permissions").
-To onboard a new fork contributor, add their username to that list — do **not** grant
-them collaborator/write access; the `safe-to-review` label stays the per-PR trust gate.
+To let a regular contributor's fork PRs review without the label, give them write access.
+A fork contributor without write access who keeps pushing to a labeled PR must be listed in the
+workflow's `allowed_non_write_users` input (specific usernames, never `*`): without it, their own
+push fails the review job in seconds ("Actor does not have write permissions").
 
 The bot reviews only a head whose CI build and test jobs passed: the job's first step
 ("Wait for the CI build and test jobs", which owns the list) waits up to 45 minutes for them
 and fails before the agent runs when one is red, so a red push costs no review. Only `success`
 is green: a waited-for job that is skipped, neutral or ends any other way counts as red, so a
-`needs:` or `if:` that skips one cannot let the review run on a red head. The step
+`needs:` or `if:` that skips one cannot let the review run on a red head. The one exception is a
+build job that `build-reach` skipped: it counts as green only when `Build not needed (no file reaches the build)`
+passed on the same head. The step
 matches those jobs' `name:` in `ci.yml`, so renaming one means updating the list in the same
 PR (the step fails at once with "never reported" otherwise). The list holds only jobs that run on
-every PR into `main`: a job that skips there (`sanitizers-tsan`, `package-deb`) would read as red.
+every PR into `main` whose files reach the build: a job that skips on such a PR (`sanitizers-tsan`, `package-deb`) would read as red.
 `/pr-checker` and `/submit-pr` read that failure as poll exit `4` (CI red: fix and push) or
 `5` (CI did not finish in time: approve or wait, then re-run the review), never as a broken
 review workflow.
@@ -45,7 +51,7 @@ Each gate script's docstring (for timeouts and the nightly job, the workflow fil
 authoritative description of what it enforces; the bullets below hold only what an
 author must do. Read the docstring before changing a gate.
 
-- CI (`.github/workflows/ci.yml`) runs on every PR and in the merge queue, all on the native arm64 runner. Its jobs, by id (docs-drift check 18 holds this list to the job ids in `ci.yml`, both ways): `build-test` (vendors OFF, in a `debian:trixie` container, the distribution AlpacaBridge ships for), `build-vendors-shard` (vendors ON, instrumented for gcov, three shards; each runs every third test through `CTEST_SHARD` in `run_all_tests.sh` and uploads its raw coverage JSON), `build-vendors` (the required check and the review bot's wait name it: passes only when all three shards passed, and merges their coverage into per-component and combined line coverage in the job summary; in the merge queue the shards collect no coverage and this job only checks them), `sanitizers` (ASan+UBSan), `sanitizers-tsan` (ThreadSanitizer over the `[stress]` connect/disconnect/operate concurrency suite, all vendors ON, run as one Catch2 shard per core in parallel processes, plus `[stress-guard]` for the harness's own self-tests), `format` (clang-format on changed lines), `clang-tidy` (changed lines), `package-deb` (builds the `.deb` in `debian:trixie`, installs it and runs `scripts/check_bundled_gphoto.sh`), `static-checks` (one step per gate, each run even after an earlier one fails: `.github/scripts/check-unicode.py`, `scripts/check_docs_drift.py` and the scripts' self-tests, `scripts/check_connect_error_hook.py`, `scripts/check_serial_port_ownership.py`, `scripts/check_layering.py`, `scripts/check_stress_registration.py`, `scripts/check_contract_sweep.py`, `scripts/check_conformu_reports.py` on a PR only, ShellCheck, the `ci_preflight.sh` and `scripts/test_host_setup.sh` self-tests, and `node --check` and `node --test`), `cppcheck` (changed files), and `zizmor` (workflow audit).
+- CI (`.github/workflows/ci.yml`) runs on every PR and in the merge queue, all on the native arm64 runner. Its jobs, by id (docs-drift check 18 holds this list to the job ids in `ci.yml`, both ways): `build-reach` (on a PR, `scripts/ci_build_reach.py` decides from the changed files whether any can reach the build; when none can (docs, changelog fragments, Markdown, instructions, the `scripts/check_*.py` gates, the unicode scan and merge gate under `.github/scripts/`, workflows other than `ci.yml`, committed ConformU reports; the script owns the list), `build-test`, `build-vendors-shard`, `build-vendors` and `sanitizers` skip, which satisfies their required checks; the merge queue and pushes always build, and the four jobs run when `build-reach` itself fails, issue #2780), `build-not-needed` (passes only when `build-reach` said no, so the review bot can tell a deliberate skip from a red one), `build-test` (vendors OFF, in a `debian:trixie` container, the distribution AlpacaBridge ships for), `build-vendors-shard` (vendors ON, instrumented for gcov, three shards; each runs every third test through `CTEST_SHARD` in `run_all_tests.sh` and uploads its raw coverage JSON), `build-vendors` (the required check and the review bot's wait name it: passes only when all three shards passed, and merges their coverage into per-component and combined line and branch coverage in the job summary (branches without exception branches), enforces full per-file coverage including merge-group commits, and on a PR runs the coverage ratchet), `fuzz-request-replay` (replays the checked-in HTTP request corpus with libFuzzer, ASan and UBSan), `sanitizers` (ASan+UBSan), `sanitizers-tsan` (ThreadSanitizer over the `[stress]` connect/disconnect/operate concurrency suite, all vendors ON, run as one Catch2 shard per core in parallel processes, plus `[stress-guard]` for the harness's own self-tests), `format` (clang-format on changed lines), `clang-tidy` (changed lines), `package-deb` (builds the `.deb` in `debian:trixie`, installs it and runs `scripts/check_bundled_gphoto.sh`), `static-checks` (one step per gate, each run even after an earlier one fails: `.github/scripts/check-unicode.py`, `scripts/check_docs_drift.py` and the scripts' self-tests, `scripts/check_connect_error_hook.py`, `scripts/check_serial_port_ownership.py`, `scripts/check_layering.py`, `scripts/check_stress_registration.py`, `scripts/check_contract_sweep.py`, `scripts/check_vendor_binaries.py`, `scripts/check_conformu_reports.py` on a PR only, ShellCheck, the `ci_preflight.sh` and `scripts/test_host_setup.sh` self-tests, and `node --check` and `node --test`), `cppcheck` (changed files), `zizmor` (workflow audit), and `duplication` (PMD CPD duplicated-line ratchet; not a required check yet).
 - **Merge queue** (`main` only): a PR into `main` lands through GitHub's merge queue, which runs
   `ci.yml` on the queued merge commit (`merge_group`) and merges only when the required checks
   pass on it. So a branch never has to be brought up to date with `main` before it merges: never
@@ -58,18 +64,24 @@ author must do. Read the docstring before changing a gate.
   `$GITHUB_BASE_REF`, which a `merge_group` run does not set, so they stay `pull_request` only; a
   job skipped by its `if:` still satisfies a required check. Keep `cancel-in-progress` off for
   `merge_group`, so a run the queue waits on is never cancelled.
-- **PR body gates** (`.github/workflows/pr-body.yml`, not required checks): `falsified-by`
+- **PR body gates** (`.github/workflows/pr-body.yml`, required checks on `main`; every job skips on `merge_group`, because the body was judged on the PR): `falsified-by`
   (`scripts/check_falsified_by.py`, pre-flight gate 2b2) needs a `## Falsified by` line for
   every test case the PR adds or renames (see the [testing rules](testing.instructions.md#new-test-cases-name-their-falsifying-mutation));
   `pr-template` (`scripts/check_pr_template.py`, gate 2b3) needs every `## ` section of
-  `.github/PULL_REQUEST_TEMPLATE.md` with real content and the Checklist items kept. Both read the
+  `.github/PULL_REQUEST_TEMPLATE.md` with real content, a `Fixes`/`Closes`/`Resolves`/`Refs #N` link or the template's bold issue labels under Linked Issues
+  ("Part of #N" is not a link), a fenced block or inline command under Verification, and a reason
+  after a `None` under `## Falsified by` (`- None: docs-only change`; a bare `None` fails). Both read the
   body only through `env: PR_BODY` (never in a `run:` line) and run locally with `PR_BODY_FILE`.
   A merge-down PR skips `falsified-by`; `scripts/merge_down.py` decides it (`docs/beta-channel.md`).
   `decision-records` (`scripts/check_adr_scope.py`) needs the `## Decision records` section to name
   every record in `docs/decisions/` the PR changes.
   `gh pr create --body` and agents skip GitHub's template fill-in, so write every section.
-- **Decision-record authorization** (`.github/workflows/decision-records.yml`, the `adr-authorization`
-  commit status): a PR that changes `docs/decisions/` needs a collaborator's `ADR authorized <sha>`
+- **Merge gate** (`.github/workflows/merge-gate.yml`, `.github/scripts/merge-gate.sh`, the `merge-gate` check, on a merge group only):
+  a queued PR merges only when every check on its head ran green, not only the required ones (a skipped job does not count; the newest run of each name decides),
+  and the review bot's newest verdict written during the latest `review` run is "✅ Approved". Dependabot PRs, and a PR that edits
+  `claude-review.yml` and got no review comment, pass the verdict step with a note. It holds the queue once the ruleset requires `merge-gate`.
+- **Decision-record authorization** (`.github/workflows/decision-records.yml`, the required `adr-authorization`
+  commit status; `adr-merge-queue.yml` reports that context on the queued merge commit, and never runs on a PR, so a job can't satisfy the check there): a PR that changes `docs/decisions/` needs a collaborator's `ADR authorized <sha>`
   comment, which holds until a push changes one of the PR's record files; `scripts/check_adr_authorization.py` runs from the default branch, never from the PR. The
   review bot gets the in-scope rules from the default branch's `scripts/check_adr_scope.py --list`, run
   over the base branch's records; when a base with records gives no list, the review does not run. The
@@ -94,46 +106,126 @@ author must do. Read the docstring before changing a gate.
   Tier 3 faults a fake after a camera, telescope, focuser, rotator or filter wheel operation has started
   and requires that failure after start is never a clean completion; every such tier-2 host needs a
   tier-3 recipe with a `recover`, which a guard case checks.
+- **Vendor binaries** (`scripts/check_vendor_binaries.py`, gate 2h, issue #2633): every file git
+  tracks as binary under `AlpacaCore/external/` has its sha256 in `AlpacaCore/external/SHA256SUMS`.
+  An SDK bump checks the new files against the vendor's download, then runs the script with
+  `--write` and commits the manifest in the same commit.
+- **Coverage ratchet** (`scripts/coverage_ratchet.py`, the base comparison in `build-vendors`, on a PR only, #2906): compares
+  the PR's per-file line coverage (`coverage/combined-raw.json`) with the nearest first-parent ancestor of the base,
+  at most 20 commits back, with a `coverage` artifact from a successful push. It names the commit it used. It reports each file whose missed lines (lines gcov saw minus lines that ran)
+  grew, and each new file below 100%, with the counts before and after and the line numbers that no longer run,
+  matched by gcovr's per-line source hash so a moved line is the same line. Deleting a covered line is not a drop. Older stable branches whose artifacts have only per-file counts compare those exact counts. Main retains the combined report for seven days. When no baseline survives, a head with measured lines and zero misses across every file still proves no drop. A partial head fails without a baseline.
+  The step's `COVERAGE_RATCHET_MODE` is `fail`. A drop, a new file below 100%, or a partial head with no coverage
+  baseline fails the required all-vendors check. Pushes, PRs and merge-group builds also run `--require-full`
+  against their combined raw report. Any uncovered executable line or empty report fails this check.
+  The same step runs the branch ratchet (`--branch-mode`, #2958): each file whose missed branches grew, matched by
+  line hash and branch index, goes to the summary as a warning. Exception branches do not count: the shards collect
+  with gcovr `--exclude-throw-branches`, and the script also drops `throw` branches from older base reports. A new
+  file is not reported, because branch coverage has no fixed target. `COVERAGE_BRANCH_RATCHET_MODE` stays `report`
+  until branch coverage stops switching between runs of the same source.
+  Check locally first with `scripts/coverage.sh`
+  (see [Testing](testing.instructions.md#measure-line-coverage-before-pushing)). Pre-flight runs only
+  `--self-test`: a coverage build of the whole suite takes far longer than the quick set's minute.
+- **Duplication** (`scripts/check_duplication.py`, the `duplication` job): PMD CPD 7.30.0 over the
+  authored C++ trees fails when the duplicated-line share is above `MAX_DUPLICATED_LINE_SHARE`. A line
+  covered by several duplications counts once. A PR that removes duplication lowers the constant;
+  never raise it. The pre-flight gate skips with `[SKIP] duplication (no java)` and never installs a JRE.
 - **Docs drift** (`scripts/check_docs_drift.py`, a step of the `static-checks` job): its docstring lists all
-  checks. The ones authors trip: bump the `zizmor` version and sha256 in `ci.yml` and
-  `ci_preflight.sh` together; keep the cppcheck `--suppress` lists identical; give each new CI job id
+  checks. The ones authors trip: bump the `zizmor` and the PMD versions and sha256s in `ci.yml` and
+  `ci_preflight.sh` together, with the cache key in the `Restore the ...` step before each install (and
+  likewise OSV-Scanner's in `osv-scan.yml`; a stale key only misses the cache, since the install
+  re-downloads a file that fails the checksum); keep the cppcheck `--suppress` lists identical; give each new CI job id
   a description in parentheses in the roster bullet above; a new `SUPPORTED-DRIVERS.md` vendor
   heading needs its README brand item, the recounted brand word and a
   `SUPPORTED_HEADING_TO_README_BRAND` entry in the same PR; give a new decision record the
-  sections and Rules lines `docs/decisions/README.md` describes, and add an Adoption row when a
+  sections and Rules lines `docs/decisions/README.md` describes, and add an Adoption row (in `docs/adoption/`, not the record) when a
   driver starts naming a module's symbol (`TaskClock`, `AsyncOperation`, `StateSnapshot`,
   `kLinkStalenessBound`, `UtcOffset`, a `Locked*` decorator) (checks 22 and 23); keep `SUPPORTED-DRIVERS.md`'s
   `## Updated` date no older than the README badge date; give each workflow cache a key prefix no
   other key starts with; keep `AGENTS.md` under its 15,000-byte budget; keep every error-code
   value written in `AGENTS.md`, the ascom-contract and testing instructions or `driver-build.md`
   equal to `alpaca_errors.h` (check 17); never state a count of the
-  blocking-`get_connected()` drivers, name them; and keep every `std::regex` in `router.cpp` `static`.
+  blocking-`get_connected()` drivers, name them; keep every `std::regex` in `router.cpp` and the
+  per-type `routes/*.cpp` sources `static`; and give every `NOLINT`, `NOLINTNEXTLINE` and `NOLINTBEGIN` its reason on the same line, after the
+  check list (`// NOLINT(bugprone-empty-catch): the poll retries`; check 28).
 - **Nightly optimized run** (`.github/workflows/nightly-build.yml`, job `test-optimized`, issue
   #1313): `build-vendors-shard` is `-O0 --coverage`, so the all-vendors suite also runs `Release`
   (`-DNDEBUG`) nightly, off the PR path. The nightly `build` job runs only after `test-optimized`
   passes, so a red suite publishes nothing. It also installs the `.deb` it
   builds and runs `scripts/check_bundled_gphoto.sh` before it publishes, as `package-deb` does before
-  every merge, so a nightly `.deb` that fails the check is never published.
-- **ConformU against the fake Sky-Watcher mount** (`.github/workflows/conformu-fake.yml`, issue #1637): the
-  test-only `fake_skywatcher_server` over `FakeSkyWatcherMount`, driven by `scripts/run_fake_conformu.sh`. It is not
-  a job in `ci.yml`: it runs on a PR only when the PR touches the workflow's `paths:` list (the Sky-Watcher driver,
-  the fake mount and server, the telescope interface, the HTTP layer, the run script and
-  `scripts/check_conformu_reports.py`, which decides whether the run passes), nightly on `main` at 04:47 UTC, and on
-  dispatch. Keep that list in step with the `fake_skywatcher_server` sources and the run script's imports. Its report is fake evidence, filed
-  under a `Fake*` path with a `FAKE REPORT:` first line. `scheduled-failure.yml` watches it by workflow name.
+  every merge, so a nightly `.deb` that fails the check is never published. When `main`'s
+  `.github/workflows` tree differs from the built commit's by the time the tag moves, the run skips
+  publishing with a warning: GitHub refuses that `GITHUB_TOKEN` ref write (403), and the next run builds the new tip.
+- **ConformU against the drivers' fakes** (`ConformU fake`, `.github/workflows/conformu-fake.yml`, issues #1637, #2078): the
+  test-only `fake_conformu_server`, driven by `scripts/run_fake_conformu.sh`, which runs ConformU for each `run`
+  row of `scripts/conformu_fake_runs.tsv` (the rows are whatever `run` records the list holds; the list is the one owner, not this sentence), one matrix job per row (each row restores the pinned ConformU tarball from an Actions cache keyed on its sha256, and a miss downloads it with retries, so a GitHub 5xx no longer fails a row; a `runs` job lists them, and builds libgpiod or the bundled
+  libgphoto2 first for a vendor that needs it; a full telescope row takes about 20 minutes on the arm64 runner, a switch row several (ConformU writes every
+  switch: 1.5 to 14 minutes on the arm64 runner: iOptron 1m25s, ToupTek 2m45s, OnStep 4m18s, and Gemini 14m22s for the hub's 24 switches), any other row about a minute). On a PR a telescope row runs the PR profile (`FAKE_CONFORMU_PROFILE=pr`, issue #2568):
+  ConformU's full-test settings without the extended rate-offset and pulse-guide tests, which pass only with exactly
+  those two configuration alerts (`check_pr_profile_run()`); its report names the profile on its first line and
+  `check_text()` refuses it in a commit, so a committed telescope report comes from the nightly or a dispatched run. On a PR the `runs` job keeps only the rows the PR's
+  files reach: a shared file the `paths:` list names (the core, the HTTP layer, the server, the run list, the
+  workflow) runs every row. A vendor's sources, reports or fakes (`fake_<vendor>_*.h`) select that vendor's rows by
+  default. Celestron device-specific fakes select their corresponding rows, and `cgx_motion_bridge.h` and the CGX
+  mount fake select the Celestron telescope rows. Only rows marked `run` enter the matrix.
+  A file the list does not name (a changelog fragment, docs, a test case) selects nothing, and so does a C/C++ file whose change is only comments or blank lines (`comment_only_change` in `scripts/check_contract_sweep.py`); the nightly run runs them all. The
+  server links each vendor that is built and compiles that vendor's hosts under `FAKE_CONFORMU_<VENDOR>`. The run list has one record per `kFakeConnectableRoster` row (`run`,
+  or `pending` with a slice and the reason it does not run) and a `no-fake` record per driver with no fake;
+  docs-drift check 30 holds it to the roster both ways, so a PR that adds a roster row adds its record. A row runs
+  only when its fake can pass ConformU on merit: a fake that does not model the device (a mount that never moves
+  or tracks) stays `pending` with its parity gap as the reason, never behind a known-failures list. A new mount row's fake
+  answers its own wire commands from the shared `FakeMountMotionModel` (`AlpacaCore/tests/fake_mount_motion_model.h`:
+  GOTO travel time, tracking, pulses, MoveAxis, park, home, side of pier; #2614); the iOptron mount row is the first, in
+  `FakeIoptronMount`'s ConformU mode; the Bisque, Celestron NexStar, SynScan, ZWO AM and OnStep mount fakes use it too (`FakeBisqueMount`, `FakeCelestronHandset`, `FakeSynScanHandset`, `FakeZwoMount`, `FakeOnStepMount`), the two Celestron CGX fakes use it in their ConformU mode through `cgx_motion_bridge.h` in the test server (#2692, #2078), and the two Sky-Watcher rows keep `FakeSkyWatcherBoard`'s own motor-step model. It is not a job in `ci.yml`: it runs on a PR only when the PR touches the
+  workflow's `paths:` list (the run rows' drivers and fakes, the server, the run rows' device interfaces, the HTTP
+  layer, the run script, the run list, the roster header and `scripts/check_conformu_reports.py`, which decides
+  whether a run passes), nightly on `main` at 04:47 UTC, and on dispatch. Keep that list in step with the
+  `fake_conformu_server` sources and the run script's imports. Its reports are fake evidence, filed under a `Fake*`
+  path with a `FAKE REPORT:` first line. `scheduled-failure.yml` watches it by workflow name.
 - **Weekly link check** (`.github/workflows/link-check.yml`, issue #1362): lychee over the Markdown
   files, relative links offline and then `http(s)` links, Mondays and on dispatch only; a host it
   cannot check goes in `.lycheeignore` with a reason line. `scheduled-failure.yml` watches it by
   workflow name, so its failure shows as one tracked issue.
+- **Weekly mutation testing** (`.github/workflows/mutation-weekly.yml`, issue #2959): each driver
+  has one matrix row or several rows with distinct `shard` values. A shard selects mutations by
+  line `ranges` or a compiler source-path `scope`. The rows must cover the driver's intended
+  source files and lines without overlap. A row runs `alpacacore_tests` by default and can set
+  `test_target` to use a different executable. The final `compare` job fails if any row failed.
+  Otherwise it compares the combined shard reports against the driver's baseline by passing
+  one `--report` per shard to `scripts/mutation_survivors.py`. A new driver row needs its triaged
+  baseline in the same PR (docs/development.md, "Mutation testing with Mull"). OnStep, Celestron,
+  Sky-Watcher and ZWO have no rows yet: their test binaries run 13 to 20 minutes, too slow for Mull's
+  one-run-per-mutant within a 360-minute job (#3255, #3274). A manual run accepts a `vendors` input.
+  `scheduled-failure.yml` watches the workflow by name.
 - **Daily APT install check** (`.github/workflows/apt-install-check.yml`, issue #1360): in a
   `debian:trixie` container it runs the install commands cut out of README.md's Installation
   section (never copied into the workflow), compares the installed version with the newest stable
   Release (a Release under 24 h old may still be missing), fails on any `not found` from `ldd`
   and, from 5.1 on (`--version` is not on `stable/5.0`), runs `alpacabridge --version`.
   `scheduled-failure.yml` watches it by workflow name.
+- **Closed threads are locked after 14 days** (`.github/workflows/lock-threads.yml`): every six hours
+  `dessant/lock-threads` locks issues and PRs closed with no activity for 14 days; threads closed from
+  2026-11-10 on get a comment pointing at a new issue, the older backlog is locked silently.
+  `scheduled-failure.yml` watches it by workflow name.
+- **Stale issues and PRs, dry run** (`.github/workflows/stale.yml`, issue #1363): daily, `actions/stale`
+  marks an issue after 90 days without activity and closes it 30 days later, a PR after 30 and 14;
+  P1, P2, `on hold`, `testing` and `safe-to-review` are exempt, and a draft PR is marked but never
+  closed (a second step marks PRs with closing off). It runs with `debug-only: 'true'` until the
+  maintainer has read two weeks of logs; going live is a later PR that flips it in both steps.
+  `scheduled-failure.yml` watches it by workflow name.
+- **OpenSSF Scorecard** (`.github/workflows/scorecard.yml`, issue #1364): weekly, on pushes to `main`
+  and on dispatch from `main`, uploads the Scorecard SARIF to code scanning with
+  `publish_results: false` (no public badge). It runs on `ubuntu-latest`, like CodeQL, because the
+  action's Docker image is amd64 only. It does not gate merges; `scheduled-failure.yml` watches it
+  by workflow name.
+- **Authored code badge** (`.github/workflows/authored-lines-badge.yml`, issues #2079, #2739): on every
+  push to `main` it writes `scripts/check_docs_drift.py --badge-json` to `authored-lines.json` on the
+  `badges` branch, with the shields.io badge drawn from it as `authored-lines.svg`, which the README
+  shows. Check 25 holds the README line to that SVG and never to a number, so never paste a count into
+  the README.
 - **libgpiod and the bundled libgphoto2 are cached** (`deps-gpiod-...` key in `ci.yml`): the jobs that need them (the all-vendors shards, `sanitizers-tsan`, `clang-tidy`) restore one staging tree keyed on the libgpiod pin and `scripts/build_bundled_gphoto.sh`, build both into it only on a miss, and copy it into `/`. Bumping either pin or the script changes the key. `nightly-build.yml` still builds them every run.
-- **Every job in every workflow has a `timeout-minutes` bound** (issue #363), sized from healthy
-  green runtimes with wide headroom. A `[stress]` regression hangs rather than fails, and GitHub's
+- **Every job in every workflow has a `timeout-minutes` bound** (issue #363; docs-drift check 27
+  fails a job without one, issue #2059), sized from healthy green runtimes with wide headroom. A `[stress]` regression hangs rather than fails, and GitHub's
   6-hour default wasted six hours of runner time first. Give every new job a bound; when a job
   legitimately outgrows it, raise the number rather than trim the work. `claude-review` (90 min:
   up to 45 waiting for CI, then up to 45 for the review) is outlasted by the 95-minute verdict poll in
