@@ -181,6 +181,9 @@ public:
         // The session this read belongs to: a staleness loss below drops only this one, never a link a Connect
         // opened since.
         const auto captured = link_.load();
+        if (after_connected_check_for_testing_) {
+            after_connected_check_for_testing_();
+        }
         const int handle = handle_value();
         Status status;
         try {
