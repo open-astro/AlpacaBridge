@@ -26,6 +26,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -702,5 +703,29 @@ TEST_CASE("ToupTek Thermal Switch Driver - the tail light turns off and on", "[t
     CHECK(driver->get_switch_value(2) == 0.0);
     driver->set_switch(2, true);
     CHECK(driver->get_switch_value(2) == 1.0);
+    driver->set_connected(false);
+}
+
+// A write resolved against one element and sent after a reconnect replaced it is refused, and nothing reaches the
+// SDK control; the reconnect runs in the gap between the resolution and the I/O lock, so no timing decides it (#3502).
+TEST_CASE("ToupTek Thermal Switch Driver - a write whose element a reconnect replaced is refused and sends nothing",
+          "[touptek][switch][unit]") {
+    auto fake = make_fake_thermal();
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_max_switch_value(0) == 10.0);  // the heater, resolved at its first model's maximum
+    bool fired = false;
+    alpacacore::vendor::touptek::set_write_gap_hook_for_testing(*driver, [&] {
+        if (std::exchange(fired, true)) return;  // once
+        driver->set_connected(false);
+        fake.heat_max = 20;  // the camera now answers another heater range
+        driver->set_connected(true);
+    });
+    const int puts = fake.call_count("put_heat");
+    require_alpaca_error([&] { driver->set_switch_value(0, 10.0); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(fake.call_count("put_heat") == puts);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_max_switch_value(0) == 20.0);
+    alpacacore::vendor::touptek::set_write_gap_hook_for_testing(*driver, nullptr);
     driver->set_connected(false);
 }

@@ -27,6 +27,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -311,6 +312,7 @@ public:
     // against; if a reconnect to another model replaced the element since, the write is refused rather
     // than sent to a different control.
     void write_element_value(int id, const ThermalElement& element, long value_long) {
+        if (write_gap_hook_) write_gap_hook_();  // test seam: set_write_gap_hook_for_testing(), no lock held
         {
             std::lock_guard<std::mutex> io(io_mutex_);
             if (!link_.is_open() || !handle_) {
@@ -418,6 +420,8 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_.consume_lost_at();
     }
+
+    void set_write_gap_hook_for_testing(std::function<void()> hook) { write_gap_hook_ = std::move(hook); }
 
 private:
     // One refill reads every element's live value; every getter reads one of them. 100 ms as the other
@@ -651,6 +655,7 @@ private:
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
     mutable util::TtlStatusCache<Status> status_cache_;
+    std::function<void()> write_gap_hook_;  // set by a test before any concurrent call; null in production
 };
 
 std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, int camera_index) {
@@ -665,6 +670,10 @@ std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, i
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
     return dynamic_cast<ToupTekThermalSwitchDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_write_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
+    dynamic_cast<ToupTekThermalSwitchDriver&>(driver).set_write_gap_hook_for_testing(std::move(hook));
 }
 
 std::vector<util::ThermalCameraCandidate> list_touptek_thermal_cameras(ToupTekSDK& sdk) {
