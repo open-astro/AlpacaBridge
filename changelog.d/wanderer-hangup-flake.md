@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **The WandererAstro hangup-mid-probe scan tests no longer cut the link before the probe has read** (tests): the FilterWheel "a port that hangs up mid-probe is read at a back-off pace" case, and the FilterWheel and Cover "a port that hangs up mid-probe is read until the probe's deadline" cases, severed the pty as soon as the port registry showed the port claimed. `SerialLink::open()` takes that claim before it opens and configures the port, so a cut in that window makes the open fail, the probe never reads, and CI saw `0 > 5` (run 48646387489). The cases now stream a token that is no status and cut only after the probe's first counted read, as the Cover back-off case already did. No production code changes.
