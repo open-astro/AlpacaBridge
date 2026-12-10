@@ -14,6 +14,8 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_box_protocol_wrapper.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_box_switch_driver.h>
 #include <alpacacore/version.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -979,17 +981,60 @@ TEST_CASE("WandererAstro Box Switch Driver - auto-detect picks the indexed box a
     first->set_connected(false);
 }
 
-// The probe reads from wherever the stream joins it after its flush, so the old overlong-token case reached the
-// Overflow branch only when the join fell before the 65 bytes. A run longer than the pty's queue cannot all sit
-// ahead of the flush: its tail is read after it, so the probe overflows on nearly every run (not when the flush
-// lands in the run's last 65 bytes) and still finds the frame behind the run.
+// Repeats @p unit every 20 ms, but only once the probe has flushed its input (tcflush TCIOFLUSH): the pty master is
+// in packet mode, which reports a flush on the slave as a status byte with TIOCPKT_FLUSHWRITE. Every byte the probe
+// reads therefore comes from the start of a unit, whatever the scheduling.
+class FlushGatedStream {
+public:
+    explicit FlushGatedStream(std::string unit) : unit_(std::move(unit)) {
+        int on = 1;
+        if (::ioctl(pty_.master_fd(), TIOCPKT, &on) != 0) throw std::runtime_error("FlushGatedStream: TIOCPKT failed");
+        worker_ = std::thread([this] { run(); });
+    }
+    ~FlushGatedStream() {
+        stop_.store(true);
+        worker_.join();
+    }
+    FlushGatedStream(const FlushGatedStream&) = delete;
+    FlushGatedStream& operator=(const FlushGatedStream&) = delete;
+    std::string slave_path() const { return pty_.slave_path(); }
+
+private:
+    void run() {
+        bool flushed = false;
+        while (!stop_.load()) {
+            struct pollfd pfd {};
+            pfd.fd = pty_.master_fd();
+            pfd.events = POLLIN;
+            if (::poll(&pfd, 1, 20) > 0 && (pfd.revents & POLLIN) != 0) {
+                unsigned char status[64];  // packet mode: byte 0 of each read is the status
+                const ssize_t n = ::read(pty_.master_fd(), status, sizeof(status));
+                if (n > 0 && (status[0] & TIOCPKT_FLUSHWRITE) != 0) flushed = true;
+            }
+            if (flushed) {
+                alpacacore::test::pty_write_bounded(pty_.master_fd(), unit_, stop_);
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        }
+    }
+
+    alpacacore::test::PtyPair pty_{"FlushGatedStream"};
+    const std::string unit_;
+    std::atomic<bool> stop_{false};
+    std::thread worker_;
+};
+
+// The overlong run is the first thing the probe reads, so its read overflows on every run. A plain
+// FakeSerialStreamer let the probe join the stream anywhere after its flush, and a join in the last 64 bytes of the
+// run (or inside the frame) found the frame with no overflow. The 100 bytes only have to exceed the read's
+// 65-byte token limit; the frame behind the run is then found after the overflow.
 // Falsified by: wandererastro_box_protocol_wrapper.cpp:152 the Overflow branch's continue replaced by a break (the
 // probe gives up on the run and finds no box).
 TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery overflows its read on a long run with no token end",
           "[wandererastro][switch][unit][fake][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
     const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
-    alpacacore::test::FakeSerialStreamer box(std::string(20000, 'x') + "A" + kBoxFrame, std::chrono::milliseconds(20));
+    FlushGatedStream box(std::string(100, 'x') + "A" + kBoxFrame);
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
 
     const auto found = wanderer::enumerate_wandererbox_ports();
