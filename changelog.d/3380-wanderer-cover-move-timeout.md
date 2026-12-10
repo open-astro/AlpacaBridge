@@ -1,2 +1,0 @@
-### Fixed
-- **WandererCover: a move that never finishes ends in CoverState Error** (AlpacaCore, issue #3380): an Open or Close that has not reached its set point after 120 s (on the driver's task clock) now reads `CoverState = Error` and `CoverMoving = false` instead of `Moving` for ever. The error is kept even if the cover arrives later, until the next Open, Close, Halt or a reconnect. Covered by fake-clock tests in `test_wandererastro_covercalibrator.cpp`.
