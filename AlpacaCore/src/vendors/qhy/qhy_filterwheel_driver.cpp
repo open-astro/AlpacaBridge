@@ -200,6 +200,18 @@ public:
             return *cached;
         }
         const int pos = on_link(word, [&] { return sdk_.get_cfw_position(id); });
+        // The wrapper answers -1 for a failed status read as well as a moving wheel, so a bare pull reads as a wheel
+        // that never arrives. A move past its deadline asks the SDK's camera list before it is called a failed move.
+        if (pos < 0) {
+            bool overdue = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                overdue = pending_target_.has_value() && clock_.now() >= move_deadline_;
+            }
+            if (overdue) {
+                (void)lose_if_unlisted(id, word);
+            }
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         // A disconnect between the check above and here cleared the state; do
         // not write a reading back into it. A reconnect cannot have run: it
@@ -289,11 +301,19 @@ public:
         }
         try {
             on_link(word, [&] { sdk_.move_cfw(id, position); });
-        } catch (...) {
+        } catch (const std::exception& e) {
             // The move failed, so no pending target exists: Position goes back
             // to live reads instead of -1 until a slot that can never match.
-            std::lock_guard<std::mutex> lock(mutex_);
-            pending_target_.reset();
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                pending_target_.reset();
+            }
+            // A bare pull answers the generic error, not a removal code: ask the SDK's camera list (issue #3254).
+            if (!util::is_link_loss(e)) {
+                if (const std::string lost = lose_if_unlisted(id, word); !lost.empty()) {
+                    throw AlpacaException(lost, AlpacaError::NotConnected);
+                }
+            }
             throw;
         }
         // Timed from the order's acceptance: move_cfw can wait behind a frame
@@ -367,6 +387,32 @@ private:
             }
             throw;
         }
+    }
+
+    // True unless the SDK's camera list is readable and no longer holds @p id: a scan that fails is no evidence.
+    bool camera_listed(const std::string& id) const {
+        try {
+            for (const auto& camera : sdk_.enumerate_cameras()) {
+                if (camera.camera_id == id) return true;
+            }
+            return false;
+        } catch (const std::exception&) {
+            return true;
+        }
+    }
+
+    // Decision 0009 point 2: a camera the SDK no longer lists has left the bus. Latches the loss like a removal code
+    // and returns its reason, or "" when the camera is listed. Caller holds io_mutex_, not mutex_.
+    std::string lose_if_unlisted(const std::string& id, util::LinkEpoch::Word word) const {
+        if (camera_listed(id)) {
+            return {};
+        }
+        const std::string reason = "QHY camera " + id + " is no longer listed by the SDK";
+        if (link_.mark_lost(word)) {
+            link_lost_at_.note(clock_.now());
+            lose_link(reason);
+        }
+        return reason;
     }
 
     // The link is lost (decision 0009 point 3): the reason stays for

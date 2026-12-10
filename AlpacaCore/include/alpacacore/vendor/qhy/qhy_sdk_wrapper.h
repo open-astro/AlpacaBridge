@@ -132,6 +132,9 @@ namespace guide_direction {
  * - Methods report failure by THROWING AlpacaException, never by return code
  *   (except the documented bool returns on get_camera_model, get_chip_info,
  *   is_control_available, start_single_frame and get_single_frame).
+ * - QHYCCD_ERROR_DEVICELOSE, the removal code, is NotConnected on every call that reports a code (issues #1985, #3254):
+ *   the drivers treat it as a lost link (decision 0009 point 2(a)). A bare USB pull answers the generic error
+ *   instead, which the drivers tell from a failed call by asking enumerate_cameras() whether the camera is listed.
  * - open_camera/close_camera are reference-counted per camera_id: the physical
  *   open happens on the first opener and the physical close when the last
  *   owner releases, so a camera driver and the CFW driver on the same physical

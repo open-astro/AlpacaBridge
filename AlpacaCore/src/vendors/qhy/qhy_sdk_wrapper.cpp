@@ -37,22 +37,21 @@ std::string failure_text(uint32_t ret, const char* context) {
     return oss.str();
 }
 
-void check_result(uint32_t ret, const char* context) {
-    if (ret != QHYCCD_SUCCESS) {
-        throw AlpacaException(failure_text(ret, context), AlpacaError::DriverException);
-    }
-}
-
-// Issue #1985: the removal code on a CFW call is the one answer that means the
-// camera is gone (decision 0009 point 2(a)), so it throws NotConnected for the
-// wheel driver to treat as a lost link. Only the CFW calls map it: the camera's
-// calls keep check_result() and their DriverException until the camera adopts
-// the same rule (after #1736).
+// Issue #1985, #3254: the removal code (QHYCCD_ERROR_DEVICELOSE) is the one answer that means the camera is gone
+// (decision 0009 point 2(a)), so every call that reports a code throws NotConnected for it, for the camera and wheel
+// drivers to treat as a lost link; any other code is a DriverException.
 constexpr uint32_t kDeviceLost = static_cast<uint32_t>(QHYCCD_ERROR_DEVICELOSE);
 
 void throw_if_device_lost(uint32_t ret, const char* context) {
     if (ret == kDeviceLost) {
         throw AlpacaException(failure_text(ret, context), AlpacaError::NotConnected);
+    }
+}
+
+void check_result(uint32_t ret, const char* context) {
+    if (ret != QHYCCD_SUCCESS) {
+        throw_if_device_lost(ret, context);
+        throw AlpacaException(failure_text(ret, context), AlpacaError::DriverException);
     }
 }
 
@@ -530,6 +529,7 @@ bool QHYSDKWrapper::start_single_frame(const std::string& camera_id) {
         return true;
     }
     if (ret != QHYCCD_SUCCESS) {
+        throw_if_device_lost(ret, "ExpQHYCCDSingleFrame");
         std::ostringstream oss;
         oss << "ExpQHYCCDSingleFrame failed (code=0x" << std::hex << ret << ")";
         throw AlpacaException(oss.str(), AlpacaError::DriverException);
@@ -564,6 +564,7 @@ bool QHYSDKWrapper::get_single_frame(const std::string& camera_id,
             o << std::hex << ret;
             return o.str();
         }());
+    throw_if_device_lost(ret, "GetQHYCCDSingleFrame");
     return ret == QHYCCD_SUCCESS;
 }
 
@@ -649,7 +650,6 @@ void QHYSDKWrapper::move_cfw(const std::string& camera_id, int position) {
     // single ASCII digit '0'-'9' for the target slot, not a raw byte.
     char order = static_cast<char>('0' + position);
     const uint32_t ret = SendOrder2QHYCCDCFW(ref.handle.get(), &order, 1);
-    throw_if_device_lost(ret, "SendOrder2QHYCCDCFW");
     check_result(ret, "SendOrder2QHYCCDCFW");
 }
 

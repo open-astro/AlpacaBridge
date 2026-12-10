@@ -31,6 +31,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "fake_timed_completion.h"
@@ -178,6 +179,14 @@ public:
     void clear_fail_from() {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
         sync_.failing_fn.clear();
+    }
+
+    /// A bare USB pull (issue #3254): every later call except enumerate_cameras() and close_camera() throws the generic
+    /// DriverException, as the SDK's QHYCCD_ERROR does on the rig (#1985), and enumerate_cameras() lists nothing.
+    /// Locked, so a case may pull and restore the camera while the driver's workers run.
+    void set_pulled(bool pulled) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.pulled = pulled;
     }
 
     /// Test-only hook, run at the top of every forward (open-astro#339).
@@ -391,6 +400,10 @@ public:
     std::vector<QHYCameraInfo> enumerate_cameras() override {
         hit("enumerate_cameras");
         require_resource();
+        {
+            std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+            if (sync_.pulled) return {};
+        }
         return cameras;
     }
 
@@ -831,6 +844,7 @@ private:
     // across, and the moved-from object stays fully usable.
     struct Sync {
         mutable std::mutex calls_mutex;
+        bool pulled = false;
         std::string failing_fn;  // fail_from(), guarded by calls_mutex
 
         Sync() = default;
@@ -865,7 +879,8 @@ private:
         bool failing = false;
         {
             std::lock_guard<std::mutex> lock(sync_.calls_mutex);
-            failing = sync_.failing_fn == fn;
+            failing = sync_.failing_fn == fn || (sync_.pulled && std::string_view(fn) != "enumerate_cameras" &&
+                                                 std::string_view(fn) != "close_camera");
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);

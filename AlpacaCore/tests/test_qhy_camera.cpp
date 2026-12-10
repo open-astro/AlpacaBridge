@@ -854,9 +854,25 @@ TEST_CASE("QHY Camera Driver - a failed exposure is raised by ImageReady and Ima
     driver->set_connected(false);
 }
 
+namespace {
+
+std::string not_connected_text(const std::function<void()>& fn) {
+    try {
+        fn();
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::NotConnected);
+        return e.what();
+    }
+    FAIL("expected NotConnected");
+    return {};
+}
+
+}  // namespace
+
 // Issue #2292: get_single_frame was the one SDK call in the exposure worker outside a try/catch, so a throw from it
 // (the wrapper's NotConnected for a closed handle) left the raw std::thread body and ended the process in
-// std::terminate. It now fails the exposure with the SDK's text, like a false return.
+// std::terminate. It is caught like every other SDK call. Since #3254 that NotConnected from a device call is also a
+// lost link (decision 0009 point 2(a)): the exposure fails with the SDK's text as the loss reason.
 TEST_CASE("QHY Camera Driver - a throwing frame read fails the exposure instead of ending the process (#2292)",
           "[qhy][camera][unit][issue2292]") {
     auto fake = make_fake();
@@ -865,17 +881,13 @@ TEST_CASE("QHY Camera Driver - a throwing frame read fails the exposure instead 
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
     driver->start_exposure(0.1, true);
-    REQUIRE(wait_until([&] { return error_code_of([&] { (void)driver->get_image_ready(); }) != 0; }));
-    std::string what;
-    try {
-        (void)driver->get_image_ready();
-    } catch (const alpacacore::AlpacaException& ex) {
-        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
-        what = ex.what();
-    }
-    CHECK(what.find("QHY camera not open: fake-qhy-0") != std::string::npos);
-    // The next StartExposure clears the stored failure.
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }));
+    CHECK(driver->get_link_fault().find("QHY camera not open: fake-qhy-0") != std::string::npos);
+    CHECK(not_connected_text([&] { (void)driver->get_image_ready(); }).find("QHY camera not open: fake-qhy-0") !=
+          std::string::npos);
+    // The next Connect relinks and its StartExposure runs clean.
     fake.frame_throw.reset();
+    driver->set_connected(true);
     driver->start_exposure(0.05, true);
     CHECK(wait_until([&] { return error_code_of([&] { (void)driver->get_image_ready(); }) == 0; }));
     driver->set_connected(false);
@@ -6127,4 +6139,138 @@ TEST_CASE("QHY Camera Driver - a telemetry start queued behind a stale one gives
 
     CHECK_FALSE(driver->get_connected());
     CHECK(telemetry_starts.load() == 1);
+}
+
+// --- Decision 0009: a pulled camera is a lost link (issue #3254) ----------------------------------------------------
+
+TEST_CASE("QHY Camera Driver - a removal code on a device call is a lost link; the next Connect clears it (#3254)",
+          "[qhy][camera][unit][link][issue3254]") {
+    using alpacacore::vendor::qhy::consume_link_lost_at_for_testing;
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());
+
+    fake.remove_from.insert("set_param");
+    const std::string reason = not_connected_text([&] { driver->set_gain(5); });
+    CHECK(reason.find("0xfffffffd") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault() == reason);
+    CHECK(not_connected_text([&] { (void)driver->get_camera_state(); }) == reason);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);  // the dead handle is closed at the loss
+
+    (void)not_connected_text([&] { driver->set_gain(5); });
+    CHECK(consume_link_lost_at_for_testing(*driver).has_value());  // stamped once, by the first call
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());
+
+    fake.remove_from.clear();
+    driver->set_connected(true);  // the relink reopens the camera and clears the reason
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.ref_count("fake-qhy-0") == 1);
+    driver->set_connected(false);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+}
+
+TEST_CASE("QHY Camera Driver - a Disconnect of a lost camera completes and drops the reason (#3254)",
+          "[qhy][camera][unit][link][issue3254]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    fake.remove_from.insert("set_param");
+    (void)not_connected_text([&] { driver->set_gain(5); });
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+}
+
+TEST_CASE("QHY Camera Driver - a bare pull on an idle cooled camera is found by the telemetry poll (#3254)",
+          "[qhy][camera][unit][link][issue3254]") {
+    using alpacacore::vendor::qhy::consume_link_lost_at_for_testing;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    fake.set_pulled(true);  // every call fails with the generic error, and the camera leaves the list
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
+    CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
+    CHECK(driver->get_device_state().empty());
+    CHECK(consume_link_lost_at_for_testing(*driver).has_value());
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+
+    fake.set_pulled(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+TEST_CASE("QHY Camera Driver - a generic error from a camera that is still listed is not a lost link (#3254)",
+          "[qhy][camera][unit][link][issue3254]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    fake.frame_ok = false;
+    driver->start_exposure(0.05, true);
+    REQUIRE(wait_until([&] { return error_code_of([&] { (void)driver->get_image_ready(); }) != 0; }));
+    CHECK(error_code_of([&] { (void)driver->get_image_ready(); }) == alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// A pull during an exposure: the poll of the exposure-remaining and the buffer size fail with the generic error, the
+// camera has left the list, and the loss fails the exposure with its reason. The body is still in the SDK when the
+// loss is found, so the open stays until the relink joins it.
+TEST_CASE("QHY Camera Driver - a pull during an exposure fails it and the relink joins the body (#3254)",
+          "[qhy][camera][unit][link][issue3254]") {
+    auto fake = make_fake();
+    fake.exposure_remaining = 1'000'000;  // the exposure poll keeps polling until the SDK fails
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->start_exposure(30.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("get_exposure_remaining") > 0; }));
+
+    fake.set_pulled(true);
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
+    CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
+    CHECK(not_connected_text([&] { (void)driver->get_image_ready(); }) == driver->get_link_fault());
+
+    fake.set_pulled(false);
+    driver->set_connected(true);  // joins the failed body, closes the old open, reopens
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.ref_count("fake-qhy-0") == 1);
+    CHECK_FALSE(driver->get_image_ready());  // the loss failure went with the joined body
+    driver->set_connected(false);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+}
+
+// The frame read answers false with no code: the camera's absence from the list is then the evidence.
+TEST_CASE("QHY Camera Driver - a failed frame read of a camera gone from the list is a lost link (#3254)",
+          "[qhy][camera][unit][link][issue3254]") {
+    auto fake = make_fake();
+    fake.frame_ok = false;
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "get_single_frame") fake.cameras.clear();  // on the body thread, the only one using the fake
+    };
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->start_exposure(0.05, true);
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
+    CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
+    fake.before_call = nullptr;
+    driver->set_connected(false);
 }
