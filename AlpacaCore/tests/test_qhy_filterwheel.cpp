@@ -1019,8 +1019,9 @@ TEST_CASE("QHY Filter Wheel Driver - A generic move error from a camera gone fro
 
 // The wrapper answers -1 for a failed status read, so a pulled wheel reads as one that never arrives: at the move's
 // deadline the camera list tells a pull from a stalled wheel.
-TEST_CASE("QHY Filter Wheel Driver - A move still reading -1 past its deadline with the camera gone is a lost link (#3254)",
-          "[qhy][filterwheel][unit][issue3254]") {
+TEST_CASE(
+    "QHY Filter Wheel Driver - A move still reading -1 past its deadline with the camera gone is a lost link (#3254)",
+    "[qhy][filterwheel][unit][issue3254]") {
     auto fake = make_fake();
     LockedQHYSDK sdk(fake);
     alpacacore::test::FakeTaskClock clock;
@@ -1030,7 +1031,7 @@ TEST_CASE("QHY Filter Wheel Driver - A move still reading -1 past its deadline w
     fake.cfw_position_script = {-1};
     CHECK(driver->get_position() == -1);
 
-    fake.cameras.clear();  // the camera leaves the list; the status read still answers -1
+    fake.cameras.clear();                 // the camera leaves the list; the status read still answers -1
     CHECK(driver->get_position() == -1);  // inside the deadline: still a moving wheel
     clock.advance(std::chrono::hours(1));
     require_alpaca_error([&] { static_cast<void>(driver->get_position()); }, alpacacore::AlpacaError::NotConnected);

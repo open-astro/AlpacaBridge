@@ -593,8 +593,7 @@ TEST_CASE("QHY C API wrapper - an exposure arms, reports what is left, downloads
 
 // Issue #3254: the removal code reaches the camera driver as NotConnected from the exposure calls too; a plain failure
 // of the frame read stays the bool the driver turns into its own failure.
-TEST_CASE("QHY C API wrapper - the removal code on an exposure call is NotConnected",
-          "[qhy][qhy-c-api][issue3254]") {
+TEST_CASE("QHY C API wrapper - the removal code on an exposure call is NotConnected", "[qhy][qhy-c-api][issue3254]") {
     fq::reset();
     auto& camera = add_camera("QHY5III678M-3", "QHY5III678M");
     camera.frame = {1, 2, 3, 4};
