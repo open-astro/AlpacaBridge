@@ -2691,7 +2691,9 @@ TEST_CASE("SynScan SlewToCoordinates - a blocking slew keeps waiting while the s
 
     std::atomic<bool> done{false};
     std::atomic<bool> threw{false};
+    std::atomic<std::thread::id> slewer_id{};
     std::thread slewer([&] {
+        slewer_id.store(std::this_thread::get_id());
         try {
             driver->slew_to_coordinates(5.0, 20.0);
         } catch (const std::exception&) {
@@ -2699,13 +2701,33 @@ TEST_CASE("SynScan SlewToCoordinates - a blocking slew keeps waiting while the s
         }
         done.store(true);
     });
+    // Step only while the slewer itself waits on the clock: the paused poll is always parked there, so a bare step runs
+    // the virtual time out while the slewer is still inside a handset exchange, and a slew then left sleeping on the
+    // clock is never woken (#3412).
+    auto step = [&] {
+        if (clock.wait_for_waiter_thread(slewer_id.load(), 10ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(100ms);
+        }
+    };
     REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
     const auto began = clock.now();
-    advance_until(clock, [&] { return done.load() || clock.now() - began >= 20s; });
+    const bool held = wait_until([&] {
+        step();
+        return done.load() || clock.now() - began >= 20s;
+    });
+    CHECK(held);
     CHECK_FALSE(done.load());  // well past the 8 s start hold
 
     st->invalid_slew_status.store(false);
-    const bool finished = advance_until(clock, [&] { return done.load(); });
+    const bool finished = wait_until([&] {
+        step();
+        return done.load();
+    });
+    if (!finished) {
+        // Fail instead of hanging in the join: the abort ends the wait the clock no longer wakes.
+        alpacacore::test::call_stepping(clock, [&] { driver->abort_slew(); });
+    }
     slewer.join();
     REQUIRE(finished);
     CHECK_FALSE(threw.load());
