@@ -484,7 +484,7 @@ public:
 
     int get_interface_version() const override { return 4; }  // ICameraV4 (Platform 7)
 
-    bool get_connected() const override { return link_.is_open(); }
+    bool get_connected() const override { return util::LinkEpoch::is_open(link_.load()); }
     std::string get_link_fault() const override { return link_.reason(); }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
