@@ -2418,3 +2418,111 @@ TEST_CASE("ToupTek Camera Driver - an AbortExposure during the frame read drops 
     CHECK_FALSE(capture.has("Exposure body ended after a stop"));
     driver->set_connected(false);
 }
+
+namespace {
+
+// The text of the NotConnected a call raises; fails the case when it raises anything else.
+template <typename Fn>
+std::string not_connected_text(Fn&& fn) {
+    try {
+        fn();
+    } catch (const alpacacore::AlpacaException& e) {
+        REQUIRE(e.error_code() == alpacacore::AlpacaError::NotConnected);
+        return e.what();
+    }
+    FAIL("expected NotConnected");
+    return {};
+}
+
+}  // namespace
+
+// The SDK's own TOUPCAM_EVENT_DISCONNECTED on an idle camera: the loss is found with no call, the poller closes the
+// dead handle, and the next Connect relinks (decision 0009).
+TEST_CASE("ToupTek Camera Driver - an SDK disconnected event is a lost link; the next Connect clears it (#3254)",
+          "[touptek][camera][unit][link][issue3254]") {
+    using alpacacore::vendor::touptek::consume_link_lost_at_for_testing;
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_wait_count(1, 5s));  // the poller is waiting out its first interval
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());
+
+    clock.advance(1s);
+    const auto lost_at = clock.now();
+    fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    const std::string reason = driver->get_link_fault();
+    CHECK(reason.find("disconnected") != std::string::npos);
+    CHECK(not_connected_text([&] { (void)driver->get_camera_state(); }) == reason);
+
+    clock.advance(5s);
+    fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);  // a second event is not a second loss
+    CHECK(consume_link_lost_at_for_testing(*driver) == lost_at);            // stamped once
+
+    // The poller's next tick closes the dead handle.
+    clock.advance(1s);
+    CHECK(wait_until([&] { return fake.call_count("close_camera") == 1; }));
+
+    driver->set_connected(true);  // the relink reopens the camera and clears the reason
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
+    CHECK(fake.call_count("open_camera_by_id") == 2);
+    driver->set_connected(false);
+    CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
+}
+
+TEST_CASE(
+    "ToupTek Camera Driver - a removal code on a device call is a lost link; a Disconnect of it completes (#3254)",
+    "[touptek][camera][unit][link][issue3254]") {
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+
+    fake.set_device_gone(true);
+    const std::string reason = not_connected_text([&] { (void)driver->get_cooler_on(); });
+    CHECK(reason.find("device not found") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault() == reason);
+
+    CHECK_NOTHROW(driver->set_connected(false));  // drops the reason and closes the handle
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("close_camera") == 1);
+    fake.set_device_gone(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_connected(false);
+    CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
+}
+
+TEST_CASE("ToupTek Camera Driver - a loss during an exposure fails it; the relink joins the body (#3254)",
+          "[touptek][camera][unit][link][issue3254]") {
+    auto fake = make_fake_camera();
+    fake.hold_wait_image(true);
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->start_exposure(100.0, true);
+    REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Exposing);
+
+    const int stops_before = fake.call_count("stop");
+    fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().find("disconnected") != std::string::npos);
+    // The loss fails the exposure, which cancels the body: it stops its stream without waiting for the relink.
+    CHECK(wait_until([&] { return fake.call_count("stop") > stops_before; }, 5s));
+
+    driver->set_connected(true);  // joins the failed body, closes the dead handle, reopens
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());  // the loss failure went with the joined body
+    CHECK(fake.call_count("open_camera_by_id") == 2);
+    CHECK(fake.call_count("close_camera") == 1);
+    fake.hold_wait_image(false);
+    driver->set_connected(false);
+    CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
+}

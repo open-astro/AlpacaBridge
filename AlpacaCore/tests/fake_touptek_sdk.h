@@ -91,6 +91,21 @@ public:
         std::lock_guard<std::mutex> lock(sync_->calls_mutex);
         sync_->failing.erase(fn);
     }
+    // A pulled camera (issue #3254): every SDK call that takes a handle throws NotConnected, as the real wrapper does
+    // for a removed device, until it is cleared. close_camera is not such a call (the wrapper's close never throws).
+    void set_device_gone(bool gone) { sync_->gone = gone; }
+    // The SDK's own event thread calling back with @p event (TOUPCAM_EVENT_DISCONNECTED, say). A no-op when no
+    // stream is running, as on hardware.
+    void raise_event(unsigned event) {
+        void (*callback)(unsigned, void*) = nullptr;
+        void* ctx = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(sync_->wait_mutex);
+            callback = sync_->event_callback;
+            ctx = sync_->event_ctx;
+        }
+        if (callback != nullptr) callback(event, ctx);
+    }
     // Persistent, not a one-shot: runs before every call until it is cleared (after the call is counted, before
     // throw_from), so a case can make one named call block. Null in every ordinary test; the contract sweep
     // sets it on the connect call to hold a connect open.
@@ -743,6 +758,7 @@ private:
         bool hold_next_wait = false;
         bool held_wait_entered = false;
         bool frame_pending = false;  // a trigger's event the hold kept back
+        std::atomic<bool> gone{false};  // set_device_gone()
         void (*event_callback)(unsigned, void*) = nullptr;
         void* event_ctx = nullptr;
         // real_time_exposure: one thread per trigger, each waiting for its deadline. A stop() or the
@@ -914,6 +930,9 @@ private:
     }
 
     void require_open(HToupcam handle) const {
+        if (sync_->gone) {
+            throw AlpacaException("fake: device not found", AlpacaError::NotConnected);
+        }
         for (const auto& [id, h] : handles_by_id_) {
             if (h == handle) return;
         }

@@ -41,6 +41,7 @@ struct ToupcamApi {
 };
 
 static_assert(TOUPCAM_EVENT_IMAGE == kToupEventImage);
+static_assert(TOUPCAM_EVENT_DISCONNECTED == kToupEventDisconnected);
 
 }  // namespace
 
