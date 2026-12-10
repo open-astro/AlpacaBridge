@@ -1393,7 +1393,7 @@ TEST_CASE("Player One Camera Driver - a cancelled exposure body stops the SDK ex
 
     clock.advance(100ms);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);  // the watchdog cancels the body
-    CHECK(wait_until([&] { return sdk.stop_count() == 1; }));
+    CHECK(wait_until([&] { return sdk.stop_count() == 1; }, std::chrono::seconds(1)));
     CHECK(wait_until([&] {
         try {
             driver->set_start_x(0);  // the exposure is no longer running: the settings unlock
@@ -3679,5 +3679,65 @@ TEST_CASE("Player One Camera Driver - a Disconnect of a camera lost during a pul
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// A loss while an exposure body is inside the SDK fails the exposure with the loss reason and keeps the open until the
+// body is out; the next Connect joins the failed body, closes the old open and reopens (decision 0009 rule 3).
+TEST_CASE("Player One Camera Driver - a loss during an exposure fails it and the relink joins the body (#3254)",
+          "[playerone][camera][unit][link][issue3254]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_hold_image_data(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(0.001, true);
+    REQUIRE(wait_until([&] { return sdk.image_data_started(); }));
+
+    sdk.set_temperature(-300.0);
+    const std::string reason = not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+    CHECK(reason.find("-300") != std::string::npos);
+    try {
+        (void)driver->get_image_ready();
+        FAIL("ImageReady must raise the loss reason");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(std::string(e.what()).find(reason) != std::string::npos);
+    }
+    CHECK(sdk.close_count() == 0);  // the body is still inside the SDK: its open stays
+
+    sdk.set_hold_image_data(false);
+    REQUIRE(wait_until([&] { return sdk.image_data_finished(); }));
+    sdk.set_temperature(-5.0);
+    driver->set_connected(true);  // joins the failed body, closes the old open, reopens
+    REQUIRE(driver->get_connected());
+    CHECK(sdk.close_count() == 1);
+    CHECK(sdk.open_count() == 2);
+    CHECK_FALSE(driver->get_image_ready());  // the loss failure went with the joined body
+    driver->set_connected(false);
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// The loss fails the exposure in flight: a body still polling for the frame is cancelled and stops the SDK exposure,
+// while its open stays until the next Connect.
+TEST_CASE("Player One Camera Driver - a loss during an exposure cancels a body polling for the frame (#3254)",
+          "[playerone][camera][unit][link][issue3254]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(8.0, true);
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() > 0; }));
+
+    sdk.set_temperature(-300.0);
+    (void)not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+    // the cancelled body stopped the SDK exposure
+    CHECK(wait_until([&] { return sdk.stop_count() == 1; }, std::chrono::seconds(1)));
+    CHECK(sdk.close_count() == 0);
+
+    sdk.set_temperature(-5.0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(sdk.close_count() == 1);
+    CHECK_FALSE(driver->get_image_ready());
+    driver->set_connected(false);
     CHECK(sdk.open_count() == sdk.close_count());
 }
