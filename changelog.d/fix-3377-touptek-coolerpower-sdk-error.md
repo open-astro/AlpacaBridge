@@ -1,2 +1,0 @@
-### Fixed
-- **ToupTek and Altair CoolerPower no longer answer 0.0 when the TEC voltage read fails** (ToupTek camera driver, issue #3377): when the thermal cache is stale and no exposure runs, `get_cooler_power()` reads the TEC voltage live; an SDK failure on that read now reaches the client as the driver's normal error (`DriverException`) instead of a silent `0.0`, as the ASCOM contract rules require. `DeviceState` omits `CoolerPower` for that poll, as it does for any member that raises. `CCDTemperature` already behaved this way.
