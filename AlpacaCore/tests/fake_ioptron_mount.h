@@ -182,7 +182,8 @@ public:
     }
 
     /// Issue #2769: the ":GSR#" maximum slewing speed reply, "7#" (256x), "8#" (512x) or "9#" (the maximum). Default
-    /// "9#". "" is no reply. Set it before connecting: the driver reads it once there.
+    /// "9#". "" is no reply. The driver reads it at connect and, when that read worked, again for every GOTO, so a
+    /// value set while connected is a speed changed on the hand controller.
     void set_max_slew_speed_reply(std::string reply) {
         std::lock_guard<std::mutex> lock(mutex_);
         max_slew_speed_reply_ = std::move(reply);
