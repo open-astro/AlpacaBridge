@@ -1155,6 +1155,8 @@ public:
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!handle_) return;
                 if (exposure_body_running()) continue;
+                // A StartExposure between its reservation and session_.start() has no body yet but will read handle_.
+                if (!link_.is_open() && session_.starting()) continue;
                 if (!link_.is_open()) {
                     // A lost link: the handle is closed below, outside mutex_ (a body that may still be in an SDK
                     // call waits for the next tick, or for the next Connect or Disconnect).
@@ -1227,8 +1229,9 @@ public:
             if (closing_) {
                 throw AlpacaException("Not connected", AlpacaError::NotConnected);
             }
-            // A loss between the connection check above and this lock: the poller may be about to close the handle,
-            // and the reservation below is what keeps it open for the body (it never closes under a busy session).
+            // A loss between the connection check above and this lock: the poller may be about to close the handle.
+            // The reservation below and then the running body keep it open (the poller skips a lost link's close
+            // while session_.starting() or busy()).
             if (!link_.is_open() || !handle_) {
                 link_.throw_not_connected("Not connected");
             }
@@ -1370,7 +1373,8 @@ public:
                 // Never null: the connect publishes handle_ before session_.open(), a
                 // disconnect joins this body (session_.disconnect_and_join()) before it
                 // clears handle_, and the poller closes a lost link's handle only while no
-                // body is busy (start_exposure checks the link under its reservation).
+                // start is reserved and no body is busy (start_exposure checks the link
+                // under its reservation).
                 std::lock_guard<std::mutex> lock(mutex_);
                 handle = handle_;
             }
