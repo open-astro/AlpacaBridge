@@ -1,2 +1,0 @@
-### Fixed
-- **WeeWX ObservingConditions: a feed timestamp ahead of the bridge clock falls back to the fetch time** (AlpacaCore, issue #3025): `TimeSinceLastUpdate` used to go negative for a station clock running ahead, and an epoch between about 9.2e9 s and 1e12 s overflowed the `system_clock` conversion and gave a garbage age. The epoch is now compared with the clock before any conversion. Covered by the `a future observation time falls back to the fetch time` case in `test_weewx_observingconditions.cpp`.
