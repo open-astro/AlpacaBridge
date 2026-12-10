@@ -1,3 +1,0 @@
-### Fixed
-
-- **SynScan stepped-call test helper (backport)**, SynScan tests, issue #3045. On stable/6.0, `call_stepping()` stepped the fake task clock every loop, whatever the stepped call was doing, so under load a whole 1 s stop-verification round could pass before the call's first read and the driver correctly resent the stop ("SynScan slot - a refused goto start stops the mount when it replaced a goto" saw `2 == 1` cancels). It now steps only while the call, or a thread it started, is parked on the clock, as main does since #2685. Adds `FakeTaskClock::waiter_threads()`. Covered by the case "driver_rig - call_stepping holds the clock while the call is busy in real time" in `AlpacaCore/tests/test_driver_rig.cpp`.
