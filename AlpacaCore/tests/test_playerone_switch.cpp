@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -355,6 +356,7 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
     std::atomic<bool> write_started{false};
     std::atomic<int> busy{0};
     std::atomic<int> closes{0};
+    std::atomic<bool> fail_close{false};
     std::atomic<bool> closed_while_busy{false};
     int heater{40};
     int fan{70};
@@ -376,6 +378,9 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
         ++closes;
         if (busy > 0) {
             closed_while_busy = true;
+        }
+        if (fail_close) {
+            throw alpacacore::AlpacaException("close failed", alpacacore::AlpacaError::DriverException);
         }
     }
     alpacacore::vendor::playerone::PlayerOneConfigCaps probe_config_caps(int) override {
@@ -565,6 +570,59 @@ TEST_CASE("Player One Switch Driver - a status fault standing for the staleness 
     REQUIRE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
     CHECK(driver->get_switch_value(0) == 40.0);
+    driver->set_connected(false);
+}
+
+// Falsified by: playerone_switch_driver.cpp lose_link_if_fault_stale_locked() letting a close_camera failure escape
+// (the loss would surface as the close error, not NotConnected), or not marking the link lost before the close.
+TEST_CASE("Player One Switch Driver - a failing close at the loss does not undo the loss",
+          "[playerone][switch][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+    sdk.fail_reads = true;
+    advance_past_status_ttl(clock);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_switch_value(0));
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    sdk.fail_close = true;
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(driver->get_link_fault().empty());
+    sdk.fail_close = false;
+}
+
+// A read that began before a Disconnect and Connect finds a stale fault after them: the new link stays up.
+// Falsified by: link_epoch.h mark_lost() storing the reason before its CAS check on the captured word
+// (a refused loss leaves the old session's reason on the new one: the read says NotConnected, not DriverException).
+TEST_CASE("Player One Switch Driver - a stale fault met by a read from before a relink keeps the new link",
+          "[playerone][switch][unit][link][timing]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+    sdk.fail_reads = true;
+    advance_past_status_ttl(clock);
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_switch_value(0));
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    const int before = sdk.reads;
+    sdk.read_delay_ms = 300;  // the read below holds the I/O lock for the delay, then fails
+    auto read = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { (void)driver->get_switch_value(0); });
+    });
+    REQUIRE(alpacacore::test::wait_until([&] { return sdk.reads > before; }));
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });  // new epoch at once
+    CHECK(read.get() == alpacacore::AlpacaError::DriverException);  // not the loss: that link was already gone
+    disconnect.get();
+    sdk.read_delay_ms = 0;
+    sdk.fail_reads = false;
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
     driver->set_connected(false);
 }
 

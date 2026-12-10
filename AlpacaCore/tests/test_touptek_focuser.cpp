@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -46,6 +47,17 @@ std::unique_ptr<alpacacore::FocuserDriver> make_connected(alpacacore::test::Fake
     focuser.model_name = "AAF";
     fake.focusers.push_back(focuser);
     auto driver = alpacacore::vendor::touptek::create_touptek_focuser_by_id(0, "fake-aaf-0", fake);
+    driver->set_connected(true);
+    return driver;
+}
+
+std::unique_ptr<alpacacore::FocuserDriver> make_connected_on(alpacacore::test::FakeToupTekSDK& fake,
+                                                             alpacacore::test::FakeTaskClock& clock) {
+    alpacacore::test::FakeToupTekSDK::ToupFocuserInfo focuser;
+    focuser.id = "fake-aaf-0";
+    focuser.name = "FakeAAF";
+    fake.focusers.push_back(focuser);
+    auto driver = alpacacore::vendor::touptek::create_touptek_focuser_by_id(0, "fake-aaf-0", fake, clock);
     driver->set_connected(true);
     return driver;
 }
@@ -547,6 +559,59 @@ TEST_CASE("ToupTek AAF Focuser Driver - a status fault standing for the stalenes
     CHECK(driver->get_link_fault().empty());
     CHECK(driver->get_position() == 0);
     driver->set_connected(false);
+}
+
+// Falsified by: touptek_focuser_driver.cpp lose_link_if_fault_stale_locked() letting a close_focuser failure escape
+// (the loss would surface as the close error, not NotConnected), or not marking the link lost before the close.
+TEST_CASE("ToupTek AAF Focuser Driver - a failing close at the loss does not undo the loss",
+          "[touptek][focuser][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected_on(fake, clock);
+    fake.throw_from.insert("aaf_get");
+    clock.advance(std::chrono::milliseconds(150));
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    fake.throw_from.insert("close_focuser");
+    require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(driver->get_link_fault().empty());
+    fake.throw_from.clear();
+}
+
+// A read that began before a Disconnect and Connect finds a stale fault after them: the new link stays up.
+// Falsified by: link_epoch.h mark_lost() storing the reason before its CAS check on the captured word
+// (a refused loss leaves the old session's reason on the new one: the read says NotConnected, not DriverException).
+TEST_CASE("ToupTek AAF Focuser Driver - a stale fault met by a read from before a relink keeps the new link",
+          "[touptek][focuser][unit][link][timing]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    auto driver = make_connected_on(fake, clock);
+    fake.throw_from.insert("aaf_get");
+    clock.advance(std::chrono::milliseconds(150));
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    std::atomic<bool> slow{true};
+    fake.before_call = [&](const std::string& fn) {  // the read holds the I/O lock for the delay, then fails
+        if (fn == "aaf_get" && slow.load()) std::this_thread::sleep_for(kDeviceDelay);
+    };
+    const int before = fake.call_count("aaf_get");
+    auto read = std::async(std::launch::async, [&] { return worker_code_of([&] { (void)driver->get_position(); }); });
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.call_count("aaf_get") > before; }));
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });  // new epoch at once
+    CHECK(read.get() == alpacacore::AlpacaError::DriverException);  // not the loss: that link was already gone
+    disconnect.get();
+    slow.store(false);
+    fake.throw_from.clear();
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+    fake.before_call = nullptr;
 }
 
 // --- Line coverage (#2892): each case reaches its lines through FakeToupTekSDK ---

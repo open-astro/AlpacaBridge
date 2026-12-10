@@ -17,9 +17,12 @@
 #include <alpacacore/vendor/touptek/touptek_thermal_switch_driver.h>
 #include <alpacacore/version.h>
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <future>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -355,6 +358,63 @@ TEST_CASE("ToupTek Thermal Switch Driver - a status fault standing for the stale
     CHECK(driver->get_link_fault().empty());
     (void)driver->get_switch_value(0);
     driver->set_connected(false);
+}
+
+// Falsified by: touptek_thermal_switch_driver.cpp lose_link_if_fault_stale_locked() letting a close_camera failure
+// escape (the loss would surface as the close error, not NotConnected), or not marking the link lost before the close.
+TEST_CASE("ToupTek Thermal Switch Driver - a failing close at the loss does not undo the loss",
+          "[touptek][switch][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.throw_from.insert("get_heat");
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_switch_value(0));
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    fake.throw_from.insert("close_camera");
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(driver->get_link_fault().empty());
+    fake.throw_from.clear();
+}
+
+// A read that began before a Disconnect and Connect finds a stale fault after them: the new link stays up.
+// Falsified by: link_epoch.h mark_lost() storing the reason before its CAS check on the captured word
+// (a refused loss leaves the old session's reason on the new one: the read says NotConnected, not DriverException).
+TEST_CASE("ToupTek Thermal Switch Driver - a stale fault met by a read from before a relink keeps the new link",
+          "[touptek][switch][unit][link][timing]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake, clock);
+    driver->set_connected(true);
+    fake.throw_from.insert("get_heat");
+    for (int i = 0; i < 3; ++i) {
+        CHECK_THROWS(driver->get_switch_value(0));
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound);
+    std::atomic<bool> slow{true};
+    fake.before_call = [&](const std::string& fn) {  // the read holds the I/O lock for the delay, then fails
+        if (fn == "get_heat" && slow.load()) std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    };
+    const int before = fake.call_count("get_heat");
+    auto read = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { (void)driver->get_switch_value(0); });
+    });
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.call_count("get_heat") > before; }));
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });  // new epoch at once
+    CHECK(read.get() == alpacacore::AlpacaError::DriverException);  // not the loss: that link was already gone
+    disconnect.get();
+    slow.store(false);
+    fake.throw_from.clear();
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+    fake.before_call = nullptr;
 }
 
 // --- Line coverage (#2892): each case reaches its lines through FakeToupTekSDK ---
