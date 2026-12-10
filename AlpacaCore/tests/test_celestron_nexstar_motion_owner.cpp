@@ -347,8 +347,8 @@ TEST_CASE("Celestron motion owner - the cap of a jog that took one axis from a G
           "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
     const bool refused = GENERATE(false, true);
     CAPTURE(refused);
+    std::thread::id cap_thread;  // before the rig: the stored spawn seam refers to it until the rig dies
     NexstarRig rig;
-    std::thread::id cap_thread;
     if (refused) {
         cel::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
@@ -376,7 +376,8 @@ TEST_CASE("Celestron motion owner - the cap of a jog that took one axis from a G
               alpacacore::AlpacaError::DriverException);
     } else {
         rig.driver->move_axis(0, 0.5);
-        // The body stamps its wait from the clock when it first waits, so step only once it is parked there.
+        // step_virtual settles only the threads it wakes, so a body that has not reached its clock wait yet would
+        // see the steps go by; step only once it is parked there.
         REQUIRE(rig.clock.wait_for_waiter_thread(cap_thread, 5s));
     }
     cel::set_status_poll_paused_for_testing(*rig.driver, false);
