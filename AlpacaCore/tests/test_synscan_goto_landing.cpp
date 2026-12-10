@@ -1884,6 +1884,7 @@ TEST_CASE(
     }
     writer.join();
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    REQUIRE(ticketed.load());  // else the write was never queued behind the move
     CHECK_FALSE(driver->get_slewing());
     // With tracking off the RA drifts east at sidereal rate, so the next round moves RA again.
     const auto wire = st->wire_log();
