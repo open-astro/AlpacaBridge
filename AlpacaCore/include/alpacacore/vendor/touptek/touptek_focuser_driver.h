@@ -13,7 +13,10 @@
 #pragma once
 
 #include <alpacacore/focuser_driver.h>
+#include <alpacacore/util/task_clock.h>
+
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::touptek {
@@ -43,9 +46,16 @@ std::unique_ptr<FocuserDriver> create_touptek_focuser_by_index(int device_number
 std::unique_ptr<FocuserDriver> create_touptek_focuser_by_id(int device_number,
                                                              const std::string& focuser_id);
 
-// Test seams: identical drivers wired to an injected SDK implementation.
-std::unique_ptr<FocuserDriver> create_touptek_focuser_by_index(int device_number, int focuser_index, ToupTekSDK& sdk);
+// Test seams: identical drivers wired to an injected SDK implementation and task clock (decision 0005). `sdk` and
+// `clock` must outlive the driver.
+std::unique_ptr<FocuserDriver> create_touptek_focuser_by_index(int device_number, int focuser_index, ToupTekSDK& sdk,
+                                                               util::TaskClock& clock = util::default_task_clock());
 std::unique_ptr<FocuserDriver> create_touptek_focuser_by_id(int device_number, const std::string& focuser_id,
-                                                            ToupTekSDK& sdk);
+                                                            ToupTekSDK& sdk,
+                                                            util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam (#3253): reads and clears the AAF's loss stamp (decision 0009 rule 3); a driver that is not a ToupTek AAF
+/// is a bad_cast.
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
 
 } // namespace alpacacore::vendor::touptek
