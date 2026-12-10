@@ -891,8 +891,13 @@ public:
         return static_cast<double>(t) / 10.0;
     }
     void set_set_ccd_temperature(double temperature) override {
+        // The TEC target is an int of tenths: refuse NaN and what would wrap into range rather than set another target.
+        const double tenths = std::round(temperature * 10.0);
+        if (!(tenths >= std::numeric_limits<int>::min() && tenths <= std::numeric_limits<int>::max())) {
+            throw AlpacaException("CCD temperature is out of range", AlpacaError::InvalidValue);
+        }
         ensure_connected();
-        int deci = static_cast<int>(std::lround(temperature * 10.0));
+        const int deci = static_cast<int>(tenths);
         auto& sdk = sdk_;
         with_handle([&](HToupcam h) { sdk.put_tec_target_deciC(h, deci); });
     }
