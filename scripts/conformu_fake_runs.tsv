@@ -1,0 +1,76 @@
+vendor	deviceType	fakeHeader	status	slice	reportPath	reason
+skywatcher	telescope	fake_skywatcher_mount.h	run	1	AlpacaCore/conformu/Sky-Watcher/Fake/Fake-Linux-arm64.txt	-
+skywatcher	telescope	fake_skywatcher_serial_board.h	run	2	AlpacaCore/conformu/Sky-Watcher/Fake/Fake-telescope-fake_skywatcher_serial_board-Linux-arm64.txt	-
+zwo	telescope	fake_mount_server.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-telescope-fake_mount_server-Linux-arm64.txt	-
+zwo	camera	fake_zwo_sdk.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-camera-fake_zwo_sdk-Linux-arm64.txt	-
+zwo	filterwheel	fake_zwo_efw_sdk.h	run	4	AlpacaCore/conformu/ZWO/Fake/Fake-filterwheel-fake_zwo_efw_sdk-Linux-arm64.txt	-
+zwo	focuser	fake_zwo_eaf_sdk.h	run	3	AlpacaCore/conformu/ZWO/Fake/Fake-focuser-fake_zwo_eaf_sdk-Linux-arm64.txt	-
+zwo	rotator	fake_zwo_caa_sdk.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-rotator-fake_zwo_caa_sdk-Linux-arm64.txt	-
+celestron	telescope	fake_mount_server.h	run	6	AlpacaCore/conformu/Celestron/Fake/Fake-telescope-fake_mount_server-Linux-arm64.txt	-
+celestron	telescope	fake_celestron_cgx_mount.h	run	6	AlpacaCore/conformu/Celestron/Fake/Fake-telescope-fake_celestron_cgx_mount-Linux-arm64.txt	-
+celestron	telescope	fake_celestron_aux_tcp_adapter.h	run	6	AlpacaCore/conformu/Celestron/Fake/Fake-telescope-fake_celestron_aux_tcp_adapter-Linux-arm64.txt	-
+celestron	focuser	fake_celestron_focuser.h	run	6	AlpacaCore/conformu/Celestron/Fake/Fake-focuser-fake_celestron_focuser-Linux-arm64.txt	-
+celestron	switch	fake_celestron_dew_heater.h	run	6	AlpacaCore/conformu/Celestron/Fake/Fake-switch-fake_celestron_dew_heater-Linux-arm64.txt	-
+synscan	telescope	fake_mount_server.h	run	6	AlpacaCore/conformu/SynScan/Fake/Fake-telescope-fake_mount_server-Linux-arm64.txt	-
+onstep	telescope	fake_mount_server.h	run	6	AlpacaCore/conformu/OnStep/Fake/Fake-telescope-fake_mount_server-Linux-arm64.txt	-
+onstep	focuser	fake_mount_server.h	run	3	AlpacaCore/conformu/OnStep/Fake/Fake-focuser-fake_mount_server-Linux-arm64.txt	-
+onstep	rotator	fake_mount_server.h	run	6	AlpacaCore/conformu/OnStep/Fake/Fake-rotator-fake_mount_server-Linux-arm64.txt	-
+onstep	switch	fake_mount_server.h	run	6	AlpacaCore/conformu/OnStep/Fake/Fake-switch-fake_mount_server-Linux-arm64.txt	-
+ioptron	telescope	fake_ioptron_mount.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-telescope-fake_ioptron_mount-Linux-arm64.txt	-
+ioptron	focuser	fake_ioptron_ieaf.h	run	3	AlpacaCore/conformu/iOptron/Fake/Fake-focuser-fake_ioptron_ieaf-Linux-arm64.txt	-
+ifr	focuser	fake_ioptron_ifr.h	run	3	AlpacaCore/conformu/iOptron/Fake/Fake-focuser-fake_ioptron_ifr-Linux-arm64.txt	-
+ifr	rotator	fake_ioptron_ifr.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-rotator-fake_ioptron_ifr-Linux-arm64.txt	-
+ioptron	switch	fake_ioptron_gpio.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-switch-fake_ioptron_gpio-Linux-arm64.txt	-
+iguider	camera	fake_iguider_v4l2.h	run	5	AlpacaCore/conformu/iOptron/Fake/Fake-camera-fake_iguider_v4l2-Linux-arm64.txt	-
+jackery	safetymonitor	fake_jackery_ble.h	run	6	AlpacaCore/conformu/Jackery/Fake/Fake-safetymonitor-fake_jackery_ble-Linux-arm64.txt	-
+jackery	switch	fake_jackery_ble.h	run	6	AlpacaCore/conformu/Jackery/Fake/Fake-switch-fake_jackery_ble-Linux-arm64.txt	-
+astroasis	focuser	fake_astroasis_hid.h	run	6	AlpacaCore/conformu/Astroasis/Fake/Fake-focuser-fake_astroasis_hid-Linux-arm64.txt	-
+gemini	focuser	fake_gemini_focuser.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-focuser-fake_gemini_focuser-Linux-arm64.txt	-
+gemini	covercalibrator	fake_gemini_flatpanel.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel-Linux-arm64.txt	-
+gemini	switch	fake_gemini_pdh.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-switch-fake_gemini_pdh-Linux-arm64.txt	-
+qhy	camera	fake_qhy_sdk.h	run	6	AlpacaCore/conformu/QHY/Fake/Fake-camera-fake_qhy_sdk-Linux-arm64.txt	-
+qhy	filterwheel	fake_qhy_cfw3.h	run	4	AlpacaCore/conformu/QHY/Fake/Fake-filterwheel-fake_qhy_cfw3-Linux-arm64.txt	-
+qhy	filterwheel	fake_qhy_sdk.h	run	6	AlpacaCore/conformu/QHY/Fake/Fake-filterwheel-fake_qhy_sdk-Linux-arm64.txt	-
+qhy	focuser	fake_qhy_qfocuser.h	run	3	AlpacaCore/conformu/QHY/Fake/Fake-focuser-fake_qhy_qfocuser-Linux-arm64.txt	-
+playerone	camera	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/Player One/Fake/Fake-camera-fake_playerone_sdk-Linux-arm64.txt	-
+playerone	filterwheel	fake_playerone_pw_sdk.h	run	4	AlpacaCore/conformu/Player One/Fake/Fake-filterwheel-fake_playerone_pw_sdk-Linux-arm64.txt	-
+touptek	camera	fake_touptek_sdk.h	run	6	AlpacaCore/conformu/ToupTek/Fake/Fake-camera-fake_touptek_sdk-Linux-arm64.txt	-
+touptek	switch	fake_touptek_powerbox_sdk.h	run	6	AlpacaCore/conformu/ToupTek/Fake/Fake-switch-fake_touptek_powerbox_sdk-Linux-arm64.txt	-
+altair	camera	fake_touptek_sdk.h	run	6	AlpacaCore/conformu/Altair/Fake/Fake-camera-fake_touptek_sdk-Linux-arm64.txt	-
+svbony	camera	fake_svbony_sdk.h	run	6	AlpacaCore/conformu/SVBONY/Fake/Fake-camera-fake_svbony_sdk-Linux-arm64.txt	-
+gphoto	camera	fake_gphoto_sdk.h	run	5	AlpacaCore/conformu/GPhoto/Fake/Fake-camera-fake_gphoto_sdk-Linux-arm64.txt	-
+wandererastro	covercalibrator	fake_serial_streamer.h	run	6	AlpacaCore/conformu/WandererAstro/Fake/Fake-covercalibrator-fake_serial_streamer-Linux-arm64.txt	-
+wandererastro	filterwheel	fake_serial_streamer.h	run	6	AlpacaCore/conformu/WandererAstro/Fake/Fake-filterwheel-fake_serial_streamer-Linux-arm64.txt	-
+wandererastro	switch	fake_serial_streamer.h	run	6	AlpacaCore/conformu/WandererAstro/Fake/Fake-switch-fake_serial_streamer-Linux-arm64.txt	-
+wandererastro	rotator	fake_wandererastro_rotator.h	run	6	AlpacaCore/conformu/WandererAstro/Fake/Fake-rotator-fake_wandererastro_rotator-Linux-arm64.txt	-
+bisque	telescope	fake_bisque_mount.h	run	6	AlpacaCore/conformu/Bisque/Fake/Fake-telescope-fake_bisque_mount-Linux-arm64.txt	-
+weewx	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/WeeWX/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
+openweather	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/OpenWeather/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
+remotealpaca	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
+remotealpaca	safetymonitor	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-safetymonitor-fake_http_client-Linux-arm64.txt	-
+remotealpaca	rotator	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-rotator-fake_http_client-Linux-arm64.txt	-
+remotealpaca	filterwheel	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-filterwheel-fake_http_client-Linux-arm64.txt	-
+remotealpaca	switch	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-switch-fake_http_client-Linux-arm64.txt	-
+remotealpaca	telescope	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-telescope-fake_http_client-Linux-arm64.txt	-
+remotealpaca	focuser	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-focuser-fake_http_client-Linux-arm64.txt	-
+remotealpaca	camera	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-camera-fake_http_client-Linux-arm64.txt	-
+remotealpaca	dome	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-dome-fake_http_client-Linux-arm64.txt	-
+remotealpaca	covercalibrator	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-covercalibrator-fake_http_client-Linux-arm64.txt	-
+zwo	switch	fake_zwo_sdk.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-switch-fake_zwo_sdk-Linux-arm64.txt	-
+zwo	switch	fake_zwo_asiair_gpiod.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-switch-fake_zwo_asiair_gpiod-Linux-arm64.txt	-
+zwo	switch	fake_zwo_asiair_plus_ioctl.h	run	6	AlpacaCore/conformu/ZWO/Fake/Fake-switch-fake_zwo_asiair_plus_ioctl-Linux-arm64.txt	-
+touptek	switch	fake_touptek_sdk.h	run	6	AlpacaCore/conformu/ToupTek/Fake/Fake-switch-fake_touptek_sdk-Linux-arm64.txt	-
+touptek	filterwheel	fake_touptek_sdk.h	run	6	AlpacaCore/conformu/ToupTek/Fake/Fake-filterwheel-fake_touptek_sdk-Linux-arm64.txt	-
+touptek	focuser	fake_touptek_sdk.h	run	6	AlpacaCore/conformu/ToupTek/Fake/Fake-focuser-fake_touptek_sdk-Linux-arm64.txt	-
+ioptron	filterwheel	fake_ioptron_ieaf.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-filterwheel-fake_ioptron_ieaf-Linux-arm64.txt	-
+ioptron	camera	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/iOptron/Fake/Fake-camera-fake_playerone_sdk-Linux-arm64.txt	-
+playerone	switch	fake_playerone_sdk.h	run	6	AlpacaCore/conformu/Player One/Fake/Fake-switch-fake_playerone_sdk-Linux-arm64.txt	-
+gemini	covercalibrator	fake_gemini_flatpanel_rev2.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel_rev2-Linux-arm64.txt	-
+gemini	covercalibrator	fake_gemini_flatpanel_lite.h	run	6	AlpacaCore/conformu/Gemini/Fake/Fake-covercalibrator-fake_gemini_flatpanel_lite-Linux-arm64.txt	-
+deepskydad	covercalibrator	fake_deepskydad_flatpanel.h	run	6	AlpacaCore/conformu/DeepSkyDad/Fake/Fake-covercalibrator-fake_deepskydad_flatpanel-Linux-arm64.txt	-
+primalucelab	focuser	fake_primalucelab.h	pending	6	-	not run yet: the fake rows are added with the driver, and the first arm64 ConformU run of FakePrimaLuceLab is recorded after the rig run on an ESATTO 2" LP with an ARCO 2"
+primalucelab	rotator	fake_primalucelab.h	pending	6	-	not run yet: the fake rows are added with the driver, and the first arm64 ConformU run of FakePrimaLuceLab is recorded after the rig run on an ESATTO 2" LP with an ARCO 2"
+primalucelab	observingconditions	fake_primalucelab_ecco.h	pending	6	-	not run yet: the first arm64 ConformU run of FakePrimaLuceLabEcco is recorded after the rig run on an ECCO2
+primalucelab	covercalibrator	fake_primalucelab_alto.h	pending	6	-	not run yet: the first arm64 ConformU run of FakePrimaLuceAlto is still to be recorded; the ALTO-1 and ALTO-2 rig reports are in AlpacaCore/conformu/PrimaLuceLab
+primalucelab	covercalibrator	fake_primalucelab_giotto.h	run	6	AlpacaCore/conformu/PrimaLuceLab/Fake/Fake-covercalibrator-fake_primalucelab_giotto-Linux-arm64.txt	-
+svbony	switch	fake_svbony_sv241.h	pending	6	-	not run yet: the first arm64 ConformU run of FakeSvbonySv241 is recorded after the rig run on an SV241 Pro

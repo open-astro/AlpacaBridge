@@ -94,15 +94,15 @@ bool parse(const std::string& text, std::map<std::string, double>& out) {
     return false;
 }
 
-std::string escape(const std::string& s) {
-    std::string r;
-    for (const char c : s) {
-        if (c == '"' || c == '\\') {
-            r += '\\';
+// Escapes `"` and `\` in @p s, edited in place: a local returned by NRVO leaves its exception cleanup alone on the
+// closing brace, which gcov counts as a line no test runs (#2896).
+std::string escape(std::string s) {
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '"' || s[i] == '\\') {
+            s.insert(i++, 1, '\\');
         }
-        r += c;
     }
-    return r;
+    return s;
 }
 
 }  // namespace

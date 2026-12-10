@@ -30,16 +30,11 @@ std::string trim_zwo_name(const std::string& name) {
 namespace {
 
 ZwoResolveResult found_camera(const ZwoEnumeratedCamera& camera) {
-    ZwoResolveResult result;
-    result.camera = camera;
-    return result;
+    return {.camera = camera, .failure = ZwoResolveFailure::None, .message = {}};
 }
 
 ZwoResolveResult failed(ZwoResolveFailure failure, std::string message) {
-    ZwoResolveResult result;
-    result.failure = failure;
-    result.message = std::move(message);
-    return result;
+    return {.camera = std::nullopt, .failure = failure, .message = std::move(message)};
 }
 
 // CWE-117: model names, serials and SDK texts are device text; control characters never reach the log or a client.

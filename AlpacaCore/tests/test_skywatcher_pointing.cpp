@@ -43,8 +43,6 @@
 // last, is what has to extend it. Do not "verify" a change here
 // against the driver's own readback.
 
-#ifndef _WIN32
-
 #include <alpacacore/catalog/builtin_catalog.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/logging.h>
@@ -64,6 +62,7 @@
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_skywatcher_mount.h"
 #include "fake_skywatcher_serial_board.h"
 #include "fake_task_clock.h"
@@ -100,16 +99,8 @@ sw::ConnectionInfo endpoint(FakeSkyWatcherSerialBoard& board) {
     return info;
 }
 
-bool wait_until(const std::function<bool()>& pred, int timeout_ms) {
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (pred()) {
-            return true;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    return pred();
-}
+using alpacacore::test::wait_until;
+using namespace std::chrono_literals;
 
 double wrap_ha(double hours) {
     double h = std::fmod(hours, 24.0);
@@ -468,7 +459,8 @@ TEST_CASE("SkyWatcher pointing - the EQ-AL55i Pro reaches a southern target on t
 
     // ":e" -> "=032E09": firmware 3.46, mount code 0x09. The name comes from
     // mount_code_to_name(), so this is the only thing that pins `case 0x09`.
-    CHECK(driver->get_name() == "Sky-Watcher EQ-AL55i Pro (EQMOD, eps: measured)");
+    CHECK(driver->get_name() == "Sky-Watcher EQ-AL55i Pro");
+    CHECK(driver->get_description() == "Sky-Watcher EQMOD direct mount, eps: measured");
     const auto firmware = driver->get_device_firmware();
     REQUIRE(firmware.has_value());
     CHECK(*firmware == "3.46");
@@ -567,7 +559,7 @@ TEST_CASE("SkyWatcher pointing - tracking holds the physical hour angle in both 
         driver->set_connected(true);
         mount.jump_axis_degrees(2, 45.0);  // off the pole, where hour angle means something
         driver->set_tracking(true);
-        REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3000));
+        REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
 
         const double lst0 = driver->get_sidereal_time();
         const double a1_0 = mount.physical_degrees(1);
@@ -620,7 +612,7 @@ TEST_CASE("SkyWatcher pointing - an East guide pulse with Tracking off runs the 
     const double a1_before = mount.physical_degrees(1);
     driver->pulse_guide(2, 1500);  // East, 1.5 s, no tracking to fold it into
     REQUIRE(driver->get_is_pulse_guiding());
-    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 8000));
+    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 8s));
     const double moved = mount.physical_degrees(1) - a1_before;
 
     INFO("south, Tracking off, East pulse: axis 1 moved " << moved << " deg");
@@ -647,13 +639,13 @@ TEST_CASE("SkyWatcher pointing - a southern East guide pulse stays on the in-pla
     driver->set_connected(true);
     mount.jump_axis_degrees(2, 45.0);
     driver->set_tracking(true);
-    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3000));
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
     std::this_thread::sleep_for(std::chrono::milliseconds(500));  // past the ramp
     const int stops_before = mount.stop_count(1);
 
     driver->pulse_guide(2, 1200);  // East, at the 0.5x default guide rate
     REQUIRE(driver->get_is_pulse_guiding());
-    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 8000));
+    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 8s));
 
     INFO("south, tracking, East pulse: RA stops " << stops_before << " -> " << mount.stop_count(1));
     CHECK(mount.stop_count(1) == stops_before);
@@ -674,7 +666,7 @@ TEST_CASE("SkyWatcher pointing - an East guide pulse slows the axis in the track
     driver->set_connected(true);
     mount.jump_axis_degrees(2, 45.0);
     driver->set_tracking(true);
-    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3000));
+    REQUIRE(wait_until([&] { return mount.axis_running(1); }, 3s));
     std::this_thread::sleep_for(std::chrono::milliseconds(500));  // past the ramp
 
     const double sidereal_deg_per_sec = 360.0 / 86164.0905;
@@ -683,7 +675,7 @@ TEST_CASE("SkyWatcher pointing - an East guide pulse slows the axis in the track
     const auto t0 = std::chrono::steady_clock::now();
     driver->pulse_guide(2, 2000);  // East, 2 s at the 0.5x default guide rate
     REQUIRE(driver->get_is_pulse_guiding());
-    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 10000));
+    REQUIRE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, 10s));
     const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     const double moved = mount.physical_degrees(1) - a1_before;
     const double ra_after = driver->get_right_ascension();
@@ -1764,7 +1756,8 @@ TEST_CASE("SkyWatcher pointing - the connect log names where eps came from (#582
         std::string name;
         with_connected_board(profile, clock, serial, garble, setting, 35.0, 11.0,
                              [&](FakeSkyWatcherBoard&, alpacacore::TelescopeDriver& driver) {
-                                 name = driver.get_name();
+                                 // Decision 0024: the eps source is in the Description.
+                                 name = driver.get_description();
                                  driver.set_connected(false);
                              });
         std::lock_guard<std::mutex> lock(log_mutex);
@@ -1781,7 +1774,7 @@ TEST_CASE("SkyWatcher pointing - the connect log names where eps came from (#582
         auto [name, captured] =
             connect_log(alpacacore::test::FakeMountProfile::eqm35_pro(), true, sw::DecAxisSenseSetting::Auto, false);
         CHECK(find_line(captured, "from the measured table"));
-        CHECK(name == "Sky-Watcher EQM-35 Pro (EQMOD, eps: measured)");
+        CHECK(name == "Sky-Watcher EQMOD direct mount, eps: measured");
     }
     {
         auto [name, captured] =
@@ -1794,7 +1787,7 @@ TEST_CASE("SkyWatcher pointing - the connect log names where eps came from (#582
         const LogLevel* level = find_line(captured, "from the user override");
         REQUIRE(level);
         CHECK(*level == LogLevel::Info);
-        CHECK(name == "Sky-Watcher Wave 100i (EQMOD, eps: override reversed)");
+        CHECK(name == "Sky-Watcher EQMOD direct mount, eps: override reversed");
     }
     {
         auto [name, captured] =
@@ -1802,21 +1795,21 @@ TEST_CASE("SkyWatcher pointing - the connect log names where eps came from (#582
         const LogLevel* level = find_line(captured, "disagrees with the measured value");
         REQUIRE(level);
         CHECK(*level == LogLevel::Warn);
-        CHECK(name == "Sky-Watcher EQM-35 Pro (EQMOD, eps: override normal)");
+        CHECK(name == "Sky-Watcher EQMOD direct mount, eps: override normal");
     }
     {
         auto [name, captured] =
             connect_log(alpacacore::test::FakeMountProfile::eqm35_pro(), true, sw::DecAxisSenseSetting::Auto, true);
         CHECK(find_line(captured, "Motor board not identified"));
         CHECK(find_line(captured, "unmeasured-board default"));
-        CHECK(name == "Sky-Watcher Mount (EQMOD, eps: identify failed)");
+        CHECK(name == "Sky-Watcher EQMOD direct mount, eps: identify failed");
     }
     {
         auto [name, captured] =
             connect_log(alpacacore::test::FakeMountProfile::eqm35_pro(), true, sw::DecAxisSenseSetting::Reversed, true);
         CHECK(find_line(captured, "Motor board not identified"));
         CHECK(find_line(captured, "from the user override"));
-        CHECK(name == "Sky-Watcher Mount (EQMOD, eps: override reversed)");
+        CHECK(name == "Sky-Watcher EQMOD direct mount, eps: override reversed");
     }
 }
 
@@ -1843,16 +1836,14 @@ TEST_CASE("SkyWatcher pointing - a catalog-built driver maps decAxisSense to the
         auto driver = catalog.create(key, config, 0);
         REQUIRE(driver);
         driver->set_connected(true);
-        std::string name = driver->get_name();
+        std::string name = driver->get_description();  // decision 0024: the eps source is in the Description
         driver->set_connected(false);
         return name;
     };
-    CHECK(name_for("auto") == "Sky-Watcher EQM-35 Pro (EQMOD, eps: measured)");
-    CHECK(name_for("normal") == "Sky-Watcher EQM-35 Pro (EQMOD, eps: override normal)");
-    CHECK(name_for("reversed") == "Sky-Watcher EQM-35 Pro (EQMOD, eps: override reversed)");
+    CHECK(name_for("auto") == "Sky-Watcher EQMOD direct mount, eps: measured");
+    CHECK(name_for("normal") == "Sky-Watcher EQMOD direct mount, eps: override normal");
+    CHECK(name_for("reversed") == "Sky-Watcher EQMOD direct mount, eps: override reversed");
 }
-
-#endif  // !_WIN32
 
 TEST_CASE("SkyWatcher pointing - a target inside the goto aim-ahead of HA=0 is not re-goto'd for the other branch",
           "[skywatcher][telescope][pointing]") {

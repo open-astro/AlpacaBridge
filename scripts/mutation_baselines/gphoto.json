@@ -1,0 +1,2050 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 389,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (model.size() > suffix.size() && model.compare(model.size() - suffix.size(), suffix.size(), suffix) == 0) {",
+    "classification": "equivalent",
+    "reason": "differs only for a model equal to a suffix; neither it nor \"\" is a table key, so the lookup gives 0.0 both ways"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 389,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (model.size() > suffix.size() && model.compare(model.size() - suffix.size(), suffix.size(), suffix) == 0) {",
+    "classification": "equivalent",
+    "reason": "compare(pos, len, str) clamps len to size() - pos, which is suffix.size()"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 404,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (const auto um = find_known_pixel_size_um(model)) return *um;",
+    "classification": "equivalent",
+    "reason": "the stripped lookup finds the same entry: table keys carry no suffix"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 429,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "the destructor without shutdown_connection() leaves the connect thread joinable: the destruction race case ends in std::terminate (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 431,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load()) {",
+    "classification": "equivalent",
+    "reason": "after shutdown_connection a set_connected(false) on a disconnected driver returns at the idempotent check"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 503,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
+    "classification": "equivalent",
+    "reason": "with connected_ false the early return is followed by the idempotent return"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 618,
+    "mutator": "cxx_assign_const",
+    "line": "handle_ = -1;",
+    "classification": "equivalent",
+    "reason": "the no-handle sentinel -1 becomes -2; every reader tests handle < 0 or compares with a real handle"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 773,
+    "mutator": "cxx_remove_void_call",
+    "line": "sdk_.set_choice_value(handle, \"iso\", choice);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the ISO round-trip case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1000,
+    "mutator": "cxx_gt_to_ge",
+    "line": "duration > max_native_shutter_seconds_ + 1e-9);",
+    "classification": "equivalent",
+    "reason": "differs only at exactly max_native + 1e-9, the tolerance boundary itself"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1001,
+    "mutator": "cxx_assign_const",
+    "line": "actual_duration = duration;",
+    "classification": "equivalent",
+    "reason": "the bulb seed is always overwritten by the held time in the close, which runs on every exit of the hold"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1182,
+    "mutator": "cxx_remove_void_call",
+    "line": "util::check_bin(value, kRequestTexts);",
+    "classification": "equivalent",
+    "reason": "check_bin_supported({1}) raises the same InvalidValue text as check_bin, with nothing between"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1208,
+    "mutator": "cxx_sub_to_add",
+    "line": "double best_diff = std::abs(best->second - duration);",
+    "classification": "equivalent",
+    "reason": "front + d is at least |front - d|, and the first loop pass replaces the seed with the front's own distance"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1329,
+    "mutator": "cxx_remove_void_call",
+    "line": "c.bulb_choice.clear();",
+    "classification": "equivalent",
+    "reason": "bulb_choice_ is read only when has_bulb_ is true; the clear runs only when it is false"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1332,
+    "mutator": "cxx_lt_to_le",
+    "line": "[](const auto& a, const auto& b) { return a.second < b.second; });",
+    "classification": "equivalent",
+    "reason": "distinct values sort the same; equal ones only swap, and the short-list insertion sort cannot run out of bounds"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1346,
+    "mutator": "cxx_remove_void_call",
+    "line": "sdk.set_choice_value(handle, name, *raw_choice);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the RAW format pick case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1433,
+    "mutator": "cxx_assign_const",
+    "line": "handle_ = -1;",
+    "classification": "equivalent",
+    "reason": "the no-handle sentinel -1 becomes -2; every reader tests handle < 0 or compares with a real handle"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1453,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!shutter_choice.empty() && !shutter_widget_name.empty()) {",
+    "classification": "equivalent",
+    "reason": "shutter_widget_name_ defaults to shutterspeed2 and is never empty"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1555,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "bool aborted = stopped(c);",
+    "classification": "equivalent",
+    "reason": "the first loop pass sets aborted and clamps to the same 15 s window; only a stopped body's swallowed text differs"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1562,
+    "mutator": "cxx_assign_const",
+    "line": "aborted = true;",
+    "classification": "equivalent",
+    "reason": "the clamp runs again on each pass, but min(deadline, now + 15 s) never moves the earlier deadline"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1592,
+    "mutator": "cxx_remove_void_call",
+    "line": "sdk.set_choice_value(handle, \"eosremoterelease\", remote_press_choice_);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the Canon bulb press/release case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1594,
+    "mutator": "cxx_remove_void_call",
+    "line": "sdk.set_toggle_value(handle, \"bulb\", true);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the bulb toggle sequence case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1604,
+    "mutator": "cxx_remove_void_call",
+    "line": "sdk.set_choice_value(handle, \"eosremoterelease\", remote_release_choice_);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the Canon bulb press/release case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1606,
+    "mutator": "cxx_remove_void_call",
+    "line": "sdk.set_toggle_value(handle, \"bulb\", false);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the bulb toggle sequence case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1611,
+    "mutator": "cxx_remove_void_call",
+    "line": "hold_with_events(c, handle,",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the bulb toggle sequence case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1629,
+    "mutator": "cxx_remove_void_call",
+    "line": "const auto press = [&] { sdk.set_choice_value(handle, \"eosremoterelease\", remote_release_pair_->first); };",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the MLU press/release sequence case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1630,
+    "mutator": "cxx_remove_void_call",
+    "line": "const auto release = [&] { sdk.set_choice_value(handle, \"eosremoterelease\", remote_release_pair_->second); };",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the MLU press/release sequence case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1634,
+    "mutator": "cxx_remove_void_call",
+    "line": "hold_with_events(c, handle, options_.mirror_lockup_settle, [] {});",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the MLU press/release sequence case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1639,
+    "mutator": "cxx_remove_void_call",
+    "line": "hold_with_events(",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the MLU bulb hold case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1688,
+    "mutator": "cxx_remove_void_call",
+    "line": "sdk.set_choice_value(handle, \"longexpnr\", *match);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the longExposureNR write case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1711,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (first_frame || num_x_ <= 0 || num_y_ <= 0) {",
+    "classification": "equivalent",
+    "reason": "num_x_ is 0 only while the geometry is unknown, and first_frame is already true then"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1711,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (first_frame || num_x_ <= 0 || num_y_ <= 0) {",
+    "classification": "equivalent",
+    "reason": "num_y_ is 0 only while the geometry is unknown, and first_frame is already true then"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1738,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (crop_w == frame.width && crop_h == frame.height && origin_x == 0 && origin_y == 0) {",
+    "classification": "equivalent",
+    "reason": "crop_w == width forces origin_x == 0, so the mutated branch is unreachable and a full frame copies the same pixels"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1738,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (crop_w == frame.width && crop_h == frame.height && origin_x == 0 && origin_y == 0) {",
+    "classification": "equivalent",
+    "reason": "crop_h == height forces origin_y == 0, so the mutated branch is unreachable and a full frame copies the same pixels"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1782,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int col = 0; col < frame.width; ++col) {",
+    "classification": "misreport",
+    "reason": "values unchanged but the last row writes one int32 past the buffer: ASan (nightly job) fails the CFA DNG case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1795,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (color_index >= 0 && color_index < 4 && cdesc[color_index] == 'R') {",
+    "classification": "equivalent",
+    "reason": "COLOR() returns 0 to 3, and cdesc[4] is the NUL terminator"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1803,
+    "mutator": "cxx_gt_to_ge",
+    "line": "frame.max_adu = processor.imgdata.color.maximum > 0 ? static_cast<int>(processor.imgdata.color.maximum) : 65535;",
+    "classification": "equivalent",
+    "reason": "libraw's identify() sets maximum to (1 << bps) - 1 when WhiteLevel is missing or 0, so an unpacked frame never has 0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_camera_driver.cpp",
+    "at": 1806,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (sensor_temp > -273.15f) {",
+    "classification": "equivalent",
+    "reason": "exactly -273.15f cannot come from an unsigned SHORT tag or libraw's default"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_catalog.cpp",
+    "at": 36,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(factory));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the builtin catalog availability case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_schema.cpp",
+    "at": 28,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails the builtin schema case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 42,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (gp_result == GP_ERROR_IO_USB_FIND) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 49,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count();",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 49,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count();",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 50,
+    "mutator": "cxx_le_to_gt",
+    "line": "if (ms <= 0) return 0;",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 50,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (ms <= 0) return 0;",
+    "classification": "equivalent",
+    "reason": "ms == 0 converts to 0 either way"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 51,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (ms > std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();",
+    "classification": "equivalent",
+    "reason": "both branches give INT_MAX at INT_MAX"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 51,
+    "mutator": "cxx_gt_to_le",
+    "line": "if (ms > std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 51,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (ms > std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 51,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (ms > std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 51,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (ms > std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 51,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (ms > std::numeric_limits<int>::max()) return std::numeric_limits<int>::max();",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 71,
+    "mutator": "cxx_remove_void_call",
+    "line": "sessions_.clear();",
+    "classification": "equivalent",
+    "reason": "the clear runs right before the map is destroyed, after the sessions are closed"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 81,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_list_new(&list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 81,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_list_new(&list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 81,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_list_new(&list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 82,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 83,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_list_new failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 89,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_camera_autodetect(list, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 89,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "result = gp_camera_autodetect(list, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 89,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "result = gp_camera_autodetect(list, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 90,
+    "mutator": "cxx_lt_to_ge",
+    "line": "if (result < 0) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 90,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (result < 0) {",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper lists no camera on an empty bus\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 91,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "gp_list_free(list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959); the run with the new cases read it as killed, a result no new case explains, so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 91,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "gp_list_free(list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 92,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_camera_autodetect failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 97,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 97,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 102,
+    "mutator": "cxx_remove_void_call",
+    "line": "cameras.push_back({name ? name : \"\", port ? port : \"\"});",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 110,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_camera_new(&camera);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959); the run with the new cases read it as killed, a result no new case explains, so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 110,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_camera_new(&camera);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 110,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_camera_new(&camera);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 111,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 112,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_camera_new failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 122,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_abilities_list_new(&abilities_list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 123,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_abilities_list_new failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 123,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_abilities_list_new failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 124,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_abilities_list_load(abilities_list, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 125,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_abilities_list_load failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 125,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_abilities_list_load failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper names the failed stage of an open\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 127,
+    "mutator": "cxx_init_const",
+    "line": "int model_index = gp_abilities_list_lookup_model(abilities_list, model.c_str());",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 128,
+    "mutator": "cxx_lt_to_ge",
+    "line": "if (model_index < GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 128,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (model_index < GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 132,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_abilities_list_get_abilities(abilities_list, model_index, &abilities);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959); the run with the new cases read it as killed, a result no new case explains, so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 133,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_abilities_list_get_abilities failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 133,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_abilities_list_get_abilities failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper names the failed stage of an open\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 134,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_camera_set_abilities(camera, abilities);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 135,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_camera_set_abilities failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 135,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_camera_set_abilities failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper names the failed stage of an open\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 137,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_port_info_list_new(&port_info_list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 138,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_port_info_list_new failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 138,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_port_info_list_new failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 139,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_port_info_list_load(port_info_list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 140,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_port_info_list_load failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 140,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_port_info_list_load failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper names the failed stage of an open\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 142,
+    "mutator": "cxx_init_const",
+    "line": "int port_index = gp_port_info_list_lookup_path(port_info_list, port.c_str());",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 143,
+    "mutator": "cxx_lt_to_ge",
+    "line": "if (port_index < GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 143,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (port_index < GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 147,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_port_info_list_get_info(port_info_list, port_index, &port_info);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 148,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_port_info_list_get_info failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 148,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_port_info_list_get_info failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper names the failed stage of an open\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 149,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_camera_set_port_info(camera, port_info);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 150,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_camera_set_port_info failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 150,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (result != GP_OK) throw_gp_error(\"gp_camera_set_port_info failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper names the failed stage of an open\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 152,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_camera_init(camera, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 153,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 154,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_camera_init failed (camera not connected or busy)\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 162,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "gp_port_info_list_free(port_info_list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 162,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "gp_port_info_list_free(port_info_list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 163,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "gp_abilities_list_free(abilities_list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 163,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "gp_abilities_list_free(abilities_list);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 166,
+    "mutator": "cxx_init_const",
+    "line": "int handle = next_handle_++;",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 166,
+    "mutator": "cxx_post_inc_to_post_dec",
+    "line": "int handle = next_handle_++;",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper detects cameras and releases failed initialization stages\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 174,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (it == sessions_.end()) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 174,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (it == sessions_.end()) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 183,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (info == nullptr || info[0] == nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 183,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (info == nullptr || info[0] == nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 192,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_camera_get_summary(camera, &text, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 192,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_camera_get_summary(camera, &text, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 192,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_camera_get_summary(camera, &text, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 193,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 194,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_camera_get_summary failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 202,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (widget == nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 205,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "gp_widget_free(widget);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 205,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "gp_widget_free(widget);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 214,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (widget) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 214,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (widget) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 215,
+    "mutator": "cxx_init_const",
+    "line": "int count = gp_widget_count_choices(widget.get());",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper returns every choice of a long list\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 216,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 216,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 216,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "equivalent",
+    "reason": "the one extra out-of-range read is refused with BAD_PARAMETERS, so the result is the same"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 216,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 218,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (gp_widget_get_choice(widget.get(), i, &choice) == GP_OK && choice != nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 218,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (gp_widget_get_choice(widget.get(), i, &choice) == GP_OK && choice != nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 231,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_widget_set_value(widget, value.c_str());",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 231,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_widget_set_value(widget, value.c_str());",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 231,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_widget_set_value(widget, value.c_str());",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 232,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (result == GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 233,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_camera_set_single_config(camera, name.c_str(), widget, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 233,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "result = gp_camera_set_single_config(camera, name.c_str(), widget, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 233,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "result = gp_camera_set_single_config(camera, name.c_str(), widget, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 235,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "gp_widget_free(widget);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 235,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "gp_widget_free(widget);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 236,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 237,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"Failed to set \" + name + \" = \" + value, result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 244,
+    "mutator": "cxx_init_const",
+    "line": "int toggle_value = 0;",
+    "classification": "equivalent",
+    "reason": "dead seed: overwritten on success, never read on error; the run with the new cases read it as killed, a result no new case explains, so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 245,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_widget_get_value(widget, &toggle_value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 245,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_widget_get_value(widget, &toggle_value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 245,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_widget_get_value(widget, &toggle_value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 246,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "gp_widget_free(widget);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 246,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "gp_widget_free(widget);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 247,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 248,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_widget_get_value failed for \" + name, result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 250,
+    "mutator": "cxx_ne_to_eq",
+    "line": "return toggle_value != 0;",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 256,
+    "mutator": "cxx_init_const",
+    "line": "int toggle_value = on ? 1 : 0;",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 257,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_widget_set_value(widget, &toggle_value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 257,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_widget_set_value(widget, &toggle_value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 257,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_widget_set_value(widget, &toggle_value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 258,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (result == GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 259,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_camera_set_single_config(camera, name.c_str(), widget, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 259,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "result = gp_camera_set_single_config(camera, name.c_str(), widget, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 259,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "result = gp_camera_set_single_config(camera, name.c_str(), widget, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 261,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "gp_widget_free(widget);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 261,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "gp_widget_free(widget);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 262,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 263,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(std::string(\"Failed to set \") + name + (on ? \"=1\" : \"=0\"), result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 272,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_camera_capture(camera, GP_CAPTURE_IMAGE, &path, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 272,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_camera_capture(camera, GP_CAPTURE_IMAGE, &path, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 272,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_camera_capture(camera, GP_CAPTURE_IMAGE, &path, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 273,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 274,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_camera_capture failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959); the run with the new cases read it as killed, a result no new case explains, so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 297,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 297,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 297,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper bounds event timeouts and preserves the hold after a poll error\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 297,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 297,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 299,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 303,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (event_data != nullptr) free(event_data);",
+    "classification": "misreport",
+    "reason": "a leak only: the same edit by hand fails alpacacore_gphoto_c_api_tests under ASan with LeakSanitizer (the nightly job), a binary this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 303,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (event_data != nullptr) free(event_data);",
+    "classification": "misreport",
+    "reason": "a leak only: the same edit by hand fails alpacacore_gphoto_c_api_tests under ASan with LeakSanitizer (the nightly job), a binary this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 308,
+    "mutator": "cxx_remove_void_call",
+    "line": "std::this_thread::sleep_for(remaining);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 312,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (event_type == GP_EVENT_FILE_ADDED && event_data != nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 312,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (event_type == GP_EVENT_FILE_ADDED && event_data != nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 322,
+    "mutator": "cxx_init_const",
+    "line": "int delete_result = gp_camera_file_delete(camera, path->folder, path->name, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 322,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int delete_result = gp_camera_file_delete(camera, path->folder, path->name, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 322,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int delete_result = gp_camera_file_delete(camera, path->folder, path->name, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 323,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (delete_result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper logs a failed delete of a captured or stale file, and only then\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 328,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (event_data != nullptr) {",
+    "classification": "misreport",
+    "reason": "a leak only: the same edit by hand fails alpacacore_gphoto_c_api_tests under ASan with LeakSanitizer (the nightly job), a binary this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 329,
+    "mutator": "cxx_remove_void_call",
+    "line": "free(event_data);",
+    "classification": "misreport",
+    "reason": "a leak only: the same edit by hand fails alpacacore_gphoto_c_api_tests under ASan with LeakSanitizer (the nightly job), a binary this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 341,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 341,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 341,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 341,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 341,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_camera_wait_for_event(camera, clamp_to_timeout_ms(deadline - now), &event_type, &event_data,",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 343,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 344,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (event_data != nullptr) free(event_data);",
+    "classification": "misreport",
+    "reason": "a leak only: the same edit by hand fails alpacacore_gphoto_c_api_tests under ASan with LeakSanitizer (the nightly job), a binary this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 344,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (event_data != nullptr) free(event_data);",
+    "classification": "misreport",
+    "reason": "a leak only: the same edit by hand fails alpacacore_gphoto_c_api_tests under ASan with LeakSanitizer (the nightly job), a binary this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 345,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_camera_wait_for_event failed while waiting for the bulb frame\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959); the run with the new cases read it as killed, a result no new case explains, so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 347,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (event_type == GP_EVENT_FILE_ADDED && event_data != nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 347,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (event_type == GP_EVENT_FILE_ADDED && event_data != nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 349,
+    "mutator": "cxx_remove_void_call",
+    "line": "free(event_data);",
+    "classification": "misreport",
+    "reason": "a leak only: the same edit by hand fails alpacacore_gphoto_c_api_tests under ASan with LeakSanitizer (the nightly job), a binary this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 352,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (event_data != nullptr) {",
+    "classification": "misreport",
+    "reason": "a leak only: the same edit by hand fails alpacacore_gphoto_c_api_tests under ASan with LeakSanitizer (the nightly job), a binary this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 353,
+    "mutator": "cxx_remove_void_call",
+    "line": "free(event_data);",
+    "classification": "misreport",
+    "reason": "a leak only: the same edit by hand fails alpacacore_gphoto_c_api_tests under ASan with LeakSanitizer (the nightly job), a binary this run does not include (#2959); the run with the new cases read it as killed, a result no new case explains, so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 373,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (it == sessions_.end()) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 373,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (it == sessions_.end()) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 380,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "gp_camera_exit(session.camera, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 380,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "gp_camera_exit(session.camera, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 381,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "gp_camera_unref(session.camera);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 381,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "gp_camera_unref(session.camera);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 406,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_camera_get_single_config(camera, name.c_str(), &widget, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 406,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_camera_get_single_config(camera, name.c_str(), &widget, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 406,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_camera_get_single_config(camera, name.c_str(), &widget, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 407,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (result == GP_ERROR_BAD_PARAMETERS || result == GP_ERROR_NOT_SUPPORTED) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 407,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (result == GP_ERROR_BAD_PARAMETERS || result == GP_ERROR_NOT_SUPPORTED) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 410,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 411,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_camera_get_single_config failed for \" + name, result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 418,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (widget == nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959); the run with the new cases read it as killed, a result no new case explains, so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 433,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_widget_get_type(widget, &type);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 433,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_widget_get_type(widget, &type);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 433,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_widget_get_type(widget, &type);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 435,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (result == GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 438,
+    "mutator": "cxx_init_const",
+    "line": "float value = 0.0F;",
+    "classification": "equivalent",
+    "reason": "dead seed: overwritten on success, never read on error"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 439,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_widget_get_value(widget, &value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 440,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (result == GP_OK) out = format_number(static_cast<double>(value));",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 445,
+    "mutator": "cxx_init_const",
+    "line": "int value = 0;",
+    "classification": "equivalent",
+    "reason": "dead seed: overwritten on success, never read on error"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 446,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_widget_get_value(widget, &value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 447,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (result == GP_OK) out = std::to_string(value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 455,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_widget_get_value(widget, &value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 456,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (result == GP_OK && value != nullptr) out = value;",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 456,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result == GP_OK && value != nullptr) out = value;",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959); the run with the new cases read it as killed, a result no new case explains, so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 462,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 463,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_widget_get_value failed for \" + name, result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 478,
+    "mutator": "cxx_init_const",
+    "line": "int result = gp_file_new(&raw_file);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 478,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "int result = gp_file_new(&raw_file);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 478,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "int result = gp_file_new(&raw_file);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959); the run with the new cases read it as killed, a result no new case explains, so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 479,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 480,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_file_new failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 484,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_camera_file_get(camera, path.folder, path.name, GP_FILE_TYPE_NORMAL, file.get(), context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 485,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 486,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_camera_file_get failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 490,
+    "mutator": "cxx_init_const",
+    "line": "unsigned long size = 0;",
+    "classification": "equivalent",
+    "reason": "dead seed: overwritten on success, never read on error"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 491,
+    "mutator": "cxx_assign_const",
+    "line": "result = gp_file_get_data_and_size(file.get(), &data, &size);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 492,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 493,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_gp_error(\"gp_file_get_data_and_size failed\", result);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 500,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (gp_file_get_mime_type(file.get(), &mime_type) == GP_OK && mime_type != nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 500,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (gp_file_get_mime_type(file.get(), &mime_type) == GP_OK && mime_type != nullptr) {",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 503,
+    "mutator": "cxx_remove_void_call",
+    "line": "file.reset();",
+    "classification": "equivalent",
+    "reason": "the file is released at return instead; nothing between can throw, and the file count is read after return"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 507,
+    "mutator": "cxx_init_const",
+    "line": "int delete_result = gp_camera_file_delete(camera, path.folder, path.name, context_);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 508,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (delete_result != GP_OK) {",
+    "classification": "misreport",
+    "reason": "killed by the c-api case \"GPhoto SDK wrapper logs a failed delete of a captured or stale file, and only then\" in alpacacore_gphoto_c_api_tests, which this run does not include (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 528,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return pimpl_->open_camera(model, port);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 528,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return pimpl_->open_camera(model, port);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 531,
+    "mutator": "cxx_remove_void_call",
+    "line": "void GPhotoSDKWrapper::close_camera(int handle) { pimpl_->close_camera(handle); }",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 537,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "bool GPhotoSDKWrapper::has_widget(int handle, const std::string& name) { return pimpl_->has_widget(handle, name); }",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 537,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "bool GPhotoSDKWrapper::has_widget(int handle, const std::string& name) { return pimpl_->has_widget(handle, name); }",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 548,
+    "mutator": "cxx_remove_void_call",
+    "line": "pimpl_->set_choice_value(handle, name, value);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 552,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return pimpl_->get_toggle_value(handle, name);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 552,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return pimpl_->get_toggle_value(handle, name);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 556,
+    "mutator": "cxx_remove_void_call",
+    "line": "pimpl_->set_toggle_value(handle, name, on);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
+    "at": 566,
+    "mutator": "cxx_remove_void_call",
+    "line": "pimpl_->drain_events(handle, budget);",
+    "classification": "misreport",
+    "reason": "killed by alpacacore_gphoto_c_api_tests, the wrapper's own test binary, which this run of alpacacore_tests does not include; the same edit by hand fails it (#2959)"
+  }
+]

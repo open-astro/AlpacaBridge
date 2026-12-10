@@ -21,6 +21,11 @@
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/qhy/qhy_qfocuser_protocol_wrapper.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <termios.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -35,14 +40,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-#ifndef _WIN32
-#include <errno.h>
-#include <fcntl.h>
-#include <poll.h>
-#include <termios.h>
-#include <unistd.h>
-#endif
 
 namespace alpacacore::vendor::qhy {
 
@@ -116,13 +113,13 @@ constexpr int kCmdHoldCurrent = 16;
 // answered by every firmware; deliberately not used here.
 // {"idx":-1} is an unsolicited reboot notice; replies carrying it are skipped.
 
-std::string printable(const std::string& raw) {
-    std::string out;
-    out.reserve(raw.size());
-    for (unsigned char ch : raw) {
-        out += std::isprint(ch) ? static_cast<char>(ch) : '.';
+// Edits its own copy in place: a local built and returned here left a closing line that only its exception
+// cleanup runs (#2887).
+std::string printable(std::string raw) {
+    for (char& ch : raw) {
+        if (!std::isprint(static_cast<unsigned char>(ch))) ch = '.';
     }
-    return out;
+    return raw;
 }
 
 bool parse_int(const std::map<std::string, std::string>& fields, const char* key, std::int32_t& out) {
@@ -149,7 +146,6 @@ bool parse_device_info(const std::map<std::string, std::string>& fields, QFocuse
     return true;
 }
 
-#ifndef _WIN32
 // 9600 8N1 raw. The fd stays non-blocking (SerialLink): with O_NONBLOCK set,
 // the real GD32 CDC-ACM port answers the first write() with EAGAIN while its
 // USB bulk endpoint is still idle (seen on hardware 2026-09-13), which a bare
@@ -164,13 +160,17 @@ void configure_tty(struct termios& tty) { util::make_raw_8n1(tty, B9600); }
 // (a stale partial reply, a reboot-notice fragment) is discarded. Sets
 // link_dead = true (and returns
 // empty at once) when the port has gone away -- a hangup, EOF, or a hard
-// errno (EIO/ENXIO/ENODEV/EBADF) -- so the caller can fail the transaction
-// immediately instead of re-kicking at 100% CPU until the deadline (a bare
-// "return {}" on those looks like an ordinary silent slice). An ordinary
-// empty/timeout leaves link_dead false. With @p commands_waiting set (a state-poll
-// read, #3244) it also returns empty, within kGiveWayCheckMs, once a client command
-// is waiting for the port; the caller tells that apart by reading the counter.
-std::string read_json_object(int fd, int timeout_ms, bool& link_dead,
+// errno that util::is_serial_loss_errno() counts (EIO/ENXIO/ENODEV/EBADF) -- so
+// the caller can fail the transaction immediately instead of re-kicking at 100%
+// CPU until the deadline (a bare "return {}" on those looks like an ordinary
+// silent slice). An ordinary empty/timeout leaves link_dead false. With
+// @p commands_waiting set (a state-poll read, #3244) it also returns empty, within
+// kGiveWayCheckMs, once a client command is waiting for the port; the caller tells
+// that apart by reading the counter.
+// `read_byte` has util::tty_read()'s contract for one byte: the connected path
+// passes util::SerialLink::read(), which also latches the link's verdict (#2262).
+template <typename ReadByte>
+std::string read_json_object(ReadByte read_byte, int timeout_ms, bool& link_dead,
                              const std::atomic<int>* commands_waiting = nullptr) {
     link_dead = false;
     std::string buf;
@@ -186,12 +186,10 @@ std::string read_json_object(int fd, int timeout_ms, bool& link_dead,
         char ch = 0;
         // tty_read reports a hangup (EOF, POLLHUP with nothing to read) as
         // -1/EIO and a closed fd (POLLNVAL) as -1/EBADF, never as a quiet 0.
-        const ssize_t n = util::tty_read(fd, &ch, 1, static_cast<int>(remaining > 0 ? remaining : 0));
+        const ssize_t n = read_byte(&ch, static_cast<int>(remaining > 0 ? remaining : 0));
         if (n == 0) continue;  // nothing within the window; the deadline check ends the loop
         if (n < 0) {
-            if (errno == EIO || errno == ENXIO || errno == ENODEV || errno == EBADF) {
-                link_dead = true;
-            }
+            link_dead = util::is_serial_loss_errno(errno);
             return {};
         }
         if (buf.empty()) {
@@ -203,7 +201,6 @@ std::string read_json_object(int fd, int timeout_ms, bool& link_dead,
     }
     return {};
 }
-#endif
 
 }  // namespace
 
@@ -275,7 +272,6 @@ std::map<std::string, std::string> parse_qfocuser_reply(std::string_view text) {
 // device holds is refused before it is opened (DEBUG log, "not found").
 // Public so a hardware-free test can run it on a pty (#2040).
 bool probe_qfocuser_port(const std::string& port_path, QFocuserDeviceInfo& info) {
-#ifndef _WIN32
     std::string error;
     util::SerialLink link =
         util::SerialLink::open(port_path, util::SerialClaimKind::Probe, kSerialOwner, configure_tty, &error);
@@ -305,7 +301,8 @@ bool probe_qfocuser_port(const std::string& port_path, QFocuserDeviceInfo& info)
         static const char kick = '\n';
         (void)util::tty_write_all(fd, &kick, sizeof(kick));
         bool link_dead = false;
-        const std::string reply = read_json_object(fd, kProbeTimeoutMs, link_dead);
+        const std::string reply = read_json_object([fd](char* c, int ms) { return util::tty_read(fd, c, 1, ms); },
+                                                   kProbeTimeoutMs, link_dead);
         if (link_dead) break;  // node vanished mid-probe; not our device
         if (reply.empty()) continue;
         QFocuserDeviceInfo parsed;
@@ -314,31 +311,24 @@ bool probe_qfocuser_port(const std::string& port_path, QFocuserDeviceInfo& info)
             return true;
         }
     }
-#else
-    (void)port_path;
-    (void)info;
-#endif
     return false;
 }
 
-#ifndef _WIN32
 namespace {
 // The raw /dev/ttyACMn fallback has no by-id symlink name to filter on;
 // restrict it to the GigaDevice GD32 CDC-ACM interface the Q-Focuser ships
 // with so the scan never opens an unrelated ACM device (a mount hand
 // controller, a GPS puck) just to send it JSON.
-bool raw_port_looks_like_qfocuser_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_qfocuser_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, {"28e9", "GigaDevice", "GD32"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, qfocuser_usb_tokens());
 }
 }  // namespace
-#endif
 
-std::vector<QFocuserPortInfo> enumerate_qfocuser_ports() {
+std::vector<QFocuserPortInfo> enumerate_qfocuser_ports(const catalog::AttachedDeviceRoots& roots) {
     std::vector<QFocuserPortInfo> results;
 
-#ifndef _WIN32
     std::set<std::string> probed;
 
     struct Candidate {
@@ -367,9 +357,8 @@ std::vector<QFocuserPortInfo> enumerate_qfocuser_ports() {
         }
     };
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+    if (alpacacore::util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
             // udev name seen on hardware: usb-GigaDevice_GD32-CDC_ACM_<serial>-if00
             const bool is_candidate = (name.find("GigaDevice") != std::string::npos) ||
@@ -390,13 +379,13 @@ std::vector<QFocuserPortInfo> enumerate_qfocuser_ports() {
     // and only one gets a symlink, so the other is visible only here. It is
     // filtered by USB descriptor and deduped against the by-id pass above.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyACM" + std::to_string(i);
+        const std::filesystem::path port = roots.dev / ("ttyACM" + std::to_string(i));
         if (!alpacacore::util::path_exists(port)) continue;
         std::error_code canon_ec;
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_qfocuser_candidate(resolved)) continue;
+        if (!raw_port_looks_like_qfocuser_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         add_candidate(resolved, "");
     }
@@ -428,7 +417,6 @@ std::vector<QFocuserPortInfo> enumerate_qfocuser_ports() {
                                      ", board " + std::to_string(infos[i].board_version) + ")");
         results.push_back({c.path, c.name, infos[i]});
     }
-#endif
 
     return results;
 }
@@ -444,9 +432,8 @@ public:
             throw AlpacaException("Q-Focuser already connected", AlpacaError::InvalidOperation);
         }
         config_ = config;
-        link_lost_.store(false);
         last_reply_idx_ = -2;
-        open_port_locked();
+        open_port_locked();  // a newly opened link: its loss verdict starts clear
 
         QFocuserDeviceInfo info;
         bool success = false;
@@ -454,6 +441,8 @@ public:
         in_connect_ = true;
         for (int attempt = 0; attempt < kHandshakeRetries && !success; ++attempt) {
             std::this_thread::sleep_for(std::chrono::milliseconds(attempt == 0 ? 100 : 500));
+            // Each attempt judges the link afresh: the one-off hangup an earlier attempt met must not fail this one.
+            link_.clear_loss();
             try {
                 // INDI retries once when the first reply is not idx 1: the
                 // firmware can answer a fresh open with a stale or reboot
@@ -468,6 +457,9 @@ public:
             }
         }
         in_connect_ = false;
+        // The handshake retries absorb a half-enumerated node's one-off hangup at open (see fail_link_locked()), so
+        // a loss seen inside it is not a loss of this connection, and a connect that failed keeps none either.
+        link_.clear_loss();
         if (!success) {
             close_port_locked();
             throw AlpacaException("Q-Focuser handshake failed after " + std::to_string(kHandshakeRetries) +
@@ -486,6 +478,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         connected_ = false;  // state first, then the close (#1202)
         close_port_locked();
+        link_.clear_loss();  // decision 0009 rule 5: a Disconnect clears the verdict
     }
 
     bool is_connected() const {
@@ -494,8 +487,9 @@ public:
     }
 
     // Lock-free on purpose: the driver's get_connected() is a FAST-timing
-    // property and must not queue behind an in-flight transaction.
-    bool link_alive() const noexcept { return !link_lost_.load(); }
+    // property and must not queue behind an in-flight transaction. The latch is
+    // the util::SerialLink verdict (#2262), kept across the port release.
+    bool link_alive() const noexcept { return !link_.lost(); }
 
     std::int32_t get_position() {
         auto fields = poll_exchange("{\"cmd_id\":5}", kCmdPosition, config_.serial_timeout_ms);
@@ -505,8 +499,6 @@ public:
         }
         return pos;
     }
-
-    QFocuserTelemetry get_telemetry() { return get_telemetry(config_.serial_timeout_ms); }
 
     QFocuserTelemetry get_telemetry(int timeout_ms) {
         auto fields = poll_exchange("{\"cmd_id\":4}", kCmdTelemetry, timeout_ms);
@@ -603,7 +595,8 @@ private:
         for (;;) {
             give_way_cv_.wait(lock, [this] { return commands_waiting_.load() == 0; });
             ensure_connected_locked();  // a command that met a lost link released the port meanwhile
-            if (auto fields = exchange_locked(cmd, expected_idx, timeout_ms, -2, true)) return std::move(*fields);
+            auto fields = exchange_locked(cmd, expected_idx, timeout_ms, -2, true);
+            if (!fields.empty()) return fields;
         }
     }
 
@@ -617,7 +610,6 @@ private:
     // connected device holds is refused before it is opened, and the reason
     // (naming the holder) is the connect refusal the client sees.
     void open_port_locked() {
-#ifndef _WIN32
         std::string error;
         link_ = util::SerialLink::open(config_.serial_port, util::SerialClaimKind::Link, kSerialOwner, configure_tty,
                                        &error);
@@ -626,17 +618,12 @@ private:
         }
         serial_fd_ = link_.fd();
         tcflush(serial_fd_, TCIOFLUSH);
-#else
-        throw AlpacaException("Q-Focuser driver is Linux-only", AlpacaError::DriverException);
-#endif
     }
 
     // The alias first, then the link (TIOCNXCL, close, registry claim).
     void close_port_locked() {
-#ifndef _WIN32
         serial_fd_ = -1;
         link_.close();
-#endif
     }
 
     // Send one command and return the parsed reply whose "idx" is
@@ -645,19 +632,19 @@ private:
     // skipped until the deadline.
     // The port is gone (unplug / re-enumeration): the #445 shape. A removed
     // node never comes back on this fd, and holding it keeps the kernel from
-    // reusing the name when the focuser is replugged, so release it now,
-    // latch link_lost_ (a lock-free flag the driver's Connected getter reads,
-    // since this is a request/response wrapper with no background reader to
-    // keep link health current), and fail the call with NotConnected. Only a
-    // new connect() clears the latch. While connect() itself is still inside
-    // its handshake loop the port is NOT released and nothing is latched: a
-    // half-enumerated CDC-ACM node can POLLHUP once at open time, and the
-    // retry loop exists to absorb exactly that; connect() closes the port
-    // itself if every attempt fails. Caller holds mutex_. Always throws.
+    // reusing the name when the focuser is replugged, so release it now and
+    // fail the call with NotConnected. The link has already latched its
+    // verdict (util::SerialLink::lost(), #2262), a lock-free flag the driver's
+    // Connected getter reads, since this is a request/response wrapper with no
+    // background reader to keep link health current; the release keeps it, and
+    // only a new connect() or a disconnect() clears it. While connect() itself is still inside
+    // its handshake loop the port is NOT released: a half-enumerated CDC-ACM
+    // node can POLLHUP once at open time, and the retry loop exists to absorb
+    // exactly that; connect() clears the verdict after the loop and closes the
+    // port itself if every attempt fails. Caller holds mutex_. Always throws.
     [[noreturn]] void fail_link_locked() {
         if (!in_connect_) {
             ALPACA_LOG_ERROR(kLogTag, "Q-Focuser link lost on " + config_.serial_port + " (port released)");
-            link_lost_.store(true);
             connected_ = false;
             close_port_locked();
         }
@@ -666,33 +653,24 @@ private:
 
     std::map<std::string, std::string> transact_locked(const std::string& cmd, int expected_idx, int timeout_ms,
                                                        int alt_idx = -2) {
-        auto fields = exchange_locked(cmd, expected_idx, timeout_ms, alt_idx, false);
-        if (!fields.has_value()) {
-            // Unreachable: only a give-way exchange returns nullopt.
-            throw AlpacaException("Q-Focuser exchange for " + cmd + " returned no reply", AlpacaError::DriverException);
-        }
-        return std::move(*fields);
+        return exchange_locked(cmd, expected_idx, timeout_ms, alt_idx, false);
     }
 
-    // transact_locked(), and with @p give_way (a state-poll read, #3244) nullopt when a client command is waiting
-    // for the port: before the write, or within kGiveWayCheckMs while the read waits for its reply. Never nullopt
-    // without @p give_way.
-    std::optional<std::map<std::string, std::string>> exchange_locked(const std::string& cmd, int expected_idx,
-                                                                      int timeout_ms, int alt_idx, bool give_way) {
-#ifndef _WIN32
-        if (give_way && commands_waiting_.load() > 0) return std::nullopt;
-        if (serial_fd_ < 0) {
-            // The port was released by an earlier link-loss detection (below)
-            // and nothing has reconnected since.
-            throw AlpacaException("Q-Focuser link lost on " + config_.serial_port, AlpacaError::NotConnected);
-        }
+    // transact_locked(), and with @p give_way (a state-poll read, #3244) an empty map when a client command is
+    // waiting for the port: before the write, or within kGiveWayCheckMs while the read waits for its reply. A reply
+    // is never empty (it holds at least "idx"), so the caller tells a give-way apart by that.
+    std::map<std::string, std::string> exchange_locked(const std::string& cmd, int expected_idx, int timeout_ms,
+                                                       int alt_idx, bool give_way) {
+        if (give_way && commands_waiting_.load() > 0) return {};
+        // The port is open here: connect() opens it first, and every other caller checks connected_, which a
+        // link-loss release clears with the close (fail_link_locked()).
         ALPACA_LOG_TRACE(kLogTag, "Q-Focuser command: " + cmd);
         tcflush(serial_fd_, TCIOFLUSH);
-        if (!util::tty_write_all(serial_fd_, cmd.c_str(), cmd.size())) {
+        if (!link_.write_all(cmd)) {
             const int err = errno;
             // A write is as good a witness of a removed node as a read
-            // (driver-lifecycle.instructions.md #445: EIO/ENXIO/ENODEV/EBADF from either side).
-            if (err == EIO || err == ENXIO || err == ENODEV || err == EBADF) fail_link_locked();
+            // (driver-lifecycle.instructions.md #445; the link's verdict, util::is_serial_loss_errno()).
+            if (link_.lost()) fail_link_locked();
             throw AlpacaException("Q-Focuser write failed: " + util::errno_string(err), AlpacaError::DriverException);
         }
         // The bounded drain (util::tty_drain_bounded) forces the command out as
@@ -711,7 +689,8 @@ private:
                                   AlpacaError::DriverException);
         }
         static const char kick = '\n';
-        (void)util::tty_write_all(serial_fd_, &kick, sizeof(kick));
+        (void)link_.write_all(&kick, sizeof(kick));
+        if (link_.lost()) fail_link_locked();  // the kick met the removed node first
         // #2042: this command's idx repeats the last reply's, so the first matching reply is that stale one and
         // the kicked fresh one follows; `stale` holds the first match while the read goes on for the second.
         // last_reply_idx_ is -2 after a connect and the default alt_idx is -2 too: a reply idx is never negative
@@ -719,7 +698,6 @@ private:
         const bool repeats = last_reply_idx_ >= 0 && (last_reply_idx_ == expected_idx || last_reply_idx_ == alt_idx);
         std::optional<std::map<std::string, std::string>> stale;
         std::int32_t stale_idx = -2;  // the stale reply's own idx: what the firmware holds when no fresh one comes
-        std::chrono::steady_clock::time_point fresh_deadline{};
         auto finish = [&](std::int32_t idx) { last_reply_idx_ = idx; };
         bool kick_soon = false;  // a reply was skipped: kick after kSkippedReplyKickMs, not kKickSliceMs (#3244)
         // A client command is waiting for the port (#3244). The firmware still answers this command, and that reply
@@ -732,33 +710,28 @@ private:
             finish(expected_idx);
             return true;
         };
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        // Cut to the fresh reply's window once a first match is held; the first match is returned after the loop.
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         while (std::chrono::steady_clock::now() < deadline) {
-            if (gives_way()) return std::nullopt;
+            if (gives_way()) return {};
             bool link_dead = false;
             const auto slice_start = std::chrono::steady_clock::now();
             int slice_ms = kick_soon ? kSkippedReplyKickMs : kKickSliceMs;
             kick_soon = false;
             if (stale.has_value()) {
-                const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(fresh_deadline - slice_start);
-                if (left.count() <= 0) {
-                    finish(stale_idx);
-                    return stale;
-                }
-                slice_ms = static_cast<int>(std::min<long long>(slice_ms, left.count()));
+                // Read no further than the window's end.
+                const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - slice_start).count();
+                slice_ms = static_cast<int>(std::clamp<long long>(left, 0, slice_ms));
             }
-            const std::string reply =
-                read_json_object(serial_fd_, slice_ms, link_dead, give_way ? &commands_waiting_ : nullptr);
+            const std::string reply = read_json_object([this](char* c, int ms) { return link_.read(c, 1, ms); },
+                                                       slice_ms, link_dead, give_way ? &commands_waiting_ : nullptr);
             if (link_dead) fail_link_locked();
             if (reply.empty()) {
-                if (gives_way()) return std::nullopt;
+                if (gives_way()) return {};
                 if (stale.has_value()) {
-                    // No fresh reply inside the window: the link is not one behind (or the fresh reply was lost),
-                    // so the first match stands. No re-kick: a kick only re-transmits what is already read.
-                    if (std::chrono::steady_clock::now() >= fresh_deadline) {
-                        finish(stale_idx);
-                        return stale;
-                    }
+                    // No fresh reply yet. The first match is returned once the window has run out: the link is not
+                    // one behind (or the fresh reply was lost). No re-kick: a kick only re-transmits what is
+                    // already read.
                     continue;
                 }
                 // Fallback: the proactive kick did not clock the reply out
@@ -772,7 +745,8 @@ private:
                 if (slice_elapsed < std::chrono::milliseconds(kEmptyReplyPauseMs)) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(kEmptyReplyPauseMs) - slice_elapsed);
                 }
-                (void)util::tty_write_all(serial_fd_, &kick, sizeof(kick));
+                (void)link_.write_all(&kick, sizeof(kick));
+                if (link_.lost()) fail_link_locked();
                 continue;
             }
             ALPACA_LOG_TRACE(kLogTag, "Q-Focuser reply: " + printable(reply));
@@ -796,7 +770,8 @@ private:
                 if (repeats && !stale.has_value()) {
                     stale = std::move(fields);
                     stale_idx = idx;
-                    fresh_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kFreshReplyWaitMs);
+                    deadline = std::min(
+                        deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(kFreshReplyWaitMs));
                     continue;
                 }
                 finish(idx);
@@ -808,25 +783,14 @@ private:
         }
         if (stale.has_value()) {
             finish(stale_idx);
-            return stale;
+            return *stale;
         }
         throw AlpacaException("Q-Focuser timed out waiting for reply to " + cmd, AlpacaError::DriverException);
-#else
-        (void)cmd;
-        (void)expected_idx;
-        (void)timeout_ms;
-        (void)alt_idx;
-        (void)give_way;
-        throw AlpacaException("Q-Focuser driver is Linux-only", AlpacaError::DriverException);
-#endif
     }
 
     mutable std::mutex mutex_;
     QFocuserConnectionConfig config_;
     bool connected_ = false;
-    // Latched by transact_locked() when the port dies mid-session; cleared by
-    // connect(). Atomic so link_alive() never takes mutex_ (issue #527).
-    std::atomic<bool> link_lost_{false};
     bool in_connect_ = false;  // guarded by mutex_; see fail_link_locked()
     // The idx of the last reply a transaction returned (#2042): the one the firmware re-transmits on the next
     // command's OUT. -2 after a connect (no reply yet); a timeout leaves it, since the firmware's held reply is
@@ -837,10 +801,10 @@ private:
     // mutex_ for it to reach zero.
     std::atomic<int> commands_waiting_{0};
     std::condition_variable give_way_cv_;
-#ifndef _WIN32
-    util::SerialLink link_;  // the connected port (#1202): registry claim + fd + TIOCEXCL
-    int serial_fd_ = -1;     // link_.fd() while the link is open, else -1
-#endif
+    // The connected port (#1202): registry claim + fd + TIOCEXCL, and the lost-link verdict link_alive() reads
+    // (#2262, issue #527's latch), kept across the port release until the next connect() or a disconnect().
+    util::SerialLink link_;
+    int serial_fd_ = -1;  // link_.fd() while the link is open, else -1
 };
 
 QFocuserProtocolWrapper::QFocuserProtocolWrapper() : impl_(std::make_unique<Impl>()) {}
@@ -853,7 +817,6 @@ void QFocuserProtocolWrapper::disconnect() { impl_->disconnect(); }
 bool QFocuserProtocolWrapper::is_connected() const { return impl_->is_connected(); }
 bool QFocuserProtocolWrapper::link_alive() const noexcept { return impl_->link_alive(); }
 std::int32_t QFocuserProtocolWrapper::get_position() { return impl_->get_position(); }
-QFocuserTelemetry QFocuserProtocolWrapper::get_telemetry() { return impl_->get_telemetry(); }
 QFocuserTelemetry QFocuserProtocolWrapper::get_telemetry(int timeout_ms) { return impl_->get_telemetry(timeout_ms); }
 void QFocuserProtocolWrapper::move_to(std::int32_t position) { impl_->move_to(position); }
 void QFocuserProtocolWrapper::halt() { impl_->halt(); }
@@ -861,5 +824,10 @@ void QFocuserProtocolWrapper::set_reverse(bool reversed) { impl_->set_reverse(re
 void QFocuserProtocolWrapper::set_speed(int speed) { impl_->set_speed(speed); }
 void QFocuserProtocolWrapper::set_hold_force(bool enabled) { impl_->set_hold_force(enabled); }
 void QFocuserProtocolWrapper::set_hold_current(int ihold, int irun) { impl_->set_hold_current(ihold, irun); }
+
+const std::vector<std::string>& qfocuser_usb_tokens() {
+    static const std::vector<std::string> tokens{"28e9", "GigaDevice", "GD32"};
+    return tokens;
+}
 
 }  // namespace alpacacore::vendor::qhy

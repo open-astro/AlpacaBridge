@@ -40,6 +40,7 @@
 // generated from them and cannot omit an entry without failing to compile.
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/touptek/shared_open_refs.h>
 #include <alpacacore/vendor/touptek/touptek_sdk_wrapper.h>
 
@@ -58,7 +59,7 @@
     X(StartPullModeWithCallback)               \
     X(Stop)                                    \
     X(Trigger)                                 \
-    X(WaitImageV4)                             \
+    X(PullImageV4)                             \
     X(get_ExpTimeRange)                        \
     X(get_ExpoTime)                            \
     X(put_ExpoTime)                            \
@@ -76,6 +77,9 @@
     X(get_Temperature)                         \
     X(get_SerialNumber)                        \
     X(get_FwVersion)                           \
+    X(get_HwVersion)                           \
+    X(get_FpgaVersion)                         \
+    X(get_ProductionDate)                      \
     X(get_PixelSize)                           \
     X(ST4PlusGuide)                            \
     X(ST4PlusGuideState)                       \
@@ -126,13 +130,9 @@ namespace alpacacore::vendor::touptek {
 namespace toupcam_family_detail {
 
 // HRESULT is `int` in every family SDK on Linux; the values are the Windows
-// HRESULT codes, compared as unsigned.
+// HRESULT codes, compared as unsigned. Only failures (hr < 0) reach it.
 inline std::string hresult_to_string(int hr) {
     switch (static_cast<unsigned>(hr)) {
-        case 0x00000000u:
-            return "S_OK";
-        case 0x00000001u:
-            return "S_FALSE";
         case 0x8000ffffu:
             return "E_UNEXPECTED";
         case 0x80004001u:
@@ -190,7 +190,7 @@ inline int map_hresult(int hr) {
 }
 
 constexpr int kS_OK = 0;
-constexpr unsigned kE_TIMEOUT = 0x8001011fu;
+constexpr unsigned kE_PENDING = 0x8000000au;
 
 }  // namespace toupcam_family_detail
 
@@ -245,8 +245,8 @@ public:
             }
             ToupCameraInfo info;
             info.index = camera_index++;
-            info.id = arr[i].id;
-            info.name = arr[i].displayname;
+            info.id = util::sdk_text(arr[i].id);
+            info.name = util::sdk_text(arr[i].displayname);
             // model is guaranteed non-null by the guard at the top of the loop.
             info.model_name = arr[i].model->name ? arr[i].model->name : "";
             info.flags = arr[i].model->flag;
@@ -326,20 +326,19 @@ public:
         check(Api::Trigger(handle, n_frames), "Trigger");
     }
 
-    // Returns true if a frame was delivered within timeout_ms. Throws on
-    // non-timeout errors. On success, actual_width/height carry the frame
-    // dimensions reported by the SDK.
-    bool wait_image(HToupcam handle, unsigned timeout_ms, void* buffer, int bits, int row_pitch, unsigned& actual_width,
+    // Non-blocking: false when no frame is waiting (E_PENDING). Throws on any
+    // other error. On success, actual_width/height carry the frame dimensions
+    // reported by the SDK.
+    bool pull_image(HToupcam handle, void* buffer, int bits, int row_pitch, unsigned& actual_width,
                     unsigned& actual_height) override {
-        // Do NOT hold the wrapper mutex across WaitImageV4 — it blocks until a
-        // frame is ready (or timeout), and we need the disconnect path to be
-        // able to call Stop without waiting for the exposure to finish.
+        // Not under the wrapper mutex: the call copies a whole frame, and a
+        // pulse guide or a stop must not queue behind that copy.
         typename Api::FrameInfoV4 info{};
-        const int hr = Api::WaitImageV4(handle, timeout_ms, buffer, 0, bits, row_pitch, &info);
-        if (static_cast<unsigned>(hr) == toupcam_family_detail::kE_TIMEOUT) {
+        const int hr = Api::PullImageV4(handle, buffer, 0, bits, row_pitch, &info);
+        if (static_cast<unsigned>(hr) == toupcam_family_detail::kE_PENDING) {
             return false;
         }
-        check(hr, "WaitImageV4");
+        check(hr, "PullImageV4");
         actual_width = info.v3.width;
         actual_height = info.v3.height;
         return true;
@@ -633,20 +632,54 @@ public:
     // Camera metadata --------------------------------------------------------
     std::string get_serial_number(HToupcam handle) override {
         std::lock_guard<std::mutex> lock(mutex_);
+        // The SDK writes at most sn[32] and does not promise a terminator.
         char sn[32] = {};
         if (Api::get_SerialNumber(handle, sn) < 0) {
             return "";
         }
-        return std::string(sn);
+        return util::sdk_text(sn);
     }
 
+    // The SDK writes at most fwver[16], hwver[16], fpgaver[16] and pdate[10] (the
+    // parameter sizes of Toupcam_get_FwVersion, _HwVersion, _FpgaVersion and
+    // _ProductionDate in toupcam.h, and of the Altaircam_ ones in altaircam.h); one
+    // byte more than that stays zero, so the text is terminated whatever the SDK
+    // writes. A refusal (a model without the value) is an empty string, never the
+    // buffer.
     std::string get_firmware_version(HToupcam handle) override {
         std::lock_guard<std::mutex> lock(mutex_);
-        char fw[16] = {};
+        char fw[17] = {};
         if (Api::get_FwVersion(handle, fw) < 0) {
             return "";
         }
         return std::string(fw);
+    }
+
+    std::string get_hw_version(HToupcam handle) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        char text[17] = {};
+        if (Api::get_HwVersion(handle, text) < 0) {
+            return "";
+        }
+        return std::string(text);
+    }
+
+    std::string get_fpga_version(HToupcam handle) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        char text[17] = {};
+        if (Api::get_FpgaVersion(handle, text) < 0) {
+            return "";
+        }
+        return std::string(text);
+    }
+
+    std::string get_production_date(HToupcam handle) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        char text[11] = {};
+        if (Api::get_ProductionDate(handle, text) < 0) {
+            return "";
+        }
+        return std::string(text);
     }
 
     void get_pixel_size(HToupcam handle, unsigned resolution_index, float& x, float& y) override {
@@ -697,8 +730,8 @@ public:
             }
             ToupFocuserInfo info;
             info.index = focuser_index++;
-            info.id = arr[i].id;
-            info.name = arr[i].displayname;
+            info.id = util::sdk_text(arr[i].id);
+            info.name = util::sdk_text(arr[i].displayname);
             info.model_name = arr[i].model->name ? arr[i].model->name : "";
             info.flags = flags;
             result.push_back(std::move(info));
@@ -754,8 +787,8 @@ public:
             }
             ToupFilterWheelInfo info;
             info.index = wheel_index++;
-            info.id = arr[i].id;
-            info.name = arr[i].displayname;
+            info.id = util::sdk_text(arr[i].id);
+            info.name = util::sdk_text(arr[i].displayname);
             info.model_name = arr[i].model->name ? arr[i].model->name : "";
             info.flags = flags;
             result.push_back(std::move(info));

@@ -83,33 +83,32 @@ std::vector<std::int32_t> transpose_xy(const std::vector<std::int32_t>& data, st
     return out;
 }
 
-std::string build_image_array_payload(const alpacacore::ImageArray& image, int type, const DeviceCall& call) {
+// Writes the JSON ImageArray into `body`, which the caller owns (an empty string).
+void build_image_array_payload(const alpacacore::ImageArray& image, int type, const DeviceCall& call,
+                               std::string& body) {
     const ImageShape shape = validate_image_shape(image);
-    validate_image_data_length(image, shape);
     constexpr std::size_t kBaseJsonSize = 256;
     constexpr auto kMaxSize = std::numeric_limits<std::size_t>::max();
+    // One bracket pair per column, one for the outer array and, at rank 3, one per pixel:
+    // validate_image_shape() bounds width and height by INT_MAX, so the count stays under
+    // (INT_MAX + 1)^2 and twice that fits a size_t.
+    constexpr auto kMaxSide = static_cast<std::size_t>(std::numeric_limits<int>::max()) + 1;
+    static_assert(kMaxSide * kMaxSide <= (kMaxSize - kBaseJsonSize) / 2, "JSON bracket count must not overflow");
+    const std::size_t pixels = shape.element_count / shape.channels;
+    const std::size_t bracket_groups = shape.width + 1 + (image.rank == 3 ? pixels : 0);
+    const std::size_t fixed_json_size = kBaseJsonSize + bracket_groups * 2;
+    // Bounded with the widest value ("-2147483648" and its delimiter) before the data
+    // length is checked, as the ImageBytes builder does, so the bound needs no data.
+    constexpr std::size_t kMaxBytesPerValue = 12;
+    if (shape.element_count > (kMaxSize - fixed_json_size) / kMaxBytesPerValue) {
+        throw_invalid_camera_image("JSON payload size overflows addressable memory");
+    }
+    validate_image_data_length(image, shape);
     const auto [min_value, max_value] = std::minmax_element(image.data.begin(), image.data.end());
     const std::size_t max_value_chars = std::max(std::to_string(*min_value).size(), std::to_string(*max_value).size());
     const std::size_t bytes_per_value = max_value_chars + 1;  // one delimiter per value
-    const std::size_t pixels = shape.element_count / shape.channels;
-    std::size_t bracket_groups = shape.width + 1;
-    if (image.rank == 3) {
-        if (pixels > kMaxSize - bracket_groups) {
-            throw_invalid_camera_image("JSON payload size overflows addressable memory");
-        }
-        bracket_groups += pixels;
-    }
-    if (bracket_groups > (kMaxSize - kBaseJsonSize) / 2) {
-        throw_invalid_camera_image("JSON payload size overflows addressable memory");
-    }
-    const std::size_t fixed_json_size = kBaseJsonSize + bracket_groups * 2;
-    if (shape.element_count > (kMaxSize - fixed_json_size) / bytes_per_value) {
-        throw_invalid_camera_image("JSON payload size overflows addressable memory");
-    }
-    const std::size_t estimate = fixed_json_size + shape.element_count * bytes_per_value;
 
-    std::string body;
-    body.reserve(estimate);
+    body.reserve(fixed_json_size + shape.element_count * bytes_per_value);
     body.append(call.success_head());
     body.append(",\"Type\":");
     append_int(body, type);
@@ -166,7 +165,6 @@ std::string build_image_array_payload(const alpacacore::ImageArray& image, int t
     }
 
     body.push_back('}');
-    return body;
 }
 
 constexpr std::uint32_t kImageTypeInt16 = 1;
@@ -177,31 +175,16 @@ constexpr std::uint32_t kImageTypeUInt16 = 8;
 constexpr std::uint32_t kImageBytesMetadataVersion = 1;
 constexpr std::size_t kImageBytesMetadataSize = 11 * sizeof(std::uint32_t);
 
+// The camera's ImageArray is Int32 (the image element type); the transmission type is
+// the narrowest that holds the data, and bytes_per_element is always set with it.
 struct ImageBytesFormat {
     std::uint32_t image_element_type = kImageTypeInt32;
     std::uint32_t transmission_element_type = kImageTypeUInt16;
     std::size_t bytes_per_element = sizeof(std::uint16_t);
 };
 
-ImageBytesFormat choose_image_bytes_format(const alpacacore::ImageArray& image, std::uint32_t image_element_type) {
+ImageBytesFormat choose_image_bytes_format(const alpacacore::ImageArray& image) {
     ImageBytesFormat format;
-    format.image_element_type = image_element_type;
-
-    if (image_element_type == kImageTypeByte) {
-        format.transmission_element_type = kImageTypeByte;
-        format.bytes_per_element = sizeof(std::uint8_t);
-        return format;
-    }
-    if (image_element_type == kImageTypeUInt16) {
-        format.transmission_element_type = kImageTypeUInt16;
-        format.bytes_per_element = sizeof(std::uint16_t);
-        return format;
-    }
-    if (image_element_type == kImageTypeInt16) {
-        format.transmission_element_type = kImageTypeInt16;
-        format.bytes_per_element = sizeof(std::int16_t);
-        return format;
-    }
 
     if (image.data.empty()) {
         format.transmission_element_type = kImageTypeUInt16;
@@ -240,38 +223,19 @@ void append_uint32_le(std::string& out, std::uint32_t value) {
     out.append(bytes, sizeof(bytes));
 }
 
-std::string build_image_bytes_payload(const alpacacore::ImageArray& image, const ImageBytesFormat& format,
-                                      const DeviceCall& call) {
+// Writes the ImageBytes payload into `body`, which the caller owns (an empty string).
+void build_image_bytes_payload(const alpacacore::ImageArray& image, const ImageBytesFormat& format,
+                               const DeviceCall& call, std::string& body) {
     const ImageShape shape = validate_image_shape(image);
     constexpr auto kMaxSize = std::numeric_limits<std::size_t>::max();
-    std::size_t expected_bytes_per_element = 0;
-    switch (format.transmission_element_type) {
-        case kImageTypeByte:
-            expected_bytes_per_element = sizeof(std::uint8_t);
-            break;
-        case kImageTypeUInt16:
-            expected_bytes_per_element = sizeof(std::uint16_t);
-            break;
-        case kImageTypeInt16:
-            expected_bytes_per_element = sizeof(std::int16_t);
-            break;
-        case kImageTypeInt32:
-            expected_bytes_per_element = sizeof(std::int32_t);
-            break;
-        default:
-            throw_invalid_camera_image("unsupported transmission element type");
-    }
-    if (format.bytes_per_element != expected_bytes_per_element) {
-        throw_invalid_camera_image("transmission element size does not match its type");
-    }
-    if (shape.element_count > (kMaxSize - kImageBytesMetadataSize) / expected_bytes_per_element) {
+    const std::size_t bytes_per_element = format.bytes_per_element;
+    if (shape.element_count > (kMaxSize - kImageBytesMetadataSize) / bytes_per_element) {
         throw_invalid_camera_image("payload size overflows addressable memory");
     }
     validate_image_data_length(image, shape);
-    const std::size_t data_bytes = shape.element_count * expected_bytes_per_element;
+    const std::size_t data_bytes = shape.element_count * bytes_per_element;
     const std::size_t payload_size = kImageBytesMetadataSize + data_bytes;
 
-    std::string body;
     body.reserve(payload_size);
 
     append_uint32_le(body, kImageBytesMetadataVersion);
@@ -322,7 +286,7 @@ std::string build_image_bytes_payload(const alpacacore::ImageArray& image, const
                 output[1] = static_cast<char>((packed >> 8) & 0xFF);
             });
             break;
-        case kImageTypeInt32:
+        default:  // kImageTypeInt32, the one other type choose_image_bytes_format() picks
             pack_pixels([](char* output, std::int32_t value) {
                 const auto packed = static_cast<std::uint32_t>(value);
                 for (unsigned shift = 0; shift < 32; shift += 8) {
@@ -330,11 +294,7 @@ std::string build_image_bytes_payload(const alpacacore::ImageArray& image, const
                 }
             });
             break;
-        default:
-            throw_invalid_camera_image("unsupported transmission element type");
     }
-
-    return body;
 }
 
 }  // namespace
@@ -346,12 +306,12 @@ bool accepts_imagebytes(std::string_view accept_header) {
 ImagePayload build(const alpacacore::ImageArray& image, std::string_view accept_header, const DeviceCall& call) {
     ImagePayload payload;
     if (accepts_imagebytes(accept_header)) {
-        const ImageBytesFormat format = choose_image_bytes_format(image, kImageTypeInt32);
+        const ImageBytesFormat format = choose_image_bytes_format(image);
         payload.content_type = "application/imagebytes";
-        payload.body = build_image_bytes_payload(image, format, call);
+        build_image_bytes_payload(image, format, call, payload.body);
     } else {
         payload.content_type = "application/json";
-        payload.body = build_image_array_payload(image, 2, call);
+        build_image_array_payload(image, 2, call, payload.body);
     }
     return payload;
 }
@@ -381,29 +341,30 @@ std::map<BuildKey, std::shared_ptr<InFlight>> g_inflight;
 // the encoded body (about 1.3 GB for a 6000x4000 colour JSON frame) but not two.
 std::mutex g_build_mutex;
 
-void write_uint32_le(std::string& out, std::size_t offset, std::uint32_t value) {
+void write_uint32_le(std::string& out, std::size_t offset, std::uint32_t value) noexcept {
     for (unsigned i = 0; i < 4; ++i) {
         out[offset + i] = static_cast<char>((value >> (8 * i)) & 0xFF);
     }
 }
 
+// The builder's ImageBytes metadata with this request's transaction ids.
+std::string imagebytes_head(const SharedBuild& build, std::uint32_t client_tx_id, std::uint32_t server_tx_id) {
+    std::string head = build.body.substr(0, kImageBytesMetadataSize);
+    write_uint32_le(head, 8, client_tx_id);
+    write_uint32_le(head, 12, server_tx_id);
+    return head;
+}
+
 // The builder's body with this request's transaction ids: a head of its own and
 // the rest of the shared body as the tail, so N joined GETs hold one frame, not N.
+// The tail aliases the SharedBuild: it keeps the whole build alive and points at its body.
 ImagePayload materialize(const std::shared_ptr<const SharedBuild>& build, const DeviceCall& call) {
-    ImagePayload payload;
-    payload.content_type = build->content_type;
     if (build->imagebytes) {
-        payload.body = build->body.substr(0, kImageBytesMetadataSize);
-        write_uint32_le(payload.body, 8, call.client_tx_id());
-        write_uint32_le(payload.body, 12, call.server_tx_id());
-        payload.tail_offset = kImageBytesMetadataSize;
-    } else {
-        payload.body = call.success_head();
-        payload.tail_offset = build->json_head_len;
+        return {build->content_type, imagebytes_head(*build, call.client_tx_id(), call.server_tx_id()),
+                std::shared_ptr<const std::string>(build, &build->body), kImageBytesMetadataSize};
     }
-    // Aliasing: the tail keeps the whole SharedBuild alive and points at its body.
-    payload.tail = std::shared_ptr<const std::string>(build, &build->body);
-    return payload;
+    return {build->content_type, call.success_head(), std::shared_ptr<const std::string>(build, &build->body),
+            build->json_head_len};
 }
 
 }  // namespace

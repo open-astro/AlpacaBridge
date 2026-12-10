@@ -1,0 +1,103 @@
+FAKE REPORT: ConformU against FakePrimaLuceGiotto (simulated GIOTTO over a pseudo-terminal), not hardware. Not hardware validation.
+09:05:56.873 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+09:05:56.874                                              
+09:05:56.874 Operating system is Ubuntu 24.04.5 LTS, Processor is ARM 64bit, Application is 64bit.          
+09:05:56.874                                              
+09:05:56.874 Alpaca device:  (127.0.0.1:11111 CoverCalibrator/0)          
+09:05:56.874                                              
+09:05:56.874 CreateDevice                        INFO     Creating Alpaca device: IP address: 127.0.0.1, IP Port: 11111, Alpaca device number: 0
+09:05:56.882 CreateDevice                        INFO     Alpaca device created OK
+09:05:56.882 CreateDevice                        INFO     Successfully created driver
+09:05:57.946 CreateDevice                        OK       Found a valid interface version: 2
+09:05:57.946 CreateDevice                        OK       Driver instance created successfully
+09:05:57.946                                              
+09:05:57.946 Pre-connect checks                           
+09:05:57.946                                              
+09:05:57.946 Connect to device                            
+09:05:58.127 Connected                           OK       Connected to device successfully using Connected = True
+09:05:58.681 Connected                           OK       Disconnected from device successfully using Connected = False
+09:05:59.186 Connect                             OK       Connected to device successfully using Connect()
+09:05:59.186                                              
+09:05:59.187 Common Driver Methods                        
+09:05:59.187 InterfaceVersion                    OK       2
+09:05:59.187 Connected                           OK       True
+09:05:59.190 Description                         OK       PrimaLuceLab GIOTTO flat field panel over USB serial on /dev/pts/0, SN GIOTTO15000042
+09:05:59.191 DriverInfo                          OK       AlpacaCore PrimaLuceLab GIOTTO CoverCalibrator Driver
+09:05:59.192 DriverVersion                       OK       5.0.2
+09:05:59.192 Name                                OK       PrimaLuceLab GIOTTO
+09:05:59.192                                              
+09:05:59.195 SupportedActions                    OK       Driver returned an empty action list
+09:05:59.195 Action                              INFO     Conform cannot test the Action method
+09:05:59.195                                              
+09:05:59.198 DeviceState                         OK       Received 6 operational state properties.
+09:05:59.199 DeviceState                         OK         Brightness = 0
+09:05:59.199 DeviceState                         OK         CalibratorState = Off
+09:05:59.199 DeviceState                         OK         CoverState = NotPresent
+09:05:59.199 DeviceState                         OK         CalibratorChanging = False
+09:05:59.199 DeviceState                         OK         CoverMoving = False
+09:05:59.199 DeviceState                         OK         TimeStamp = 12/09/2026 09:05:59
+09:05:59.201 DeviceState                         OK       Found all expected operational properties
+09:05:59.201                                              
+09:05:59.201 Properties                                   
+09:05:59.203 CalibratorState                     OK       Off
+09:05:59.203 CoverState                          OK       NotPresent
+09:05:59.205 MaxBrightness                       OK       114
+09:05:59.206 Brightness                          OK       0
+09:05:59.207 CalibratorChanging                  OK       False
+09:05:59.207 CoverMoving                         OK       False
+09:05:59.207                                              
+09:05:59.207 Methods                                      
+09:05:59.219 OpenCover                           OK       CoverStatus is 'NotPresent' and a NotImplementedException error was generated as expected
+09:05:59.221 CloseCover                          OK       CoverStatus is 'NotPresent' and a NotImplementedException error was generated as expected
+09:05:59.222 HaltCover                           OK       CoverStatus is 'NotPresent' and a NotImplementedException error was generated as expected
+09:05:59.230 CalibratorOn                        OK       CalibratorOn with brightness -1 threw an InvalidValueException as expected
+09:06:00.235 CalibratorOn                        OK       CalibratorOn with brightness 0 was successful. The asynchronous operation took 1.0 seconds
+09:06:01.239 CalibratorOn                        OK       CalibratorOn with brightness 28 was successful. The asynchronous operation took 1.0 seconds
+09:06:02.244 CalibratorOn                        OK       CalibratorOn with brightness 56 was successful. The asynchronous operation took 1.0 seconds
+09:06:03.247 CalibratorOn                        OK       CalibratorOn with brightness 85 was successful. The asynchronous operation took 1.0 seconds
+09:06:04.251 CalibratorOn                        OK       CalibratorOn with brightness 114 was successful. The asynchronous operation took 1.0 seconds
+09:06:04.252 CalibratorOn                        OK       CalibratorOn with brightness 115 threw an InvalidValueException as expected
+09:06:04.253 CalibratorOff                       OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
+09:06:04.254 CalibratorOff                       OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+09:06:04.254                                              
+09:06:04.254 Post-run Checks                              
+09:06:04.254 PostRunCheck                        INFO     Turning off the calibrator...
+09:06:04.256 PostRunCheck                        INFO     Calibrator off.
+09:06:04.256                                              
+09:06:04.256 Disconnect from device                       
+09:06:04.258 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+09:06:04.258                                              
+09:06:04.258 Conformance test has finished                
+09:06:04.258                                              
+09:06:04.258 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+09:06:04.258                                     
+09:06:04.258 Timing Summary                               See Help for further information.
+09:06:04.258 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+09:06:04.258 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+09:06:04.259 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+09:06:04.259 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+09:06:04.259                                              
+09:06:04.259 Connect                                      At 09:05:58.682 Connect              0.001 seconds. ✓ (STANDARD)
+09:06:04.259 InterfaceVersion                             At 09:05:59.187 InterfaceVersion     0.000 seconds. ✓ (FAST)
+09:06:04.259 Connected                                    At 09:05:59.187 Connected            0.001 seconds. ✓ (FAST)
+09:06:04.259 Description                                  At 09:05:59.190 Description          0.003 seconds. ✓ (FAST)
+09:06:04.259 DriverInfo                                   At 09:05:59.191 DriverInfo           0.001 seconds. ✓ (FAST)
+09:06:04.259 DriverVersion                                At 09:05:59.192 DriverVersion        0.001 seconds. ✓ (FAST)
+09:06:04.259 Name                                         At 09:05:59.192 Name                 0.000 seconds. ✓ (FAST)
+09:06:04.259 SupportedActions                             At 09:05:59.195 SupportedActions     0.002 seconds. ✓ (FAST)
+09:06:04.259 DeviceState                                  At 09:05:59.198 DeviceState          0.004 seconds. ✓ (FAST)
+09:06:04.259 CalibratorState                              At 09:05:59.203 CalibratorState      0.002 seconds. ✓ (FAST)
+09:06:04.259 CoverState                                   At 09:05:59.203 CoverState           0.001 seconds. ✓ (FAST)
+09:06:04.259 MaxBrightness                                At 09:05:59.204 MaxBrightness        0.001 seconds. ✓ (FAST)
+09:06:04.259 Brightness                                   At 09:05:59.205 Brightness           0.001 seconds. ✓ (FAST)
+09:06:04.259 CalibratorChanging                           At 09:05:59.206 CalibratorChanging   0.001 seconds. ✓ (FAST)
+09:06:04.259 CoverMoving                                  At 09:05:59.207 CoverMoving          0.001 seconds. ✓ (FAST)
+09:06:04.259 CalibratorOn                                 At 09:05:59.231 CalibratorOn         0.001 seconds. ✓ (STANDARD)
+09:06:04.259 CalibratorOn                                 At 09:06:00.236 CalibratorOn         0.001 seconds. ✓ (STANDARD)
+09:06:04.259 CalibratorOn                                 At 09:06:01.240 CalibratorOn         0.001 seconds. ✓ (STANDARD)
+09:06:04.259 CalibratorOn                                 At 09:06:02.244 CalibratorOn         0.001 seconds. ✓ (STANDARD)
+09:06:04.259 CalibratorOn                                 At 09:06:03.248 CalibratorOn         0.001 seconds. ✓ (STANDARD)
+09:06:04.259 CalibratorOff                                At 09:06:04.253 CalibratorOff        0.001 seconds. ✓ (STANDARD)
+09:06:04.259 Disconnect                                   At 09:06:04.257 Disconnect           0.001 seconds. ✓ (STANDARD)
+09:06:04.259                                              
+09:06:04.259 Congratulations, all members returned within their target response times!!          

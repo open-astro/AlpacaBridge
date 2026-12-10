@@ -286,6 +286,16 @@ TEST_CASE("Gemini Flat Panel Pro - concurrent connect/disconnect/operate stress"
     CHECK(guard.total_calls() > 0);
 }
 
+TEST_CASE("Gemini Flat Panel Lite - destruction joins a connect in flight",
+          "[gemini][flatpanel][covercalibrator][stress]") {
+    alpacacore::test::run_destruction_during_connect_stress_fresh_fake(
+        [] { return std::make_unique<FakeGeminiFlatPanel>(alpacacore::test::GeminiPanelFirmware::Lite); },
+        [](FakeGeminiFlatPanel& panel) {
+            return alpacacore::vendor::gemini::create_gemini_flatpanel(0, panel.slave_path(), 9600);
+        },
+        25);
+}
+
 TEST_CASE("Gemini Flat Panel Pro - destruction races an in-flight connect", "[gemini][covercalibrator][stress]") {
     // 25 not 100, same reasoning as the PDH destruction case above; fresh fake
     // per iteration for the same reason.

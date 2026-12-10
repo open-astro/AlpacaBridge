@@ -22,6 +22,11 @@
 #include <cstddef>
 #include <functional>
 #include <thread>
+#include <vector>
+
+namespace alpacahttp {
+class Response;
+}  // namespace alpacahttp
 
 namespace alpacahttp::detail {
 
@@ -99,8 +104,42 @@ public:
     ScopedJoinWakeHookForTest& operator=(const ScopedJoinWakeHookForTest&) = delete;
 };
 
+// Test-only. Installs a process-wide hook that the reactor calls once on its
+// way out of stop(), after its last poll and before its last look at the
+// connections it still holds, with their server-side descriptors. A test sends
+// a request on a parked connection there and waits for it to be readable.
+// Must be destroyed before any Server whose reactor may still be stopping.
+class ScopedReactorLastLookHookForTest {
+public:
+    explicit ScopedReactorLastLookHookForTest(std::function<void(const std::vector<int>&)> hook);
+    ~ScopedReactorLastLookHookForTest();
+
+    ScopedReactorLastLookHookForTest(const ScopedReactorLastLookHookForTest&) = delete;
+    ScopedReactorLastLookHookForTest& operator=(const ScopedReactorLastLookHookForTest&) = delete;
+};
+
+// Test-only. Installs a process-wide hook that serve_one_request() calls with
+// each response the router built, before the server decides whether the
+// connection persists. A test sets a header no handler sets today, or replaces
+// the response, to reach the server's guards against such handlers. What the
+// hook captures must outlive every Server that serves while it is installed.
+class ScopedRoutedResponseHookForTest {
+public:
+    explicit ScopedRoutedResponseHookForTest(std::function<void(Response&)> hook);
+    ~ScopedRoutedResponseHookForTest();
+
+    ScopedRoutedResponseHookForTest(const ScopedRoutedResponseHookForTest&) = delete;
+    ScopedRoutedResponseHookForTest& operator=(const ScopedRoutedResponseHookForTest&) = delete;
+};
+
 // Runs the installed join-wake hook, if any. Called by join_server_thread().
 void run_join_wake_hook();
+
+// Runs the installed routed-response hook, if any. Called by the worker.
+void run_routed_response_hook(Response& response);
+
+// Runs the installed reactor last-look hook, if any. Called by the reactor.
+void run_reactor_last_look_hook(const std::vector<int>& idle_fds);
 
 // Runs the installed worker-start hook, if any. Called by Server's worker.
 void run_worker_start_hook();

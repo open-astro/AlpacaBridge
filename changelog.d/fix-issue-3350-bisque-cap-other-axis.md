@@ -1,0 +1,3 @@
+### Fixed
+
+- **Bisque/TheSkyX: a MoveAxis cap stop leaves a newer jog on the other axis running** (AlpacaCore, issue #3350): the cap's DoCommand(10) stops both axes, and when the stop verified the driver cleared both axes' MoveAxis state and cancelled the other axis's cap. A MoveAxis on the other axis that started after the stop went out (while the stop was being verified) lost its moving flag, its lease and its cap while TheSkyX kept jogging it. The stop now records the other axis's cap ticket as it goes out, and the outcome clears that axis only while the ticket is still its latest arm, so the newer jog keeps reporting and is still stopped at its own time limit. Fake evidence only; ConformU not re-run.

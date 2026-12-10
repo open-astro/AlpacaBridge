@@ -1,0 +1,3 @@
+### Changed (internal)
+
+- **ToupTek AFW per-file line coverage no longer depends on timing** (AlpacaCore tests, issue #3443): the refused-loss `return;` in `lose_link_if_fault_stale_locked()` ran only when the read checked its stale fault before a Disconnect reset the status cache, so the main push run https://github.com/open-astro/AlpacaBridge/actions/runs/48506107164 failed "Require full per-file line coverage" with `touptek_filterwheel_driver.cpp: 281/282 lines covered, missed 454`. A new `set_after_link_closed_hook_for_testing()` seam holds the Disconnect after it closes the link and before it resets the cache, so the case "a stale fault met by a read from before a relink keeps the new link" reaches the line on every run, with signals in place of a sleep.

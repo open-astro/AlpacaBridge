@@ -1,0 +1,1810 @@
+[
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 115,
+    "mutator": "cxx_remove_void_call",
+    "line": "shutdown_connection();",
+    "classification": "misreport",
+    "reason": "the same edit by hand aborts 'a Disconnect queued against a Connect in flight reaches the driver' with std::terminate (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 121,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (link_.is_open() || opened_.load()) {",
+    "classification": "equivalent",
+    "reason": "a driver that never opened takes set_connected(false)'s idempotent return and makes no SDK call"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 248,
+    "mutator": "cxx_remove_void_call",
+    "line": "lost_reason_.clear();",
+    "classification": "equivalent",
+    "reason": "lost_reason_ is set only on an open link, which leaves held true, so the idempotent branch never sees a reason"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 275,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (opened_.load()) {",
+    "classification": "equivalent",
+    "reason": "on a first Connect or one after a Disconnect the session is already closed and empty"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 300,
+    "mutator": "cxx_init_const",
+    "line": "int roi_width = 0;",
+    "classification": "equivalent",
+    "reason": "dead initial value: roi_width is assigned before it is read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 301,
+    "mutator": "cxx_init_const",
+    "line": "int roi_height = 0;",
+    "classification": "equivalent",
+    "reason": "dead initial value: roi_height is assigned before it is read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 321,
+    "mutator": "cxx_assign_const",
+    "line": "fresh.camera_id = resolved_id;",
+    "classification": "equivalent",
+    "reason": "camera_info_.camera_id is never read after a connect: camera_id_ comes from resolved_id"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 393,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "unit_label_ = serial.empty() ? \"SVBONY camera id \" + std::to_string(resolved_id)",
+    "classification": "equivalent",
+    "reason": "log only: unit_label_ appears only in the loss WARN text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 393,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "unit_label_ = serial.empty() ? \"SVBONY camera id \" + std::to_string(resolved_id)",
+    "classification": "equivalent",
+    "reason": "log only: unit_label_ appears only in the loss WARN text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 432,
+    "mutator": "cxx_assign_const",
+    "line": "camera_id_ = -1;",
+    "classification": "equivalent",
+    "reason": "camera_id_ -2 instead of -1: every reader tests camera_id_ < 0 or reads it behind the link check"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 434,
+    "mutator": "cxx_assign_const",
+    "line": "camera_info_valid_ = false;",
+    "classification": "equivalent",
+    "reason": "camera_info_ was just reset to {}: every getter reads the same default, and the name refresh refills it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 461,
+    "mutator": "cxx_remove_void_call",
+    "line": "record_capture_stop_locked(/*failed=*/false);",
+    "classification": "equivalent",
+    "reason": "capture_stop_failed_ is unreadable while disconnected and the next Connect resets it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 464,
+    "mutator": "cxx_init_const",
+    "line": "bool stop_failed = false;",
+    "classification": "equivalent",
+    "reason": "only the transient stop flag while the link is closed changes; the next writes overwrite it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 468,
+    "mutator": "cxx_assign_const",
+    "line": "stop_failed = true;",
+    "classification": "equivalent",
+    "reason": "only the transient stop flag while the link is closed changes; the WARN is logged either way"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 476,
+    "mutator": "cxx_remove_void_call",
+    "line": "record_capture_stop_locked(stop_failed);",
+    "classification": "equivalent",
+    "reason": "the transient stop flag cannot be read while disconnected and is overwritten after the close"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 480,
+    "mutator": "cxx_remove_void_call",
+    "line": "record_capture_stop_locked(/*failed=*/false);",
+    "classification": "equivalent",
+    "reason": "nothing reads the stop flag while disconnected, and Connect resets it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 484,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 495,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 564,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 571,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 582,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 592,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 610,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();  // caps are cleared at disconnect (M17): NotConnected, not stale ranges",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 617,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text; run 2 reported it killed, but the same edit by hand passes every SVBONY case (a timing flake), so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 627,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 641,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text; run 2 reported it killed, but the same edit by hand passes every SVBONY case (a timing flake), so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 664,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 669,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 674,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();  // caps cleared at disconnect (M17)",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 680,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 699,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 716,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 728,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 741,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 748,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 794,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 799,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 806,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();  // caps cleared at disconnect (M17)",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 812,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 838,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 888,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 897,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!std::isfinite(temperature_tenths) ||",
+    "classification": "equivalent",
+    "reason": "check_ccd_setpoint already refuses a non-finite input; an overflow to inf is still caught by the long bounds"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 902,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 934,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 935,
+    "mutator": "cxx_init_const",
+    "line": "bool exposing = false;",
+    "classification": "equivalent",
+    "reason": "dead initial value: exposing is assigned before every read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 962,
+    "mutator": "cxx_remove_void_call",
+    "line": "session_.fail(kCaptureStopNotConfirmed);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'an unconfirmed capture stop keeps the stop message and reads Idle' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1005,
+    "mutator": "cxx_init_const",
+    "line": "bool start_drain = false;",
+    "classification": "equivalent",
+    "reason": "dead initial value: start_drain is assigned, or the block throws, before any read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1040,
+    "mutator": "cxx_remove_void_call",
+    "line": "ensure_connected();",
+    "classification": "equivalent",
+    "reason": "the leading ensure_connected(): the next ensure_connected_locked() under the lock raises the same NotConnected with the same text"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1046,
+    "mutator": "cxx_init_const",
+    "line": "int active_camera_id = -1;",
+    "classification": "equivalent",
+    "reason": "dead initial value: overwritten with camera_id_ under the lock before use"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1092,
+    "mutator": "cxx_init_const",
+    "line": "bool need_roi_update = false;",
+    "classification": "equivalent",
+    "reason": "dead initial value: assigned from roi_dirty_ at the top of the try"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1093,
+    "mutator": "cxx_init_const",
+    "line": "bool need_speed_update = false;",
+    "classification": "equivalent",
+    "reason": "dead initial value: assigned from frame_speed_dirty_ at the top of the try"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1094,
+    "mutator": "cxx_init_const",
+    "line": "bool roi_applied = false;",
+    "classification": "equivalent",
+    "reason": "roi_dirty_ is cleared only after a successful apply, so re-marking a stage that never applied is a no-op"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1095,
+    "mutator": "cxx_init_const",
+    "line": "bool speed_applied = false;",
+    "classification": "equivalent",
+    "reason": "frame_speed_dirty_ is cleared only after a successful apply, so re-marking it is a no-op"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1100,
+    "mutator": "cxx_init_const",
+    "line": "long speed_value = 0;",
+    "classification": "equivalent",
+    "reason": "dead initial value: overwritten from pending_frame_speed_ before any read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1110,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (need_roi_update && frame_config.roi_width > 0 && frame_config.roi_height > 0) {",
+    "classification": "equivalent",
+    "reason": "validate_exposure_roi_locked() refuses a roi_width <= 0 before the snapshot"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1110,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (need_roi_update && frame_config.roi_width > 0 && frame_config.roi_height > 0) {",
+    "classification": "equivalent",
+    "reason": "validate_exposure_roi_locked() refuses a roi_height <= 0 before the snapshot"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1122,
+    "mutator": "cxx_init_const",
+    "line": "long cur_speed = 0;",
+    "classification": "equivalent",
+    "reason": "overwritten by a successful read; after a failed read the body writes whatever it holds"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1123,
+    "mutator": "cxx_init_const",
+    "line": "bool cur_auto = false;",
+    "classification": "equivalent",
+    "reason": "cur_auto is an out-parameter that is never read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1151,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (buffer_size > static_cast<std::size_t>(std::numeric_limits<long>::max())) {",
+    "classification": "equivalent",
+    "reason": "a buffer of exactly LONG_MAX bytes is impossible: the width is a multiple of 8"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1182,
+    "mutator": "cxx_gt_to_ge",
+    "line": "const int total_wait_ms = exposure_wait_ms > std::numeric_limits<int>::max() - 10000L",
+    "classification": "equivalent",
+    "reason": "at exposure_wait_ms == INT_MAX - 10000 both branches give INT_MAX"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1187,
+    "mutator": "cxx_init_const",
+    "line": "int attempts = 0;",
+    "classification": "equivalent",
+    "reason": "log only: attempts is read only by the no-frame WARN"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1190,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "while (c.wait_for(std::chrono::nanoseconds::zero()) && clock_.now() < deadline) {",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'exposure delivers the fake frame': no read loop, no frame (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1197,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++attempts;",
+    "classification": "equivalent",
+    "reason": "log only: attempts appears only in the no-frame WARN"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1281,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_slot_.set_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'a PulseGuide whose drain cannot start changes nothing' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1443,
+    "mutator": "cxx_remove_void_call",
+    "line": "session_.fail(reason);  // a no-op when nothing is exposing; the body then ends on its next check",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'a loss a getter finds during an exposure ends the body at once' (#2959); Mull still reports it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1468,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!other_in_sdk && !link_.is_open() && opened_.load()) {",
+    "classification": "equivalent",
+    "reason": "while no body can run opened_ is false; otherwise open_id_ is -1 and release_open() does nothing"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1502,
+    "mutator": "cxx_init_const",
+    "line": "bool stopped = true;",
+    "classification": "equivalent",
+    "reason": "the return value is discarded by both callers"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1512,
+    "mutator": "cxx_assign_const",
+    "line": "stopped = false;",
+    "classification": "equivalent",
+    "reason": "only returned, and both callers discard it; run 2 reported it killed, but the same edit by hand passes every SVBONY case (a timing flake), so it stays accepted"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1515,
+    "mutator": "cxx_remove_void_call",
+    "line": "session_.fail(kCaptureStopNotConfirmed);",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'a Disconnect whose capture stop fails keeps it while joining and still closes' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1521,
+    "mutator": "cxx_remove_void_call",
+    "line": "session_.abort();",
+    "classification": "equivalent",
+    "reason": "disconnect_and_join() right after sets Idle, cancels and joins the body"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1563,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (failure) {",
+    "classification": "equivalent",
+    "reason": "log only: drops the 'PulseGuide failed:' WARN; pulse_failure_ is still set and raised"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1585,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_queue_.clear();",
+    "classification": "equivalent",
+    "reason": "every reader of pulse_queue_ is behind a connection check, and Connect clears it again"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1586,
+    "mutator": "cxx_remove_void_call",
+    "line": "pulse_draining_.store(false);",
+    "classification": "equivalent",
+    "reason": "pulse_draining_ is read only while connected, and Connect stores false again"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1630,
+    "mutator": "cxx_assign_const",
+    "line": "roi_width_effective_ = 0;",
+    "classification": "equivalent",
+    "reason": "the early-return paths leave height 0, which validate refuses; the start values are unused"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1631,
+    "mutator": "cxx_assign_const",
+    "line": "roi_height_effective_ = 0;",
+    "classification": "equivalent",
+    "reason": "the early-return paths leave width 0, which validate refuses"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1632,
+    "mutator": "cxx_assign_const",
+    "line": "roi_start_x_effective_ = 0;",
+    "classification": "equivalent",
+    "reason": "the start is unread while the size is 0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1633,
+    "mutator": "cxx_assign_const",
+    "line": "roi_start_y_effective_ = 0;",
+    "classification": "equivalent",
+    "reason": "the start is unread while the size is 0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1634,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (!camera_info_valid_ || num_x_ <= 0 || num_y_ <= 0 || bin_x_ <= 0 || bin_y_ <= 0) {",
+    "classification": "equivalent",
+    "reason": "NumX 0 falls through to eff_w 0 and the same all-zero return"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1634,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (!camera_info_valid_ || num_x_ <= 0 || num_y_ <= 0 || bin_x_ <= 0 || bin_y_ <= 0) {",
+    "classification": "equivalent",
+    "reason": "NumY 0 falls through to eff_h 0 and the same all-zero return"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1634,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (!camera_info_valid_ || num_x_ <= 0 || num_y_ <= 0 || bin_x_ <= 0 || bin_y_ <= 0) {",
+    "classification": "equivalent",
+    "reason": "unreachable: differs only for bin_x_ 0, which check_bin and check_bin_supported refuse"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1634,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (!camera_info_valid_ || num_x_ <= 0 || num_y_ <= 0 || bin_x_ <= 0 || bin_y_ <= 0) {",
+    "classification": "equivalent",
+    "reason": "unreachable: differs only for bin_y_ 0, which can never be set"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1643,
+    "mutator": "cxx_gt_to_ge",
+    "line": "const int eff_w = num_x_ > max_w_aligned - pad_w ? max_w_aligned : num_x_ + pad_w;",
+    "classification": "equivalent",
+    "reason": "at the boundary both branches give max_w_aligned"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1644,
+    "mutator": "cxx_gt_to_ge",
+    "line": "const int eff_h = num_y_ > max_h_aligned - pad_h ? max_h_aligned : num_y_ + pad_h;",
+    "classification": "equivalent",
+    "reason": "at the boundary both branches give max_h_aligned"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1645,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (eff_w <= 0 || eff_h <= 0) {",
+    "classification": "equivalent",
+    "reason": "an eff_w of 0 is stored with a positive height, and validate's width clause refuses it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1645,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (eff_w <= 0 || eff_h <= 0) {",
+    "classification": "equivalent",
+    "reason": "an eff_h of 0 is stored with a positive width, and validate's height clause refuses it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1650,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (sdk_sx > max_w - eff_w) sdk_sx = max_w - eff_w;",
+    "classification": "equivalent",
+    "reason": "at equality the clamp stores the value sdk_sx already holds"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1651,
+    "mutator": "cxx_gt_to_ge",
+    "line": "if (sdk_sy > max_h - eff_h) sdk_sy = max_h - eff_h;",
+    "classification": "equivalent",
+    "reason": "at equality the clamp stores the value sdk_sy already holds"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1652,
+    "mutator": "cxx_assign_const",
+    "line": "if (sdk_sx < 0) sdk_sx = 0;",
+    "classification": "equivalent",
+    "reason": "dead branch: sdk_sx is never negative"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1652,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (sdk_sx < 0) sdk_sx = 0;",
+    "classification": "equivalent",
+    "reason": "at 0 the clamp assigns 0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1653,
+    "mutator": "cxx_assign_const",
+    "line": "if (sdk_sy < 0) sdk_sy = 0;",
+    "classification": "equivalent",
+    "reason": "dead branch: sdk_sy is never negative"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1653,
+    "mutator": "cxx_lt_to_le",
+    "line": "if (sdk_sy < 0) sdk_sy = 0;",
+    "classification": "equivalent",
+    "reason": "at 0 the clamp assigns 0"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1687,
+    "mutator": "cxx_assign_const",
+    "line": "camera_id_ = camera_info_.camera_id;",
+    "classification": "equivalent",
+    "reason": "the preloaded camera_id_ is never read before a Connect rewrites it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1698,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (link_.is_open() || opened_.load() || transition_in_flight_.load()) {",
+    "classification": "equivalent",
+    "reason": "whenever the link is open opened_ is true, so the guard still returns"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1715,
+    "mutator": "cxx_assign_const",
+    "line": "camera_id_ = info.camera_id;",
+    "classification": "equivalent",
+    "reason": "camera_id_ written while disconnected is never read before a Connect overwrites it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1768,
+    "mutator": "cxx_init_const",
+    "line": "bool is_auto = false;",
+    "classification": "equivalent",
+    "reason": "out-parameter that is assigned on success and never read on failure"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1769,
+    "mutator": "cxx_init_const",
+    "line": "long value = 0;",
+    "classification": "equivalent",
+    "reason": "assigned on success; on failure the function throws first"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1788,
+    "mutator": "cxx_init_const",
+    "line": "long current = 0;",
+    "classification": "equivalent",
+    "reason": "used only after a successful get, which assigns it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1789,
+    "mutator": "cxx_init_const",
+    "line": "bool is_auto = false;",
+    "classification": "equivalent",
+    "reason": "read only after a successful get, which writes it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1841,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++capture_stop_epoch_;",
+    "classification": "equivalent",
+    "reason": "the epoch is only compared for equality and a 64-bit counter cannot wrap to a seen value"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1919,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (width_opt) util::check_frame_size(*width_opt);",
+    "classification": "equivalent",
+    "reason": "only dereferences an empty optional (UB); the value is checked again under the lock"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1920,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (height_opt) util::check_frame_size(*height_opt);",
+    "classification": "equivalent",
+    "reason": "only dereferences an empty optional (UB); the value is checked again under the lock"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1940,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (sx_opt) util::check_frame_start(*sx_opt);",
+    "classification": "equivalent",
+    "reason": "only dereferences an empty optional (UB); the value is checked again under the lock"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1941,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (sy_opt) util::check_frame_start(*sy_opt);",
+    "classification": "equivalent",
+    "reason": "only dereferences an empty optional (UB); the value is checked again under the lock"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1965,
+    "mutator": "cxx_remove_void_call",
+    "line": "validate_frame_storage(buffer, eff_width, eff_height, config.image_type);",
+    "classification": "equivalent",
+    "reason": "the body sizes the buffer from the same FrameConfig, and build_frame_image refuses a short one"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
+    "at": 1998,
+    "mutator": "cxx_remove_void_call",
+    "line": "svbony->set_pulse_spawn_for_testing(std::move(spawn));",
+    "classification": "misreport",
+    "reason": "the same edit by hand fails 'a PulseGuide whose drain cannot start changes nothing' (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_catalog.cpp",
+    "at": 28,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return vendor::svbony::create_svbony_camera(device_number, static_cast<int>(config.get(kSvbonyCameraIndex)));",
+    "classification": "skipped-gap",
+    "reason": "the cameraIndex the factory passes: no binary links the catalog over a fake SDK yet (needs a new seam)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_catalog.cpp",
+    "at": 28,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "return vendor::svbony::create_svbony_camera(device_number, static_cast<int>(config.get(kSvbonyCameraIndex)));",
+    "classification": "skipped-gap",
+    "reason": "the cameraIndex the factory passes: no binary links the catalog over a fake SDK yet (needs a new seam)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_catalog.cpp",
+    "at": 30,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(factory));",
+    "classification": "misreport",
+    "reason": "catalog registration: the same edit by hand fails the Builtin catalog SVBONY factory case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_schema.cpp",
+    "at": 28,
+    "mutator": "cxx_remove_void_call",
+    "line": "catalog.add(std::move(schema));",
+    "classification": "misreport",
+    "reason": "schema registration: the same edit by hand fails the Builtin catalog SVBONY schema case (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 247,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (code == SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 257,
+    "mutator": "cxx_assign_const",
+    "line": "out.camera_id = info.CameraID;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 260,
+    "mutator": "cxx_assign_const",
+    "line": "out.max_width = static_cast<int>(prop.MaxWidth);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 261,
+    "mutator": "cxx_assign_const",
+    "line": "out.max_height = static_cast<int>(prop.MaxHeight);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 262,
+    "mutator": "cxx_assign_const",
+    "line": "out.is_color = (prop.IsColorCam == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 262,
+    "mutator": "cxx_eq_to_ne",
+    "line": "out.is_color = (prop.IsColorCam == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 263,
+    "mutator": "cxx_assign_const",
+    "line": "out.bayer_pattern = from_svb_bayer_pattern(util::sdk_raw(prop.BayerPattern));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 263,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "out.bayer_pattern = from_svb_bayer_pattern(util::sdk_raw(prop.BayerPattern));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 263,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "out.bayer_pattern = from_svb_bayer_pattern(util::sdk_raw(prop.BayerPattern));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 264,
+    "mutator": "cxx_assign_const",
+    "line": "out.supports_pulse_guide = (prop_ex.bSupportPulseGuide == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 264,
+    "mutator": "cxx_eq_to_ne",
+    "line": "out.supports_pulse_guide = (prop_ex.bSupportPulseGuide == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 265,
+    "mutator": "cxx_assign_const",
+    "line": "out.supports_cooler = (prop_ex.bSupportControlTemp == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 265,
+    "mutator": "cxx_eq_to_ne",
+    "line": "out.supports_cooler = (prop_ex.bSupportControlTemp == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 266,
+    "mutator": "cxx_assign_const",
+    "line": "out.bit_depth = prop.MaxBitDepth;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 268,
+    "mutator": "cxx_remove_void_call",
+    "line": "out.supported_bins.clear();",
+    "classification": "equivalent",
+    "reason": "out defaults to {} at both call sites, so the clear() is a no-op"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 269,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < 16; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 269,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (int i = 0; i < 16; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 269,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < 16; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by 'SVBONY C API - sixteen bins with no end marker stop at the array end' in alpacacore_svbony_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 269,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < 16; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 270,
+    "mutator": "cxx_le_to_gt",
+    "line": "if (prop.SupportedBins[i] <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 270,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (prop.SupportedBins[i] <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 273,
+    "mutator": "cxx_remove_void_call",
+    "line": "out.supported_bins.push_back(prop.SupportedBins[i]);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 276,
+    "mutator": "cxx_remove_void_call",
+    "line": "out.supported_formats.clear();",
+    "classification": "equivalent",
+    "reason": "out defaults to {}, so the clear() is a no-op"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 277,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < 8; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 277,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (int i = 0; i < 8; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 277,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < 8; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 277,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < 8; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 278,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (prop.SupportedVideoFormat[i] == SVB_IMG_END) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 281,
+    "mutator": "cxx_remove_void_call",
+    "line": "out.supported_formats.push_back(from_svb_image_type(prop.SupportedVideoFormat[i]));",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 310,
+    "mutator": "cxx_init_const",
+    "line": "int count = SVBGetNumOfConnectedCameras();",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand fails test_svbony_c_api_wrappers.cpp:232-234), a binary the job does not run; in alpacacore_tests the real arm64 SDK refuses every made-up index, so the 2026-12-01 x86 kill came from a stub SDK (#3259)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 312,
+    "mutator": "cxx_le_to_gt",
+    "line": "if (count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 312,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (count <= 0) {",
+    "classification": "equivalent",
+    "reason": "count 0 runs reserve(0) and an empty loop: the same empty result"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 316,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 316,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 316,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 316,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < count; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 319,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (rc != SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 324,
+    "mutator": "cxx_assign_const",
+    "line": "rc = SVBGetCameraProperty(info.CameraID, &prop);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 327,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (rc != SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 334,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (SVBGetCameraPropertyEx(info.CameraID, &prop_ex) != SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 341,
+    "mutator": "cxx_init_const",
+    "line": "float pixel_size = 0.0f;",
+    "classification": "equivalent",
+    "reason": "pixel_size is read only after a successful SVBGetSensorPixelSize, which writes it"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 342,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (SVBGetSensorPixelSize(info.CameraID, &pixel_size) == SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 343,
+    "mutator": "cxx_assign_const",
+    "line": "cam_info.pixel_size_um = static_cast<double>(pixel_size);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 355,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (code != SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 360,
+    "mutator": "cxx_assign_const",
+    "line": "code = SVBGetCameraProperty(sdk_info.CameraID, &prop);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 361,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (code != SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 370,
+    "mutator": "cxx_init_const",
+    "line": "float pixel_size = 0.0f;",
+    "classification": "equivalent",
+    "reason": "dead initial value: read only after a successful SVBGetSensorPixelSize"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 371,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (SVBGetSensorPixelSize(sdk_info.CameraID, &pixel_size) == SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 372,
+    "mutator": "cxx_assign_const",
+    "line": "info.pixel_size_um = static_cast<double>(pixel_size);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 381,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (usage.open_count == 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 382,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBOpenCamera(camera_id), \"SVBOpenCamera\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 384,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++usage.open_count;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 390,
+    "mutator": "cxx_le_to_gt",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 390,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by 'SVBONY C API - a close after a failed open leaves the next open to reach the SDK' in alpacacore_svbony_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 390,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 390,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (it == pimpl_->usage_.end() || it->second.open_count <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 393,
+    "mutator": "cxx_pre_dec_to_pre_inc",
+    "line": "--it->second.open_count;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 394,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (it->second.open_count == 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 396,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBCloseCamera(camera_id), \"SVBCloseCamera\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 402,
+    "mutator": "cxx_init_const",
+    "line": "int num_controls = 0;",
+    "classification": "equivalent",
+    "reason": "dead initial value: success writes it, failure throws first"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 403,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBGetNumOfControls(camera_id, &num_controls), \"SVBGetNumOfControls\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 405,
+    "mutator": "cxx_le_to_gt",
+    "line": "if (num_controls <= 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 405,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (num_controls <= 0) {",
+    "classification": "equivalent",
+    "reason": "0 controls runs reserve(0) and an empty loop: the same empty result"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 409,
+    "mutator": "cxx_init_const",
+    "line": "for (int i = 0; i < num_controls; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 409,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (int i = 0; i < num_controls; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 409,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int i = 0; i < num_controls; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 409,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int i = 0; i < num_controls; ++i) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 411,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBGetControlCaps(camera_id, i, &sdk_caps), \"SVBGetControlCaps\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 413,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!mapped.has_value()) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 413,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!mapped.has_value()) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 417,
+    "mutator": "cxx_assign_const",
+    "line": "caps_entry.type = mapped.value();",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 420,
+    "mutator": "cxx_assign_const",
+    "line": "caps_entry.max_value = sdk_caps.MaxValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 421,
+    "mutator": "cxx_assign_const",
+    "line": "caps_entry.min_value = sdk_caps.MinValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 422,
+    "mutator": "cxx_assign_const",
+    "line": "caps_entry.default_value = sdk_caps.DefaultValue;",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 423,
+    "mutator": "cxx_assign_const",
+    "line": "caps_entry.is_auto_supported = (sdk_caps.IsAutoSupported == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 423,
+    "mutator": "cxx_eq_to_ne",
+    "line": "caps_entry.is_auto_supported = (sdk_caps.IsAutoSupported == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 424,
+    "mutator": "cxx_assign_const",
+    "line": "caps_entry.is_writable = (sdk_caps.IsWritable == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 424,
+    "mutator": "cxx_eq_to_ne",
+    "line": "caps_entry.is_writable = (sdk_caps.IsWritable == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 434,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (code != SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 437,
+    "mutator": "cxx_assign_const",
+    "line": "is_auto = (auto_flag == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 437,
+    "mutator": "cxx_eq_to_ne",
+    "line": "is_auto = (auto_flag == SVB_TRUE);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 452,
+    "mutator": "cxx_init_const",
+    "line": "for (int attempt = 0; attempt < 3; ++attempt) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 452,
+    "mutator": "cxx_lt_to_ge",
+    "line": "for (int attempt = 0; attempt < 3; ++attempt) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 452,
+    "mutator": "cxx_lt_to_le",
+    "line": "for (int attempt = 0; attempt < 3; ++attempt) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 452,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "for (int attempt = 0; attempt < 3; ++attempt) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 453,
+    "mutator": "cxx_assign_const",
+    "line": "code = SVBSetControlValue(camera_id, sdk_type, value, auto_flag);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 454,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (code != SVB_ERROR_GENERAL_ERROR) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 459,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(code, \"SVBSetControlValue\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 464,
+    "mutator": "cxx_init_const",
+    "line": "int start_x = 0;",
+    "classification": "equivalent",
+    "reason": "dead initial value: SVBGetROIFormat writes it on success and the call throws on failure"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 465,
+    "mutator": "cxx_init_const",
+    "line": "int start_y = 0;",
+    "classification": "equivalent",
+    "reason": "dead initial value: written on success, throws on failure"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 466,
+    "mutator": "cxx_init_const",
+    "line": "int width = 0;",
+    "classification": "equivalent",
+    "reason": "dead initial value: written on success, throws on failure"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 467,
+    "mutator": "cxx_init_const",
+    "line": "int height = 0;",
+    "classification": "equivalent",
+    "reason": "dead initial value: written on success, throws on failure"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 468,
+    "mutator": "cxx_init_const",
+    "line": "int bin = 1;",
+    "classification": "equivalent",
+    "reason": "dead initial value: written on success, throws on failure"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 469,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBGetROIFormat(camera_id, &start_x, &start_y, &width, &height, &bin), \"SVBGetROIFormat\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 475,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBSetROIFormat(camera_id, start_x, start_y, width, height, bin), \"SVBSetROIFormat\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 481,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBGetOutputImageType(camera_id, &type), \"SVBGetOutputImageType\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 487,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBSetOutputImageType(camera_id, to_svb_image_type(type)), \"SVBSetOutputImageType\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 492,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBStartVideoCapture(camera_id), \"SVBStartVideoCapture\");",
+    "classification": "misreport",
+    "reason": "killed by 'SVBONY C API - a failed capture start or stop or auto save raises the SDK error' (SVBStartVideoCapture) in alpacacore_svbony_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 497,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBStopVideoCapture(camera_id), \"SVBStopVideoCapture\");",
+    "classification": "misreport",
+    "reason": "killed by 'SVBONY C API - a failed capture start or stop or auto save raises the SDK error' (SVBStopVideoCapture) in alpacacore_svbony_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 511,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const auto result = SVBGetVideoData(camera_id, buffer, buffer_size, wait_ms);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 511,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "const auto result = SVBGetVideoData(camera_id, buffer, buffer_size, wait_ms);",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 512,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (result == SVB_ERROR_TIMEOUT) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 515,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(result, \"SVBGetVideoData\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 525,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBPulseGuide(camera_id, to_svb_guide_direction(direction), duration_ms), \"SVBPulseGuide\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 525,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "throw_on_error(SVBPulseGuide(camera_id, to_svb_guide_direction(direction), duration_ms), \"SVBPulseGuide\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 525,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "throw_on_error(SVBPulseGuide(camera_id, to_svb_guide_direction(direction), duration_ms), \"SVBPulseGuide\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 525,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "throw_on_error(SVBPulseGuide(camera_id, to_svb_guide_direction(direction), duration_ms), \"SVBPulseGuide\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 525,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "throw_on_error(SVBPulseGuide(camera_id, to_svb_guide_direction(direction), duration_ms), \"SVBPulseGuide\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 530,
+    "mutator": "cxx_init_const",
+    "line": "float pixel_size = 0.0f;",
+    "classification": "equivalent",
+    "reason": "dead initial value: written on success, throws on failure"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 531,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBGetSensorPixelSize(camera_id, &pixel_size), \"SVBGetSensorPixelSize\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 539,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (code != SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 543,
+    "mutator": "cxx_init_const",
+    "line": "for (unsigned char byte : sn.id) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 544,
+    "mutator": "cxx_eq_to_ne",
+    "line": "if (byte == 0) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 564,
+    "mutator": "cxx_ne_to_eq",
+    "line": "if (code != SVB_SUCCESS) {",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 572,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBSetCameraMode(camera_id, SVB_MODE_NORMAL), \"SVBSetCameraMode\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 577,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBSetAutoSaveParam(camera_id, enable ? SVB_TRUE : SVB_FALSE), \"SVBSetAutoSaveParam\");",
+    "classification": "misreport",
+    "reason": "killed by 'SVBONY C API - a failed capture start or stop or auto save raises the SDK error' (SVBSetAutoSaveParam) in alpacacore_svbony_c_api_tests, which the job does not run"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
+    "at": 582,
+    "mutator": "cxx_remove_void_call",
+    "line": "throw_on_error(SVBRestoreDefaultParam(camera_id), \"SVBRestoreDefaultParam\");",
+    "classification": "misreport",
+    "reason": "killed by the existing alpacacore_svbony_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  }
+]

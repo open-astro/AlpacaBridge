@@ -11,20 +11,20 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
-#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_protocol_wrapper.h>
+#include <termios.h>
 
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
-#include <mutex>
+#include <functional>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -32,14 +32,7 @@
 #include <thread>
 
 #include "wandererastro_serial_scan.h"
-
-#ifdef _WIN32
-#include <windows.h>
-#else
-#include <alpacacore/util/serial_link.h>
-#include <errno.h>
-#include <termios.h>
-#endif
+#include "wandererastro_stream_session.h"
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -59,13 +52,6 @@ constexpr int MAX_LINE_LEN = 256;
 // cover holds still counts toward the cover auto-detect index.
 constexpr const char* kSerialOwner = "WandererCover";
 
-// Each read waits at most this long, so the reader loop and probe poll their
-// stop flags at the cadence the old VTIME=5 window gave them. The fd is
-// non-blocking (SerialLink), so a retune to VMIN=1/VTIME=0 by another program
-// cannot park a read and hang Disconnect (#1202).
-constexpr int kReadWindowMs = 500;
-
-#ifndef _WIN32
 // 19200 8N1 raw. HUPCL is cleared so DTR stays asserted on close: the CH340
 // adapter asserts DTR on open, which pulses the cover's MCU reset line;
 // keeping DTR high across close means a subsequent reopen does not reset the
@@ -74,7 +60,6 @@ void configure_line(struct termios& tty) {
     util::make_raw_8n1(tty, B19200);
     tty.c_cflag &= ~static_cast<tcflag_t>(HUPCL);  // keep DTR high on close — avoids CH340 MCU reset on reopen
 }
-#endif
 
 // Parse one 'A'-delimited status line into a WandererStatus. Returns false if
 // the line does not look like a WandererCover status frame.
@@ -122,7 +107,6 @@ bool parse_status_line(const std::string& line, WandererStatus& out) {
 // and report the model/firmware if one identifies a WandererCover. Returns true
 // on a positive identification.
 bool probe_port(const std::string& port_path, WandererPortInfo& info) {
-#ifndef _WIN32
     // The probe claim is held for exactly this function: a driver that claimed
     // the port first refuses the probe before it opens anything, so the probe
     // never reads (steals) bytes from a connected device's stream.
@@ -146,7 +130,8 @@ bool probe_port(const std::string& port_path, WandererPortInfo& info) {
     spec.skip.clear();
     spec.max_len = MAX_LINE_LEN + 1;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2500);
-    for (;;) {
+    // Checked per line: read_until() only times out on a quiet line (see the Box probe).
+    while (std::chrono::steady_clock::now() < deadline) {
         const util::ReadResult line = util::read_until(fd, spec, deadline);
         if (line.outcome == util::ReadOutcome::Terminator) {
             if (parse_status_line(line.bytes.substr(0, line.bytes.size() - 1), status)) {
@@ -159,9 +144,9 @@ bool probe_port(const std::string& port_path, WandererPortInfo& info) {
             // back off to avoid spinning a CPU core for the rest of the probe window.
             if (std::chrono::steady_clock::now() >= deadline) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        } else if (line.outcome == util::ReadOutcome::Timeout) {
-            break;  // silent until the deadline: not this device
         }
+        // A quiet line: read_until() reports Timeout (no error) only once the deadline has passed, so the loop
+        // condition ends the probe: not this device.
     }
 
     // Put back the HUPCL-clear settings if anything changed them, so DTR stays
@@ -175,37 +160,38 @@ bool probe_port(const std::string& port_path, WandererPortInfo& info) {
         info.firmware_version = status.firmware_version;
         return true;
     }
-#else
-    (void)port_path;
-    (void)info;
-#endif
     return false;
 }
 
-#ifndef _WIN32
 // The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
 // on, so without this check it would open EVERY serial device on the box --
 // unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
 // ttyUSB namespace -- not just CH340/CH341-class cover hardware. Filters the
 // raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_cover_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_cover_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
     if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, {"1a86", "CH340", "CH341", "USB_Serial"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, wanderer_cover_usb_tokens());
 }
-#endif  // _WIN32
+
+catalog::AttachedDeviceRoots& scan_roots() {
+    static catalog::AttachedDeviceRoots roots;
+    return roots;
+}
 
 }  // namespace
 
+void set_wanderer_cover_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) { scan_roots() = std::move(roots); }
+
 std::vector<WandererPortInfo> enumerate_wanderer_ports() {
+    const catalog::AttachedDeviceRoots& roots = scan_roots();
     std::vector<WandererPortInfo> results;
 
-#ifndef _WIN32
     // Resolved (canonical) paths already probed via by-id, so the raw-node
     // pass below never re-opens a port the by-id pass already tried.
     std::set<std::string> probed;
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
+    const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
             const std::string& name = sym.name;
@@ -249,14 +235,14 @@ std::vector<WandererPortInfo> enumerate_wanderer_ports() {
     // never sees it. Deduplicated by resolved canonical path so a port
     // already tried via by-id isn't opened (and reset) a second time.
     for (int i = 0; i < 10; ++i) {
-        std::string port = "/dev/ttyUSB" + std::to_string(i);
+        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
         std::error_code ec;
         std::string resolved = std::filesystem::canonical(port, ec).string();
         if (ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_cover_candidate(resolved)) continue;
+        if (!raw_port_looks_like_cover_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
 
         if (!detail::admit_serial_candidate(resolved, std::string(), kSerialOwner, results)) continue;
@@ -268,118 +254,58 @@ std::vector<WandererPortInfo> enumerate_wanderer_ports() {
             results.push_back(info);
         }
     }
-#endif
 
     return results;
 }
 
 class WandererProtocolWrapper::Impl {
 public:
-    explicit Impl(util::TaskClock& clock) : clock_(clock) {}
-
-    ~Impl() { disconnect(); }
+    explicit Impl(util::TaskClock& clock) : session_(clock, device()) {}
 
     std::string connect(const ConnectionConfig& config) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            // Precondition: connect() requires a disconnected wrapper. While a
-            // session is live the reader thread is joinable; re-spawning it
-            // would overwrite a joinable std::thread and call std::terminate().
-            // Every connect() failure path joins the reader before returning, so
-            // connected_ == false guarantees no live thread — making this the
-            // single, sufficient guard. Fail fast so any future caller that
-            // relaxes the driver-layer serialization gets a loud error, never a
-            // process abort.
-            if (connected_) {
-                throw AlpacaException("WandererCover already connected; call disconnect() first",
-                                      AlpacaError::InvalidOperation);
-            }
-            config_ = config;
-            open_serial();
+        // Any frame that parses identifies a cover: the parser accepts the WandererCover model prefix only.
+        const auto result =
+            session_.handshake(config.serial_port, config.serial_timeout_s * 1000, line_parser(), [] { return true; });
+        if (result != detail::StreamSession::Handshake::Ready) {
+            // No status stream (not a WandererCover, or the wrong port), or the port hung up.
+            throw AlpacaException("No WandererCover status detected on " + config.serial_port,
+                                  AlpacaError::NotConnected);
         }
-        {
-            std::lock_guard<std::mutex> status_lock(status_mutex_);
-            link_.reset(clock_.now());
-        }
-
-        // Start the background reader that keeps the latest streamed status.
-        running_.store(true);
-        reader_thread_ = std::thread([this] { reader_loop(); });
-
-        // Wait for the first valid frame that identifies a WandererCover.
-        auto start = std::chrono::steady_clock::now();
-        const int timeout_ms = config.serial_timeout_s * 1000;
-        while (std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count() <
-               timeout_ms) {
-            WandererStatus s = get_status();
-            if (s.valid && s.model.rfind(kModelPrefix, 0) == 0) {
-                {
-                    std::lock_guard<std::mutex> lock(mutex_);
-                    model_ = s.model;
-                    connected_ = true;
-                }
-                ALPACA_LOG_INFO("WandererAstro",
-                                "Connected to " + s.model + " (firmware " + std::to_string(s.firmware_version) + ")");
-                return s.model;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-
-        // No status stream — not a WandererCover (or wrong port).
-        stop_reader();
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            close_serial();
-        }
-        throw AlpacaException("No WandererCover status detected on " + config.serial_port, AlpacaError::NotConnected);
+        const WandererStatus s = get_status();  // no reader yet: nothing else writes the cache
+        session_.publish();
+        ALPACA_LOG_INFO("WandererAstro",
+                        "Connected to " + s.model + " (firmware " + std::to_string(s.firmware_version) + ")");
+        return s.model;
     }
 
-    void disconnect() {
-        stop_reader();  // no concurrent writer of status_ after this returns
-        // Invalidate the cached status frame BEFORE clearing connected_, so there
-        // is no window where connected_ is already false but get_status() still
-        // returns a stale valid=true frame (which would leak stale firmware into
-        // the web UI after the device is gone).
-        {
-            std::lock_guard<std::mutex> status_lock(status_mutex_);
-            status_ = WandererStatus{};
-            firmware_date_.clear();
-            link_.reset(clock_.now());
-        }
-        std::lock_guard<std::mutex> lock(mutex_);
-        connected_ = false;
-        close_serial();
-    }
+    void disconnect() { session_.disconnect(); }
 
-    bool is_connected() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return connected_;
-    }
+    bool link_alive() const { return session_.link_alive(); }
 
-    std::optional<std::string> link_fault() const {
-        std::lock_guard<std::mutex> lock(status_mutex_);
-        if (!link_.faulted()) {
-            return std::nullopt;
-        }
-        return link_.fault();
-    }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return session_.consume_link_lost_at(); }
+
+    bool is_connected() const { return session_.is_connected(); }
+
+    std::optional<std::string> link_fault() const { return session_.link_fault(); }
 
     WandererStatus get_status() const {
-        std::lock_guard<std::mutex> lock(status_mutex_);
+        const auto lock = session_.lock_state();
         return status_;
     }
 
     std::optional<std::string> get_firmware_date() const {
-        std::lock_guard<std::mutex> lock(status_mutex_);
+        const auto lock = session_.lock_state();
         if (firmware_date_.empty()) {
             return std::nullopt;
         }
         return firmware_date_;
     }
 
-    void open_cover() { send_command("1001"); }
-    void close_cover() { send_command("1000"); }
-    void turn_off_light() { send_command("9999"); }
+    void open_cover() { session_.send("1001"); }
+    void close_cover() { session_.send("1000"); }
+    void turn_off_light() { session_.send("9999"); }
+
+    void set_byte_hook(std::function<void(char)> hook) { session_.set_byte_hook(std::move(hook)); }
 
     void set_brightness(int brightness) {
         // Wrapper-level precondition: brightness must be >= 0. 0 is the
@@ -390,250 +316,75 @@ public:
                                   AlpacaError::InvalidValue);
         }
         if (brightness == 0) {
-            send_command("9999");
+            session_.send("9999");
         } else {
-            send_command(std::to_string(brightness));
+            session_.send(std::to_string(brightness));
         }
     }
 
 private:
-    void ensure_connected_locked() const {
-        if (!connected_) {
-            throw AlpacaException("WandererCover not connected", AlpacaError::NotConnected);
-        }
+    detail::StreamDevice device() {
+        return {
+            .name = "WandererCover",
+            .log_name = "WandererCover",
+            .unit = "cover",
+            .fault_note = "",
+            .serial_owner = kSerialOwner,
+            .terminator = '\n',
+            .land = [this] { return land(); },
+            .clear =
+                [this] {
+                    status_ = WandererStatus{};
+                    firmware_date_.clear();
+                },
+            .invalidate = [this] { status_.valid = false; },
+            .silence_limit = [] { return std::chrono::milliseconds(kCoverLinkSilenceMs); },
+        };
     }
 
-    void send_command(const std::string& code) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        ensure_connected_locked();
-        const std::string payload = code + "\n";
-        ALPACA_LOG_TRACE("WandererAstro", "Command: " + code);
-        // Loop until the whole payload is written: a short write would drop the
-        // trailing '\n', leaving the controller with a buffered partial command.
-#ifdef _WIN32
-        std::size_t total = 0;
-        while (total < payload.size()) {
-            DWORD written = 0;
-            // Guard written == 0: a WriteFile that returns TRUE with 0 bytes
-            // (seen on some CH340/CH341 Windows drivers under backpressure) would
-            // otherwise spin this loop forever while holding mutex_.
-            if (!WriteFile(serial_handle_, payload.data() + total, static_cast<DWORD>(payload.size() - total), &written,
-                           nullptr) ||
-                written == 0) {
-                throw AlpacaException("Serial write failed", AlpacaError::DriverException);
-            }
-            total += written;
-        }
-#else
-        if (!util::tty_write_all(serial_link_.fd(), payload)) {
-            throw AlpacaException("Serial write failed: " + util::errno_string(errno), AlpacaError::DriverException);
-        }
-#endif
-    }
-
-    void reader_loop() {
-        std::string buffer;
-        buffer.reserve(MAX_LINE_LEN);
-        while (running_.load()) {
-            char ch = 0;
-            bool got = false;
-#ifdef _WIN32
-            HANDLE handle;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                handle = serial_handle_;
-            }
-            if (handle == INVALID_HANDLE_VALUE) break;
-            DWORD bytes_read = 0;
-            if (ReadFile(handle, &ch, 1, &bytes_read, nullptr)) {
-                if (bytes_read == 1) {
-                    got = true;
-                }
-                // bytes_read == 0 is the ReadTotalTimeoutConstant window elapsing
-                // with no data — naturally rate-limited, just loop.
-            } else {
-                // I/O error (e.g. device unplugged): back off so the loop doesn't
-                // peg a CPU core until stop_reader() runs. Linux is rate-limited
-                // by the bounded read window and needs no equivalent.
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-            const int fd = -1;
-#else
-            int fd;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                fd = serial_link_.fd();
-            }
-            if (fd < 0) break;
-            // Bounded by poll(), not VTIME: the loop re-checks running_ every
-            // read window even if another program retuned the port to a
-            // blocking VMIN=1/VTIME=0 (#1202).
-            ssize_t r = util::tty_read(fd, &ch, 1, kReadWindowMs);
-            if (r == 1) {
-                got = true;
-            } else if (r < 0) {
-                // Persistent read error (device unplugged): the read window
-                // bounds the no-data path but not errors, so back off to avoid
-                // a CPU spin until stop_reader() runs. (The Windows branch above
-                // does the same on ReadFile failure.)
-                {
-                    std::lock_guard<std::mutex> lock(status_mutex_);
-                    link_.note_read_error(errno);
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            }
-#endif
-            check_link_silence(fd);
-            if (!got) {
-                continue;  // read-window timeout — loop and re-check running_
-            }
+    // The connection's line parser: one status line per CR or LF, an overlong line dropped. Runs on the reading
+    // thread (the handshake's, then the reader's) with no lock held; a parsed line waits in pending_ for land().
+    std::function<bool(char)> line_parser() {
+        return [this, buffer = std::string{}](char ch) mutable {
             if (ch == '\n' || ch == '\r') {
-                WandererStatus parsed;
-                if (parse_status_line(buffer, parsed)) {
-                    bool restored = false;
-                    std::lock_guard<std::mutex> lock(status_mutex_);
-                    status_ = parsed;
-                    restored = link_.on_frame(clock_.now());
-                    if (restored) {
-                        ALPACA_LOG_INFO("WandererAstro",
-                                        "WandererCover: serial link restored, status frames are flowing again");
-                    }
-                    // Cache the firmware date once (YYYYMMDD int -> YYYY-MM-DD).
-                    if (firmware_date_.empty() && parsed.valid && parsed.firmware_version > 0) {
-                        const int fw = parsed.firmware_version;
-                        const int year = fw / 10000;
-                        const int month = (fw / 100) % 100;
-                        const int day = fw % 100;
-                        char buf[16];
-                        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-                            std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", year, month, day);
-                        } else {
-                            // Not a plausible YYYYMMDD — surface the raw firmware
-                            // integer rather than an invalid date like 2024-13-99.
-                            std::snprintf(buf, sizeof(buf), "%d", fw);
-                        }
-                        firmware_date_ = buf;
-                    }
-                }
+                const bool parsed = parse_status_line(buffer, pending_);
                 buffer.clear();
+                return parsed;
+            }
+            buffer += ch;
+            if (buffer.size() > MAX_LINE_LEN) buffer.clear();
+            return false;
+        };
+    }
+
+    // Under the session's state lock.
+    bool land() {
+        status_ = pending_;
+        // Cache the firmware date once (YYYYMMDD int -> YYYY-MM-DD).
+        if (firmware_date_.empty() && pending_.firmware_version > 0) {
+            const int fw = pending_.firmware_version;
+            const int year = fw / 10000;
+            const int month = (fw / 100) % 100;
+            const int day = fw % 100;
+            char buf[16];
+            if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+                std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", year, month, day);
             } else {
-                buffer += ch;
-                if (buffer.size() > MAX_LINE_LEN) buffer.clear();
+                // Not a plausible YYYYMMDD — surface the raw firmware
+                // integer rather than an invalid date like 2024-13-99.
+                std::snprintf(buf, sizeof(buf), "%d", fw);
             }
+            firmware_date_ = buf;
         }
+        return true;
     }
 
-    // Issue #237: latch a link fault after kCoverLinkSilenceMs without a
-    // frame. The cache is invalidated (valid=false, so CoverState reads
-    // Unknown) and the driver refuses commands until the next frame clears
-    // the latch in reader_loop(). On the latching pass only, put back the
-    // line settings if another program retuned the port (#1202): a stream
-    // arriving at the wrong baud never times out a read, so tty_read()'s own
-    // restore would never run.
-    void check_link_silence(int fd) {
-        std::optional<std::string> latched;
-        {
-            std::lock_guard<std::mutex> lock(status_mutex_);
-            latched = link_.check_silence(clock_.now(), std::chrono::milliseconds(kCoverLinkSilenceMs));
-            if (latched.has_value()) {
-                status_.valid = false;
-            }
-        }
-        if (latched.has_value()) {
-            ALPACA_LOG_ERROR("WandererAstro", "WandererCover: serial link faulted (" + *latched +
-                                                  "); cached status is invalid until frames resume");
-#ifndef _WIN32
-            util::restore_serial_line_settings(fd);
-#else
-            (void)fd;
-#endif
-        }
-    }
-
-    void stop_reader() {
-        running_.store(false);
-        if (reader_thread_.joinable()) {
-            reader_thread_.join();
-        }
-    }
-
-    void open_serial() {
-#ifdef _WIN32
-        std::string port_name = "\\\\.\\" + config_.serial_port;
-        serial_handle_ =
-            CreateFileA(port_name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (serial_handle_ == INVALID_HANDLE_VALUE) {
-            throw AlpacaException("Failed to open serial port: " + config_.serial_port, AlpacaError::NotConnected);
-        }
-        DCB dcb = {};
-        dcb.DCBlength = sizeof(dcb);
-        if (!GetCommState(serial_handle_, &dcb)) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-            throw AlpacaException("Failed to get serial port state", AlpacaError::DriverException);
-        }
-        dcb.BaudRate = static_cast<DWORD>(config_.baud_rate);
-        dcb.ByteSize = 8;
-        dcb.Parity = NOPARITY;
-        dcb.StopBits = ONESTOPBIT;
-        dcb.fDtrControl = DTR_CONTROL_ENABLE;
-        dcb.fRtsControl = RTS_CONTROL_ENABLE;
-        if (!SetCommState(serial_handle_, &dcb)) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-            throw AlpacaException("Failed to configure serial port", AlpacaError::DriverException);
-        }
-        COMMTIMEOUTS timeouts = {};
-        timeouts.ReadIntervalTimeout = 50;
-        timeouts.ReadTotalTimeoutConstant = 500;
-        timeouts.ReadTotalTimeoutMultiplier = 0;
-        SetCommTimeouts(serial_handle_, &timeouts);
-        PurgeComm(serial_handle_, PURGE_RXCLEAR | PURGE_TXCLEAR);
-#else
-        // SerialLink claims the port before it opens it (a port another
-        // connected device holds is refused untouched, a scan's probe is waited
-        // for) and holds it exclusively until close_serial() (#1202).
-        std::string error;
-        serial_link_ = util::SerialLink::open(config_.serial_port, util::SerialClaimKind::Link, kSerialOwner,
-                                              configure_line, &error);
-        if (!serial_link_) {
-            throw AlpacaException(error, AlpacaError::NotConnected);
-        }
-        tcflush(serial_link_.fd(), TCIOFLUSH);
-#endif
-    }
-
-    void close_serial() {
-#ifdef _WIN32
-        if (serial_handle_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(serial_handle_);
-            serial_handle_ = INVALID_HANDLE_VALUE;
-        }
-#else
-        serial_link_.close();  // releases the port's claim with the fd
-#endif
-    }
-
-    mutable std::mutex mutex_;         // guards serial handle + connected_/config_
-    mutable std::mutex status_mutex_;  // guards the latest status frame
-    ConnectionConfig config_;
-    std::string model_;
-    bool connected_ = false;
-
-    std::atomic<bool> running_{false};
-    std::thread reader_thread_;
-    WandererStatus status_;
+    WandererStatus pending_;  // the line parser's last parse; the reading thread only
+    WandererStatus status_;   // guarded by the session's state lock
     // Firmware date (YYYY-MM-DD), captured once from the first valid frame and
-    // cleared on disconnect; guarded by status_mutex_ alongside status_.
+    // cleared on disconnect; guarded by the session's state lock alongside status_.
     std::string firmware_date_;
-    util::StreamLinkHealth link_;  // issue #237; guarded by status_mutex_
-    util::TaskClock& clock_;       // link_ timing only (issue #730); outlives the wrapper
-
-#ifdef _WIN32
-    HANDLE serial_handle_ = INVALID_HANDLE_VALUE;
-#else
-    util::SerialLink serial_link_;  // the claimed, exclusively held port; guarded by mutex_
-#endif
+    detail::StreamSession session_;  // last: its destructor joins the reader before the cache dies
 };
 
 // --- WandererProtocolWrapper public interface forwarding ---
@@ -654,6 +405,12 @@ std::optional<std::string> WandererProtocolWrapper::get_firmware_date() const { 
 
 std::optional<std::string> WandererProtocolWrapper::link_fault() const { return impl_->link_fault(); }
 
+bool WandererProtocolWrapper::link_alive() const { return impl_->link_alive(); }
+
+std::optional<util::TaskClock::clock::time_point> WandererProtocolWrapper::consume_link_lost_at() {
+    return impl_->consume_link_lost_at();
+}
+
 void WandererProtocolWrapper::open_cover() { impl_->open_cover(); }
 
 void WandererProtocolWrapper::close_cover() { impl_->close_cover(); }
@@ -661,5 +418,14 @@ void WandererProtocolWrapper::close_cover() { impl_->close_cover(); }
 void WandererProtocolWrapper::set_brightness(int brightness) { impl_->set_brightness(brightness); }
 
 void WandererProtocolWrapper::turn_off_light() { impl_->turn_off_light(); }
+
+void WandererProtocolWrapper::set_byte_hook_for_testing(std::function<void(char)> hook) {
+    impl_->set_byte_hook(std::move(hook));
+}
+
+const std::vector<std::string>& wanderer_cover_usb_tokens() {
+    static const std::vector<std::string> tokens{"1a86", "CH340", "CH341", "USB_Serial"};
+    return tokens;
+}
 
 }  // namespace alpacacore::vendor::wandererastro

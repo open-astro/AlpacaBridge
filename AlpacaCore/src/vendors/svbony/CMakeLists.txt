@@ -33,6 +33,12 @@ if(ALPACACORE_ENABLE_SVBONY)
 
     add_library(alpacacore_svbony STATIC ${SVBONY_SOURCES})
 
+    # The source that calls the vendor C API and the SDK header, for the fake C library tests, which compile it again
+    # against a fake in place of the .a (testing instructions, #2878, #2900).
+    set_target_properties(alpacacore_svbony PROPERTIES
+        ALPACACORE_SDK_WRAPPER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/svbony_sdk_wrapper.cpp"
+        ALPACACORE_SDK_INCLUDE_DIRS "${SVB_SDK_INCLUDE}")
+
     target_include_directories(alpacacore_svbony PRIVATE
         ${CMAKE_SOURCE_DIR}/include
         ${SVB_SDK_INCLUDE}
@@ -90,4 +96,20 @@ if(ALPACACORE_ENABLE_SVBONY)
         find_package(Threads REQUIRED)
         target_link_libraries(alpacacore_svbony PRIVATE Threads::Threads rt)
     endif()
+endif()
+
+# The SV241 power box (a Switch): a binary serial protocol over USB, no SDK, so no architecture or library checks.
+if(ALPACACORE_ENABLE_SVBONY_POWER)
+    message(STATUS "Building SVBONY SV241 power box support")
+
+    add_library(alpacacore_svbony_power STATIC
+        svbony_sv241_protocol_wrapper.cpp
+        svbony_sv241_switch_driver.cpp
+        svbony_sv241_catalog.cpp
+    )
+    target_include_directories(alpacacore_svbony_power PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    # Base drivers, logging and AsyncConnectable live in alpacacore; this vendor links down to it (open-astro#710).
+    target_link_libraries(alpacacore_svbony_power PRIVATE alpacacore)
+    find_package(Threads REQUIRED)
+    target_link_libraries(alpacacore_svbony_power PRIVATE Threads::Threads)
 endif()

@@ -18,6 +18,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace alpacacore::vendor::ioptron {
@@ -43,11 +44,15 @@ std::unique_ptr<FocuserDriver> create_ifr_focuser_deferred(int device_number,
 
 /// The serial scan behind both by-index factories: the @p index-th port answering as an iFR. Throws the
 /// operator-facing refusal when none does.
-IfrConnectionConfig resolve_ifr_by_index(int index);
+IfrConnectionConfig resolve_ifr_by_index(int index, const catalog::AttachedDeviceRoots& roots = {});
 
 /// Auto-detect by enumeration index; the scan runs at connect, so construction succeeds with the unit absent.
 std::unique_ptr<FocuserDriver> create_ifr_focuser_by_index(int device_number, int index = 0,
                                                            const std::string& model = "ifr3",
                                                            util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam: reads and clears the focuser's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
+/// `driver` must come from the factories above (anything else throws std::bad_cast).
+std::optional<util::TaskClock::clock::time_point> consume_ifr_focuser_link_lost_at_for_testing(FocuserDriver& driver);
 
 }  // namespace alpacacore::vendor::ioptron

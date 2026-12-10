@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **SynScan unconfirmed-start case: the step budget no longer runs out before the slew body reaches the clock** (tests, issue #3113): "SynScan GOTO - an unconfirmed start keeps the error when three stops fail verification" stepped the task clock whenever any thread waited on it, and the paused status poll always does, so on a loaded runner all 200 steps passed while the slew body was still on the socket and the case failed. The case now names the slew body's thread through `set_slew_spawn_for_testing()` and steps the clock only while that thread waits on it, as the hold-window case does.

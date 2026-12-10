@@ -20,7 +20,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 namespace alpacahttp {
@@ -126,7 +125,6 @@ public:
     void set_server_name(const std::string& name) { server_name_ = name; }
     void set_manufacturer(const std::string& mfg) { manufacturer_ = mfg; }
     void set_location(const std::string& loc) { location_ = loc; }
-    void set_profile_name(const std::string& name) { profile_name_ = name; }
     void set_sync_system_clock_from_clients(bool enabled) { sync_system_clock_from_clients_ = enabled; }
     void set_thread_pool_size(std::size_t size) {
         if (size < 1) size = 1;
@@ -163,9 +161,6 @@ public:
         motion_watchdog_seconds_ = seconds;
     }
     void set_update_packages_url(const std::string& url) { update_packages_url_ = url; }
-    void set_update_release_notes_url(const std::string& url) { update_release_notes_url_ = url; }
-    void set_update_release_url(const std::string& url) { update_release_url_ = url; }
-    void set_log_directory(const std::string& dir) { log_directory_ = dir; }
     void set_file_logging_enabled(bool enabled) { file_logging_enabled_ = enabled; }
     void set_log_retention_days(int days) { log_retention_days_ = days; }
 
@@ -219,9 +214,6 @@ private:
     int log_max_file_size_mb_ = 5;  // 0 = no cap
     int log_max_total_size_mb_ = 1024;  // 0 = no total cap; about 34 h of TRACE on an iOptron rig
     std::string config_path_;
-
-    // Device enable/disable map: "devicetype:number" -> enabled
-    std::unordered_map<std::string, bool> device_enable_map_;
 
     LogLevel parse_log_level(const std::string& level_str);
     void apply_environment_overrides();

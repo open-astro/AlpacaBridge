@@ -30,11 +30,14 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "connect_hold_gate.h"
 #include "fake_pty_write.h"
 
 namespace alpacacore::test {
@@ -110,6 +113,23 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         handshake_ = std::move(reply);
     }
+    /// Answer exactly @p cmd (">H#", ">V#" or ">G#") with @p reply from now on: a frame the wrapper cannot parse.
+    /// An empty @p reply restores the normal answer.
+    void set_reply_override(const std::string& cmd, const std::string& reply) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (reply.empty()) {
+            overrides_.erase(cmd);
+        } else {
+            overrides_[cmd] = reply;
+        }
+    }
+    /// What the status frame reports as DEW6 (6) or DEW7 (7) enabled, as the hub's own setup would leave it.
+    void set_dew_enabled(int channel, bool on) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        dew_enabled_[static_cast<std::size_t>(channel - 6)] = on;
+    }
+    /// Put @p bytes on the line as the hub would send them unasked (a stray frame, CR/LF).
+    void push_unsolicited(const std::string& bytes) { pty_write_bounded(pty_.master_fd(), bytes, stop_); }
     /// Muted: commands are still recorded but nothing is ever sent back
     /// (a hung MCU / broken RX line). Writes keep succeeding at the fd level.
     void set_muted(bool muted) { muted_.store(muted); }
@@ -264,13 +284,19 @@ private:
     }
 
     void handle(const std::string& cmd) {
+        std::optional<std::string> forced;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             commands_.push_back(cmd);
+            if (const auto it = overrides_.find(cmd); it != overrides_.end()) forced = it->second;
+        }
+        if (forced) {
+            send(*forced);
+            return;
         }
         if (cmd == ">H#") {
             if (const int hold_ms = hold_ms_.exchange(0); hold_ms > 0)
-                std::this_thread::sleep_for(std::chrono::milliseconds(hold_ms));
+                alpacacore::test::connect_hold(std::chrono::milliseconds(hold_ms));  // connect_hold_gate.h
             send(handshake());
             return;
         }
@@ -310,6 +336,7 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<std::string> commands_;
+    std::map<std::string, std::string> overrides_;  // set_reply_override()
     std::array<bool, 12> outputs_{{false, true, true, true, true, true, true, true, true, true, true, true}};
     std::array<int, 2> dew_mode_{{1, 1}};  // Manual, Manual
     std::array<int, 2> dew_pwm_{{0, 0}};

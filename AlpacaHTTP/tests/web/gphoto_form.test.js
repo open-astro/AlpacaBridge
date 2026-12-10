@@ -25,7 +25,6 @@ const path = require('node:path');
 
 const web = path.join(__dirname, '..', '..', 'web');
 const html = fs.readFileSync(path.join(web, 'index.html'), 'utf8');
-const app = fs.readFileSync(path.join(web, 'app.js'), 'utf8');
 const catalog = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'devicecatalog.json'), 'utf8'));
 const gphotoEntry = (Array.isArray(catalog) ? catalog : catalog.devices || catalog.Value)
     .find((entry) => entry.vendor === 'gphoto' && entry.deviceType === 'camera');
@@ -78,9 +77,12 @@ test('edit loads both fields from the saved config', () => {
 });
 
 test('submit sends both fields under their config keys', () => {
-    const branch = app.slice(app.indexOf("deviceData.vendor === 'gphoto'"));
-    const block = branch.slice(0, branch.indexOf("} else if (deviceData.vendor === 'touptek'"));
-    assert.ok(block.includes("readOptionalNumber(formData, 'gphotoMirrorLockupSettleMs')"));
-    assert.ok(block.includes('deviceData.mirrorLockupSettleMs = gphotoMirrorLockupSettleMs;'));
-    assert.ok(block.includes("deviceData.longExposureNR = formData.get('gphotoLongExposureNR') || 'camera';"));
+    const { formFields } = require('./catalog_form_fields.js');
+    const { saveAssignments } = require(path.join(web, 'catalog_schema.js'));
+    const saved = saveAssignments(gphotoEntry, formFields(html), {
+        'gphoto-mirror-lockup-settle-ms': '500',
+        'gphoto-long-exposure-nr': 'on',
+    });
+    assert.equal(saved.mirrorLockupSettleMs, 500);
+    assert.equal(saved.longExposureNR, 'on');
 });

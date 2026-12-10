@@ -590,7 +590,7 @@ TEST_CASE("SkyWatcher link loss - a MoveAxis stop checks for a board restart its
     for (int i = 0; i < 20 && r.protocol->link_faulted(); ++i) {
         try {
             r.protocol->inquire_status(sw::kAxisRa);  // the link recovers; the paused poll has not probed the board
-        } catch (const std::exception&) {             // NOLINT(bugprone-empty-catch)
+        } catch (const std::exception&) {             // NOLINT(bugprone-empty-catch): still recovering
         }
         r.step();
     }
@@ -749,4 +749,34 @@ TEST_CASE("SkyWatcher link loss - a limit-guard stop that failed is resent while
     const int at_mute = r.frames_since(from, "K");
     r.step(60);  // several guard ticks with every exchange failing
     CHECK(r.frames_since(from, "K") >= at_mute + 4);
+}
+
+// #2889: on a latched fault AbortSlew tries both stops and keeps a failure. When the first stop's good reply
+// cleared the fault, the second stop's refusal is what the call ends with, not the fault text.
+TEST_CASE("SkyWatcher link loss - AbortSlew whose first stop clears the fault ends with the second stop's refusal",
+          "[skywatcher][linkloss][serial][stop-while-faulted]") {
+    RestartedBoardRig r;
+    r.driver->move_axis(0, 1.0);
+    latch_fault_then_unmute(r);
+    r.board.reject_instant_stop(2, 1);
+    const std::size_t from = r.board.frames().size();
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { r.driver->abort_slew(); }, &message) != 0);
+    CHECK(message.find("communications compromised") == std::string::npos);
+    CHECK(r.frames_since(from, "L") >= 2);
+}
+
+// #2889: on a latched fault a stop's failure ends the call with the fault text, unless the stop's own refusal
+// (a reply: the board is talking) cleared the fault; then the refusal is what the call ends with.
+TEST_CASE("SkyWatcher link loss - Tracking=false whose refused stop clears the fault throws the refusal",
+          "[skywatcher][linkloss][serial][stop-while-faulted]") {
+    RestartedBoardRig r;
+    latch_fault_then_unmute(r);
+    r.board.reject_ramped_stops(1, 5);
+    const std::size_t from = r.board.frames().size();
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { r.driver->set_tracking(false); }, &message) != 0);
+    CHECK(message.find("communications compromised") == std::string::npos);
+    CHECK(r.frames_since(from, "K") >= 1);
+    r.board.reject_ramped_stops(1, 0);
 }

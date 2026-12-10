@@ -19,8 +19,6 @@
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/synscan_handset_probe.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
-
-#ifndef _WIN32
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,14 +32,12 @@
 #include <termios.h>
 #include <unistd.h>
 
-#include <filesystem>
-#endif
-
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstddef>
+#include <filesystem>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -163,8 +159,6 @@ int expected_reply_data_len(char command) {
             return 3;
         case 'g':
             return 2;
-        case 'c':
-            return -1;
         case 'E':
         case 'F':
         case 'G':
@@ -317,7 +311,6 @@ uint32_t SkyWatcherProtocolWrapper::decode_u24(const std::string& data) {
 
 // ── Serial probe / enumeration ──────────────────────────────────────────────
 
-#ifndef _WIN32
 namespace {
 
 // Operator-facing owner name for the serial-port registry (#1202): the probe
@@ -343,7 +336,7 @@ void configure_skywatcher_line(struct termios& tty, int baud_rate) {
 // Open a serial port at @p baud_rate 8N1 and probe it with ":e1\r". Returns
 // the motor board version payload on success, empty on failure. Declared in
 // the public header (with probe_skywatcher_port_any_baud) for the pty tests.
-std::string probe_skywatcher_port(const std::string& port_path, int baud_rate) {
+std::string probe_skywatcher_port(const std::string& port_path, int baud_rate, const SkyWatcherOsCalls& os) {
     // One probe claim covers the echo guard and the ":e1" probe (#1202): a
     // port a connected device holds is refused here before anything is
     // opened, and no other scan or connect can take it between the two.
@@ -375,7 +368,11 @@ std::string probe_skywatcher_port(const std::string& port_path, int baud_rate) {
                             "Skipping " + port_path + ": a SynScan hand controller answered the echo test");
             return "";
         }
-        if (!link.reconfigure([baud_rate](struct termios& tty) { configure_skywatcher_line(tty, baud_rate); })) {
+        const bool switched =
+            os.probe_set_baud
+                ? os.probe_set_baud(baud_rate)
+                : link.reconfigure([baud_rate](struct termios& tty) { configure_skywatcher_line(tty, baud_rate); });
+        if (!switched) {
             return "";
         }
     }
@@ -387,7 +384,8 @@ std::string probe_skywatcher_port(const std::string& port_path, int baud_rate) {
     tcflush(fd, TCIOFLUSH);
 
     const char probe[] = ":e1\r";
-    if (!util::tty_write_all(fd, probe, sizeof(probe) - 1)) {
+    if (!(os.probe_write ? os.probe_write(fd, probe, sizeof(probe) - 1)
+                         : util::tty_write_all(fd, probe, sizeof(probe) - 1))) {
         return "";
     }
 
@@ -447,22 +445,18 @@ std::string describe_found_port(const SkyWatcherPortInfo& port) {
            ", " + std::to_string(port.baud_rate) + " baud)";
 }
 
-bool raw_port_looks_like_skywatcher_candidate(const std::string& port_path) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path);
+bool raw_port_looks_like_skywatcher_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
+    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
     if (!descriptor) return false;
     // Wave-series mounts expose an STM32 CDC-ACM virtual COM port (0483:5740,
     // /dev/ttyACM*); also accept the classic EQDIRECT cable chips.
-    return alpacacore::util::usb_tty_descriptor_matches(
-        *descriptor, {"STM32", "STMicroelectronics", "0483", "Prolific", "PL2303", "067b", "FTDI", "CP210", "CH340",
-                      "CH341", "1a86", "Silicon_Labs", "USB_Serial", "USB-Serial"});
+    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, skywatcher_usb_tokens());
 }
 }  // namespace
-#endif  // _WIN32
 
-std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
+std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports(const catalog::AttachedDeviceRoots& roots) {
     std::vector<SkyWatcherPortInfo> results;
 
-#ifndef _WIN32
     std::set<std::string> probed;
 
     // One candidate, in scan order (#1202; issue #230 before it). A port
@@ -494,9 +488,8 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
         }
     };
 
-    const std::filesystem::path serial_by_id("/dev/serial/by-id");
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+    if (alpacacore::util::path_exists(roots.serial_by_id)) {
+        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
             const std::string& name = sym.name;
             bool is_candidate =
                 (name.find("STM32") != std::string::npos) || (name.find("STMicroelectronics") != std::string::npos) ||
@@ -522,8 +515,8 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
     for (int i = 0; i < 10; ++i) {
         // Wave mounts enumerate as CDC-ACM (/dev/ttyACM*); EQDIRECT cables as
         // /dev/ttyUSB*.
-        raw_candidates.push_back("/dev/ttyACM" + std::to_string(i));
-        raw_candidates.push_back("/dev/ttyUSB" + std::to_string(i));
+        raw_candidates.push_back((roots.dev / ("ttyACM" + std::to_string(i))).string());
+        raw_candidates.push_back((roots.dev / ("ttyUSB" + std::to_string(i))).string());
     }
     for (const std::string& port : raw_candidates) {
         if (!alpacacore::util::path_exists(port)) continue;
@@ -531,11 +524,10 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
         std::string resolved = std::filesystem::canonical(port, canon_ec).string();
         if (canon_ec) continue;
         if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_skywatcher_candidate(resolved)) continue;
+        if (!raw_port_looks_like_skywatcher_candidate(resolved, roots.tty_class)) continue;
         probed.insert(resolved);
         consider(resolved, "");
     }
-#endif
 
     return results;
 }
@@ -544,9 +536,10 @@ std::vector<SkyWatcherPortInfo> enumerate_skywatcher_ports() {
 
 namespace {
 
-#ifndef _WIN32
 // Probe one host with ":e1\r" over UDP. Returns firmware string or empty.
-std::string probe_skywatcher_udp(const std::string& host, int port, int timeout_ms) {
+std::string probe_skywatcher_udp(const SkyWatcherDiscoveryTargets& discovery, int timeout_ms) {
+    const std::string& host = discovery.ap_host;
+    const int port = discovery.port;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {
         return "";
@@ -571,6 +564,7 @@ std::string probe_skywatcher_udp(const std::string& host, int port, int timeout_
     char buf[64] = {};
     sockaddr_in from{};
     socklen_t from_len = sizeof(from);
+    if (discovery.on_receive_wait) discovery.on_receive_wait(true);
     ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&from), &from_len);
     close(fd);
     if (n < 7 || buf[0] != kReplyOk) {
@@ -586,7 +580,9 @@ std::string probe_skywatcher_udp(const std::string& host, int port, int timeout_
 
 // Broadcast the version probe on every broadcast-capable IPv4 interface and
 // collect responders until the timeout expires.
-void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, int port, int timeout_ms) {
+void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, const SkyWatcherDiscoveryTargets& discovery,
+                        int timeout_ms) {
+    const int port = discovery.port;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {
         return;
@@ -599,7 +595,7 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, int port, int 
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     const char probe[] = ":e1\r";
-    std::set<std::string> targets = {"255.255.255.255"};
+    std::set<std::string> targets(discovery.broadcast.begin(), discovery.broadcast.end());
     ifaddrs* ifaddr = nullptr;
     if (getifaddrs(&ifaddr) == 0) {
         for (ifaddrs* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
@@ -631,14 +627,14 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, int port, int 
         char buf[64] = {};
         sockaddr_in from{};
         socklen_t from_len = sizeof(from);
+        if (discovery.on_receive_wait) discovery.on_receive_wait(false);
         ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&from), &from_len);
         if (n < 7 || buf[0] != kReplyOk) {
             continue;
         }
+        // An AF_INET address always fits INET_ADDRSTRLEN, so inet_ntop() cannot fail here.
         char host_buf[INET_ADDRSTRLEN] = {};
-        if (!inet_ntop(AF_INET, &from.sin_addr, host_buf, sizeof(host_buf))) {
-            continue;
-        }
+        inet_ntop(AF_INET, &from.sin_addr, host_buf, sizeof(host_buf));
         std::string host(host_buf);
         if (seen.count(host) != 0) continue;
         seen.insert(host);
@@ -653,24 +649,17 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, int port, int 
     }
     close(fd);
 }
-#endif  // _WIN32
 
 }  // namespace
 
-std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms) {
+std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms, const SkyWatcherDiscoveryTargets& targets) {
     std::vector<SkyWatcherHostInfo> results;
-#ifndef _WIN32
-    constexpr int kPort = 11880;
-    // AP-mode address per the MC command set spec.
-    std::string fw = probe_skywatcher_udp("192.168.4.1", kPort, 500);
+    std::string fw = probe_skywatcher_udp(targets, 500);
     if (!fw.empty()) {
-        results.push_back({"192.168.4.1", kPort, fw});
-        ALPACA_LOG_INFO("SkyWatcher", "Found motor controller at 192.168.4.1 (MC firmware " + fw + ")");
+        results.push_back({targets.ap_host, targets.port, fw});
+        ALPACA_LOG_INFO("SkyWatcher", "Found motor controller at " + targets.ap_host + " (MC firmware " + fw + ")");
     }
-    broadcast_discover(results, kPort, timeout_ms);
-#else
-    (void)timeout_ms;
-#endif
+    broadcast_discover(results, targets, timeout_ms);
     return results;
 }
 
@@ -678,8 +667,11 @@ std::vector<SkyWatcherHostInfo> discover_skywatcher_hosts(int timeout_ms) {
 
 class SkyWatcherProtocolWrapper::Impl {
 public:
-    explicit Impl(SerialRead serial_read, SerialWrite serial_write)
-        : serial_read_(std::move(serial_read)), serial_write_(std::move(serial_write)) {}
+    Impl(SerialRead serial_read, SerialWrite serial_write, UdpSend udp_send, SkyWatcherOsCalls os)
+        : serial_read_(std::move(serial_read)),
+          serial_write_(std::move(serial_write)),
+          udp_send_(std::move(udp_send)),
+          os_(std::move(os)) {}
 
     ~Impl() { disconnect(); }
 
@@ -706,6 +698,9 @@ public:
                                    std::memory_order_relaxed);
         bool ok = info.type == ConnectionType::Serial ? connect_serial(info) : connect_udp(info);
         connected_ = ok;
+        // A connect, failed or done, leaves the serial link's verdict clear (#2262); a loss in the driver's
+        // handshake that follows latches it again.
+        link_.clear_loss();
         return ok;
     }
 
@@ -723,10 +718,13 @@ public:
     }
 
     // The client's own connect or disconnect settles a loss (decision 0009,
-    // point 5): the kept fault text and the sticky flag go; the lost-at stamp
-    // stays for the relink's outage-length decision.
+    // point 5): the kept fault text and the sticky flag go, and so does the
+    // serial link's own verdict (#2262; disconnect_locked(), the port release
+    // after a loss, keeps it); the lost-at stamp stays for the relink's
+    // outage-length decision.
     void clear_loss_locked() {
         link_lost_.store(false);
+        link_.clear_loss();
         std::lock_guard<std::mutex> lock(health_mutex_);
         lost_fault_.clear();
     }
@@ -764,7 +762,6 @@ public:
             // judge the current one.
             return connected_.load() && !link_lost_.load();
         }
-#ifndef _WIN32
         bool present = true;
         const std::uint64_t generation = session_generation();
         {
@@ -800,7 +797,6 @@ public:
             }
             return false;
         }
-#endif
         return connected_.load();
     }
 
@@ -848,7 +844,6 @@ public:
                     note_exchange_ok();
                 } else if (exchange_timed_out_) {
                     note_exchange_failed(e.what());
-#ifndef _WIN32
                     // open-astro#912: line settings belong to the tty, not the
                     // fd, so another process's open can leave it at the wrong
                     // rate while this fd keeps talking. Re-apply ours on every
@@ -856,7 +851,6 @@ public:
                     if (info_.type == ConnectionType::Serial) {
                         (void)link_.restore_line_settings();
                     }
-#endif
                 }
             }
             throw;
@@ -1021,18 +1015,12 @@ public:
     int default_timeout() const { return response_timeout_ms_.load(std::memory_order_relaxed); }
 
     // After a mis-paired reply: absorb whatever else is in flight so the
-    // resend starts from a quiet link.
+    // resend starts from a quiet link. Serial only: exchange_udp() returns
+    // only a "!" reply or a "=" reply of the expected length, so a UDP link
+    // never yields a mis-paired or malformed reply (see send_command()).
     void settle_after_mispair() {
         std::lock_guard<std::mutex> lock(io_mutex_);
-        if (!connected_) {
-            return;
-        }
-        if (info_.type == ConnectionType::Serial) {
-            settle_serial(200);
-        } else {
-            settle_drain(300);
-            link_dirty_ = true;  // force the ":e1" resync probe on the next UDP exchange
-        }
+        if (connected_ && info_.type == ConnectionType::Serial) settle_serial(200);
     }
 
 private:
@@ -1041,19 +1029,16 @@ private:
         // link_path_ is cleared below it has no node to check, so a later
         // store left Connected reading true mid-close (open-astro#882).
         connected_ = false;
-#ifndef _WIN32
         {
             std::lock_guard<std::mutex> lock(link_id_mutex_);
             link_path_.clear();
         }
-#endif
         {
             // open-astro#505: a fault belongs to the session that latched it.
             std::lock_guard<std::mutex> lock(health_mutex_);
             link_health_.reset();
             ++session_generation_;
         }
-#ifndef _WIN32
         // SerialLink::close() drops TIOCEXCL (open-astro#912: the flag lives on
         // the tty and survives our close while anything else still holds it
         // open, so a reconnect would fail EBUSY), closes the fd and releases
@@ -1064,7 +1049,6 @@ private:
             close(socket_fd_);
             socket_fd_ = -1;
         }
-#endif
     }
 
     // Decision 0009 point 2: a socket errno is lost-at-once only when it says
@@ -1096,7 +1080,6 @@ private:
         throw AlpacaException(what + "; network link to the motor controller lost", AlpacaError::NotConnected);
     }
 
-#ifndef _WIN32
     // open-astro#445: the serial fd is unusable (the adapter left the bus).
     // Close it -- releasing the port name and its registry claim -- and report
     // NotConnected, which is what the client needs to act on, rather than a
@@ -1115,10 +1098,20 @@ private:
         struct stat st {};
         return ::fstat(serial_fd_, &st) != 0 || st.st_nlink == 0;
     }
-#endif
+
+    // Whether a failed serial write, poll or read lost the link. The errno
+    // verdict is the link's (util::SerialLink, #2262: EIO, ENXIO, ENODEV and
+    // EBADF on its fd); this wrapper keeps no serial errno list. Its own
+    // poll()-bounded loops run behind the serial_read_/serial_write_ seams
+    // rather than link_.read()/write_all() (decision 0017 rule 5), so each
+    // failure's errno, a seam's included, is fed to the link here. A removed
+    // node is a loss with no errno, judged by the wrapper as before.
+    bool serial_failure_lost_locked(int err) {
+        (void)link_.note_error(err);
+        return link_.lost() || serial_node_removed_locked();
+    }
 
     bool connect_serial(const ConnectionInfo& info) {
-#ifndef _WIN32
         // SerialLink::open (#1202) claims the port in the cross-vendor registry
         // BEFORE opening it (issue #230: a by-id symlink and its /dev/ttyUSBn
         // target compare equal there), so a port another connected device
@@ -1160,7 +1153,7 @@ private:
         // link_path_ stays empty and link_alive() silently falls back to the
         // pre-#445 connected_-only read, so log it rather than degrade quietly.
         struct stat st {};
-        if (::fstat(serial_fd_, &st) == 0) {
+        if ((os_.fstat ? os_.fstat(serial_fd_, &st) : ::fstat(serial_fd_, &st)) == 0) {
             std::lock_guard<std::mutex> lock(link_id_mutex_);
             link_path_ = info.port_path;
             link_dev_ = st.st_dev;
@@ -1172,17 +1165,14 @@ private:
                                 util::errno_string(errno));
         }
         return true;
-#else
-        (void)info;
-        return false;
-#endif
     }
 
-    bool connect_udp(const ConnectionInfo& info) {
-#ifndef _WIN32
+    // Open socket_fd_ as a datagram socket connect()ed to @p info's host and
+    // port. On failure it stays -1 and @p failure says why.
+    bool open_udp_socket(const ConnectionInfo& info, std::string& failure) {
         socket_fd_ = socket(AF_INET, SOCK_DGRAM, 0);
         if (socket_fd_ < 0) {
-            connect_failure_ = "no network socket could be created (" + util::errno_string(errno) + ")";
+            failure = "no network socket could be created (" + util::errno_string(errno) + ")";
             return false;
         }
         sockaddr_in addr{};
@@ -1194,7 +1184,7 @@ private:
             hints.ai_socktype = SOCK_DGRAM;
             addrinfo* result = nullptr;
             if (getaddrinfo(info.host.c_str(), nullptr, &hints, &result) != 0 || !result) {
-                connect_failure_ = "the host name could not be resolved";
+                failure = "the host name could not be resolved";
                 close(socket_fd_);
                 socket_fd_ = -1;
                 return false;
@@ -1205,9 +1195,16 @@ private:
         // connect() the datagram socket so recv() only accepts the mount's
         // replies and send() needs no per-call address.
         if (::connect(socket_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-            connect_failure_ = "the network address is unreachable (" + util::errno_string(errno) + ")";
+            failure = "the network address is unreachable (" + util::errno_string(errno) + ")";
             close(socket_fd_);
             socket_fd_ = -1;
+            return false;
+        }
+        return true;
+    }
+
+    bool connect_udp(const ConnectionInfo& info) {
+        if (!open_udp_socket(info, connect_failure_)) {
             return false;
         }
         // Verify the controller answers before declaring the link up: UDP
@@ -1228,10 +1225,6 @@ private:
             return false;
         }
         return true;
-#else
-        (void)info;
-        return false;
-#endif
     }
 
     // Absorb a late reply on the serial link: read and discard everything
@@ -1256,30 +1249,20 @@ private:
     // never relies on VTIME, so the caller's deadline is always enforced, on
     // every tty.
     int poll_serial_readable(int budget_ms) {
-#ifndef _WIN32
         struct pollfd pfd {};
         pfd.fd = serial_fd_;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        return ::poll(&pfd, 1, budget_ms);
-#else
-        (void)budget_ms;
-        return 0;
-#endif
+        return os_.poll ? os_.poll(pfd.fd, pfd.events, budget_ms) : ::poll(&pfd, 1, budget_ms);
     }
 
     // Mirror of poll_serial_readable for the write side.
     int poll_serial_writable(int budget_ms) {
-#ifndef _WIN32
         struct pollfd pfd {};
         pfd.fd = serial_fd_;
         pfd.events = POLLOUT;
         pfd.revents = 0;
-        return ::poll(&pfd, 1, budget_ms);
-#else
-        (void)budget_ms;
-        return 0;
-#endif
+        return os_.poll ? os_.poll(pfd.fd, pfd.events, budget_ms) : ::poll(&pfd, 1, budget_ms);
     }
 
     // Write the whole frame on the non-blocking fd, bounded by a deadline SHARED
@@ -1292,7 +1275,6 @@ private:
     // POLLOUT until the deadline instead, the write-side mirror of the poll-bounded
     // reads. errno is left set on failure for the caller's link-loss classification.
     bool write_all_bounded(const char* data, std::size_t len, std::chrono::steady_clock::time_point deadline) {
-#ifndef _WIN32
         std::size_t total = 0;
         while (total < len) {
             const auto remaining =
@@ -1334,16 +1316,9 @@ private:
             return false;
         }
         return true;
-#else
-        (void)data;
-        (void)len;
-        (void)deadline;
-        return false;
-#endif
     }
 
     void settle_serial(int window_ms) {
-#ifndef _WIN32
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(window_ms);
         for (;;) {
             const auto remaining =
@@ -1382,14 +1357,11 @@ private:
             }
         }
         tcflush(serial_fd_, TCIFLUSH);
-#else
-        (void)window_ms;
-#endif
     }
 
+    // @p attempts is at least 1: the last attempt's timeout throws inside the loop.
     std::string exchange_serial(const std::string& frame, int timeout_ms, int attempts = 1) {
-#ifndef _WIN32
-        for (int attempt = 0; attempt < attempts; ++attempt) {
+        for (int attempt = 0;; ++attempt) {
             // Leftover bytes from a timed-out earlier exchange would be parsed
             // as this command's reply — drain them first. A plain flush only
             // catches bytes that have ALREADY arrived; after a timeout the
@@ -1414,7 +1386,7 @@ private:
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
             if (!write_all_bounded(frame.data(), frame.size(), deadline)) {
                 const int err = errno;
-                if (err == EIO || err == ENXIO || err == ENODEV || err == EBADF || serial_node_removed_locked()) {
+                if (serial_failure_lost_locked(err)) {
                     lose_serial_link_locked("Serial write failed: " + util::errno_string(err));
                 }
                 // A non-blocking write can stop part-way (deadline hit after a partial
@@ -1447,7 +1419,7 @@ private:
                         continue;
                     }
                     const int err = errno;
-                    if (err == EIO || err == ENXIO || err == ENODEV || err == EBADF || serial_node_removed_locked()) {
+                    if (serial_failure_lost_locked(err)) {
                         lose_serial_link_locked("Serial poll failed: " + util::errno_string(err));
                     }
                     throw AlpacaException("Serial poll failed: " + util::errno_string(err));
@@ -1467,7 +1439,7 @@ private:
                     }
                 } else if (r < 0 && errno != EAGAIN && errno != EINTR) {
                     const int err = errno;
-                    if (err == EIO || err == ENXIO || err == ENODEV || err == EBADF || serial_node_removed_locked()) {
+                    if (serial_failure_lost_locked(err)) {
                         lose_serial_link_locked("Serial read failed: " + util::errno_string(err));
                     }
                     throw AlpacaException("Serial read failed: " + util::errno_string(err));
@@ -1506,17 +1478,9 @@ private:
                                               frame.substr(0, frame.size() - 1) + "'; link marked dirty");
             throw AlpacaException("Timeout waiting for motor controller reply to '" + frame + "'");
         }
-        throw AlpacaException("Timeout waiting for motor controller reply to '" + frame + "'");  // unreachable
-#else
-        (void)frame;
-        (void)timeout_ms;
-        (void)attempts;
-        throw AlpacaException("Serial not supported on this platform");
-#endif
     }
 
     std::string exchange_udp(const std::string& frame, int timeout_ms, int expected_data_len) {
-#ifndef _WIN32
         for (int attempt = 0; attempt < kUdpRetries; ++attempt) {
             // Drain any stale datagram (a late reply to a timed-out command)
             // before sending, so replies can't get off-by-one.
@@ -1538,7 +1502,7 @@ private:
                 }
                 link_dirty_ = false;
             }
-            if (send(socket_fd_, frame.data(), frame.size(), MSG_NOSIGNAL) < 0) {
+            if (udp_send(frame) < 0) {
                 link_dirty_ = true;
                 // A Wi-Fi drop/rejoin can change the interface's IP address,
                 // permanently invalidating a connect()ed datagram socket
@@ -1546,17 +1510,16 @@ private:
                 // back). Rebuild the socket and retry instead of wedging until
                 // the client power-cycles the connection.
                 if ((errno == ENETUNREACH || errno == EADDRNOTAVAIL || errno == EHOSTUNREACH) && rebuild_udp_socket() &&
-                    send(socket_fd_, frame.data(), frame.size(), MSG_NOSIGNAL) >= 0) {
+                    udp_send(frame) >= 0) {
                     ALPACA_LOG_WARN("SkyWatcher",
                                     "UDP socket went stale (interface address changed); rebuilt and resent");
                 } else {
                     udp_socket_error_locked("UDP send failed: " + util::errno_string(errno), errno);
                 }
             }
-            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+            auto deadline = udp_now() + std::chrono::milliseconds(timeout_ms);
             while (true) {
-                auto remaining =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+                auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - udp_now());
                 if (remaining.count() <= 0) {
                     break;  // timeout — retransmit
                 }
@@ -1566,8 +1529,8 @@ private:
                 setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
                 char buf[64] = {};
                 // Serialized transport: bounded by SO_RCVTIMEO.
-                ssize_t n =
-                    recv(socket_fd_, buf, sizeof(buf) - 1, 0);  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+                // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- SO_RCVTIMEO bounds the wait
+                ssize_t n = udp_recv(buf, sizeof(buf) - 1, 0);
                 if (n > 0) {
                     exchange_saw_frame_ = true;  // open-astro#505: the board is talking
                     std::string reply(buf, static_cast<std::size_t>(n));
@@ -1608,20 +1571,14 @@ private:
         exchange_timed_out_ = true;
         throw AlpacaException("Timeout waiting for motor controller reply to '" + frame + "' after " +
                               std::to_string(kUdpRetries) + " attempts");
-#else
-        (void)frame;
-        (void)timeout_ms;
-        throw AlpacaException("Network not supported on this platform");
-#endif
     }
 
-#ifndef _WIN32
     void drain_udp() {
         char buf[64];
         while (true) {
             // MSG_DONTWAIT: non-blocking drain, never actually blocks.
-            ssize_t n =
-                recv(socket_fd_, buf, sizeof(buf), MSG_DONTWAIT);  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- MSG_DONTWAIT, returns at once
+            ssize_t n = udp_recv(buf, sizeof(buf), MSG_DONTWAIT);
             if (n <= 0) {
                 break;
             }
@@ -1637,32 +1594,8 @@ private:
             close(socket_fd_);
             socket_fd_ = -1;
         }
-        socket_fd_ = socket(AF_INET, SOCK_DGRAM, 0);
-        if (socket_fd_ < 0) {
-            return false;
-        }
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(static_cast<uint16_t>(info_.udp_port));
-        if (inet_pton(AF_INET, info_.host.c_str(), &addr.sin_addr) <= 0) {
-            addrinfo hints{};
-            hints.ai_family = AF_INET;
-            hints.ai_socktype = SOCK_DGRAM;
-            addrinfo* result = nullptr;
-            if (getaddrinfo(info_.host.c_str(), nullptr, &hints, &result) != 0 || !result) {
-                close(socket_fd_);
-                socket_fd_ = -1;
-                return false;
-            }
-            addr.sin_addr = reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr;
-            freeaddrinfo(result);
-        }
-        if (::connect(socket_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
-            close(socket_fd_);
-            socket_fd_ = -1;
-            return false;
-        }
-        return true;
+        std::string ignored;  // the exchange reports the send's own errno
+        return open_udp_socket(info_, ignored);
     }
 
     // Blocking drain: absorb late-arriving datagrams for up to @p window_ms.
@@ -1675,18 +1608,18 @@ private:
             return true;  // no baseline captured; fall back to drains only
         }
         const std::string probe = ":e1\r";
-        if (send(socket_fd_, probe.data(), probe.size(), MSG_NOSIGNAL) < 0) {
+        if (udp_send(probe) < 0) {
             return false;
         }
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-        while (std::chrono::steady_clock::now() < deadline) {
+        auto deadline = udp_now() + std::chrono::milliseconds(400);
+        while (udp_now() < deadline) {
             timeval tv{};
             tv.tv_sec = 0;
             tv.tv_usec = static_cast<long>(100) * 1000;
             setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
             char buf[64] = {};
-            ssize_t n =
-                recv(socket_fd_, buf, sizeof(buf) - 1, 0);  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- 100 ms SO_RCVTIMEO bounds the wait
+            ssize_t n = udp_recv(buf, sizeof(buf) - 1, 0);
             if (n <= 0) {
                 continue;
             }
@@ -1704,28 +1637,42 @@ private:
     }
 
     void settle_drain(int window_ms) {
-        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(window_ms);
+        auto deadline = udp_now() + std::chrono::milliseconds(window_ms);
         char buf[64];
-        while (std::chrono::steady_clock::now() < deadline) {
+        while (udp_now() < deadline) {
             timeval tv{};
             tv.tv_sec = 0;
             tv.tv_usec = static_cast<long>(50) * 1000;
             setsockopt(socket_fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-            if (recv(socket_fd_, buf, sizeof(buf), 0) > 0) {  // NOLINT(clang-analyzer-unix.BlockInCriticalSection)
-                exchange_saw_frame_ = true;                   // open-astro#505: still answering
+            // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- 50 ms SO_RCVTIMEO bounds the wait
+            if (udp_recv(buf, sizeof(buf), 0) > 0) {
+                exchange_saw_frame_ = true;  // open-astro#505: still answering
             }
         }
     }
-#endif
+
+    // One datagram on the connect()ed socket, through the seam when a test set one.
+    ssize_t udp_send(const std::string& frame) {
+        return udp_send_ ? udp_send_(socket_fd_, frame.data(), frame.size())
+                         : send(socket_fd_, frame.data(), frame.size(), MSG_NOSIGNAL);
+    }
+    ssize_t udp_recv(char* buf, std::size_t len, int flags) {
+        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection) -- callers bound it: SO_RCVTIMEO/DONTWAIT
+        return os_.recv ? os_.recv(socket_fd_, buf, len, flags) : recv(socket_fd_, buf, len, flags);
+    }
+    std::chrono::steady_clock::time_point udp_now() const {
+        return os_.now ? os_.now() : std::chrono::steady_clock::now();
+    }
 
     SerialRead serial_read_;
     SerialWrite serial_write_;
+    UdpSend udp_send_;
+    SkyWatcherOsCalls os_;
     mutable std::mutex io_mutex_;
     // Written only under io_mutex_; atomic so link_alive() can read it without.
     std::atomic<bool> connected_{false};
     ConnectionInfo info_{};
     std::atomic<bool> step_period_readback_{true};  // see step_period_readback()
-#ifndef _WIN32
     // The connected serial port (#1202): registry claim + fd + TIOCEXCL, and
     // the line settings re-applied on silence (#912). Closed while
     // disconnected or on UDP. serial_fd_ is link_.fd() while it is open.
@@ -1772,16 +1719,15 @@ private:
     bool link_dirty_ = false;
     bool serial_dirty_ = false;  // a serial exchange timed out; settle before the next write
     std::string fw_reply_;
-#endif
-    // Outside the platform guard: connect()/default_timeout() touch it on
-    // every platform (the Windows stubs still compile against it).
     std::atomic<int> response_timeout_ms_{1000};
 };
 
 // ── Public wrapper API ──────────────────────────────────────────────────────
 
-SkyWatcherProtocolWrapper::SkyWatcherProtocolWrapper(SerialRead serial_read, SerialWrite serial_write)
-    : pimpl_(std::make_unique<Impl>(std::move(serial_read), std::move(serial_write))) {}
+SkyWatcherProtocolWrapper::SkyWatcherProtocolWrapper(SerialRead serial_read, SerialWrite serial_write, UdpSend udp_send,
+                                                     SkyWatcherOsCalls os)
+    : pimpl_(std::make_unique<Impl>(std::move(serial_read), std::move(serial_write), std::move(udp_send),
+                                    std::move(os))) {}
 SkyWatcherProtocolWrapper::~SkyWatcherProtocolWrapper() = default;
 
 SkyWatcherProtocolWrapper& SkyWatcherProtocolWrapper::instance() {
@@ -1928,14 +1874,22 @@ std::string SkyWatcherProtocolWrapper::send_command(char command, int axis, cons
                           "': '" + reply + "'");
 }
 
-std::string SkyWatcherProtocolWrapper::send_raw_command(const std::string& frame, int timeout_ms_override) {
-    int timeout = timeout_ms_override > 0 ? timeout_ms_override : pimpl_->default_timeout();
-    std::string reply = pimpl_->exchange(frame, timeout);
+namespace {
+
+// The reply is the caller's temporary, handed back, so no local outlives a throwing trace (no cleanup-only brace).
+std::string traced_raw_reply(const std::string& frame, std::string&& reply) {
     if (trace_enabled()) {
         ALPACA_LOG_TRACE("SkyWatcher",
                          "MC raw " + frame.substr(0, frame.empty() ? 0 : frame.size() - 1) + " -> " + reply);
     }
-    return reply;
+    return std::move(reply);
+}
+
+}  // namespace
+
+std::string SkyWatcherProtocolWrapper::send_raw_command(const std::string& frame, int timeout_ms_override) {
+    const int timeout = timeout_ms_override > 0 ? timeout_ms_override : pimpl_->default_timeout();
+    return traced_raw_reply(frame, pimpl_->exchange(frame, timeout));
 }
 
 std::string SkyWatcherProtocolWrapper::get_motor_board_version() { return get_motor_board_info().firmware_version; }
@@ -1972,10 +1926,8 @@ uint32_t SkyWatcherProtocolWrapper::get_steps_per_worm(int axis) { return decode
 uint32_t SkyWatcherProtocolWrapper::inquire_position(int axis) { return decode_u24(send_command('j', axis)); }
 
 AxisStatus SkyWatcherProtocolWrapper::inquire_status(int axis) {
+    // send_command() returns an OK ":f" reply only with exactly three data characters (expected_reply_data_len).
     std::string data = send_command('f', axis);
-    if (data.size() < 3) {
-        throw AlpacaException("Short status reply: '" + data + "'");
-    }
     int n0 = hex_nibble(data[0]);
     int n1 = hex_nibble(data[1]);
     int n2 = hex_nibble(data[2]);
@@ -2084,19 +2036,19 @@ void SkyWatcherProtocolWrapper::stop_motion(int axis) { send_command('K', axis);
 
 void SkyWatcherProtocolWrapper::instant_stop(int axis) { send_command('L', axis); }
 
-void SkyWatcherProtocolWrapper::set_autoguide_speed(int axis, int speed_code) {
-    if (speed_code < 0 || speed_code > 4) {
-        throw AlpacaException("Autoguide speed code must be 0-4", AlpacaError::InvalidValue);
-    }
-    send_command('P', axis, std::string(1, static_cast<char>('0' + speed_code)));
-}
-
 uint32_t SkyWatcherProtocolWrapper::get_feature(int axis, uint32_t inquiry) {
     return decode_u24(send_command('q', axis, encode_u24(inquiry)));
 }
 
 void SkyWatcherProtocolWrapper::set_feature(int axis, uint32_t command) {
     send_command('W', axis, encode_u24(command));
+}
+
+const std::vector<std::string>& skywatcher_usb_tokens() {
+    static const std::vector<std::string> tokens{
+        "STM32", "STMicroelectronics", "0483",       "Prolific",  "PL2303", "067b", "FTDI", "CP210", "CH340", "CH341",
+        "1a86",  "Silicon_Labs",       "USB_Serial", "USB-Serial"};
+    return tokens;
 }
 
 }  // namespace alpacacore::vendor::skywatcher

@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <string_view>
 
@@ -24,5 +25,15 @@ namespace alpacacore::util {
 // temp file is removed, the previous file is untouched and std::runtime_error is
 // thrown. Parent directories are not created.
 void write_file_atomic(const std::filesystem::path& path, std::string_view content);
+
+// As above, but the temp file is created with exactly @p mode before any of @p content is written, and the file keeps
+// that mode rather than the old file's: a file holding a credential (the secrets file, issue #3195) is never readable
+// by others, not even for the moment between the write and the rename.
+void write_file_atomic(const std::filesystem::path& path, std::string_view content, std::filesystem::perms mode);
+
+// Test seam: the fsync() write_file_atomic() calls on the temp file and the directory; null (the default) is
+// ::fsync. A test sets one that fails, as a failing disk does, and restores null.
+using FsyncFn = int (*)(int fd);
+std::atomic<FsyncFn>& fsync_for_testing();
 
 }  // namespace alpacacore::util

@@ -17,8 +17,6 @@
 // cleared latch, both restored on exit) and drives the re-sync through the driver's hook, FakeZwoMount's command log
 // and FakeTaskClock; real time only bounds a rendezvous.
 
-#ifndef _WIN32
-
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/error_handling.h>
@@ -40,6 +38,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -251,6 +250,22 @@ TEST_CASE("ZWO host clock - an untrusted connect sends no time write and keeps t
     CHECK(rig.mount.count(":SMGE") == 4);
 }
 
+TEST_CASE("ZWO host clock - a periodic time reply cannot overwrite a later client UTCDate write",
+          "[zwo][telescope][clock]") {
+    HostClockTrustGuard untrusted(false);
+    Rig rig(false);
+    std::atomic<bool> wrote{false};
+    alpacacore::vendor::zwo::set_time_sampled_hook_for_testing(*rig.driver, [&] {
+        rig.driver->set_utc_date(kClientUtc);
+        wrote.store(true);
+    });
+    rig.connect();
+    REQUIRE(rig.driver->get_utc_date() == kMountClock);
+    REQUIRE(rig.advance_until([&] { return wrote.load(); }, 5s, 35s));
+    CHECK(rig.last_time_write() == kClientTimeWrite);
+    CHECK(rig.driver->get_utc_date() == kClientUtc);
+}
+
 TEST_CASE("ZWO host clock - a trusted connect writes the host time into the mount",
           "[zwo][telescope][clock][issue2419]") {
     HostClockTrustGuard trusted(true);
@@ -304,6 +319,25 @@ TEST_CASE("ZWO host clock - becoming trusted while connected re-syncs the mount 
     CHECK(written <= after);
     CHECK(rig.driver->get_utc_date() >= before);  // the anchor follows the re-sync
     CHECK(rig.driver->get_utc_date() <= after);
+}
+
+TEST_CASE("ZWO host clock - a refused re-sync preserves the mount time and a later change retries",
+          "[zwo][telescope][clock][issue2419]") {
+    HostClockTrustGuard untrusted(false);
+    ZwoLog log;
+    Rig rig;
+    rig.connect();
+    trust_host_clock();
+    rig.mount.override_reply(":SMTI", "e7#", 1);
+    rig.driver->on_host_clock_changed(kBecameTrusted);
+    REQUIRE(rig.wait_for_stage("done"));
+    CHECK(rig.seen("sent") == 0);
+    CHECK(rig.driver->get_utc_date() == kMountClock);
+    CHECK(log.count("the mount clock re-sync failed") == 1);
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(rig.wait_for_stage("done", 2));
+    CHECK(rig.seen("sent") == 1);
+    CHECK(rig.time_writes() == 2);
 }
 
 TEST_CASE("ZWO host clock - a host clock step while connected re-syncs the mount clock",
@@ -507,6 +541,44 @@ TEST_CASE("ZWO host clock - a client UTCDate write after the re-sync's write win
     CHECK(rig.driver->get_utc_date() == kClientUtc);  // the re-sync did not publish over it
 }
 
+// Falsified by: run_clock_resync without its `client_utc_session_ == utc_session_` return (zwo_telescope_driver.cpp):
+// it reads the generation after the client's write and sends the host time over the client's UTCDate (#2286).
+TEST_CASE("ZWO host clock - a host clock step after a client UTCDate write on this connection sends no re-sync",
+          "[zwo][telescope][clock][utc][issue2419][issue2286]") {
+    HostClockTrustGuard trusted(true);
+    Rig rig;
+    rig.connect();
+    REQUIRE(rig.time_writes() == 1);  // the connect's host time
+    rig.driver->set_utc_date(kClientUtc);
+    REQUIRE(rig.time_writes() == 2);
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(rig.wait_for_stage("done"));
+    CHECK(rig.seen("decided") == 0);
+    CHECK(rig.seen("sent") == 0);
+    CHECK(rig.time_writes() == 2);  // the client's write is still the last
+    CHECK(rig.last_time_write() == kClientTimeWrite);
+    CHECK(rig.driver->get_utc_date() == kClientUtc);  // virtual time has not moved
+}
+
+// Falsified by: the same deleted return; the trust edge would write the host time over the client's UTCDate.
+TEST_CASE("ZWO host clock - becoming trusted after a client UTCDate write on this connection sends no re-sync",
+          "[zwo][telescope][clock][utc][issue2419][issue2286]") {
+    HostClockTrustGuard untrusted(false);
+    Rig rig;
+    rig.connect();
+    REQUIRE(rig.time_writes() == 0);
+    rig.driver->set_utc_date(kClientUtc);
+    REQUIRE(rig.time_writes() == 1);
+    trust_host_clock();
+    rig.driver->on_host_clock_changed(kBecameTrusted);
+    REQUIRE(rig.wait_for_stage("done"));
+    CHECK(rig.seen("decided") == 0);
+    CHECK(rig.seen("sent") == 0);
+    CHECK(rig.time_writes() == 1);  // the client's alone
+    CHECK(rig.last_time_write() == kClientTimeWrite);
+    CHECK(rig.driver->get_utc_date() == kClientUtc);
+}
+
 TEST_CASE("ZWO host clock - a change seen during a connect re-syncs once the connect returns",
           "[zwo][telescope][clock][issue2419]") {
     HostClockTrustGuard untrusted(false);
@@ -550,6 +622,43 @@ TEST_CASE("ZWO host clock - a change seen during a disconnect is not inherited b
     rig.driver.reset();
     CHECK(rig.seen("started") == 0);
     CHECK(rig.time_writes() == 2);
+}
+
+TEST_CASE("ZWO host clock - exceptions while deferring or releasing a transition leave the timer usable",
+          "[zwo][telescope][clock][issue2895]") {
+    HostClockTrustGuard trusted(true);
+    Gate gate;
+    Rig rig;
+    rig.connect();
+    std::atomic<int> deferred{0}, released{0};
+    rig.on_stage = [&](std::string_view stage) {
+        if (stage == "deferred") {
+            ++deferred;
+            throw std::bad_alloc{};
+        }
+        if (stage == "released") {
+            ++released;
+            throw std::bad_alloc{};
+        }
+    };
+    alpacacore::vendor::zwo::set_teardown_spawn_for_testing(*rig.driver, [&](std::function<void()> fn) {
+        gate.block();
+        return std::thread(std::move(fn));
+    });
+    auto disconnecting = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    const bool teardown_held = gate.wait_entered();
+    if (teardown_held) rig.driver->on_host_clock_changed(kStepped);
+    gate.release();
+    disconnecting.get();
+    rig.on_stage = nullptr;
+    REQUIRE(teardown_held);
+    CHECK(deferred.load() == 1);
+    CHECK(released.load() == 1);
+    CHECK_FALSE(rig.driver->get_connected());
+    rig.connect();
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(rig.wait_for_stage("done"));
+    CHECK(rig.time_writes() == 3);
 }
 
 TEST_CASE("ZWO host clock - a change the hook defers just as a connect returns still re-syncs",
@@ -716,4 +825,43 @@ TEST_CASE("ZWO host clock - SiderealTime and the pier sides follow the mount clo
           alpacacore::util::pier_side_for_hour_angle(alpacacore::util::wrap_hour_angle(mount_lst - ra)));
 }
 
-#endif  // _WIN32
+TEST_CASE("ZWO host clock - a refused re-sync worker warns and the next clock event starts a fresh write",
+          "[zwo][telescope][clock]") {
+    HostClockTrustGuard trusted(true);
+    ZwoLog log;
+    bool first = true;
+    const bool standard = GENERATE(false, true);
+    CAPTURE(standard);
+    Rig rig;
+    alpacacore::vendor::zwo::set_clock_resync_spawn_for_testing(*rig.driver, [&](std::function<void()> body) {
+        if (first) {
+            first = false;
+            if (standard) throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            throw 1;
+        }
+        return std::thread(std::move(body));
+    });
+    rig.connect();
+    const int writes = rig.time_writes();
+    rig.driver->on_host_clock_changed(kStepped);
+    CHECK(log.count("Could not start the mount clock re-sync") == 1);
+    CHECK(log.count("could not start a background thread") == (standard ? 1 : 0));
+    CHECK(rig.time_writes() == writes);
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(rig.wait_for_stage("done"));
+    CHECK(rig.time_writes() == writes + 1);
+}
+
+TEST_CASE("ZWO host clock - a rejected time write during Connected refresh leaves the mount connected",
+          "[zwo][telescope][clock]") {
+    HostClockTrustGuard trusted(true);
+    ZwoLog log;
+    Rig rig;
+    rig.connect();
+    const int writes = rig.time_writes();
+    rig.mount.override_reply(":SMTI", "e2", 1);
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.time_writes() == writes + 1);
+    CHECK(log.count("Unable to synchronize mount time/site on Connected=true refresh") == 1);
+}

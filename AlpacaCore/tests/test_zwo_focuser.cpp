@@ -51,6 +51,7 @@ struct WarnCapture {
     WarnCapture& operator=(const WarnCapture&) = delete;
 };
 
+using alpacacore::test::error_code_of;
 using alpacacore::test::require_alpaca_error;
 
 using FakeEAFSDK = alpacacore::test::FakeZWOEAFSDK;
@@ -80,7 +81,7 @@ TEST_CASE("ZWO EAF Focuser Driver - Disconnected Behavior", "[zwo][focuser][unit
     // the value, which is what let the missing connection check survive.
     require_alpaca_error([&]() { (void)driver->get_temp_comp_available(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { (void)driver->get_temp_comp(); }, alpacacore::AlpacaError::NotConnected);
-    REQUIRE(driver->get_supported_actions().empty());
+    REQUIRE(driver->get_supported_actions() == std::vector<std::string>{"SetZero"});
 
     // Platform 7 DeviceState: while disconnected the operational getters throw
     // and are omitted, and TimeStamp itself is withheld too, leaving the
@@ -108,6 +109,7 @@ TEST_CASE("ZWO EAF Focuser Driver - Disconnected Behavior", "[zwo][focuser][unit
     // answer, so a disconnected write refuses on connection grounds.
     require_alpaca_error([&]() { driver->set_temp_comp(true); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->action("noop", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
+    require_alpaca_error([&]() { driver->action("SetZero", ""); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->command_blind("noop", false); }, alpacacore::AlpacaError::MethodNotImplemented);
     require_alpaca_error([&]() { driver->command_bool("noop", false); }, alpacacore::AlpacaError::MethodNotImplemented);
     require_alpaca_error([&]() { driver->command_string("noop", false); }, alpacacore::AlpacaError::MethodNotImplemented);
@@ -167,6 +169,25 @@ TEST_CASE("ZWO EAF Focuser Driver - DeviceState is one device read, served from 
     CHECK(sdk.position_calls == 2);
 }
 
+// Decision 0024. EAF_INFO's name reads "EAF" on an EAFN too (rig 2026-11-11, SDK 1.8.1: EAFGetType answered "EAFN").
+// Falsified by: zwo_focuser_driver.cpp get_name() returning focuser_info_.name ahead of model_.
+TEST_CASE("ZWO EAF Focuser Driver - the Name is ZWO and the type read at connect", "[zwo][focuser][unit][fake-sdk]") {
+    FakeEAFSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_eaf_focuser(0, sdk.id, sdk);
+    CHECK(driver->get_name() == "ZWO EAF");
+    SECTION("an EAFN") {
+        driver->set_connected(true);
+        CHECK(driver->get_name() == "ZWO EAFN");
+    }
+    SECTION("a unit whose type read fails is named from EAF_INFO") {
+        sdk.fail_type = true;
+        driver->set_connected(true);
+        CHECK(driver->get_connected());
+        CHECK(driver->get_name() == "ZWO EAF");
+    }
+    driver->set_connected(false);
+}
+
 // Falsified by: zwo_focuser_driver.cpp get_max_step() calling sdk_.get_max_step()
 // instead of returning max_step_ (max_step_calls 3 after the reads, not 1).
 TEST_CASE("ZWO EAF Focuser Driver - Static members are read at connect and reset on disconnect",
@@ -180,7 +201,7 @@ TEST_CASE("ZWO EAF Focuser Driver - Static members are read at connect and reset
     for (int i = 0; i < 3; ++i) {
         CHECK(driver->get_max_step() == 60000);
         CHECK(driver->get_max_increment() == 1000);
-        CHECK(driver->get_name() == "EAF");
+        CHECK(driver->get_name() == "ZWO EAFN");
     }
     CHECK(sdk.max_step_calls == 1);
     CHECK(sdk.step_range_calls == 1);
@@ -249,6 +270,55 @@ TEST_CASE("ZWO EAF Focuser Driver - Halt drops the cached frame", "[zwo][focuser
     CHECK(driver->get_is_moving() == true);
     driver->halt();
     CHECK(driver->get_is_moving() == false);
+}
+
+// Required case 7 (issue #1863). IsMoving is NotConnected while disconnected, false while idle, true as soon as Move
+// returns while the unit reports motion, and false after Halt; NotConnected again after a Disconnect. The fake task
+// clock never ages the 100 ms status frame, so only the driver's own invalidation lets a read see a new state.
+TEST_CASE("ZWO EAF Focuser Driver - State machine", "[zwo][focuser][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    FakeEAFSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_eaf_focuser(0, sdk.id, sdk, std::nullopt, clock);
+    require_alpaca_error([&] { (void)driver->get_is_moving(); }, alpacacore::AlpacaError::NotConnected);
+
+    driver->set_connected(true);
+    CHECK_FALSE(driver->get_is_moving());
+    CHECK(driver->get_position() == 500);
+
+    sdk.moving = true;  // the fake settles a move at once; the unit reports the motion it is still making
+    driver->move(900);
+    CHECK(driver->get_is_moving());
+    CHECK(driver->get_position() == 900);
+
+    driver->halt();
+    CHECK_FALSE(sdk.moving.load());
+    CHECK_FALSE(driver->get_is_moving());
+
+    driver->set_connected(false);
+    require_alpaca_error([&] { (void)driver->get_is_moving(); }, alpacacore::AlpacaError::NotConnected);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - The SetZero action makes the current position 0 without moving",
+          "[zwo][focuser][unit][fake-sdk]") {
+    FakeEAFSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_eaf_focuser(0, sdk.id, sdk);
+    CHECK(driver->can_action("SetZero"));
+    CHECK(driver->can_action("setzero"));
+    driver->set_connected(true);
+    CHECK(driver->get_position() == 500);  // cached frame: SetZero must drop it
+
+    SECTION("an idle focuser is zeroed in place") {
+        CHECK(driver->action("setZERO", "") == "");
+        CHECK(sdk.reset_position_calls == 1);
+        CHECK(sdk.last_move_id == -1);  // no move was sent
+        CHECK(driver->get_position() == 0);
+    }
+    SECTION("a moving focuser is refused and keeps its position") {
+        sdk.moving = true;
+        require_alpaca_error([&]() { driver->action("SetZero", ""); }, alpacacore::AlpacaError::InvalidOperation);
+        CHECK(sdk.reset_position_calls == 0);
+        CHECK(sdk.position == 500);
+    }
 }
 
 // Falsified by: zwo_focuser_driver.cpp read_status() letting the temperature
@@ -423,7 +493,7 @@ TEST_CASE("ZWO EAF Focuser Driver - Name and UniqueID answer while a connect hol
     CHECK(driver->get_connecting());  // the open is still in flight, so the timings above are not vacuous
 
     REQUIRE(wait_until_connected(*driver));
-    CHECK(driver->get_name() == "EAF");
+    CHECK(driver->get_name() == "ZWO EAFN");
     CHECK(driver->get_unique_id() == "ZWO_EAF_SN_EAF-SN-1");
     driver->set_connected(false);
 }
@@ -555,7 +625,8 @@ TEST_CASE("ZWO EAF Focuser Driver - A disconnect during queued status reads is n
 
 // Issue #1500: EAF_ERROR_REMOVED reaches the driver as NotConnected. Positive evidence the transport is gone
 // (decision 0009 point 2a), so Connected reads false at once, not "communications compromised" after three polls.
-// Falsified by: the status refill counting a NotConnected SDK error as one more failed poll.
+// Falsified by: the status refill counting a NotConnected SDK error as one more failed poll. Also:
+// zwo_focuser_driver.cpp call_locked() passing link_.mark_lost() another time than clock_.now() (a wrong loss stamp).
 TEST_CASE("ZWO EAF Focuser Driver - A focuser removed from USB reads Connected false",
           "[zwo][focuser][unit][fake-sdk][link]") {
     alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
@@ -566,9 +637,11 @@ TEST_CASE("ZWO EAF Focuser Driver - A focuser removed from USB reads Connected f
 
     sdk.remove();
     wait_past_status_ttl(clock);
+    const auto lost_at = clock.now();
     CHECK_THROWS(driver->get_position());
     CHECK_FALSE(driver->get_connected());
     require_alpaca_error([&] { (void)driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*driver) == lost_at);  // rule 3
 }
 
 // Issue #1500: the replug gives the EAF a new SDK id; one Connect finds it again and the reads work.
@@ -681,18 +754,10 @@ TEST_CASE("ZWO EAF Focuser Driver - An idle focuser does not drive the unit that
     sdk.last_move_id = -1;
     wait_past_status_ttl(clock);
     // Every check runs, so a red run shows each of Y's calls that reached X's unit.
-    const auto error_of = [](const std::function<void()>& fn) -> int {
-        try {
-            fn();
-        } catch (const alpacacore::AlpacaException& e) {
-            return e.error_code();
-        }
-        return 0;
-    };
-    CHECK(error_of([&] { (void)y->get_position(); }) == alpacacore::AlpacaError::NotConnected);
+    CHECK(error_code_of([&] { (void)y->get_position(); }) == alpacacore::AlpacaError::NotConnected);
     CHECK(sdk.last_read_id == -1);
     CHECK_FALSE(y->get_connected());
-    CHECK(error_of([&] { y->move(100); }) == alpacacore::AlpacaError::NotConnected);
+    CHECK(error_code_of([&] { y->move(100); }) == alpacacore::AlpacaError::NotConnected);
     CHECK(sdk.last_move_id == -1);
     CHECK_NOTHROW(y->set_connected(false));
     CHECK(x->get_connected());
@@ -771,6 +836,20 @@ TEST_CASE("ZWO EAF Focuser Driver - A removed unit seen by an optional read is a
     CHECK(sdk.open_calls == sdk.close_calls);
 }
 
+// Issue #2085: a failed open publishes no identity, so Name falls back like a disconnected driver.
+// Falsified by: zwo_focuser_driver.cpp set_connected(true)'s failure path calling only release_open_locked()
+// (Name keeps the enumerated "ZWO EAF5").
+TEST_CASE("ZWO EAF Focuser Driver - Name keeps no enumerated identity after a failed open",
+          "[zwo][focuser][unit][fake-sdk]") {
+    FakeEAFSDK sdk;
+    sdk.name = "EAF5";  // apart from the "ZWO EAF" fallback, so a kept enumeration shows
+    sdk.step_range_removed = true;
+    auto driver = alpacacore::vendor::zwo::create_zwo_eaf_focuser_by_index(0, 0, sdk);
+    require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_name() == "ZWO EAF");
+}
+
 // Issue #1500, decision 4: the loss is logged once, with the serial and the last-known values. The serial is device
 // text, so a control character in it never reaches the log raw (CWE-117).
 // Falsified by: a WARN per failed read instead of one at the loss, or the serial logged unescaped.
@@ -800,15 +879,6 @@ namespace {
 
 constexpr auto kPastTtl = std::chrono::milliseconds(150);
 
-int code_of(const std::function<void()>& fn) {
-    try {
-        fn();
-    } catch (const alpacacore::AlpacaException& e) {
-        return e.error_code();
-    }
-    return 0;
-}
-
 // An EAF on a fake task clock (decision 0005) whose status reads fail with a generic error, the unit still attached:
 // three failed reads latch the status cache's fault at the clock's current time. No real waits.
 struct FaultedEaf {
@@ -827,9 +897,9 @@ struct FaultedEaf {
     void latch() {
         clock.advance(kPastTtl);
         sdk.fail_reads = true;
-        CHECK(code_of([&] { (void)driver->get_position(); }) != 0);
-        CHECK(code_of([&] { (void)driver->get_position(); }) != 0);
-        CHECK(code_of([&] { (void)driver->get_position(); }) == alpacacore::AlpacaError::DriverException);
+        CHECK(error_code_of([&] { (void)driver->get_position(); }) != 0);
+        CHECK(error_code_of([&] { (void)driver->get_position(); }) != 0);
+        CHECK(error_code_of([&] { (void)driver->get_position(); }) == alpacacore::AlpacaError::DriverException);
         REQUIRE(driver->get_link_fault().find("consecutive failures") != std::string::npos);
     }
 };
@@ -840,7 +910,8 @@ struct FaultedEaf {
 // is a lost link, found by the next failed read: Connected false, members NotConnected, DeviceState empty, the open
 // closed at the loss, the reason kept (rule 5) and logged once. Nothing reopens it until the client's Connect.
 // Falsified by: zwo_focuser_driver.cpp read_status() without the staleness check in its catch (the read throws
-// DriverException and Connected stays true).
+// DriverException and Connected stays true), or lose_link_if_fault_stale_locked() passing link_.mark_lost() another
+// time than clock_.now() (a wrong loss stamp).
 TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound loses the link on the next read",
           "[zwo][focuser][unit][fake-sdk][link]") {
     FaultedEaf eaf;
@@ -849,6 +920,7 @@ TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound lo
     CHECK(eaf.sdk.close_calls == 0);
 
     WarnCapture capture;
+    const auto lost_at = eaf.clock.now();
     require_alpaca_error([&] { (void)eaf.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(eaf.driver->get_connected());
     CHECK(eaf.driver->get_device_state().empty());
@@ -865,6 +937,7 @@ TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound lo
     CHECK(eaf.driver->get_link_fault() == reason);
     CHECK(eaf.sdk.open_calls == 1);  // nothing reopens it on its own (rule 4)
     CHECK(capture.messages.size() == 1);
+    CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*eaf.driver) == lost_at);  // rule 3, once
 
     eaf.sdk.fail_reads = false;
     eaf.driver->set_connected(true);  // the client's Connect over the lost link reopens and clears the reason
@@ -881,7 +954,7 @@ TEST_CASE("ZWO EAF Focuser Driver - A fault just under the staleness bound does 
           "[zwo][focuser][unit][fake-sdk][link]") {
     FaultedEaf eaf;
     eaf.clock.advance(alpacacore::util::kLinkStalenessBound - std::chrono::milliseconds(1));
-    CHECK(code_of([&] { (void)eaf.driver->get_position(); }) == alpacacore::AlpacaError::DriverException);
+    CHECK(error_code_of([&] { (void)eaf.driver->get_position(); }) == alpacacore::AlpacaError::DriverException);
     CHECK(eaf.driver->get_connected());
     CHECK(eaf.sdk.close_calls == 0);
     CHECK(eaf.driver->get_link_fault().find("consecutive failures") != std::string::npos);
@@ -900,7 +973,7 @@ TEST_CASE("ZWO EAF Focuser Driver - A good read starts the staleness clock again
 
     eaf.latch();
     eaf.clock.advance(std::chrono::seconds(2));  // past the bound from the first latch, not from the second
-    CHECK(code_of([&] { (void)eaf.driver->get_position(); }) == alpacacore::AlpacaError::DriverException);
+    CHECK(error_code_of([&] { (void)eaf.driver->get_position(); }) == alpacacore::AlpacaError::DriverException);
     CHECK(eaf.driver->get_connected());
 
     eaf.clock.advance(alpacacore::util::kLinkStalenessBound);
@@ -909,7 +982,7 @@ TEST_CASE("ZWO EAF Focuser Driver - A good read starts the staleness clock again
 }
 
 // A Disconnect after a staleness loss completes, does not close the open twice, and drops the kept reason (rule 5).
-// Falsified by: zwo_focuser_driver.cpp set_connected(false) without its lost_reason_.clear() (the reason survives
+// Falsified by: zwo_focuser_driver.cpp set_connected(false) without link_.begin_disconnect() (the reason survives
 // the Disconnect).
 TEST_CASE("ZWO EAF Focuser Driver - A Disconnect after a staleness loss clears the kept reason",
           "[zwo][focuser][unit][fake-sdk][link]") {
@@ -1055,4 +1128,295 @@ TEST_CASE("ZWO EAF Focuser Driver - The registered driver supplies the listing's
     REQUIRE(listed);
     CHECK(listed->get_device_firmware() == std::optional<std::string>("3.1"));
     driver->set_connected(false);
+}
+
+// Rig, EAFN firmware 3.8.2, SDK 1.8.1, Raspberry Pi 5 (2026-11-29): the unit travels about 500 steps/s (28 steps per
+// 56 ms poll, for 100, 500 and 2000 step moves), EAFIsMoving is true until it arrives, a move to the current position
+// never reports moving, EAFMove during a move answers EAF_ERROR_MOVING and the first target wins, EAFStop coasts 13
+// steps and reports moving for 160 ms more, and a target below 0 stops at 0 with EAF_SUCCESS.
+TEST_CASE("FakeZWOEAFSDK - with a motion clock a move travels at the measured rate", "[zwo][focuser][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeEAFSDK sdk;
+    sdk.motion_clock = &clock;
+    sdk.position = 100;
+    const auto opened = sdk.open_focuser_link(sdk.id);
+    const auto on_link = [&](const std::function<void()>& fn) { sdk.with_link(sdk.id, opened.link, fn); };
+    bool moving = false;
+    int position = -1;
+    const auto read = [&] {
+        on_link([&] {
+            moving = sdk.is_moving(sdk.id);
+            position = sdk.get_position(sdk.id);
+        });
+    };
+
+    SECTION("500 steps take a second and report moving until the end") {
+        on_link([&] { sdk.move(sdk.id, 600); });
+        read();
+        CHECK(moving);
+        CHECK(position == 100);
+        clock.advance(std::chrono::milliseconds(500));
+        read();
+        CHECK(moving);
+        CHECK(position == 350);
+        clock.advance(std::chrono::milliseconds(500));
+        read();
+        CHECK_FALSE(moving);
+        CHECK(position == 600);
+    }
+    SECTION("a move to the current position never reports moving") {
+        on_link([&] { sdk.move(sdk.id, 100); });
+        read();
+        CHECK_FALSE(moving);
+    }
+    SECTION("a move during a move is refused and the first target wins") {
+        on_link([&] { sdk.move(sdk.id, 1100); });
+        clock.advance(std::chrono::milliseconds(200));
+        const auto code = error_code_of([&] { on_link([&] { sdk.move(sdk.id, 200); }); });
+        CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+        clock.advance(std::chrono::seconds(2));
+        read();
+        CHECK(position == 1100);
+    }
+    SECTION("a stop coasts 13 steps and reports moving for 160 ms") {
+        on_link([&] { sdk.move(sdk.id, 2100); });
+        clock.advance(std::chrono::milliseconds(400));
+        on_link([&] { sdk.stop(sdk.id); });
+        read();
+        CHECK(moving);
+        CHECK(position == 300);
+        clock.advance(std::chrono::milliseconds(160));
+        read();
+        CHECK_FALSE(moving);
+        CHECK(position == 313);
+    }
+    SECTION("a target below 0 stops at 0") {
+        on_link([&] { sdk.move(sdk.id, -50); });
+        clock.advance(std::chrono::seconds(1));
+        read();
+        CHECK_FALSE(moving);
+        CHECK(position == 0);
+    }
+    sdk.close_focuser_link(sdk.id, opened.link);
+}
+
+// Falsified by: zwo_focuser_driver.cpp read_status() not refilling `moving` from is_moving() (IsMoving stays false).
+TEST_CASE("ZWO EAF Focuser Driver - IsMoving holds until a timed move arrives", "[zwo][focuser][unit][fake-sdk]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeEAFSDK sdk;
+    sdk.motion_clock = &clock;
+    sdk.max_step = 23000;
+    sdk.position = 100;
+    auto driver = alpacacore::vendor::zwo::create_zwo_eaf_focuser(0, sdk.id, sdk, std::nullopt, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    driver->move(1100);
+    CHECK(driver->get_is_moving());
+    wait_past_status_ttl(clock);
+    clock.advance(std::chrono::milliseconds(850));  // 1 s into the 2 s move
+    CHECK(driver->get_is_moving());
+    CHECK(driver->get_position() == 600);
+    clock.advance(std::chrono::seconds(1));
+    CHECK_FALSE(driver->get_is_moving());
+    CHECK(driver->get_position() == 1100);
+    driver->set_connected(false);
+}
+
+// ---- #2895: the paths no case reached ----
+
+namespace {
+
+bool logged(const WarnCapture& capture, const std::string& text) {
+    for (const auto& message : capture.messages) {
+        if (message.find(text) != std::string::npos) return true;
+    }
+    return false;
+}
+
+// A FakeEAFSDK focuser on a fake clock, built by its SDK id.
+struct Eaf {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    FakeEAFSDK sdk;
+    std::unique_ptr<alpacacore::FocuserDriver> driver =
+        alpacacore::vendor::zwo::create_zwo_eaf_focuser(0, sdk.id, sdk, std::nullopt, clock);
+};
+
+}  // namespace
+
+TEST_CASE("FakeZWOEAFSDK - open_failures, close_failures and sdk_version", "[zwo][focuser][unit][fake-sdk]") {
+    FakeEAFSDK sdk;
+    CHECK(sdk.get_sdk_version() == "1, 7, 0, 0");
+    sdk.sdk_version = "unknown";
+    CHECK(sdk.get_sdk_version() == "unknown");
+
+    sdk.open_failures = 1;
+    CHECK(error_code_of([&] { (void)sdk.open_focuser_link(sdk.id); }) == alpacacore::AlpacaError::DriverException);
+    CHECK(sdk.open_calls == 0);
+    const auto opened = sdk.open_focuser_link(sdk.id);  // one failure only
+    CHECK(sdk.open_calls == 1);
+
+    sdk.close_failures = 1;
+    CHECK(error_code_of([&] { sdk.close_focuser_link(sdk.id, opened.link); }) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(sdk.close_calls == 1);
+    const auto reopened = sdk.open_focuser_link(sdk.id);  // the table dropped the entry before the close failed
+    CHECK(sdk.open_calls == 2);
+    CHECK_NOTHROW(sdk.close_focuser_link(sdk.id, reopened.link));
+    CHECK(sdk.close_calls == 2);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - an SDK version the library cannot name is no version",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    CHECK(rig.driver->get_device_sdk_version() == std::optional<std::string>("1.7.0.0"));
+    rig.sdk.sdk_version = "unknown";
+    CHECK_FALSE(rig.driver->get_device_sdk_version().has_value());
+    rig.sdk.sdk_version.clear();
+    CHECK_FALSE(rig.driver->get_device_sdk_version().has_value());
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - StepSize and temperature compensation answer while connected",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.driver->set_connected(true);
+    require_alpaca_error([&] { (void)rig.driver->get_step_size(); }, alpacacore::AlpacaError::PropertyNotImplemented);
+    CHECK_FALSE(rig.driver->get_temp_comp_available());
+    CHECK_FALSE(rig.driver->get_temp_comp());
+    require_alpaca_error([&] { rig.driver->set_temp_comp(true); }, alpacacore::AlpacaError::NotImplemented);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - MaxIncrement is MaxStep when the step range is unavailable",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.sdk.step_range_fails = true;
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_max_step() == 60000);
+    CHECK(rig.driver->get_max_increment() == 60000);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - a latched fault refuses SetZero with its text",
+          "[zwo][focuser][unit][fake-sdk][link]") {
+    FaultedEaf eaf;
+    try {
+        (void)eaf.driver->action("SetZero", "");
+        FAIL("expected a throw");
+    } catch (const alpacacore::AlpacaException& ex) {
+        CHECK(ex.error_code() == alpacacore::AlpacaError::DriverException);
+        CHECK(std::string(ex.what()).find(eaf.driver->get_link_fault()) != std::string::npos);
+    }
+    CHECK(eaf.sdk.reset_position_calls == 0);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - a Disconnect whose close fails surfaces the error and reads disconnected",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.driver->set_connected(true);
+    rig.sdk.close_failures = 1;
+    require_alpaca_error([&] { rig.driver->set_connected(false); }, alpacacore::AlpacaError::DriverException);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.sdk.close_calls == 1);
+    rig.driver->set_connected(true);  // nothing is left half-open: the next Connect opens afresh
+    CHECK(rig.sdk.open_calls == 2);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - the destructor of a connected focuser whose close fails logs and does not throw",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.driver->set_connected(true);
+    rig.sdk.close_failures = 1;
+    WarnCapture capture;
+    CHECK_NOTHROW(rig.driver.reset());
+    CHECK(rig.sdk.close_calls == 1);
+    CHECK(logged(capture, "Error during EAF destruction"));
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - a close that fails at a staleness loss still loses the link",
+          "[zwo][focuser][unit][fake-sdk][link]") {
+    FaultedEaf eaf;
+    eaf.clock.advance(alpacacore::util::kLinkStalenessBound);
+    eaf.sdk.close_failures = 1;
+    WarnCapture capture;
+    require_alpaca_error([&] { (void)eaf.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(eaf.driver->get_connected());
+    CHECK(eaf.sdk.close_calls == 1);
+    CHECK(logged(capture, "EAF close at a lost link failed"));
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - a Connect scan skips a unit that will not open", "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.driver->set_connected(true);  // binds EAF-SN-1 on id 3
+    rig.driver->set_connected(false);
+    rig.sdk.second_id = 1;      // enumerated first
+    rig.sdk.open_failures = 1;  // its open fails
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.sdk.last_open_id == 3);
+    CHECK(rig.sdk.open_calls == 2);
+}
+
+TEST_CASE("ZWO EAF Focuser Driver - a Connect scan whose close of another unit fails still binds its own",
+          "[zwo][focuser][unit][fake-sdk]") {
+    Eaf rig;
+    rig.driver->set_connected(true);  // binds EAF-SN-1 on id 3
+    rig.driver->set_connected(false);
+    rig.sdk.second_id = 1;  // EAF-SN-2, enumerated first: opened, not ours, closed
+    rig.sdk.close_failures = 1;
+    rig.driver->set_connected(true);
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.sdk.last_open_id == 3);
+    CHECK(rig.sdk.close_calls == 2);  // the first Disconnect, then the scan's close of id 1
+    wait_past_status_ttl(rig.clock);
+    CHECK(rig.driver->get_position() == 500);
+    CHECK(rig.sdk.last_read_id == 3);
+}
+
+// Issue #3308, decision 0009 rule 5: a Disconnect racing a staleness loss. The loss closed the link word, then built
+// its reason and published it in a second step; a Disconnect that saw the closed link before the reason took the
+// no-op branch, and the old reason outlived it. A long fault text holds that window open for the Disconnect.
+// Falsified by: zwo_focuser_driver.cpp lose_link_if_fault_stale_locked() closing the link before it publishes the
+// reason, instead of through util::LostLinkLatch::mark_lost() (the reason survives the Disconnect).
+TEST_CASE("ZWO EAF Focuser Driver - a Disconnect racing a staleness loss is not followed by the old reason",
+          "[zwo][focuser][unit][fake-sdk][link]") {
+    struct QuietLog {  // the long fault text stays out of the test log
+        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
+        QuietLog() {
+            alpacacore::logging::set_log_sink([](alpacacore::logging::LogLevel, std::string_view, std::string_view) {});
+        }
+        ~QuietLog() { alpacacore::logging::set_log_sink(previous); }
+    } quiet;
+    Eaf eaf;
+    eaf.driver->set_connected(true);
+    REQUIRE(eaf.driver->get_position() == 500);
+    eaf.sdk.read_failure_text = std::string(std::size_t{8} << 20U, 'x');
+    eaf.sdk.fail_reads = true;
+    wait_past_status_ttl(eaf.clock);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(error_code_of([&] { (void)eaf.driver->get_position(); }) != 0);
+    }
+    REQUIRE_FALSE(eaf.driver->get_link_fault().empty());  // latched
+    eaf.clock.advance(alpacacore::util::kLinkStalenessBound);
+
+    std::thread loss([&] { (void)error_code_of([&] { (void)eaf.driver->get_position(); }); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (eaf.driver->get_connected() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::yield();
+    }
+    const bool lost = !eaf.driver->get_connected();
+    eaf.driver->set_connected(false);  // lands while the loss may still be building its reason
+    loss.join();
+    REQUIRE(lost);
+
+    CHECK_FALSE(eaf.driver->get_connected());
+    std::string refusal;
+    try {
+        (void)eaf.driver->get_position();
+    } catch (const alpacacore::AlpacaException& e) {
+        refusal = e.what();
+    }
+    // Booleans, so a failure does not print the 8 MiB reason.
+    const bool reason_cleared = eaf.driver->get_link_fault().empty();
+    const bool default_refusal = refusal == "Focuser not connected";
+    CHECK(reason_cleared);
+    CHECK(default_refusal);
 }

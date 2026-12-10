@@ -57,21 +57,19 @@ public:
           clock_(clock),
           device_number_(device_number),
           model_(ifr_model_for(model)),
-          session_(std::move(config), std::move(resolver)),
+          session_(std::move(config), std::move(resolver), clock),
           status_cache_(kCacheLabel, kStatusTtl, 3, "iOptron", clock) {}
 
     ~IfrFocuserDriver() override {
-        // Blocks new connection tasks and joins the one in flight: first, before the members it touches go.
+        // Join the connection task while all its state is alive. The session holder releases this device's
+        // shared reference on destruction. The last holder's SerialLink closes the port.
         shutdown_connection();
-        try {
-            std::lock_guard<std::mutex> transition(transition_mutex_);
-            teardown_locked();
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "Error during iFR focuser destruction: " + std::string(e.what()));
-        }
     }
 
     int get_device_number() const override { return device_number_; }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return session_.consume_link_lost_at();
+    }
     std::string get_name() const override {
         return unlisted_model_.load() ? "iOptron Focuser" : std::string("iOptron ") + model_.label + " Focuser";
     }
@@ -102,18 +100,7 @@ public:
         return status_cache_.fault();
     }
 
-    void connect() override { start_connection_task(true); }
-
-    void disconnect() override {
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", "iFR focuser disconnect error: " + std::string(e.what()));
-        }
-    }
-
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
         // Whole transitions are serialized against each other (#528); getters never take this lock.
@@ -129,6 +116,7 @@ public:
             return;
         }
         teardown_locked();
+        (void)session_.consume_link_lost_at();  // the relink consumes the loss stamp (decision 0009 rule 3)
         std::shared_ptr<IfrLink> link = session_.open();
         unlisted_model_.store(!is_ifr_model(link->info().model));
         try {
@@ -145,21 +133,6 @@ public:
         status_cache_.reset();
         session_.publish(std::move(link));
         connected_.store(true);
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-    bool can_action(std::string_view) const override { return false; }
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // --- Focuser ---
@@ -216,6 +189,7 @@ public:
     double get_temperature() const override { return read_status().temperature_c; }
 
     void halt() override {
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         lose_link_if_fault_stale(*link);
         {
@@ -236,6 +210,7 @@ public:
     }
 
     void move(int position) override {
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         ensure_link_healthy(*link);
         // A target outside 0..MaxStep goes to that limit: ConformU moves below 0 and above MaxStep and expects the
@@ -272,6 +247,7 @@ private:
     void ensure_connected() const {
         if (!connected_.load()) throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
         if (!session_.alive()) {
+            session_.note_if_lost();
             throw AlpacaException("iFR link lost; Connect again once the unit is back", AlpacaError::NotConnected);
         }
     }
@@ -284,6 +260,7 @@ private:
     }
 
     IfrFocuserStatus read_status() const {
+        const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         try {
             return status_cache_.get([&link] { return link->focuser_status(); });
@@ -378,8 +355,8 @@ std::unique_ptr<FocuserDriver> create_ifr_focuser_deferred(int device_number,
     return std::make_unique<IfrFocuserDriver>(device_number, IfrConnectionConfig{}, std::move(resolver), model, clock);
 }
 
-IfrConnectionConfig resolve_ifr_by_index(int index) {
-    const auto ports = enumerate_ifr_ports();
+IfrConnectionConfig resolve_ifr_by_index(int index, const catalog::AttachedDeviceRoots& roots) {
+    const auto ports = enumerate_ifr_ports(roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("iOptron iFR"), AlpacaError::NotConnected);
     }
@@ -397,6 +374,10 @@ IfrConnectionConfig resolve_ifr_by_index(int index) {
 std::unique_ptr<FocuserDriver> create_ifr_focuser_by_index(int device_number, int index, const std::string& model,
                                                            util::TaskClock& clock) {
     return create_ifr_focuser_deferred(device_number, [index] { return resolve_ifr_by_index(index); }, model, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_ifr_focuser_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<IfrFocuserDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::ioptron

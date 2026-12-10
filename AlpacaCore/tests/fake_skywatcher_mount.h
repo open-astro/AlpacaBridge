@@ -21,8 +21,6 @@
 // (issue #213). The reply-hold sleep (hold_next_reply) stays on wall time: it models
 // transport latency the driver waits for in real time.
 
-#ifndef _WIN32
-
 #include <alpacacore/util/task_clock.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -39,6 +37,7 @@
 #include <thread>
 #include <utility>
 
+#include "connect_hold_gate.h"
 #include "fake_skywatcher_board.h"
 
 namespace alpacacore::test {
@@ -124,6 +123,10 @@ public:
     /// exchange times out with no datagram seen. Until cleared.
     void set_silent(bool on) { silent_.store(on); }
 
+    /// One shot: the next reply is preceded by a zero-length datagram, which a
+    /// recv() on the client's socket reads as 0 bytes.
+    void send_empty_datagram_first() { empty_datagram_first_.store(true); }
+
     /// Transactions the fake has finished, answered or dropped by set_silent().
     int transactions_served() const { return served_.load(); }
 
@@ -143,7 +146,7 @@ private:
             }
             std::string reply = handle(frame) + "\r";
             if (const int hold_ms = hold_ms_.exchange(0); hold_ms > 0)
-                std::this_thread::sleep_for(std::chrono::milliseconds(hold_ms));
+                alpacacore::test::connect_hold(std::chrono::milliseconds(hold_ms));  // connect_hold_gate.h
             if (const int latency_ms = latency_ms_.load(); latency_ms > 0)
                 std::this_thread::sleep_for(std::chrono::milliseconds(latency_ms));
             std::function<void()> hook;
@@ -158,6 +161,8 @@ private:
             const bool drop = silent_.load();
             served_.fetch_add(1);
             if (drop) continue;
+            if (empty_datagram_first_.exchange(false))
+                ::sendto(fd_, reply.data(), 0, 0, reinterpret_cast<sockaddr*>(&peer), plen);
             ::sendto(fd_, reply.data(), reply.size(), 0, reinterpret_cast<sockaddr*>(&peer), plen);
         }
     }
@@ -169,11 +174,10 @@ private:
     std::atomic<int> hold_ms_{0};
     std::atomic<int> latency_ms_{0};
     std::atomic<bool> silent_{false};
+    std::atomic<bool> empty_datagram_first_{false};
     std::atomic<int> served_{0};
     std::mutex hook_mutex_;
     std::function<void()> reply_hook_;
 };
 
 }  // namespace alpacacore::test
-
-#endif  // _WIN32

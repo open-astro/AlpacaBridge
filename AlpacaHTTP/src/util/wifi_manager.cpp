@@ -24,13 +24,17 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <vector>
+
+#include "alpacahttp/util/logging_adapter.h"
 
 namespace alpacahttp::util {
 
@@ -65,10 +69,7 @@ WifiSettingValue WifiSettingValue::u32(std::uint32_t value) {
 }
 
 WifiSettingValue WifiSettingValue::bytearr(const std::string& value) {
-    WifiSettingValue result;
-    result.type = 'y';
-    result.bytes.assign(value.begin(), value.end());
-    return result;
+    return {'y', {}, 0, false, std::vector<std::uint8_t>(value.begin(), value.end())};
 }
 
 }  // namespace detail
@@ -84,11 +85,11 @@ using SettingsSpec = WifiSettings;
 
 std::string ssid_to_hex(std::string_view ssid) {
     constexpr char digits[] = "0123456789abcdef";
-    std::string out;
-    out.reserve(ssid.size() * 2);
-    for (unsigned char byte : ssid) {
-        out.push_back(digits[byte >> 4]);
-        out.push_back(digits[byte & 0x0f]);
+    std::string out(ssid.size() * 2, '\0');
+    for (std::size_t i = 0; i < ssid.size(); ++i) {
+        const auto byte = static_cast<unsigned char>(ssid[i]);
+        out[2 * i] = digits[byte >> 4];
+        out[2 * i + 1] = digits[byte & 0x0f];
     }
     return out;
 }
@@ -184,6 +185,12 @@ std::pair<std::string, nlohmann::json> pick_ap_profile(const std::vector<WifiPro
 }  // namespace
 
 struct WifiManager::BusHandle final : WifiProfileBackend {
+    // Releases a reply message on every exit.
+    struct Unref {
+        void operator()(sd_bus_message* m) const { sd_bus_message_unref(m); }
+    };
+    using Reply = std::unique_ptr<sd_bus_message, Unref>;
+
     sd_bus* bus = nullptr;
     ~BusHandle() {
         if (bus) sd_bus_unref(bus);
@@ -209,16 +216,14 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
     std::string prop_path(const char* path, const char* iface, const char* prop) {
         sd_bus_error err = SD_BUS_ERROR_NULL;
         sd_bus_message* m = nullptr;
-        std::string out;
         int r = sd_bus_get_property(bus, kNmService, path, iface, prop, &err, &m, "o");
         if (r < 0) {
             sd_bus_error_free(&err);
-            return out;
+            return {};
         }
+        const Reply reply(m);
         const char* p = nullptr;
-        if (sd_bus_message_read(m, "o", &p) > 0 && p) out = p;
-        sd_bus_message_unref(m);
-        return out;
+        return sd_bus_message_read(m, "o", &p) > 0 && p ? p : "";
     }
 
     std::uint64_t prop_trivial(const char* path, const char* iface, const char* prop, char type,
@@ -234,42 +239,22 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
         return storage;
     }
 
-    std::vector<std::string> prop_objpaths(const char* path, const char* iface, const char* prop) {
-        sd_bus_error err = SD_BUS_ERROR_NULL;
-        sd_bus_message* m = nullptr;
-        std::vector<std::string> out;
-        int r = sd_bus_get_property(bus, kNmService, path, iface, prop, &err, &m, "ao");
-        if (r < 0) {
-            sd_bus_error_free(&err);
-            return out;
-        }
-        r = sd_bus_message_enter_container(m, 'a', "o");
-        if (r >= 0) {
-            const char* p = nullptr;
-            while (sd_bus_message_read(m, "o", &p) > 0) out.emplace_back(p);
-            sd_bus_message_exit_container(m);
-        }
-        sd_bus_message_unref(m);
-        return out;
-    }
-
     // Byte-array property (AP Ssid) as a string.
     std::string prop_bytes(const char* path, const char* iface, const char* prop) {
         sd_bus_error err = SD_BUS_ERROR_NULL;
         sd_bus_message* m = nullptr;
-        std::string out;
         int r = sd_bus_get_property(bus, kNmService, path, iface, prop, &err, &m, "ay");
         if (r < 0) {
             sd_bus_error_free(&err);
-            return out;
+            return {};
         }
+        const Reply reply(m);
         const void* data = nullptr;
         size_t n = 0;
         if (sd_bus_message_read_array(m, 'y', &data, &n) >= 0 && data && n > 0) {
-            out.assign(static_cast<const char*>(data), n);
+            return std::string(static_cast<const char*>(data), n);
         }
-        sd_bus_message_unref(m);
-        return out;
+        return {};
     }
 
     // Call a method with no in-args that returns "ao".
@@ -282,13 +267,13 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
             sd_bus_error_free(&err);
             return out;
         }
+        const Reply reply(m);
         r = sd_bus_message_enter_container(m, 'a', "o");
         if (r >= 0) {
             const char* p = nullptr;
             while (sd_bus_message_read(m, "o", &p) > 0) out.emplace_back(p);
             sd_bus_message_exit_container(m);
         }
-        sd_bus_message_unref(m);
         return out;
     }
 
@@ -381,8 +366,6 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
             case 'y':
                 sd_bus_message_open_container(m, 'v', "ay");
                 sd_bus_message_append_array(m, 'y', val.bytes.data(), val.bytes.size());
-                break;
-            default:
                 break;
         }
         sd_bus_message_close_container(m);  // v
@@ -598,7 +581,8 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
     // All wifi devices (path, interface-name), in NM enumeration order.
     std::vector<std::pair<std::string, std::string>> wifi_devices() {
         std::vector<std::pair<std::string, std::string>> out;
-        for (const auto& dev : call_objpaths(kNmPath, kNmIface, "GetDevices")) {
+        const auto devices = call_objpaths(kNmPath, kNmIface, "GetDevices");
+        for (const auto& dev : devices) {
             auto type = prop_trivial(dev.c_str(), kNmDeviceIface, "DeviceType", 'u');
             if (type == kDeviceTypeWifi) {
                 out.emplace_back(dev, prop_string(dev.c_str(), kNmDeviceIface, "Interface"));
@@ -610,7 +594,8 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
     // All saved wifi connections: (path, settings-json).
     std::vector<WifiProfileBackend::Connection> wifi_connections() override {
         std::vector<WifiProfileBackend::Connection> out;
-        for (const auto& c : call_objpaths(kNmSettingsPath, kNmSettingsIface, "ListConnections")) {
+        const auto paths = call_objpaths(kNmSettingsPath, kNmSettingsIface, "ListConnections");
+        for (const auto& c : paths) {
             try {
                 auto s = get_settings(c);
                 if (s.contains("connection") && s["connection"].value("type", "") == "802-11-wireless") {
@@ -699,13 +684,27 @@ struct WifiManager::BusHandle final : WifiProfileBackend {
         out.client_if = client->second;
         out.ap_path = ap->first;
         out.ap_if = ap->second;
+        // Issue #856: each device with its permanent MAC, read as a typed "s"
+        // property and accepted only in the six-pair form (a virtual interface
+        // or an older NM reports none, and that adapter cannot be chosen).
+        const bool dedicated_ap = out.ap_path != out.client_path;
+        for (const auto& d : devs) {
+            detail::WifiAdapter adapter;
+            adapter.path = d.first;
+            adapter.interface = d.second;
+            adapter.mac =
+                detail::normalize_mac(prop_string(d.first.c_str(), kNmWirelessIface, "PermHwAddress")).value_or("");
+            adapter.is_ap = dedicated_ap && d.first == out.ap_path;
+            out.adapters.push_back(std::move(adapter));
+        }
         return out;
     }
 
     // Uuids of the active connections across all wifi devices.
     std::vector<std::string> active_uuids() {
         std::vector<std::string> out;
-        for (const auto& d : wifi_devices()) {
+        const auto devices = wifi_devices();
+        for (const auto& d : devices) {
             auto u = active_uuid(d.first);
             if (!u.empty()) out.push_back(u);
         }
@@ -789,25 +788,38 @@ std::vector<char> genl_build(std::uint16_t nl_type, std::uint8_t genl_cmd, std::
     return buf;
 }
 
+// Every request carries NLM_F_ACK, so the kernel answers with its reply
+// datagram(s) and then a separate ACK (an NLMSG_ERROR, error 0 on success),
+// or with the error alone. Read through that NLMSG_ERROR: reading one datagram
+// left the ACK queued, and the next request on the socket read it as its own
+// answer (issue #2898). `reply` holds every datagram read, in order.
 void genl_send_recv(int fd, std::vector<char>& msg, std::vector<char>& reply) {
     if (send(fd, msg.data(), msg.size(), 0) < 0) {
         throw WifiError(std::string("netlink send: ") + alpacacore::util::errno_string(errno));
     }
+    reply.clear();
     // The GETFAMILY descriptor can be large on some drivers. MSG_TRUNC
     // makes recv() return the real datagram length even when it exceeds
     // the buffer, so truncation is detected instead of parsing a partial
     // message (PR #198 review).
-    reply.resize(32768);
-    // Blocking recv under a WifiManager mutex is intentional: netlink
-    // round-trips are local and fast, and the mutexes exist to serialize
-    // whole operations, not to bound their latency.
-    // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection)
-    ssize_t n = recv(fd, reply.data(), reply.size(), MSG_TRUNC);
-    if (n < 0) throw WifiError(std::string("netlink recv: ") + alpacacore::util::errno_string(errno));
-    if (static_cast<size_t>(n) > reply.size()) {
-        throw WifiError("netlink reply truncated (" + std::to_string(n) + " bytes)");
+    std::vector<char> datagram(32768);
+    for (bool acked = false; !acked;) {
+        // Blocking recv under a WifiManager mutex is intentional: netlink
+        // round-trips are local and fast, and the mutexes exist to serialize
+        // whole operations, not to bound their latency.
+        // NOLINTNEXTLINE(clang-analyzer-unix.BlockInCriticalSection): local netlink, serialized on purpose
+        ssize_t n = recv(fd, datagram.data(), datagram.size(), MSG_TRUNC);
+        if (n < 0) throw WifiError(std::string("netlink recv: ") + alpacacore::util::errno_string(errno));
+        if (static_cast<size_t>(n) > datagram.size()) {
+            throw WifiError("netlink reply truncated (" + std::to_string(n) + " bytes)");
+        }
+        size_t remaining = static_cast<size_t>(n);
+        for (auto* nlh = reinterpret_cast<nlmsghdr*>(datagram.data()); NLMSG_OK(nlh, remaining);
+             nlh = NLMSG_NEXT(nlh, remaining)) {
+            acked = acked || nlh->nlmsg_type == NLMSG_ERROR;
+        }
+        reply.insert(reply.end(), datagram.begin(), datagram.begin() + NLMSG_ALIGN(n));
     }
-    reply.resize(static_cast<size_t>(n));
 }
 
 std::uint16_t nl80211_family_id(int fd) {
@@ -926,10 +938,48 @@ std::string security_label(std::uint32_t wpa_flags, std::uint32_t rsn_flags) {
 
 // ---- WifiManager ------------------------------------------------------------
 
-WifiManager::WifiManager(std::string state_dir) : state_dir_(std::move(state_dir)) {}
+namespace detail {
+
+std::optional<std::string> normalize_mac(std::string_view mac) {
+    if (mac.size() != 17) return std::nullopt;
+    std::string out(mac);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const auto c = static_cast<unsigned char>(out[i]);
+        if (i % 3 == 2) {
+            if (c != ':') return std::nullopt;
+        } else if (std::isxdigit(c) == 0) {
+            return std::nullopt;
+        } else {
+            out[i] = static_cast<char>(std::tolower(c));
+        }
+    }
+    return out;
+}
+
+WifiDeviceRoles apply_client_preference(WifiDeviceRoles roles, const std::string& preferred_mac, std::string& note) {
+    note.clear();
+    if (preferred_mac.empty() || roles.count == 0) return roles;
+    const bool dedicated_ap = roles.ap_path != roles.client_path;
+    for (const auto& adapter : roles.adapters) {
+        if (adapter.mac != preferred_mac) continue;
+        // The hotspot's own interface (often a virtual one on the same radio,
+        // sharing its MAC) is never the client device on such a board.
+        if (dedicated_ap && adapter.path == roles.ap_path) continue;
+        roles.client_path = adapter.path;
+        roles.client_if = adapter.interface;
+        return roles;
+    }
+    note = "preferred Wi-Fi client adapter " + preferred_mac + " is absent; using " + roles.client_if;
+    return roles;
+}
+
+}  // namespace detail
+
+WifiManager::WifiManager(std::string state_dir, alpacacore::util::TaskClock& clock)
+    : state_dir_(std::move(state_dir)), clock_(clock) {}
 
 WifiManager::WifiManager(std::string state_dir, detail::WifiProfileBackend& backend)
-    : state_dir_(std::move(state_dir)), profile_backend_(&backend) {}
+    : state_dir_(std::move(state_dir)), clock_(alpacacore::util::default_task_clock()), profile_backend_(&backend) {}
 
 WifiManager::~WifiManager() { delete bus_; }
 
@@ -954,6 +1004,81 @@ detail::WifiProfileBackend& WifiManager::profile_backend_locked() {
 
 std::string WifiManager::country_file() const { return state_dir_ + "/wifi_country"; }
 
+std::string WifiManager::client_adapter_file() const { return state_dir_ + "/wifi_client_adapter"; }
+
+std::string WifiManager::preferred_mac_locked() const {
+    std::ifstream f(client_adapter_file());
+    std::string mac;
+    if (!f || !std::getline(f, mac)) return {};
+    return detail::normalize_mac(mac).value_or("");
+}
+
+detail::WifiDeviceRoles WifiManager::resolved_roles_locked(detail::WifiProfileBackend& backend) {
+    std::string note;
+    auto roles = detail::apply_client_preference(backend.device_roles(), preferred_mac_locked(), note);
+    // Once per change: status() is polled, and an unplugged dongle is not an error (INFO, decision 0007 rule 9).
+    if (note != logged_absent_note_) {
+        if (!note.empty()) log_info("wifi: " + note);
+        logged_absent_note_ = note;
+    }
+    return roles;
+}
+
+void WifiManager::repin_client_profiles_locked(detail::WifiProfileBackend& backend,
+                                               const detail::WifiDeviceRoles& roles) {
+    if (roles.count <= 1 || roles.client_if.empty()) return;  // single radio: no pin, as before
+    for (const auto& [path, s] : backend.wifi_connections()) {
+        const bool is_ap = s.contains("802-11-wireless") && s["802-11-wireless"].value("mode", "") == "ap";
+        if (is_ap || !s.contains("connection")) continue;
+        if (s["connection"].value("interface-name", "") == roles.client_if) continue;
+        // Read-modify-write of the one key: every other setting stays as stored (issue #1690).
+        backend.patch_connection(path, {{"connection", {{"interface-name", SVal::str(roles.client_if)}}}});
+    }
+}
+
+nlohmann::json WifiManager::set_client_adapter(const std::string& mac) {
+    std::string preferred;
+    if (!mac.empty()) {
+        auto normalized = detail::normalize_mac(mac);
+        if (!normalized) throw WifiError("Mac must be six hex pairs separated by ':' (or empty to clear)");
+        preferred = *normalized;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto& backend = profile_backend_locked();
+    const auto roles = backend.device_roles();
+    if (!preferred.empty()) {
+        bool usable = false;
+        bool hotspot_radio = false;
+        for (const auto& adapter : roles.adapters) {
+            if (adapter.mac != preferred) continue;
+            if (adapter.is_ap) {
+                hotspot_radio = true;
+            } else {
+                usable = true;
+            }
+        }
+        if (!usable) {
+            throw WifiError(hotspot_radio ? "Mac " + preferred + " is the hotspot's own interface; pick another adapter"
+                                          : "no Wi-Fi adapter reports Mac " + preferred);
+        }
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(state_dir_, ec);
+    try {
+        if (preferred.empty()) {
+            std::filesystem::remove(client_adapter_file(), ec);
+        } else {
+            alpacacore::util::write_file_atomic(client_adapter_file(), preferred + "\n");
+        }
+    } catch (const std::exception& e) {
+        throw WifiError("could not store the client adapter in " + client_adapter_file() + ": " + e.what());
+    }
+    std::string note;
+    const auto resolved = detail::apply_client_preference(roles, preferred, note);
+    repin_client_profiles_locked(backend, resolved);
+    return {{"PreferredMac", preferred}, {"Device", resolved.client_if}};
+}
+
 bool WifiManager::available() {
     std::lock_guard<std::mutex> lock(mutex_);
     try {
@@ -968,7 +1093,7 @@ nlohmann::json WifiManager::status() {
     std::lock_guard<std::mutex> lock(mutex_);
     ensure_bus_locked();
     nlohmann::json out;
-    auto roles = bus_->device_roles();
+    auto roles = resolved_roles_locked(*bus_);
     out["Available"] = roles.count > 0;
     if (roles.count == 0) return out;
     const std::string& dev = roles.client_path;
@@ -976,6 +1101,12 @@ nlohmann::json WifiManager::status() {
     out["Device"] = roles.client_if;
     out["ApDevice"] = roles.ap_if;
     out["DeviceCount"] = roles.count;
+    nlohmann::json adapters = nlohmann::json::array();
+    for (const auto& adapter : roles.adapters) {
+        adapters.push_back({{"Interface", adapter.interface}, {"Mac", adapter.mac}, {"IsAp", adapter.is_ap}});
+    }
+    out["Adapters"] = std::move(adapters);
+    out["PreferredMac"] = preferred_mac_locked();
     out["WirelessEnabled"] = bus_->prop_trivial(kNmPath, kNmIface, "WirelessEnabled", 'b') != 0;
 
     auto caps =
@@ -1064,7 +1195,7 @@ void WifiManager::set_wireless_enabled(bool enabled) {
 nlohmann::json WifiManager::scan() {
     std::lock_guard<std::mutex> lock(mutex_);
     ensure_bus_locked();
-    auto roles = bus_->device_roles();
+    auto roles = resolved_roles_locked(*bus_);
     if (roles.count == 0) throw WifiError("no wifi device");
     // Scans go to the client device: a dedicated AP interface often cannot
     // scan while beaconing, and the client device is where a join lands.
@@ -1085,10 +1216,7 @@ nlohmann::json WifiManager::scan() {
             // the shared sd_bus* (not thread-safe), so concurrent status
             // calls block ~1.5 s behind a scan rather than racing the bus
             // (PR #198 review round 3).
-            struct timespec ts {
-                1, 500000000
-            };  // 1.5 s
-            nanosleep(&ts, nullptr);
+            clock_.sleep_for(std::chrono::milliseconds(1500));
         }
         sd_bus_error_free(&err);
     }
@@ -1138,14 +1266,16 @@ nlohmann::json WifiManager::profiles() {
             ssid = s["802-11-wireless"].value("ssid", "");
         }
         std::string uuid = conn.value("uuid", "");
-        list.push_back({{"Id", conn.value("id", "")},
-                        {"Uuid", uuid},
-                        {"Ssid", ssid},
-                        {"SsidHex", ssid_to_hex(ssid)},
-                        {"Mode", mode},
-                        {"Autoconnect", conn.value("autoconnect", true)},
-                        {"Priority", conn.value("autoconnect-priority", 0)},
-                        {"Active", is_active(uuid)}});
+        nlohmann::json entry;
+        entry["Id"] = conn.value("id", "");
+        entry["Uuid"] = uuid;
+        entry["Ssid"] = ssid;
+        entry["SsidHex"] = ssid_to_hex(ssid);
+        entry["Mode"] = mode;
+        entry["Autoconnect"] = conn.value("autoconnect", true);
+        entry["Priority"] = conn.value("autoconnect-priority", 0);
+        entry["Active"] = is_active(uuid);
+        list.push_back(std::move(entry));
     }
     return list;
 }
@@ -1185,7 +1315,7 @@ nlohmann::json WifiManager::save_profile(const std::string& ssid, const std::str
     // interface, displacing the hotspot (OPi 4 Pro field bug, 2026-08-13).
     std::string pin_interface;
     {
-        auto roles = backend.device_roles();
+        auto roles = resolved_roles_locked(backend);
         if (roles.count > 1 && !roles.client_if.empty()) pin_interface = roles.client_if;
     }
 
@@ -1256,24 +1386,27 @@ void WifiManager::delete_profile(const std::string& uuid) {
 
 void WifiManager::connect_profile(const std::string& uuid) {
     std::lock_guard<std::mutex> lock(mutex_);
-    ensure_bus_locked();
-    auto roles = bus_->device_roles();
+    auto& backend = profile_backend_locked();
+    auto roles = resolved_roles_locked(backend);
     if (roles.count == 0) throw WifiError("no wifi device");
-    for (const auto& [path, s] : bus_->wifi_connections()) {
+    for (const auto& [path, s] : backend.wifi_connections()) {
         if (s["connection"].value("uuid", "") == uuid) {
             // AP profiles activate on the AP device, client profiles on the
             // managed device — never let NM pick (OPi 4 Pro field bug).
             bool is_ap = s.contains("802-11-wireless") && s["802-11-wireless"].value("mode", "") == "ap";
-            // Pre-fix client profiles lack the interface-name pin; add it on
-            // connect so a later nmcli join or a boot-time autoconnect race
-            // cannot land them on the AP interface either. Message-level
-            // rewrite preserves every other setting verbatim (PR #202
-            // review: a rebuilt minimal spec would strip static IPs, 802.1x,
-            // hidden-ssid flags... from profiles the app didn't create).
+            // Pre-fix client profiles lack the interface-name pin, and a udev
+            // rename or a changed adapter preference leaves a stale one (issue
+            // #856); pin it to the resolved client interface on connect so a
+            // later nmcli join or a boot-time autoconnect race cannot land it
+            // on the AP interface either. Message-level rewrite preserves every
+            // other setting verbatim (PR #202 review: a rebuilt minimal spec
+            // would strip static IPs, 802.1x, hidden-ssid flags... from
+            // profiles the app didn't create).
             if (!is_ap && roles.count > 1 && !roles.client_if.empty() &&
-                s["connection"].value("interface-name", "").empty()) {
-                bus_->patch_connection(path, {{"connection", {{"interface-name", SVal::str(roles.client_if)}}}});
+                s["connection"].value("interface-name", "") != roles.client_if) {
+                backend.patch_connection(path, {{"connection", {{"interface-name", SVal::str(roles.client_if)}}}});
             }
+            ensure_bus_locked();  // activation needs the real bus; refuses an injected test backend
             bus_->activate(path, is_ap ? roles.ap_path : roles.client_path);
             return;
         }
@@ -1287,20 +1420,20 @@ nlohmann::json WifiManager::get_ap() {
     auto active = bus_->active_uuids();
 
     auto [ap_path, ap_settings] = bus_->ap_profile();
-    if (!ap_path.empty()) {
-        const auto& s = ap_settings;
-        const auto& wifi = s["802-11-wireless"];
-        std::string uuid = s["connection"].value("uuid", "");
-        return {{"Configured", true},
-                {"Ssid", wifi.value("ssid", "")},
-                {"SsidHex", ssid_to_hex(wifi.value("ssid", ""))},
-                {"Band", wifi.value("band", "")},
-                {"Channel", wifi.value("channel", 0u)},
-                {"Autoconnect", s["connection"].value("autoconnect", true)},
-                {"Active", !uuid.empty() && std::find(active.begin(), active.end(), uuid) != active.end()},
-                {"Ip4Address", "172.24.1.1"}};
-    }
-    return {{"Configured", false}};
+    if (ap_path.empty()) return {{"Configured", false}};
+    const auto& s = ap_settings;
+    const auto& wifi = s["802-11-wireless"];
+    std::string uuid = s["connection"].value("uuid", "");
+    nlohmann::json out;
+    out["Configured"] = true;
+    out["Ssid"] = wifi.value("ssid", "");
+    out["SsidHex"] = ssid_to_hex(wifi.value("ssid", ""));
+    out["Band"] = wifi.value("band", "");
+    out["Channel"] = wifi.value("channel", 0u);
+    out["Autoconnect"] = s["connection"].value("autoconnect", true);
+    out["Active"] = !uuid.empty() && std::find(active.begin(), active.end(), uuid) != active.end();
+    out["Ip4Address"] = "172.24.1.1";
+    return out;
 }
 
 nlohmann::json WifiManager::set_ap(const std::string& ssid, const std::string& passphrase, const std::string& band,

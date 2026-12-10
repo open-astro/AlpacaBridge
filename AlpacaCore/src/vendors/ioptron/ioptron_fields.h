@@ -19,6 +19,7 @@
 // compiles in every build (including vendors-OFF).
 
 #include <alpacacore/catalog/device_catalog.h>
+#include <alpacacore/catalog/motion_limit_fields.h>
 #include <alpacacore/util/hardware_config_refusal.h>
 #include <alpacacore/util/power_port_state_store.h>
 
@@ -66,6 +67,10 @@ inline const Field<double> kIoptronSiteElevation{.key = "siteElevation", .defaul
 inline const Field<bool> kIoptronSyncTimeOnConnect{.key = "syncTimeOnConnect", .default_value = false};
 inline const Field<double> kIoptronApertureDiameter{.key = "apertureDiameter", .default_value = 0.0};
 inline const Field<double> kIoptronFocalLength{.key = "focalLength", .default_value = 0.0};
+// #2818: off refuses every Command* string off the read list; the web UI is the only way to set it.
+inline const Field<bool> kIoptronAllowRawMotionCommands{.key = "allowRawMotionCommands", .default_value = false};
+// #2766: on, a GOTO is not refused for a :GAL# altitude limit at or below -30 degrees (or one not read).
+inline const Field<bool> kIoptronAcceptLowAltitudeLimit{.key = "acceptLowAltitudeLimit", .default_value = false};
 
 inline const std::vector<FieldRef>& ioptron_telescope_fields() {
     static const std::vector<FieldRef> fields{kIoptronConnectionType.ref(),
@@ -80,7 +85,11 @@ inline const std::vector<FieldRef>& ioptron_telescope_fields() {
                                               kIoptronSiteElevation.ref(),
                                               kIoptronSyncTimeOnConnect.ref(),
                                               kIoptronApertureDiameter.ref(),
-                                              kIoptronFocalLength.ref()};
+                                              kIoptronFocalLength.ref(),
+                                              kIoptronAllowRawMotionCommands.ref(),
+                                              kIoptronAcceptLowAltitudeLimit.ref(),
+                                              kMoveAxisTimeLimitField.ref(),
+                                              kSyncOffsetLimitField.ref()};
     return fields;
 }
 

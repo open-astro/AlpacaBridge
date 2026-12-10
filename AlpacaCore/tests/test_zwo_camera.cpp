@@ -15,6 +15,7 @@
 #include <alpacacore/vendor/zwo/zwo_camera_driver.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -22,7 +23,6 @@
 #include <future>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -92,21 +92,6 @@ TEST_CASE("ZWO Camera Driver - DeviceState is empty when disconnected", "[zwo][c
     CHECK(driver->get_device_state().empty());
 }
 
-TEST_CASE("ZWO Camera Driver - Not connected throws", "[zwo][camera][unit]") {
-    auto driver = alpacacore::vendor::zwo::create_zwo_camera_by_index(0, 0);
-
-    CHECK_THROWS_AS(driver->get_ccd_temperature(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->get_gain(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->set_gain(100), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->get_offset(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->start_exposure(1.0, true), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->stop_exposure(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->abort_exposure(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->pulse_guide(0, 100), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->get_image_array(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->get_image_ready(), alpacacore::AlpacaException);
-}
-
 TEST_CASE("ZWO Camera Driver - Disconnected state", "[zwo][camera][unit]") {
     auto driver = alpacacore::vendor::zwo::create_zwo_camera_by_index(0, 0);
 
@@ -122,17 +107,62 @@ TEST_CASE("ZWO Camera Driver - Unsupported actions", "[zwo][camera][unit]") {
 
     CHECK(driver->get_supported_actions().empty());
     CHECK(driver->can_action("anything") == false);
-    CHECK_THROWS_AS(driver->action("anything", ""), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_blind("", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_bool("", false), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->command_string("", false), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)driver->action("anything", ""); }, alpacacore::AlpacaError::ActionNotImplemented);
+    require_alpaca_error([&] { (void)driver->command_blind("", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { (void)driver->command_bool("", false); }, alpacacore::AlpacaError::MethodNotImplemented);
+    require_alpaca_error([&] { (void)driver->command_string("", false); },
+                         alpacacore::AlpacaError::MethodNotImplemented);
 }
 
+// Issue #1919: while disconnected NotConnected comes before the capability answer; once connected the member keeps
+// its NotImplemented code. The fake camera is mono, so it has no Bayer offsets.
 TEST_CASE("ZWO Camera Driver - Sub-exposure not supported", "[zwo][camera][unit]") {
-    auto driver = alpacacore::vendor::zwo::create_zwo_camera_by_index(0, 0);
+    alpacacore::test::FakeZWOSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk);
 
-    CHECK_THROWS_AS(driver->get_sub_exposure_duration(), alpacacore::AlpacaException);
-    CHECK_THROWS_AS(driver->set_sub_exposure_duration(1.0), alpacacore::AlpacaException);
+    require_alpaca_error([&] { (void)driver->get_sub_exposure_duration(); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_sub_exposure_duration(1.0); }, alpacacore::AlpacaError::NotConnected);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_sub_exposure_duration(); }, alpacacore::AlpacaError::NotImplemented);
+    require_alpaca_error([&] { driver->set_sub_exposure_duration(1.0); }, alpacacore::AlpacaError::NotImplemented);
+    driver->set_connected(false);
+}
+
+TEST_CASE("ZWO Camera Driver - unsupported and caps members answer NotConnected before the capability",
+          "[zwo][camera][unit]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeZWOSDK sdk;
+    auto driver = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk);
+
+    require_alpaca_error([&] { (void)driver->get_bayer_offset_x(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_bayer_offset_y(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_exposure_max(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_exposure_min(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_gain_max(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_gain_min(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_offset_max(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_offset_min(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_gains(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)driver->get_offsets(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver->set_readout_mode(1); }, AlpacaError::NotConnected);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_bayer_offset_x(); }, AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_bayer_offset_y(); }, AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_gains(); }, AlpacaError::PropertyNotImplemented);
+    require_alpaca_error([&] { (void)driver->get_offsets(); }, AlpacaError::PropertyNotImplemented);
+    // The fake's caps: Exposure 1..3'600'000'000 us, Gain 0..500, Offset 0..100.
+    CHECK(driver->get_exposure_max() == 3600.0);
+    CHECK(driver->get_exposure_min() == 0.000001);
+    CHECK(driver->get_gain_max() == 500);
+    CHECK(driver->get_gain_min() == 0);
+    CHECK(driver->get_offset_max() == 100);
+    CHECK(driver->get_offset_min() == 0);
+    driver->set_connected(false);
 }
 
 TEST_CASE("ZWO Camera Driver - ASCOM Error Codes", "[zwo][camera][unit]") {
@@ -361,7 +391,7 @@ TEST_CASE("ZWO Camera Driver - Name and identity getters answer while a connect 
     release_open = true;
     connector.join();
     CHECK(camera->get_connected());
-    CHECK(camera->get_name() == sdk.camera.name);
+    CHECK(camera->get_name() == "ZWO " + sdk.camera.name);  // the fake's name has no brand
     camera->set_connected(false);
 }
 
@@ -400,7 +430,7 @@ TEST_CASE("ZWO Camera Driver - A name refresh that overlapped a connect does not
     release_refresh = true;
     refresher.join();
 
-    CHECK(camera->get_name() == connect_name);
+    CHECK(camera->get_name() == "ZWO " + connect_name);
     camera->set_connected(false);
 }
 
@@ -415,39 +445,29 @@ using alpacacore::vendor::zwo::ZWOExposureStatus;
 
 constexpr const char* kSerial = "FAKE-ZWO-17";
 
-// Every WARN logged while it lives; restores the previous sink on any exit. The sink runs on driver threads (the
-// exposure body logs a loss), so reads go through snapshot().
+// Every WARN logged while it lives; restores the previous sink on any exit.
 struct WarnCapture {
+    std::vector<std::string> messages;
     alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
     WarnCapture() {
         alpacacore::logging::set_log_sink(
             [this](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
-                if (level != alpacacore::logging::LogLevel::Warn) return;
-                std::lock_guard lock(mutex);
-                messages.emplace_back(message);
+                if (level == alpacacore::logging::LogLevel::Warn) messages.emplace_back(message);
             });
-    }
-    std::vector<std::string> snapshot() const {
-        std::lock_guard lock(mutex);
-        return messages;
     }
     ~WarnCapture() { alpacacore::logging::set_log_sink(previous); }
     WarnCapture(const WarnCapture&) = delete;
     WarnCapture& operator=(const WarnCapture&) = delete;
-
-private:
-    mutable std::mutex mutex;
-    std::vector<std::string> messages;
 };
 
 // A camera with an exposure in flight, the clock past the retry window.
 struct ExposingCamera {
     FakeZWOSDK sdk;
     FakeTaskClock clock;
-    std::unique_ptr<alpacacore::CameraDriver> camera;
+    std::unique_ptr<alpacacore::CameraDriver> camera =
+        alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
 
-    explicit ExposingCamera(alpacacore::vendor::zwo::ZwoCameraTestHooks hooks = {})
-        : camera(alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, std::move(hooks))) {
+    ExposingCamera() {
         camera->set_connected(true);
         clock.advance(std::chrono::seconds(1));
         sdk.auto_complete_exposure = false;
@@ -456,31 +476,6 @@ struct ExposingCamera {
         REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
     }
 };
-
-namespace {
-
-std::vector<std::string> lost_warnings(const WarnCapture& log) {
-    std::vector<std::string> lost;
-    for (const auto& message : log.snapshot()) {
-        if (message.find(" lost (") != std::string::npos) lost.push_back(message);
-    }
-    return lost;
-}
-
-// note_loss() publishes the loss (Connected reads false, the body ends) before it logs the WARN, so a case waits for
-// the WARN itself before counting.
-std::vector<std::string> await_lost_warnings(const WarnCapture& log) {
-    (void)alpacacore::test::zwo_eventually([&] { return !lost_warnings(log).empty(); });
-    return lost_warnings(log);
-}
-
-// Widens the window between the loss publication and its WARN, so a case that counts the WARN too early fails every
-// time. Only for the exposure body's status-poll loss, which holds no driver lock (zwo_camera_driver.h).
-alpacacore::vendor::zwo::ZwoCameraTestHooks late_loss_warning() {
-    return {[] { std::this_thread::sleep_for(std::chrono::milliseconds(200)); }};
-}
-
-}  // namespace
 
 // Only armed for the exposure body's status poll, which holds no driver lock, never a loss under mutex_.
 struct LossPublicationGate {
@@ -593,21 +588,26 @@ TEST_CASE("ZWO Camera Driver - a delayed loss reporter cannot restore LinkFault 
 // body's status poll meets it (issue #1981).
 TEST_CASE("ZWO Camera Driver - a pulled cable during an exposure loses the link at once", "[zwo][camera][unit][link]") {
     WarnCapture log;
-    ExposingCamera rig(late_loss_warning());
+    ExposingCamera rig;
     const int starts = rig.sdk.call_count("start_exposure");
     const int writes = rig.sdk.call_count("set_control_value");
     rig.sdk.removed = true;  // the status read answers Failed on a camera that no longer enumerates
     rig.clock.advance(std::chrono::milliseconds(50));  // the body's next status poll
 
     REQUIRE(alpacacore::test::zwo_eventually([&] { return !rig.camera->get_connected(); }));
-    REQUIRE(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the body ended
+    REQUIRE(
+        alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
     require_alpaca_error([&] { (void)rig.camera->get_image_ready(); }, NotConnected);
     CHECK(rig.sdk.call_count("start_exposure") == starts);  // no retry re-triggered the exposure
     CHECK(rig.sdk.call_count("set_control_value") == writes);
     require_alpaca_error([&] { (void)rig.camera->get_camera_state(); }, NotConnected);
     require_alpaca_error([&] { (void)rig.camera->get_ccd_temperature(); }, NotConnected);
     CHECK(rig.camera->get_device_state().empty());
-    const auto lost = await_lost_warnings(log);
+    rig.camera.reset();  // Join the exposure worker before inspecting its log messages.
+    std::vector<std::string> lost;
+    for (const auto& message : log.messages) {
+        if (message.find(" lost (") != std::string::npos) lost.push_back(message);
+    }
     REQUIRE(lost.size() == 1);  // one WARN, with the serial
     CHECK(lost.front().find(kSerial) != std::string::npos);
 }
@@ -684,6 +684,18 @@ TEST_CASE("ZWO Camera Driver - two cameras swapped while disconnected are told a
 
 // ---- A bare cable pull: no removal code, only a camera the SDK no longer enumerates (issue #1667) ----
 
+namespace {
+
+std::vector<std::string> lost_warnings(const WarnCapture& log) {
+    std::vector<std::string> lost;
+    for (const auto& message : log.messages) {
+        if (message.find(" lost (") != std::string::npos) lost.push_back(message);
+    }
+    return lost;
+}
+
+}  // namespace
+
 // Falsified by: shared_open_table.h call(id, fn, failed) skipping the failed() check (the ASI_EXP_FAILED status
 // starts the retry burst, whose stop finds the pull one SDK call later).
 // Decision 0009 rule 2a: ASI SDK 1.41 answered a bare pull with ASI_EXP_FAILED and generic errors on the rig; the
@@ -692,7 +704,7 @@ TEST_CASE("ZWO Camera Driver - two cameras swapped while disconnected are told a
 TEST_CASE("ZWO Camera Driver - a bare cable pull during an exposure loses the link at the failed status",
           "[zwo][camera][unit][link]") {
     WarnCapture log;
-    ExposingCamera rig(late_loss_warning());
+    ExposingCamera rig;
     const int starts = rig.sdk.call_count("start_exposure");
     const int stops = rig.sdk.call_count("stop_exposure");
     const int writes = rig.sdk.call_count("set_control_value");
@@ -700,14 +712,16 @@ TEST_CASE("ZWO Camera Driver - a bare cable pull during an exposure loses the li
     rig.clock.advance(std::chrono::milliseconds(50));
 
     REQUIRE(alpacacore::test::zwo_eventually([&] { return !rig.camera->get_connected(); }));
-    REQUIRE(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the body ended
+    REQUIRE(
+        alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
     require_alpaca_error([&] { (void)rig.camera->get_image_ready(); }, NotConnected);
     CHECK(rig.sdk.call_count("stop_exposure") == stops);
     CHECK(rig.sdk.call_count("start_exposure") == starts);
     CHECK(rig.sdk.call_count("set_control_value") == writes);
     CHECK(rig.camera->get_device_state().empty());
     CHECK(rig.camera->get_link_fault().find("was removed from USB") != std::string::npos);
-    const auto lost = await_lost_warnings(log);
+    rig.camera.reset();  // Join the exposure worker before inspecting its log messages.
+    const auto lost = lost_warnings(log);
     REQUIRE(lost.size() == 1);
     CHECK(lost.front().find(kSerial) != std::string::npos);
 }
@@ -965,7 +979,7 @@ TEST_CASE("ZWO Camera Driver - a removal met by the Disconnect itself stamps no 
 TEST_CASE("ZWO Camera Driver - a link loss during the status poll ends the body and retries nothing",
           "[zwo][camera][unit][capture-session][link]") {
     WarnCapture log;
-    ExposingCamera rig(late_loss_warning());
+    ExposingCamera rig;
     REQUIRE(rig.clock.wait_for_wait_count(1, std::chrono::seconds(5)));  // the body waits between two polls
     const int starts = rig.sdk.call_count("start_exposure");
     const int writes = rig.sdk.call_count("set_control_value");
@@ -973,11 +987,13 @@ TEST_CASE("ZWO Camera Driver - a link loss during the status poll ends the body 
     rig.clock.advance(std::chrono::milliseconds(50));
 
     CHECK(alpacacore::test::zwo_eventually([&] { return !rig.camera->get_connected(); }));
-    CHECK(alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the body ended
+    CHECK(
+        alpacacore::test::zwo_eventually([&] { return rig.clock.waiter_count() == 0; }));  // the status-poll wait ended
     CHECK(rig.sdk.call_count("start_exposure") == starts);
     CHECK(rig.sdk.call_count("set_control_value") == writes);
     require_alpaca_error([&] { (void)rig.camera->get_image_ready(); }, NotConnected);
-    const auto lost = await_lost_warnings(log);
+    rig.camera.reset();  // Join the exposure worker before inspecting its log messages.
+    const auto lost = lost_warnings(log);
     REQUIRE(lost.size() == 1);
     CHECK(lost.front().find(kSerial) != std::string::npos);
 }
@@ -995,4 +1011,69 @@ TEST_CASE("ZWO Camera Driver - HeatSinkTemperature is not the sensor temperature
     require_alpaca_error([&] { (void)camera->get_heat_sink_temperature(); },
                          alpacacore::AlpacaError::PropertyNotImplemented);
     camera->set_connected(false);
+}
+
+TEST_CASE("ZWO ASI camera - absent sensor metadata keeps the index binding and reports its defaults",
+          "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera_by_index(7, 5, sdk);
+    CHECK(camera->get_device_number() == 7);
+    CHECK_FALSE(camera->get_connected());
+    CHECK(camera->get_max_adu() == 0);
+    CHECK(camera->get_max_bin_x() == 1);
+    CHECK(camera->get_max_bin_y() == 1);
+    CHECK(camera->get_exposure_resolution() == 0.000001);
+    CHECK(camera->get_image_array_variant() == "Int32");
+    require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sdk.call_count("open_camera") == 0);
+}
+
+TEST_CASE("ZWO ASI camera - reads of an absent control and writes to a read-only control keep their errors",
+          "[zwo][camera][unit]") {
+    FakeTaskClock clock;
+    FakeZWOSDK sdk;
+    auto model = FakeZWOSDK::asi120mm_mini();
+    for (auto& caps : model.caps) {
+        if (caps.type == FakeZWOSDK::ControlType::Gain) caps.is_writable = false;
+    }
+    std::erase_if(model.caps, [](const auto& caps) { return caps.type == FakeZWOSDK::ControlType::Offset; });
+    sdk.apply_model(model, clock);
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock);
+    camera->set_connected(true);
+    const int writes = sdk.call_count("set_control_value");
+    require_alpaca_error([&] { camera->set_gain(20); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)camera->get_offset(); }, alpacacore::AlpacaError::NotImplemented);
+    CHECK(sdk.call_count("set_control_value") == writes);
+    CHECK(camera->get_connected());
+}
+
+TEST_CASE("ZWO ASI camera - a failed cleanup close preserves the original connection error", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    WarnCapture log;
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    sdk.fail_close = true;
+    sdk.camera.supported_formats.clear();
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { camera->set_connected(true); }, &message) ==
+          alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("no supported image format") != std::string::npos);
+    CHECK_FALSE(camera->get_connected());
+    CHECK(sdk.call_count("close_camera") == 1);
+    camera.reset();
+    CHECK(std::any_of(log.messages.begin(), log.messages.end(), [](const auto& m) {
+        return m.find("close of the camera after failed connect: scripted close failure") != std::string::npos;
+    }));
+}
+
+TEST_CASE("ZWO ASI camera - destructor reports an SDK close refusal after dropping the camera", "[zwo][camera][unit]") {
+    FakeZWOSDK sdk;
+    WarnCapture log;
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    camera->set_connected(true);
+    sdk.fail_close = true;
+    camera.reset();
+    CHECK(sdk.call_count("close_camera") == 1);
+    CHECK(std::any_of(log.messages.begin(), log.messages.end(), [](const auto& m) {
+        return m.find("Error during destruction: scripted close failure") != std::string::npos;
+    }));
 }

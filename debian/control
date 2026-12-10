@@ -30,7 +30,7 @@ Depends: ${shlibs:Depends}, ${misc:Depends},
          libgpiod3,
          libhidapi-hidraw0,
          adduser
-Recommends: network-manager, polkitd
+Recommends: network-manager, polkitd, bluez
 Conflicts: fxload
 Replaces: fxload
 Description: ASCOM Alpaca HTTP server for astronomical devices

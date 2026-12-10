@@ -17,20 +17,25 @@
 // so the vendor header here is fine.
 
 #include <alpacacore/vendor/altair/altair_camera_driver.h>
+#include <alpacacore/vendor/altair/altair_sdk_wrapper.h>
 
 #include "../../catalog/builtin_descriptors.h"
 #include "altair_fields.h"
 
 namespace alpacacore::catalog {
 
-void register_altair_factory(DeviceCatalog& catalog) {
+void register_altair_camera_factory(DeviceCatalog& catalog, vendor::touptek::ToupTekSDK& sdk) {
     Factory factory;
     factory.key = DeviceKey{"altair", DeviceType::Camera};
-    factory.create = [](const DeviceConfig& config, int device_number) {
+    factory.create = [&sdk](const DeviceConfig& config, int device_number) {
         const int camera_index = static_cast<int>(config.get(kAltairCameraIndex));
-        return vendor::altair::create_altair_camera(device_number, camera_index);
+        return vendor::altair::create_altair_camera(device_number, camera_index, sdk);
     };
     catalog.add(std::move(factory));
+}
+
+void register_altair_factory(DeviceCatalog& catalog) {
+    register_altair_camera_factory(catalog, vendor::altair::AltairSDKWrapper::instance());
 }
 
 }  // namespace alpacacore::catalog

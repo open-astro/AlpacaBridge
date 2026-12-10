@@ -278,6 +278,25 @@ TEST_CASE("TaskClock fake - cancel wins", "[util][taskclock][unit]") {
     }
 }
 
+// Falsified by: fake_task_clock.h sleep_for() returning without advance() when sleeps advance (the waiter never
+// wakes and the time stays put).
+TEST_CASE("FakeTaskClock - a sleep that advances moves the time and wakes due waiters", "[util][taskclock][unit]") {
+    FakeTaskClock fake;
+    TaskClock& clock = fake;
+    Waiter waiter(clock, 300ms);
+    REQUIRE(fake.wait_for_waiters(1, kBound));
+    fake.set_sleeps_advance(true);
+    const auto start = clock.now();
+    clock.sleep_for(200ms);  // returns at once, on this thread
+    CHECK(clock.now() - start == 200ms);
+    CHECK_FALSE(waiter.finished_within(50ms));
+    clock.sleep_for(100ms);
+    REQUIRE(waiter.finished_within(kBound));
+    CHECK_FALSE(waiter.result());  // a timeout, not a predicate
+    clock.sleep_for(0ms);
+    CHECK(clock.now() - start == 300ms);
+}
+
 TEST_CASE("TaskClock fake - sleep_for and the waiter rendezvous", "[util][taskclock][unit]") {
     FakeTaskClock fake;
     TaskClock& clock = fake;
@@ -329,6 +348,35 @@ TEST_CASE("TaskClock fake - sleep_for and the waiter rendezvous", "[util][taskcl
         CHECK_THROWS_AS(fake.advance(-1ms), std::invalid_argument);
         CHECK(clock.now() == TaskClock::clock::time_point{});
     }
+}
+
+TEST_CASE("FakeTaskClock - wait_for_waiter_thread waits for the named thread and not any waiter",
+          "[util][taskclock][unit]") {
+    FakeTaskClock fake;
+    TaskClock& clock = fake;
+    Sleeper parked(clock, 1h, &fake);  // another thread, already parked (a driver's status poll)
+    REQUIRE(fake.wait_for_waiters(1, kBound));
+
+    std::promise<void> release;
+    auto released = release.get_future();
+    std::atomic<bool> done{false};
+    std::thread late([&clock, &released, &done] {
+        released.wait();
+        clock.sleep_for(1s);
+        done = true;
+    });
+    // The parked sleeper is a waiter, but not the named thread.
+    CHECK_FALSE(fake.wait_for_waiter_thread(late.get_id(), 50ms));
+    release.set_value();
+    CHECK(fake.wait_for_waiter_thread(late.get_id(), kBound));
+    // Release it however the checks went, bounded in real time, so the case still tears down. The 1 ms sleep yields
+    // to the released thread, a real-time wait.
+    const auto give_up = std::chrono::steady_clock::now() + kBound;
+    while (!done && std::chrono::steady_clock::now() < give_up) {
+        fake.advance(1s);
+        std::this_thread::sleep_for(1ms);
+    }
+    late.join();
 }
 
 TEST_CASE("TaskClock fake - wait_count grows per registration and advance reports the waiters it woke",
@@ -591,6 +639,23 @@ TEST_CASE("TaskClock fake - advance cannot lose a wakeup between check and block
         CHECK(finished == 1000);
         CHECK(fake.waiter_count() == 0);
     }
+}
+
+TEST_CASE("FakeTaskClock - the before_sleep hook runs on the sleeping thread before each sleep",
+          "[util][taskclock][unit]") {
+    FakeTaskClock fake;
+    int calls = 0;
+    std::thread::id caller;
+    fake.set_before_sleep([&] {
+        ++calls;
+        caller = std::this_thread::get_id();
+    });
+    fake.sleep_for(std::chrono::nanoseconds::zero());
+    CHECK(calls == 1);
+    CHECK(caller == std::this_thread::get_id());
+    fake.set_before_sleep(nullptr);
+    fake.sleep_for(std::chrono::nanoseconds::zero());
+    CHECK(calls == 1);
 }
 
 TEST_CASE("TaskClock real adapter - steady clock and condition variable", "[util][taskclock][unit]") {

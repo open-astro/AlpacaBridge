@@ -25,11 +25,8 @@
 //                          that into `flags & ~O_NONBLOCK` (i.e. -1 & ~flag)
 //                          can leave the fd non-blocking, spinning a reader
 //                          thread at 100% CPU. The result must be checked.
-//
-// The serial helpers are POSIX-only; callers already wrap their serial code
-// in `#ifndef _WIN32`, so they are compiled into the same branches.
-// errno_string() below is portable and sits outside that guard.
 
+#include <atomic>
 #include <cerrno>
 #include <cstring>
 #include <string>
@@ -57,23 +54,12 @@ inline const char* strerror_r_message(int ret, const char* buf) { return ret == 
 // anything else in the expression can clobber it.
 inline std::string errno_string(int err) {
     char buf[256]{};
-#if defined(_WIN32)
-    if (::strerror_s(buf, sizeof(buf), err) != 0) {
-        return "errno " + std::to_string(err);
-    }
-    return std::string(buf);
-#else
     const char* msg = detail::strerror_r_message(::strerror_r(err, buf, sizeof(buf)), buf);
-    if (msg == nullptr || *msg == '\0') {
-        return "errno " + std::to_string(err);
-    }
-    return std::string(msg);
-#endif
+    // No text comes only from the XSI strerror_r (musl, macOS); glibc always answers one, "Unknown error N" included.
+    return msg != nullptr && *msg != '\0' ? std::string(msg) : "errno " + std::to_string(err);
 }
 
 }  // namespace alpacacore::util
-
-#ifndef _WIN32
 
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -157,12 +143,23 @@ inline bool write_all(int fd, const char* data, std::size_t len) {
  * when the whole payload was sent; a short send that isn't completed would
  * otherwise leave stray bytes in the kernel buffer and corrupt later framing.
  */
+/// Test seam for send_all(): the send() it calls; null, the default, is the system call. A socket does not return
+/// EINTR, a partial send then EAGAIN, or 0 on demand, so those paths have no test without it (#2896). A test installs
+/// one and resets it to null before it ends.
+using SendFn = ssize_t (*)(int fd, const void* buf, std::size_t len, int flags);
+inline std::atomic<SendFn>& send_syscall_for_testing() {
+    static std::atomic<SendFn> fn{nullptr};
+    return fn;
+}
+
 inline bool send_all(int fd, const char* data, std::size_t len, int flags) {
     std::size_t total = 0;
     bool deadline_set = false;
     std::chrono::steady_clock::time_point deadline{};
     while (total < len) {
-        const ssize_t sent = ::send(fd, data + total, len - total, flags);
+        const SendFn send_fn = send_syscall_for_testing().load();
+        const ssize_t sent = send_fn != nullptr ? send_fn(fd, data + total, len - total, flags)
+                                                : ::send(fd, data + total, len - total, flags);
         if (sent < 0) {
             if (errno == EINTR) {
                 continue;
@@ -227,5 +224,3 @@ inline bool set_nonblocking(int fd) {
 }
 
 }  // namespace alpacacore::util
-
-#endif  // _WIN32

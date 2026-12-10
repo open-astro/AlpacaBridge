@@ -26,8 +26,6 @@
 // caller's business; the default reply is not sufficient for every driver's
 // handshake or operational thread path.
 
-#ifndef _WIN32
-
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -51,6 +49,21 @@ namespace alpacacore::test {
 class FakeMountServer {
 public:
     using Responder = std::function<std::string(const std::string& chunk)>;
+
+    /// Adapt a command responder for a peer whose commands end with '#'. serve() dedicates one thread to each
+    /// connection, so a partial command belongs to that connection and dies with it.
+    static Responder hash_terminated(Responder respond) {
+        return [respond = std::move(respond)](const std::string& chunk) {
+            thread_local std::string pending;
+            pending += chunk;
+            std::string response;
+            for (auto end = pending.find('#'); end != std::string::npos; end = pending.find('#')) {
+                response += respond(pending.substr(0, end + 1));
+                pending.erase(0, end + 1);
+            }
+            return response;
+        };
+    }
 
     /// Starts listening (port zero is ephemeral); address and port are in host byte order.
     explicit FakeMountServer(Responder responder = default_responder(), std::uint32_t bind_ipv4 = INADDR_LOOPBACK,
@@ -186,6 +199,15 @@ public:
         return false;
     }
 
+    /// The controller hangs up mid-exchange: the next chunk that starts with `prefix` is taken and
+    /// not answered, and its connection closes before replying. Use a reset for an abrupt link loss or a FIN
+    /// for an orderly shutdown. Once; the listener stays up.
+    void hang_up_on(const std::string& prefix, bool reset = true) {
+        std::lock_guard<std::mutex> lock(conn_mutex_);
+        hang_up_prefix_ = prefix;
+        reset_on_hang_up_ = reset;
+    }
+
     /// Replies "0#" to anything: valid terminator for every '#'-framed
     /// protocol in the family, but not a valid identity or measurement.
     /// ZWO driver fixtures must answer :GVP# with a supported AM model
@@ -233,7 +255,25 @@ private:
             if (n <= 0) {
                 break;  // peer disconnected (the storm churns connections)
             }
-            const std::string reply = responder_(std::string(buf, static_cast<std::size_t>(n)));
+            const std::string chunk(buf, static_cast<std::size_t>(n));
+            bool hang_up = false;
+            bool reset = false;
+            {
+                std::lock_guard<std::mutex> lock(conn_mutex_);
+                if (!hang_up_prefix_.empty() && chunk.rfind(hang_up_prefix_, 0) == 0) {
+                    hang_up_prefix_.clear();
+                    hang_up = true;
+                    reset = reset_on_hang_up_;
+                }
+            }
+            if (hang_up) {
+                if (reset) {
+                    const struct linger abortive = {1, 0};
+                    static_cast<void>(::setsockopt(fd, SOL_SOCKET, SO_LINGER, &abortive, sizeof(abortive)));
+                }
+                break;
+            }
+            const std::string reply = responder_(chunk);
             if (!reply.empty()) {
                 static_cast<void>(::send(fd, reply.data(), reply.size(), MSG_NOSIGNAL));
                 replies_sent_.fetch_add(1);
@@ -258,6 +298,8 @@ private:
     std::mutex conn_mutex_;
     std::vector<int> conn_fds_;
     std::vector<std::thread> conn_threads_;
+    std::string hang_up_prefix_;    // under conn_mutex_
+    bool reset_on_hang_up_ = true;  // under conn_mutex_
 };
 
 // A loopback listener that answers no new connect: its accept queue (backlog 0) is filled by connects that are never
@@ -304,5 +346,3 @@ private:
 };
 
 }  // namespace alpacacore::test
-
-#endif  // !_WIN32

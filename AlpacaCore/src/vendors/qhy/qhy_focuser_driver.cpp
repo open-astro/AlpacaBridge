@@ -77,7 +77,12 @@ public:
           connected_(false),
           state_(
               clock_, state_poll_generation_, {kStatePollPeriod, kFaultThreshold, 2 * kStatePollPeriod, kLogTag},
-              [this] { return probe(); }, [this] { protocol_.disconnect(); }) {
+              [this] { return probe(); },
+              [this] {
+                  // Decision 0009 rule 3: first detection wins, so a loss the probe already stamped keeps its time.
+                  link_lost_at_.note(clock_.now());
+                  protocol_.disconnect();
+              }) {
         if (settings_.max_step < 1) settings_.max_step = 1;
     }
 
@@ -88,7 +93,7 @@ public:
         state_.stop_and_join();
         if (connected_.load()) {
             try {
-                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall)
+                set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall): most-derived class
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN(kLogTag, "Error during Q-Focuser destruction: " + std::string(e.what()));
             }
@@ -118,16 +123,11 @@ public:
     // and releases the fd, so this reads false without a reconnect. Both
     // reads are lock-free; this stays a FAST-timing getter.
     bool get_connected() const override { return connected_.load() && link_up(); }
-    void connect() override { start_connection_task(true); }
-    void disconnect() override {
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN(kLogTag, "Q-Focuser disconnect error: " + std::string(e.what()));
-        }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
     }
-    bool get_connecting() const override { return connection_task_active(); }
 
     void set_connected(bool connected) override {
         // Serialize whole transitions against each other, matching the sibling
@@ -164,6 +164,7 @@ public:
                 // so the reconnect below starts from a clean driver.
                 teardown_locked();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             // An auto-detected focuser resolves its port here, not in the factory (#659).
             QFocuserDeviceInfo info;
             util::connect_resolved(
@@ -238,21 +239,6 @@ public:
         state_.stop_and_join();
         protocol_.disconnect();
         reset_state();
-    }
-
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-    bool can_action(std::string_view) const override { return false; }
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
     // --- Focuser interface ---
@@ -412,14 +398,20 @@ private:
     }
 
     // The poll's exchanges, on the poll thread with no driver lock held (the
-    // protocol wrapper serialises them). A dead transport is a failed probe.
+    // protocol wrapper serialises them). A dead transport is a failed probe: a
+    // wrapper that saw the link die is no longer connected, so its first call
+    // below throws NotConnected with no wire exchange.
     StateFrame probe() {
-        if (!protocol_.link_alive()) {
-            throw AlpacaException("Q-Focuser transport is down", AlpacaError::NotConnected);
-        }
         StateFrame frame;
         // The position exchange is the poll: its failure is what the fault latch counts.
-        const std::int32_t pos = protocol_.get_position();
+        std::int32_t pos = 0;
+        try {
+            pos = protocol_.get_position();
+        } catch (...) {
+            // A wrapper that saw the port die is lost now, not at the staleness bound: stamp it (first wins).
+            if (!protocol_.link_alive()) link_lost_at_.note(clock_.now());
+            throw;
+        }
         // The motion decision reads the target and last change from the held
         // frame and writes the arrival into the new one. A frame a move()/halt()
         // write overtook is dropped whole by PolledState, so a target set
@@ -545,6 +537,8 @@ private:
     QFocuserSettings settings_;
     std::atomic<bool> connected_;
     QFocuserProtocolWrapper protocol_;
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    util::LinkLostStamp link_lost_at_;
 
     // Serializes whole connect/disconnect transitions; see set_connected().
     // Separate from firmware_mutex_/status_mutex_ and the base connection mutex.
@@ -583,6 +577,10 @@ std::unique_ptr<FocuserDriver> create_qhy_focuser(int device_number, const std::
                                               util::ConnectionResolver<QFocuserConnectionConfig>{}, clock);
 }
 
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<QhyFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
 std::unique_ptr<FocuserDriver> create_qhy_focuser_deferred(int device_number,
                                                            util::ConnectionResolver<QFocuserConnectionConfig> resolver,
                                                            const QFocuserSettings& settings) {
@@ -592,8 +590,8 @@ std::unique_ptr<FocuserDriver> create_qhy_focuser_deferred(int device_number,
     return std::make_unique<QhyFocuserDriver>(device_number, QFocuserConnectionConfig{}, settings, std::move(resolver));
 }
 
-QFocuserConnectionConfig resolve_qhy_focuser_by_index(int focuser_index) {
-    auto ports = enumerate_qfocuser_ports();
+QFocuserConnectionConfig resolve_qhy_focuser_by_index(int focuser_index, const catalog::AttachedDeviceRoots& roots) {
+    auto ports = enumerate_qfocuser_ports(roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("QHY Q-Focuser"), AlpacaError::NotConnected);
     }
@@ -611,10 +609,11 @@ QFocuserConnectionConfig resolve_qhy_focuser_by_index(int focuser_index) {
 }
 
 std::unique_ptr<FocuserDriver> create_qhy_focuser_by_index(int device_number, int focuser_index,
-                                                           const QFocuserSettings& settings) {
+                                                           const QFocuserSettings& settings,
+                                                           const catalog::AttachedDeviceRoots& roots) {
     // The serial scan runs at connect time (#659), not here.
     return create_qhy_focuser_deferred(
-        device_number, [focuser_index] { return resolve_qhy_focuser_by_index(focuser_index); }, settings);
+        device_number, [focuser_index, roots] { return resolve_qhy_focuser_by_index(focuser_index, roots); }, settings);
 }
 
 }  // namespace alpacacore::vendor::qhy

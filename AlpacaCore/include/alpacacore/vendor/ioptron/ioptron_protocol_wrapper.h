@@ -12,12 +12,19 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
+
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
+
+struct ifaddrs;
 
 namespace alpacacore::vendor::ioptron {
 
@@ -33,7 +40,12 @@ struct iOptronNetworkHostInfo {
     std::string model_code;
 };
 
-std::vector<iOptronPortInfo> enumerate_ioptron_ports();
+std::vector<iOptronPortInfo> enumerate_ioptron_ports(const catalog::AttachedDeviceRoots& roots = {});
+
+/// The USB descriptor tokens of a iOptron mount adapter: the raw-node filter of the scan above
+/// matches them, and the catalog registers them as the device's USB identity
+/// for the attacheddevices listing (#2312), so the two read one list.
+const std::vector<std::string>& ioptron_mount_usb_tokens();
 
 /// The auto-detect probe of one serial port: :MountInfo# under a serial-port
 /// probe claim (waits out another scan's probe of the same port). Returns the
@@ -51,12 +63,31 @@ std::string probe_ioptron_network_host(const std::string& host, int tcp_port);
 /// endpoint as the path, or "host:port"); @p enumerate_ports and
 /// @p enumerate_hosts, when set, replace the full scans. Empty members restore
 /// the real behaviour.
+///
+/// The rest set the environment the real network sweep reads, so a case runs it over loopback:
+/// @p known_addresses replaces the iOptron default addresses of its first phase, @p probe_ports the two
+/// TCP ports it probes (8899, 4030), @p local_subnets the host's IPv4 interfaces (getifaddrs) and
+/// @p route_table the routing table it reads each interface's gateway from (/proc/net/route).
+struct iOptronScanSubnet {
+    std::uint32_t base = 0;  // host byte order
+    std::uint32_t mask = 0;
+    std::uint32_t self = 0;
+    std::string iface_name;
+};
 struct iOptronScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<iOptronPortInfo>()> enumerate_ports;
     std::function<std::vector<iOptronNetworkHostInfo>()> enumerate_hosts;
+    std::optional<std::vector<std::pair<std::string, int>>> known_addresses;
+    std::optional<std::vector<int>> probe_ports;
+    std::function<std::vector<iOptronScanSubnet>()> local_subnets;
+    std::string route_table;
 };
 void set_ioptron_scan_hooks_for_testing(iOptronScanHooks hooks);
+
+/// The sweep's subnets from a getifaddrs() list: each up, non-loopback IPv4 interface with a netmask, one entry per
+/// distinct subnet, appended to @p subnets.
+void ioptron_subnets_from_interfaces(const struct ::ifaddrs* list, std::vector<iOptronScanSubnet>& subnets);
 
 std::string model_code_to_name(const std::string& code);
 
@@ -169,15 +200,17 @@ public:
      * @brief Get singleton instance.
      */
     static iOptronProtocolWrapper& instance();
-    
+
     /**
      * @brief Connect to the mount.
      *
      * @param info Connection information (serial port or network)
+     * @param cancel Over TCP the lookup and the connect go through util::connect_tcp() (#2712): they end within
+     *        7000 ms, or within 50 ms of this flag being set (the driver's AsyncConnectable::connect_cancel()).
      * @return true if connection successful, false otherwise
      */
-    bool connect(const ConnectionInfo& info);
-    
+    bool connect(const ConnectionInfo& info, const std::atomic<bool>* cancel = nullptr);
+
     /**
      * @brief Disconnect from the mount.
      */
@@ -196,10 +229,11 @@ public:
     bool is_connected() const;
 
     /**
-     * @brief False once an exchange over serial has seen the port gone (a hangup on a read, a blind command's ack
-     *        drain included, or EIO/ENXIO/ENODEV on a write), or lose_link() was called; the port is then already
-     *        released and the exchange threw NotConnected (decision 0009 rule 2). Over TCP a hangup stays a
-     *        DriverException. Cleared by the next successful connect(). Lock-free.
+     * @brief False once an exchange has seen the transport gone (a hangup on a read, a blind command's ack drain
+     *        included, or on a write: over serial EIO/ENXIO/ENODEV/EBADF, over TCP util::socket_hangup_errno()), or
+     *        lose_link() was called; the port or socket is then already released and the exchange threw NotConnected
+     *        (decision 0009 rule 2a). A TCP reply timeout, EHOSTUNREACH or ENETUNREACH stays a DriverException.
+     *        Cleared by the next successful connect(). Lock-free.
      */
     bool link_alive() const noexcept;
 
@@ -209,6 +243,15 @@ public:
      *        Takes only a small text mutex that no exchange holds, so it never waits on the wire.
      */
     std::string link_fault() const;
+
+    /**
+     * @brief Test seam (#2753): over TCP, @p hook sees each command before it is sent and returns 0 to send it or an
+     *        errno to fail that send with, nothing written and the socket left up, as a send timeout or EHOSTUNREACH
+     *        fails on a live link. A hangup errno (EPIPE, ECONNRESET, ...) loses the link as in production. An empty
+     *        function clears it. The hook runs under the wrapper's exchange lock and must not call the wrapper. No
+     *        effect over serial.
+     */
+    void set_send_fault_for_testing(std::function<int(const std::string& command)> hook);
 
     /**
      * @brief Lose the link for @p reason (decision 0009 rule 2b, a fault the driver has seen stand past the
@@ -253,6 +296,14 @@ public:
      * Sends :GLS# and :GUT# commands.
      */
     SiteInfo get_site_info();
+
+    /**
+     * @brief The site information with the timezone and DST taken from a :GUT# reply already read.
+     *
+     * Sends :GLS# only. @p gut_reply is a read_utc_reply() result; its timezone/DST fields need the first
+     * 17 characters only, so a reply whose UTC field is unusable still gives them (issue #1784).
+     */
+    SiteInfo get_site_info(const std::string& gut_reply);
 
     /**
      * @brief Get the :GLS# part of the site information (longitude, latitude, GPS digit, hemisphere).
@@ -433,7 +484,20 @@ public:
      * Sends :GUT# command.
      */
     std::chrono::system_clock::time_point get_utc_time();
-    
+
+    /**
+     * @brief One :GUT# exchange, the reply without its status prefix and terminator, unparsed.
+     *
+     * The connect reads it once for both the UTC sample (parse_utc_time()) and the site's timezone and DST
+     * (get_site_info(const std::string&)), issue #1784.
+     */
+    std::string read_utc_reply();
+
+    /**
+     * @brief The UTC time in a read_utc_reply() result; throws when the reply is not a valid v3.10 time.
+     */
+    static std::chrono::system_clock::time_point parse_utc_time(const std::string& gut_reply);
+
     /**
      * @brief Set timezone offset.
      *
@@ -462,16 +526,7 @@ public:
      * @param rate 0=sidereal, 1=lunar, 2=solar, 3=King, 4=custom
      */
     void set_tracking_rate(int rate);
-    
-    /**
-     * @brief Get custom tracking rate.
-     *
-     * Sends :GTR# command.
-     *
-     * @return Custom tracking rate multiplier (e.g., 1.0 = sidereal)
-     */
-    double get_custom_tracking_rate();
-    
+
     /**
      * @brief Set custom tracking rate.
      *
@@ -491,7 +546,18 @@ public:
      * @return Pair of (RA_rate, Dec_rate) as fractions of sidereal
      */
     std::pair<double, double> get_guide_rates();
-    
+
+    /**
+     * @brief Get the mount's altitude limit (issue #2766).
+     *
+     * Sends :GAL#. The reply is "snn#": a sign and two digits, -89 to +89 degrees. The driver only reads the limit;
+     * it never writes it (:SAL).
+     *
+     * @return The altitude limit in whole degrees
+     * @throws AlpacaException on no reply or a reply that is not exactly that shape
+     */
+    int get_altitude_limit();
+
     /**
      * @brief Set guiding rates.
      *
@@ -533,7 +599,9 @@ private:
     ~iOptronProtocolWrapper();
     iOptronProtocolWrapper(const iOptronProtocolWrapper&) = delete;
     iOptronProtocolWrapper& operator=(const iOptronProtocolWrapper&) = delete;
-    
+
+    void apply_gut_site_fields(SiteInfo& site, const std::string& gut_response);
+
     // PIMPL pattern - hides platform-specific implementation
     class Impl;
     std::unique_ptr<Impl> pimpl_;

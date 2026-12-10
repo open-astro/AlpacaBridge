@@ -1,0 +1,3 @@
+### Changed
+
+- **Every serial, network and HID driver stamps its link loss** (drivers, docs, issue #3251, refs #2717): the WandererAstro cover, filter wheel, box and rotator, the Gemini PDH, flat panel and focuser, the Astroasis focuser, the QHY Q-Focuser, the Celestron focus motor, dew heater switch and NexStar telescope, the SynScan and Bisque telescopes, the iOptron mount, iEFW, iEAF, iFR focuser and rotator and iGuider camera, the OnStep focuser, rotator and switch, WeeWX, OpenWeather and the remotealpaca devices now record the time of a lost link once on their task clock (`util::LinkLostStamp`, decision 0009 rule 3); the next Connect clears it and a Disconnect keeps it. Nothing reads the stamp yet, so clients see no change.

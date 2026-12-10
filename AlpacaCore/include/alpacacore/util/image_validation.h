@@ -40,14 +40,11 @@ inline ImageShape validate_image_shape(const ImageArray& image) {
     const auto width = static_cast<std::size_t>(image.width);
     const auto height = static_cast<std::size_t>(image.height);
     const std::size_t channels = image.rank == 3 ? 3 : 1;
-    constexpr auto kMaxSize = std::numeric_limits<std::size_t>::max();
-    if (width > kMaxSize / height) {
-        throw_invalid_camera_image("dimensions overflow the payload size");
-    }
+    // width and height are positive ints: (2^31 - 1)^2 * 3 fits a 64-bit size_t, so the product cannot overflow.
+    static_assert(std::numeric_limits<std::size_t>::max() / 3 / std::numeric_limits<int>::max() >=
+                      static_cast<std::size_t>(std::numeric_limits<int>::max()),
+                  "ImageArray dimensions must not overflow the payload size");
     const std::size_t pixels = width * height;
-    if (pixels > kMaxSize / channels) {
-        throw_invalid_camera_image("dimensions overflow the payload size");
-    }
     return {width, height, channels, pixels * channels};
 }
 

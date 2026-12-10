@@ -26,6 +26,8 @@
 #include <string>
 #include <string_view>
 
+#include "../core/request_text.h"
+
 namespace alpacahttp {
 
 // A Device API request the server cannot interpret: a required parameter is
@@ -43,7 +45,6 @@ public:
 [[noreturn]] void throw_bad_request(const std::string& message);
 
 // Request-text helpers shared with the management handlers in router.cpp.
-std::string to_lower_copy(std::string value);
 std::uint32_t parse_client_transaction_id(const std::string& value);
 double parse_double_value(const std::string& raw, const std::string& param_name);
 int json_int_value(const nlohmann::json& value, const std::string& param_name);
@@ -92,14 +93,19 @@ public:
     const nlohmann::json* json_field(const std::string& name) const;
     std::optional<std::string> form_field(const std::string& name) const;
 
+    struct CommandParameters {
+        std::string command;
+        bool raw;
+    };
+    // Command* accepts the named JSON and form members using its legacy ordering.
+    CommandParameters command_parameters() const;
+
     // How many times the body was handed to the JSON parser (0 or 1).
     std::size_t body_parse_count() const { return body_parse_count_; }
 
     template <typename T>
     Response ok(const T& value) const {
-        Response response;
-        response.set_body(make_success_response(client_tx_id_, server_tx_id_, value));
-        return response;
+        return Response(make_success_response(client_tx_id_, server_tx_id_, value));
     }
     Response ok_void() const;
     // The success envelope up to, not including, its closing brace:
@@ -132,5 +138,25 @@ private:
     mutable bool body_parsed_ = false;
     mutable std::size_t body_parse_count_ = 0;
 };
+
+// open-astro#2292 (ADR 0007 rule 4): byte bounds on the client strings the
+// router hands on. The 64 KiB body cap bounds them all; these hold each one to
+// what its use needs. A longer value parses, so it is InvalidValue (HTTP 200)
+// on the Device API, checked before the driver, and a 400 on the description
+// write, as its other invalid values are (#1476). Here so the route bundles
+// (routes/*.cpp) apply the same bounds as router.cpp.
+inline constexpr std::size_t kMaxCommandBytes = 1024;
+inline constexpr std::size_t kMaxActionNameBytes = 256;
+inline constexpr std::size_t kMaxActionParametersBytes = 8192;
+inline constexpr std::size_t kMaxNameBytes = 256;  // Location, ProfileName, a switch or filter name
+
+/// InvalidValue naming @p field when @p value is longer than @p limit bytes.
+inline void refuse_over_long(const char* field, const std::string& value, std::size_t limit) {
+    if (value.size() > limit) {
+        throw alpacacore::AlpacaException(std::string(field) + " is " + std::to_string(value.size()) +
+                                              " bytes; the limit is " + std::to_string(limit),
+                                          alpacacore::AlpacaError::InvalidValue);
+    }
+}
 
 }  // namespace alpacahttp

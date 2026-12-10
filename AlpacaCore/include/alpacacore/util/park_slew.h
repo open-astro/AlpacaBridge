@@ -13,6 +13,7 @@
 #pragma once
 
 #include <alpacacore/util/async_operation.h>
+#include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <algorithm>
@@ -61,6 +62,9 @@ struct ParkSlewHooks {
     /// A failed step: stop hardware and record failure while this body still
     /// owns the park. If cancelled or superseded, the newer operation owns state.
     std::function<void(const std::string&)> fail;
+    /// Optional; empty means `fail`. The park ran past util::park_time_budget() (#2824): stop the hardware with a
+    /// verified stop (util/motion_guards.h) and record the failure, as `fail` does.
+    std::function<void(const std::string&)> fail_at_deadline;
     /// Optional; empty means no check. Reads where the mount landed and returns an empty string when it is within
     /// tolerance of the park target, else the failure message. Run after the tracking stop on every completion,
     /// because a mount that acked the GOTO and never moved ends the poll like one that arrived. Like the other hooks
@@ -104,7 +108,7 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
     }
     // Poll for completion with the mutex released between polls so the HTTP
     // getters (Slewing, RightAscension, ...) stay responsive.
-    const auto timeout = std::chrono::seconds(120);
+    const auto timeout = park_time_budget();  // #2824: the shared slew budget
     const auto start = clock.now();
     const auto start_grace = std::chrono::seconds(2);
     bool saw_slewing = false;
@@ -140,8 +144,10 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
             }
             break;
         }
-        if (clock.now() - start > timeout) {
-            hooks.fail("Park slew timed out after 120s");
+        if (clock.now() - start >= timeout) {
+            const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(timeout).count();
+            const std::string message = "Park slew timed out after " + std::to_string(seconds) + "s";
+            (hooks.fail_at_deadline ? hooks.fail_at_deadline : hooks.fail)(message);
             return;
         }
     }
@@ -207,8 +213,9 @@ inline void run_park_slew(OperationContext& ctx, std::unique_lock<std::mutex>& l
  * `Protocol` offers cancel_goto() and move_axis_fixed_rate(axis, rate).
  */
 template <typename Protocol>
-std::string stop_goto_and_axes(Protocol& protocol) {
-    std::string first_error;
+// `first_error` is the result, a by-value parameter callers leave at its default: a local returned by NRVO leaves its
+// exception cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
+std::string stop_goto_and_axes(Protocol& protocol, std::string first_error = {}) {
     const auto try_stop = [&first_error](auto&& stop) {
         try {
             stop();

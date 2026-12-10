@@ -45,6 +45,7 @@
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
@@ -57,9 +58,11 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace alpacacore::vendor::celestron {
 
@@ -120,8 +123,12 @@ public:
           device_number_(device_number),
           port_path_(std::move(port_path)),
           state_(
-              clock_, state_poll_generation_, {kStatePollPeriod, kFaultThreshold, 2 * kStatePollPeriod, "Celestron"},
-              [this] { return probe(); }, [this] { protocol_.disconnect(); }) {}
+              clock_, state_poll_generation_, poll_config(), [this] { return probe(); },
+              [this] { release_lost_link(); }) {}
+
+    void set_calibration_start_hook(std::function<void(FocuserCalibrationStartStep)> hook) {
+        calibration_start_hook_ = std::move(hook);
+    }
 
     ~CelestronFocuserDriver() override {
         // Blocks new connection tasks, then joins the in-flight one; MUST be
@@ -163,18 +170,7 @@ public:
     // reconnect.
     bool get_connected() const override { return connected_.load() && !link_lost(); }
 
-    void connect() override { start_connection_task(true); }
-
-    void disconnect() override {
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("Celestron", "Focuser disconnect error: " + std::string(e.what()));
-        }
-    }
-
-    bool get_connecting() const override { return connection_task_active(); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
         // One transition at a time (open-astro#333); getters never take this.
@@ -199,6 +195,7 @@ public:
                 // Stale connection over a lost link: start from a clean driver.
                 teardown_locked();
             }
+            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             protocol_.connect_serial(port_path_, AuxLinkSpeed::Baud9600);
             {
                 std::lock_guard<std::mutex> lock(calibration_mutex_);
@@ -297,18 +294,6 @@ public:
                same_action(action_name, kActionCalibrationStatus);
     }
 
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
     // --- Focuser interface ---
 
     bool get_absolute() const override { return true; }
@@ -395,6 +380,10 @@ private:
         int position = 0;
         bool moving = false;
     };
+
+    static util::PolledState<StateFrame>::Config poll_config() {
+        return {kStatePollPeriod, kFaultThreshold, 2 * kStatePollPeriod, "Celestron"};
+    }
 
     struct Limits {
         std::uint32_t low = 0;
@@ -487,6 +476,7 @@ private:
                                   AlpacaError::InvalidOperation);
         }
         resync_if_needed();
+        if (calibration_start_hook_) calibration_start_hook_(FocuserCalibrationStartStep::BeforeCommandLock);
         std::lock_guard<std::mutex> command(calibration_command_mutex_);
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
@@ -505,6 +495,7 @@ private:
                             "Check CalibrationStatus or power-cycle the motor before moving it");
             throw;
         }
+        if (calibration_start_hook_) calibration_start_hook_(FocuserCalibrationStartStep::BeforePublication);
         {
             std::lock_guard<std::mutex> lock(calibration_mutex_);
             // A reconnect in between reset the state for its own session.
@@ -632,8 +623,7 @@ private:
     // reason until the next Connect; a Disconnect hides it with connected_.
     std::string get_link_fault() const override {
         if (connected_.load() && !protocol_.link_alive()) {
-            auto lost = protocol_.link_fault();
-            if (!lost.empty()) return lost;
+            if (auto lost = protocol_.link_fault(); !lost.empty()) return lost;
         }
         auto fault = state_.fault();
         if (!fault.empty()) return fault;
@@ -666,13 +656,15 @@ private:
     StateFrame sample_frame() {
         StateFrame frame;
         resync_if_needed();
-        const auto position = exchange(kGetPosition);
-        if (position.size() != 3) {
-            throw AlpacaException("position reply is not 24 bits", AlpacaError::DriverException);
-        }
+        // Slew-done before position (#2580): a frame that says stopped then carries a position read after the
+        // arrival, never one from mid-travel.
         const auto done = exchange(kSlewDone);
         if (done.size() != 1) {
             throw AlpacaException("slew-done reply is not one byte", AlpacaError::DriverException);
+        }
+        const auto position = exchange(kGetPosition);
+        if (position.size() != 3) {
+            throw AlpacaException("position reply is not 24 bits", AlpacaError::DriverException);
         }
         poll_calibration();
         CalibrationState state;
@@ -697,6 +689,18 @@ private:
         }
     }
 
+public:
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
+    }
+
+private:
+    // The poll's on_lost(), once per loss: the stamp (decision 0009 rule 3, the task clock) and the transport release.
+    void release_lost_link() {
+        link_lost_at_.note(clock_.now());
+        protocol_.disconnect();
+    }
+
     // Lost when the poll latched it (a fault past the staleness bound, or the
     // probe's lose_link()) or when the wrapper saw the port gone. Lock-free.
     bool link_lost() const { return state_.link_lost() || !protocol_.link_alive(); }
@@ -705,6 +709,8 @@ private:
     int device_number_;
     std::string port_path_;
     std::atomic<bool> connected_{false};
+    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
+    util::LinkLostStamp link_lost_at_;
     CelestronCgxProtocol protocol_{"Celestron focuser"};
     // Serializes the calibration commands (0x2A start and abort) with the
     // poll's 0x2B read and its decision. Held across an exchange; taken before
@@ -713,6 +719,7 @@ private:
     // Limits and calibration progress; never held across an exchange.
     mutable std::mutex calibration_mutex_;
     CalibrationState calibration_;
+    std::function<void(FocuserCalibrationStartStep)> calibration_start_hook_;
     util::OperationGeneration state_poll_generation_;
     // Position and motion served to the getters. Declared after clock_,
     // protocol_ and the calibration members its probe uses: it is destroyed
@@ -731,6 +738,17 @@ std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const
 std::unique_ptr<FocuserDriver> create_celestron_focuser(int device_number, const std::string& port_path,
                                                         util::TaskClock& clock) {
     return std::make_unique<CelestronFocuserDriver>(device_number, port_path, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<CelestronFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_focuser_calibration_start_hook_for_testing(FocuserDriver& driver,
+                                                    std::function<void(FocuserCalibrationStartStep)> hook) {
+    if (auto* focuser = dynamic_cast<CelestronFocuserDriver*>(&driver)) {
+        focuser->set_calibration_start_hook(std::move(hook));
+    }
 }
 
 }  // namespace alpacacore::vendor::celestron

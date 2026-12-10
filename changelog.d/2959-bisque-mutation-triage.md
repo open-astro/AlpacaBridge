@@ -1,0 +1,3 @@
+### Added (tests)
+
+- **Bisque tests from a Mull mutation triage** (tests, docs, issue #3132, refs #2959): new Bisque telescope, protocol wrapper and catalog cases kill the mutants that a Mull run on the Bisque driver, wrapper, catalog and schema showed as real test gaps (the MoveAxis rate preset index, the guide rate and the guide pulse arithmetic, the lost-link and relink state, the UTCDate reads, the Park and FindHome timeouts, the AbortSlew stop check, the settle time, the catalog's configured optics and response timeout). `scripts/mutation_baselines/bisque.json` holds the triaged survivors. Bisque has no weekly mutation row yet, because its run is longer than the 360 minute job limit (#3166).

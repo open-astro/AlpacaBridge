@@ -33,26 +33,25 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    WandererRotatorDriver(int device_number, RotatorConnectionConfig config)
+    WandererRotatorDriver(int device_number, RotatorConnectionConfig config,
+                          util::TaskClock& clock = util::default_task_clock())
         : AsyncConnectable("WandererAstro"),
           device_number_(device_number),
           config_(std::move(config)),
           connected_(false),
-          protocol_() {}
+          protocol_(clock) {}
 
     ~WandererRotatorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
         if (connected_.load()) {
-            try {
-                // Tear down directly rather than via the virtual set_connected(),
-                // which must not be dispatched during destruction.
-                protocol_.disconnect();
-                connected_.store(false);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("WandererAstro", "Error during rotator destruction: " + std::string(e.what()));
-            }
+            // Tear down directly rather than via the virtual set_connected(),
+            // which must not be dispatched during destruction. The wrapper's
+            // disconnect() does not throw: it joins its own thread, takes its
+            // own locks and closes through the noexcept SerialLink::close().
+            protocol_.disconnect();
+            connected_.store(false);
         }
     }
 
@@ -108,20 +107,11 @@ public:
     // until the next Connect or Disconnect; empty on a healthy link.
     std::string get_link_fault() const override { return protocol_.link_fault(); }
 
-    void connect() override { start_connection_task(true); }
+    ALPACA_ASYNC_CONNECT_FORWARDERS()
 
-    void disconnect() override {
-        // Disconnect synchronously — closing the port + joining the move monitor
-        // is quick and ASCOM clients expect Connected to be false immediately.
-        stop_connection_thread();
-        try {
-            set_connected(false);
-        } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("WandererAstro", "Rotator disconnect error: " + std::string(e.what()));
-        }
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return protocol_.consume_link_lost_at();
     }
-
-    bool get_connecting() const override { return connection_task_active(); }
 
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
@@ -204,26 +194,6 @@ public:
         }
     }
 
-    std::vector<std::string> get_supported_actions() const override { return {}; }
-
-    std::string action(std::string_view action_name, std::string_view) override {
-        throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
-    }
-
-    bool can_action(std::string_view) const override { return false; }
-
-    std::string command_blind(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    bool command_bool(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
-    std::string command_string(std::string_view, bool) override {
-        throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
-    }
-
     // --- Rotator interface ---
 
     bool get_can_reverse() const override { return true; }
@@ -241,6 +211,9 @@ public:
     bool get_is_moving() const override {
         ensure_connected();
         const RotatorState state = protocol_.get_state();
+        if (!state.move_fault.empty()) {
+            throw AlpacaException(state.move_fault, AlpacaError::DriverException);
+        }
         if (state.completion_missing) {
             // The move ended with no completion report; Position is the move
             // start, so neither "moving" nor "arrived" is true. Say so.
@@ -418,11 +391,11 @@ private:
 };
 
 std::unique_ptr<RotatorDriver> create_wandererastro_rotator(int device_number, const std::string& serial_port,
-                                                            int baud_rate) {
+                                                            int baud_rate, util::TaskClock& clock) {
     RotatorConnectionConfig config;
     config.serial_port = serial_port;
     config.baud_rate = baud_rate;
-    return std::make_unique<WandererRotatorDriver>(device_number, std::move(config));
+    return std::make_unique<WandererRotatorDriver>(device_number, std::move(config), clock);
 }
 
 std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_number, int rotator_index) {
@@ -431,6 +404,10 @@ std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_
     RotatorConnectionConfig config;
     config.auto_detect_index = rotator_index;
     return std::make_unique<WandererRotatorDriver>(device_number, std::move(config));
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver) {
+    return dynamic_cast<WandererRotatorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 }  // namespace alpacacore::vendor::wandererastro

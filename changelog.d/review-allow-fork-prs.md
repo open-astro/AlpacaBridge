@@ -1,0 +1,2 @@
+### Fixed (CI)
+- **Review bot runs on fork PRs again** (`.github/workflows/claude-review.yml`, PR #3108): the `anthropics/claude-code-action` bump to `4411a9e` changed `allow_fork_prs` to default `"false"`, so the action skipped every fork PR ("Skipped, because allow_fork_prs is not true") and the review job ended without a comment; the review step now sets `allow_fork_prs: "true"`, and the `safe-to-review` label and `allowed_non_write_users` gates are unchanged.

@@ -18,6 +18,7 @@
 #include <functional>
 
 #include "catch2_compat.h"
+#include "deferred_connect_cases.h"
 #include "driver_rig.h"
 
 namespace {
@@ -94,6 +95,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - Value range validation", "[wandere
     // is validated BEFORE the connection check — an out-of-range position is
     // unconditionally invalid and testable without hardware.
     require_alpaca_error([&]() { driver->set_position(-1); }, alpacacore::AlpacaError::InvalidValue);
+    require_alpaca_error([&]() { driver->set_position(0); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->set_position(8); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { driver->set_position(100); }, alpacacore::AlpacaError::InvalidValue);
 
@@ -167,6 +169,7 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - Disconnected behavior", 
     require_alpaca_error([&]() { wrapper.select_filter(0); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { wrapper.select_filter(9); }, alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&]() { wrapper.select_filter(1); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&]() { wrapper.select_filter(8); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { wrapper.calibrate(); }, alpacacore::AlpacaError::NotConnected);
 
     // Connecting to a missing port must fail with NotConnected and leave the
@@ -188,22 +191,12 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - Disconnected behavior", 
 
 #include "fake_serial_streamer.h"
 #include "fake_task_clock.h"
+#include "wandererastro_streamer_helpers.h"
 
 namespace {
 
-// Moves the fake clock by @p d, then waits (bounded, real time) for the
-// reader thread's next pass: its silence check is the one clock read a muted
-// or severed link makes per pass, taken under the lock the driver's getters
-// also take, so a getter called after this returns sees that pass's verdict.
-bool advance_one_pass(alpacacore::test::FakeTaskClock& clock, std::chrono::nanoseconds d) {
-    clock.advance(d);
-    return clock.wait_for_now_calls(clock.now_calls() + 1, std::chrono::milliseconds(2000));
-}
-
-// set_muted() can land just after the streamer committed one more frame to the
-// pty; give the reader time to take it at the current virtual time before the
-// clock moves, or it would restart the silence window.
-void drain_after_mute() { std::this_thread::sleep_for(std::chrono::milliseconds(200)); }
+using alpacacore::test::wanderer::advance_one_pass;
+using alpacacore::test::wanderer::drain_after_mute;
 
 template <typename Pred>
 bool wait_until_sfw(Pred pred, std::chrono::milliseconds limit) {
@@ -241,18 +234,22 @@ TEST_CASE("WandererAstro FilterWheel Driver - Silent link refuses Position and m
             return true;
         }
     };
-    drain_after_mute();
+    REQUIRE(drain_after_mute(wheel, clock));
     // The 10 s limit is inclusive: exactly 10 s of silence still serves the cache.
     REQUIRE(advance_one_pass(clock, std::chrono::seconds(10)));
     CHECK(driver->get_position() == 2);
     // One millisecond more latches the fault.
     REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(1)));
+    const auto sent_before = wheel.commands().size();
     CHECK(position_throws());
     CHECK(driver->get_connected());
-    CHECK_FALSE(driver->get_link_fault().empty());  // surfaced to the management listing
+    CHECK(driver->get_link_fault() == "no status frame for 10 s");
     require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { driver->set_position(5); }, alpacacore::AlpacaError::DriverException);
-    CHECK_FALSE(wheel.received("6"));  // no move went on the wire while faulted
+    // No move went on the wire while faulted: a move to Alpaca 5 is wire slot 6, sent as 2000 + slot.
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));  // the streamer has read whatever was written
+    CHECK_FALSE(wheel.received("2006"));
+    CHECK(wheel.commands().size() == sent_before);
     // Names and offsets are driver-side and keep answering.
     CHECK(driver->get_names().size() == 8);
 
@@ -279,7 +276,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - A move silent past 10 s reads as m
 
     driver->set_position(6);  // wire slot 7; the wheel goes quiet for the move
     wheel.set_muted(true);
-    drain_after_mute();
+    REQUIRE(drain_after_mute(wheel, clock));
     REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
     CHECK(driver->get_position() == -1);  // still moving, not "communications compromised"
     CHECK(driver->get_link_fault().empty());
@@ -307,7 +304,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - A move silent past 10 s reads as m
 
     // Arrived, so idle silence latches at 10 s again.
     wheel.set_muted(true);
-    drain_after_mute();
+    REQUIRE(drain_after_mute(wheel, clock));
     REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
     require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
     CHECK_NOTHROW(driver->set_connected(false));
@@ -327,6 +324,58 @@ TEST_CASE("WandererAstro FilterWheel Driver - Connect with empty serial port nam
     }
     CHECK(message.find("portPath") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
+}
+
+TEST_CASE("WandererAstro FilterWheel Driver - asynchronous refusal tells the client which field is required",
+          "[wandererastro][filterwheel][unit]") {
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, "");
+    driver->connect();
+    REQUIRE(alpacacore::test::wait_connect_task_done(*driver));
+
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_last_connect_error().find("portPath is required") != std::string::npos);
+}
+
+TEST_CASE("WandererAstro FilterWheel Driver - known model tokens select the wheel name",
+          "[wandererastro][filterwheel][unit][fake]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeTaskClock clock;
+    SECTION("SFW36S") {
+        alpacacore::test::FakeSerialStreamer device(kSfwFrame, 20ms);
+        auto driver =
+            alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, device.slave_path(), 19200, clock);
+        driver->set_connected(true);
+        CHECK(driver->get_name() == "WandererAstro SFW36S");
+        driver->set_connected(false);
+        CHECK(driver->get_name() == "WandererAstro Filter Wheel");
+    }
+    SECTION("SFW50") {
+        alpacacore::test::FakeSerialStreamer device("WSFW508A20260124A3ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n", 20ms);
+        auto driver =
+            alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, device.slave_path(), 19200, clock);
+        driver->set_connected(true);
+        CHECK(driver->get_name() == "WandererAstro SFW50");
+    }
+}
+
+TEST_CASE("WandererAstro FilterWheel Driver - selecting the current slot sends no move",
+          "[wandererastro][filterwheel][unit][fake]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer device(kSfwFrame, 20ms);
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, device.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_position() == 2);
+
+    driver->set_position(2);
+    CHECK(driver->get_position() == 2);
+    driver->set_position(3);
+
+    // Once the fake received the later move, it has processed the earlier writes too.
+    REQUIRE(wait_until_sfw([&] { return device.received("2004"); }, 5s));
+    CHECK_FALSE(device.received("2003"));
+    CHECK(driver->get_position() == -1);
 }
 
 // ---------------------------------------------------------------------------
@@ -381,7 +430,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - Disconnect returns after the port 
     // A silent link under a blocking-read retune: a VTIME-paced reader would
     // park in read() and never see its stop flag.
     wheel.set_muted(true);
-    drain_after_mute();
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));
     alpacacore::test::wanderer::retune_to_blocking_read(wheel.keepalive_fd());
     std::this_thread::sleep_for(std::chrono::milliseconds(1200));
 
@@ -403,7 +452,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - Link fault restores retuned line s
     // Bytes keep arriving but no frame parses (the wrong baud's garbage), so no
     // read ever times out and tty_read()'s own restore never runs.
     wheel.set_frame("ZZZZZZ\r");
-    drain_after_mute();
+    REQUIRE(alpacacore::test::wanderer::wait_for_frames(wheel, 1));
     alpacacore::test::wanderer::set_line_speed(wheel.keepalive_fd(), B9600);
     std::this_thread::sleep_for(std::chrono::milliseconds(700));
     REQUIRE(alpacacore::test::wanderer::line_speed(wheel.keepalive_fd()) == B9600);
@@ -455,8 +504,8 @@ void require_wheel_lost(alpacacore::FilterWheelDriver& driver) {
 
 }  // namespace
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp reader_loop
-// treating a hangup errno as a plain read error for the silence latch (no end_link_from_reader call).
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp read_pass
+// treating a hangup errno as a plain read error for the silence latch (no end of the link).
 TEST_CASE("WandererAstro FilterWheel Driver - a cable pulled with the stream running loses the link at once (#1988)",
           "[wandererastro][filterwheel][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // never advanced: only the hangup can end the link
@@ -499,8 +548,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a command on a pulled cable fails 
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp
-// check_link_silence never asking link_.fault_stale(now), so the fault stands with Connected true.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp
+// check_link_silence never asking health_.fault_stale(now), so the fault stands with Connected true.
 TEST_CASE("WandererAstro FilterWheel Driver - a silence fault standing 30 s loses the link (#1988)",
           "[wandererastro][filterwheel][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // outlives the driver
@@ -512,7 +561,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - a silence fault standing 30 s lose
     const std::string port = wheel.slave_path();
 
     wheel.set_muted(true);
-    drain_after_mute();
+    REQUIRE(drain_after_mute(wheel, clock));
     REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
     // Faulted, not lost: Connected stays true and Position refuses with DriverException.
     CHECK(driver->get_connected());
@@ -530,9 +579,10 @@ TEST_CASE("WandererAstro FilterWheel Driver - a silence fault standing 30 s lose
     CHECK(wait_until_sfw([&] { return !alpacacore::util::is_serial_port_in_use(port); },
                          std::chrono::milliseconds(2000)));
     CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp disconnect not
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp disconnect not
 // clearing loss_reason_, so the reason outlives the Disconnect.
 TEST_CASE("WandererAstro FilterWheel Driver - the loss reason stays until the next Disconnect or Connect (#1988)",
           "[wandererastro][filterwheel][unit][fake][link-lost]") {
@@ -585,7 +635,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a Connect over a lost link reopens
     CHECK(driver->get_position() == 4);  // the replugged wheel's slot 5, not the old cache
     CHECK(driver->get_link_fault().empty());
     // The Connect homed the replugged wheel, as every Connect does.
-    CHECK(wait_until_sfw([&] { return replugged.received("1500002"); }, std::chrono::seconds(5)));
+    REQUIRE(replugged.wait_for_quiet(std::chrono::seconds(5)));
+    CHECK(replugged.received("1500002"));
 
     // A Disconnect over a lost link completes and clears the reason.
     const std::string replugged_port = replugged.slave_path();
@@ -598,8 +649,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a Connect over a lost link reopens
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(replugged_port));
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp connect's wait
-// loop not checking hung_up(), so it waits out serial_timeout_s.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp handshake() going on past a
+// pass that ended the link, so it waits out serial_timeout_s.
 TEST_CASE("WandererAstro FilterWheel Driver - Connect fails at once when the port hangs up mid-wait (#1988)",
           "[wandererastro][filterwheel][unit][fake][link-lost]") {
     // No frame for 60 s; the master closes 300 ms in. The connect waits up to
@@ -617,4 +668,862 @@ TEST_CASE("WandererAstro FilterWheel Driver - Connect fails at once when the por
     CHECK(elapsed < std::chrono::milliseconds(2500));
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());  // a connect that never completed is not a lost session
+}
+
+namespace {
+// Real time: what the case waits for is the reader thread meeting the dead fd.
+template <typename Pred>
+bool wait_for_2262(Pred pred, std::chrono::milliseconds limit) {
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return pred();
+}
+}  // namespace
+
+// Issue #2262: EBADF on the device's own fd is a lost link, as on every serial vendor (the shared util::SerialLink
+// verdict). Before #2262 the wrapper said "EBADF is not one": its reader counted the read as a silent one and
+// Connected kept reading true until the silence fault, then the staleness bound, caught up.
+TEST_CASE("WandererAstro FilterWheel Driver - EBADF on the device's fd loses the link at once",
+          "[wandererastro][filterwheel][unit][fake][link-lost][issue2262]") {
+    alpacacore::test::FakeTaskClock clock;  // never advanced: only the EBADF can end the link
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(300));
+    const std::string port = wheel.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, port, 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_unusable(fd));  // the reader's read and a command's write both meet EBADF
+
+    CHECK(wait_for_2262([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    CHECK(driver->get_link_fault() == "Serial link lost (errno 9)");
+    CHECK(
+        wait_for_2262([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::milliseconds(2000)));
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());  // decision 0009 rule 5: a Disconnect clears the reason
+}
+
+// FakeSerialStreamer SFW wheel mode: the opt-in sfw_travel argument applies a move command after the travel time.
+// The SFW ConformU factory uses the same travel (conformu_filterwheel_factories.h).
+constexpr auto kSfwTravel = std::chrono::milliseconds(600);
+
+TEST_CASE("FakeSerialStreamer - SFW mode moves the wheel after the travel time",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20), std::chrono::milliseconds(0),
+                                               kSfwTravel);
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, wheel.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_position() == 2);
+
+    driver->set_position(5);  // wire slot 6
+    CHECK(wait_until_sfw([&] { return wheel.received("2006"); }, std::chrono::milliseconds(5000)));
+    CHECK(driver->get_position() == -1);  // still travelling: the frame has not changed yet
+    CHECK(wait_until_sfw([&] { return driver->get_position() == 5; }, std::chrono::milliseconds(5000)));
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));
+    const auto commands_after_move = wheel.commands();
+    driver->set_position(5);
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));
+    CHECK(wheel.commands() == commands_after_move);
+    CHECK_NOTHROW(driver->set_connected(false));
+}
+
+TEST_CASE("FakeSerialStreamer - the fixed frame ignores a move command by default",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, wheel.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    driver->set_position(5);
+    REQUIRE(wait_until_sfw([&] { return wheel.received("2006"); }, std::chrono::milliseconds(5000)));
+    // Three travel times of streamed frames: if the move mode were on by default, at the factory's travel, the wheel
+    // would have landed by now.
+    std::this_thread::sleep_for(3 * kSfwTravel);
+    CHECK(driver->get_position() == -1);  // the target is never reached: the stream still says slot 3
+    CHECK_NOTHROW(driver->set_connected(false));
+}
+
+// ---------------------------------------------------------------------------
+// Issue #2893: every line of the SFW wrapper and driver, through fakes: the
+// auto-detect scan over a fake /dev and sysfs tree, the token parser's
+// resynchronisation, the firmware floor, writes and reads that fail without
+// losing the port, and the loss and connect races held at a test seam.
+// ---------------------------------------------------------------------------
+
+#include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstdint>
+#include <future>
+#include <set>
+
+namespace {
+
+namespace wanderer = alpacacore::vendor::wandererastro;
+using alpacacore::test::alpaca_error_message;
+using alpacacore::test::wait_until;
+
+// An SFW50 at slot 5 with another firmware.
+const char* const kSfw50Frame = "WSFW508A20260301A5ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n";
+
+wanderer::FilterWheelConnectionConfig wheel_config(const std::string& port, int timeout_s = 3) {
+    wanderer::FilterWheelConnectionConfig config;
+    config.serial_port = port;
+    config.serial_timeout_s = timeout_s;
+    return config;
+}
+
+int wheel_fd(const std::string& port, const std::set<int>& before) {
+    return alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
+}
+
+}  // namespace
+
+// The three cases above: Falsified by: wandererastro_filterwheel_driver.cpp dropping ALPACA_EXPOSE_CONNECT_ERROR(),
+// naming an SFW50 "WandererAstro Filter Wheel", and sending a move for the slot the wheel is on.
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp enumerate_wanderer_filterwheel_ports() not adding a
+// by-id port to `probed`, so its raw node is probed again and the wheel is listed twice.
+TEST_CASE("WandererAstro FilterWheel scan - lists wheels by-id and by raw node and skips what it must not open",
+          "[wandererastro][filterwheel][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
+                                                            tree);
+    alpacacore::test::FakeSerialStreamer by_id(kSfw50Frame, std::chrono::milliseconds(20));
+    REQUIRE(alpacacore::test::wanderer::stage_stale_frame(by_id, kSfwFrame));
+    alpacacore::test::FakeSerialStreamer no_descriptor(kSfwFrame, std::chrono::milliseconds(20));
+    // LF is the only delimiter between this stale token and the next model.
+    alpacacore::test::FakeSerialStreamer raw(std::string("junk\n") + kSfw50Frame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer unnamed(kSfwFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer ftdi(kSfwFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer cover("WandererCoverV4ProA20240301A10.0A270.0A10.0A12.5A0A0A0\n",
+                                               std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer other_held(kSfwFrame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer sibling(kSfwFrame, std::chrono::milliseconds(20));
+
+    tree.add_linked_port("ttyUSB0", by_id.slave_path(), "1a86", "", "USB Serial", "usb-1a86_USB_Serial-if00-port0");
+    const std::string not_a_tty = tree.add_port("ttyUSB2", "1a86", "", "USB Serial", "usb-1a86_CH341_file-if00");
+    tree.add_by_id_link("usb-1a86_USB_Serial_gone-if00", (tree.dev() / "ttyUSB_gone").string());
+    tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00", unnamed.slave_path());
+    // Both endpoints respond, but the raw fallback stops before ttyUSB10.
+    tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB2.0-Serial");
+    tree.add_linked_port("ttyUSB10", unnamed.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB3", ftdi.slave_path(), "0403", "FTDI", "FT232R USB UART");
+    tree.add_linked_port("ttyUSB4", cover.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB5", other_held.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB6", sibling.slave_path(), "1a86", "", "USB Serial");
+    std::filesystem::create_symlink(no_descriptor.slave_path(), tree.dev() / "ttyUSB7");
+    auto claim = util::SerialPortClaim::acquire(other_held.slave_path(), util::SerialClaimKind::Link, "Other device");
+    REQUIRE(claim);
+    alpacacore::test::FakeTaskClock clock;
+    auto connected = wanderer::create_wandererastro_filterwheel(1, sibling.slave_path(), 19200, clock);
+    connected->set_connected(true);
+    REQUIRE(connected->get_connected());
+
+    std::atomic<bool> probed_dangling{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.starts_with("Probing ") && message.find("USB_Serial_gone") != std::string_view::npos) {
+                probed_dangling.store(true);
+            }
+        });
+    const auto found = wanderer::enumerate_wanderer_filterwheel_ports();
+    CHECK_FALSE(probed_dangling.load());
+    REQUIRE(found.size() == 3);
+    CHECK(found[0].port_path == by_id.slave_path());
+    CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
+    CHECK(found[0].model == "WSFW368");
+    CHECK(found[0].firmware_version == 20260124);
+    CHECK(found[1].port_path == raw.slave_path());
+    CHECK(found[1].device_id.empty());
+    CHECK(found[1].model == "WSFW508");
+    CHECK(found[1].firmware_version == 20260301);
+    CHECK(found[2].port_path == sibling.slave_path());
+    CHECK(found[2].model.empty());
+    CHECK_FALSE(util::is_serial_port_in_use(not_a_tty));
+    CHECK(connected->get_connected());
+    connected->set_connected(false);
+}
+
+// Falsified by: treating a non-hangup read error as the probe's final timeout.
+TEST_CASE("WandererAstro FilterWheel scan - a transient read error does not end the probe",
+          "[wandererastro][filterwheel][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
+                                                            tree);
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", wheel.slave_path(), "1a86", "", "USB Serial");
+
+    static std::atomic<int> reads{0};
+    reads.store(0);
+    struct RestoreRead {
+        util::TtyReadFn previous;
+        ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
+    } restore{util::tty_read_syscall_for_testing().exchange([](int fd, void* buffer, std::size_t size) -> ssize_t {
+        if (reads.fetch_add(1) < 2) {
+            errno = EINVAL;
+            return -1;
+        }
+        return ::read(fd, buffer, size);
+    })};
+
+    const auto found = wanderer::enumerate_wanderer_filterwheel_ports();
+    REQUIRE(found.size() == 1);
+    CHECK(reads.load() > 2);
+    CHECK(found[0].port_path == wheel.slave_path());
+    CHECK(found[0].model == "WSFW368");
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp probe_port() breaking out on a LinkDead read instead of
+// backing off until its deadline.
+TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is read until the probe's deadline",
+          "[wandererastro][filterwheel][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
+                                                            tree);
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20), std::chrono::seconds(60));
+    const std::string port = wheel.slave_path();
+    tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
+
+    const auto started = std::chrono::steady_clock::now();
+    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_filterwheel_ports(); });
+    REQUIRE(wait_until([&] { return alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    wheel.sever_link();
+    CHECK(scan.get().empty());
+    CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(3000));
+}
+
+// A read the probe counts, whatever it answers: the back-off is a pace, so only a count can see it.
+namespace {
+std::atomic<int> g_wheel_probe_reads{0};
+std::atomic<bool> g_wheel_probe_read_fails{false};
+ssize_t counting_probe_read(int fd, void* buffer, std::size_t size) {
+    g_wheel_probe_reads.fetch_add(1);
+    if (g_wheel_probe_read_fails.load()) {
+        errno = EINVAL;
+        return -1;
+    }
+    return ::read(fd, buffer, size);
+}
+}  // namespace
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:223 probe_port() not backing off after a LinkDead read
+// (`==` to `!=` on the LinkDead test): the loop spins on the hung-up port until the deadline.
+TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is read at a back-off pace, not in a spin",
+          "[wandererastro][filterwheel][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
+                                                            tree);
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20), std::chrono::seconds(60));
+    const std::string port = wheel.slave_path();
+    tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
+    g_wheel_probe_reads.store(0);
+    g_wheel_probe_read_fails.store(false);
+    struct RestoreRead {
+        util::TtyReadFn previous;
+        ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
+    } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
+
+    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_filterwheel_ports(); });
+    REQUIRE(wait_until([&] { return alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    wheel.sever_link();
+    CHECK(scan.get().empty());
+    // A 50 ms pause per failed read over the 3 s window is about 60 reads; a spin makes tens of thousands.
+    CHECK(g_wheel_probe_reads.load() > 5);
+    CHECK(g_wheel_probe_reads.load() < 200);
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:224 probe_port() not backing off after a read error that
+// is not a hangup (`==` to `!=` on the Timeout test, or `!=` to `==` on its err test): the loop spins to the deadline.
+TEST_CASE("WandererAstro FilterWheel scan - a read error that persists is retried at a back-off pace, not in a spin",
+          "[wandererastro][filterwheel][autodetect]") {
+    namespace util = alpacacore::util;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
+                                                            tree);
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", wheel.slave_path(), "1a86", "", "USB Serial");
+    g_wheel_probe_reads.store(0);
+    g_wheel_probe_read_fails.store(true);
+    struct RestoreRead {
+        util::TtyReadFn previous;
+        ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
+    } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
+
+    CHECK(wanderer::enumerate_wanderer_filterwheel_ports().empty());
+    CHECK(g_wheel_probe_reads.load() > 5);
+    CHECK(g_wheel_probe_reads.load() < 200);
+}
+
+// Falsified by: wandererastro_filterwheel_driver.cpp set_connected not assigning the auto-detected port to
+// effective.serial_port, so the connect refuses an empty portPath.
+TEST_CASE("WandererAstro FilterWheel Driver - auto-detect picks the indexed wheel and names what it found",
+          "[wandererastro][filterwheel][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
+                                                            tree);
+    auto none = wanderer::create_wandererastro_filterwheel_by_index(0, 0);
+    CHECK(alpaca_error_message([&] { none->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
+          "No Wanderer filter wheel found on any serial port.");
+
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    tree.add_linked_port("ttyUSB0", wheel.slave_path(), "1a86", "", "USB Serial");
+    auto second = wanderer::create_wandererastro_filterwheel_by_index(0, 1);
+    CHECK(alpaca_error_message([&] { second->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
+          "Filter wheel index 1 out of range (detected 1)");
+    auto first = wanderer::create_wandererastro_filterwheel_by_index(0, 0);
+    first->set_connected(true);
+    CHECK(first->get_connected());
+    CHECK(first->get_position() == 2);
+    first->set_connected(false);
+}
+
+// Falsified by: the token parser retaining the oversized token when it reaches the clear boundary.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - an oversized token is discarded before the next model",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(std::string(65, 'B') + kSfwFrame, std::chrono::milliseconds(20));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(wheel_config(wheel.slave_path(), 1)) == "WSFW368");
+    CHECK(wrapper.get_status().position == 3);
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp TokenStreamParser accepting a position above
+// kFilterWheelSlotCount.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a stream with no well-formed frame publishes no status",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    // A token before any model token, an implausible slot, a malformed firmware and a runaway token, each followed
+    // by fields that must not be taken as that frame's.
+    const std::string garbage =
+        "XYZAWSFW368A20260124A9ABCDEFGHIA1AWSFW368AfwA3ABCDEFGHIA1A" + std::string(70, 'B') + "A3ABCDEFGHIA1A\n";
+    alpacacore::test::FakeSerialStreamer wheel(garbage, std::chrono::milliseconds(20));
+    CHECK(alpaca_error_message([&] { wrapper.connect(wheel_config(wheel.slave_path(), 1)); },
+                               alpacacore::AlpacaError::NotConnected) ==
+          "No Wanderer filter wheel status detected on " + wheel.slave_path());
+    CHECK_FALSE(wrapper.get_status().valid);
+    CHECK_FALSE(wrapper.is_connected());
+
+    wheel.set_frame(garbage + kSfwFrame);  // the next model token resynchronises
+    CHECK(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
+    CHECK(wrapper.get_status().position == 3);
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp connect() taking any firmware as supported.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware below the floor refuses the connect",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A20250101A3ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n",
+                                               std::chrono::milliseconds(20));
+    CHECK(alpaca_error_message([&] { wrapper.connect(wheel_config(wheel.slave_path())); },
+                               alpacacore::AlpacaError::NotConnected) ==
+          "Wanderer filter wheel firmware 20250101 is too old (minimum 20260124); update it with the vendor's "
+          "WandererEmpire application");
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(wrapper.get_status().valid);  // the frame it read is dropped with the session
+    CHECK_FALSE(wrapper.get_firmware_date().has_value());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(wheel.slave_path()));
+}
+
+// Falsified by: wandererastro_stream_session.cpp lose_link_locked() not clearing the cache (the frame is complete
+// before the hangup, so the session publishes and its reader loses the link). Red on main for the cover: its
+// failed Connect kept the frame and the firmware date.
+TEST_CASE(
+    "WandererAstro FilterWheel Protocol Wrapper - a hangup after the first frame of a Connect leaves no status "
+    "behind",
+    "[wandererastro][filterwheel][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    const std::string port = wheel.slave_path();
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    std::string seen;
+    std::atomic<bool> cut{false};
+    // On the 'A' that ends the first whole frame's slot, before the wrapper parses it: pull the cable.
+    wrapper.set_byte_hook_for_testing([&](char ch) {
+        if (cut.load()) return;
+        if (ch == 'A' && seen.ends_with("WSFW368A20260124A3")) {
+            wheel.sever_link();
+            cut.store(true);
+        }
+        seen += ch;
+    });
+    // A wrapper that publishes on that frame loses the link from its reader: wait for that before Connect returns.
+    std::atomic<bool> lost{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (!message.starts_with("Connected to WSFW368")) return;
+            lost.store(wait_until([&] { return !wrapper.link_alive(); }, std::chrono::seconds(5)));
+        });
+    int code = 0;
+    try {
+        wrapper.connect(wheel_config(port));
+    } catch (const alpacacore::AlpacaException& error) {
+        code = error.error_code();
+    }
+    CHECK((code == 0 ? lost.load() : code == alpacacore::AlpacaError::NotConnected));
+    CHECK(cut.load());
+    CHECK_FALSE((wrapper.is_connected() && wrapper.link_alive()));
+    if (code != 0) CHECK_FALSE(wrapper.link_fault().has_value());  // a session that never started is not lost
+    CHECK_FALSE(wrapper.get_status().valid);
+    CHECK_FALSE(wrapper.get_firmware_date().has_value());
+    wrapper.disconnect();
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:347 the handshake ready lambda returning true on
+// firmware zero.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware zero does not mask the first valid date",
+          "[wandererastro][filterwheel][unit][fake]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeTaskClock clock;
+    std::atomic<bool> saw_zero_frame{false};
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    wrapper.set_byte_hook_for_testing([&](char byte) {
+        if (byte != '\n') return;
+        const auto status = wrapper.get_status();
+        if (status.valid && status.firmware_version == 0) saw_zero_frame.store(true);
+    });
+
+    // The handshake is not ready on firmware zero, so Connect waits for the second snapshot and succeeds.
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A0A3A\nWSFW368A20261231A3A\n", 1s, 25ms);
+    REQUIRE(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
+    CHECK(saw_zero_frame.load());
+    CHECK(wrapper.get_firmware_date() == "2026-12-31");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp land() formatting an implausible firmware date as
+// YYYY-MM-DD.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a second connect is refused and the firmware date is read",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A20261231A3ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n",
+                                               std::chrono::milliseconds(20));
+    wrapper.connect(wheel_config(wheel.slave_path()));
+    CHECK(wrapper.get_firmware_date() == "2026-12-31");
+    require_alpaca_error([&] { wrapper.connect(wheel_config(wheel.slave_path())); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    CHECK(wrapper.is_connected());
+    wrapper.disconnect();
+
+    alpacacore::test::FakeSerialStreamer odd("WSFW368A20261399A3ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n",
+                                             std::chrono::milliseconds(20));
+    wrapper.connect(wheel_config(odd.slave_path()));
+    CHECK(wrapper.get_firmware_date() == "20261399");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp merge_optional_fields dropping letters from partial
+// frames.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - moving frames retain trailing fields",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368\r\n20260201A1ABCDEFGHIA0A0A0A0A0A0A0A0A7A\n",
+                                               std::chrono::milliseconds(20));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
+    REQUIRE(wait_until([&] { return wrapper.get_status().device_id == 7; }, std::chrono::seconds(5)));
+    CHECK(wrapper.get_status().position == 1);
+    CHECK(wrapper.get_status().letters == "BCDEFGHI");
+    CHECK(wrapper.get_firmware_date() == "2026-02-01");
+
+    wheel.set_frame("WSFW368A20261231A8A\n");
+    REQUIRE(wait_until([&] { return wrapper.get_status().position == 8; }, std::chrono::seconds(5)));
+    const auto status = wrapper.get_status();
+    CHECK(status.letters == "BCDEFGHI");
+    CHECK(status.device_id == 7);
+    CHECK(status.firmware_version == 20261231);
+    CHECK(wrapper.get_firmware_date() == "2026-02-01");
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp TokenStreamParser allowing a 65th token byte.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - keeps a full token but discards overflow",
+          "[wandererastro][filterwheel][unit][fake]") {
+    const auto token_size = GENERATE(64, 65);
+    const std::string letters(token_size, 'B');
+    alpacacore::test::FakeTaskClock clock;
+    const std::string frame = "WSFW368A20260124A3A" + letters + "A0A0A0A0A0A0A0A0A7A\n";
+    // A distinct trailing frame proves the reader processed the earlier overflow or complete token.
+    alpacacore::test::FakeSerialStreamer wheel(frame + "WSFW368A20260124A4A\n", std::chrono::milliseconds(20));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    REQUIRE(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
+    REQUIRE(wait_until([&] { return wrapper.get_status().position == 4; }, std::chrono::seconds(5)));
+    const auto status = wrapper.get_status();
+    CHECK(status.letters == (token_size == 64 ? letters : ""));
+    CHECK(status.device_id == (token_size == 64 ? 7 : 0));
+    wrapper.disconnect();
+}
+
+// Falsified by: the reader treating its no-data timeout as a byte and prefixing the model token with NUL.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a read timeout leaves the next model token intact",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::PtyPair pty("Wanderer filter wheel after timeout");
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    auto connecting =
+        std::async(std::launch::async, [&] { return wrapper.connect(wheel_config(pty.slave_path(), 3)); });
+    // The first clock read resets link health; the second is the empty reader pass. Send exactly one complete frame.
+    REQUIRE(clock.wait_for_now_calls(2, std::chrono::seconds(5)));
+    const std::string frame(kSfwFrame);
+    const std::atomic<bool> stop{false};
+    REQUIRE(alpacacore::test::pty_write_bounded(pty.master_fd(), frame, stop) == frame.size());
+    CHECK(connecting.get() == "WSFW368");
+    CHECK(wrapper.get_status().position == 3);
+}
+
+// Falsified by: wandererastro_stream_session.cpp handshake() leaving old status bytes queued.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - Connect identifies the current wheel",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel("WSFW508A20260301A5ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n",
+                                               std::chrono::milliseconds(20));
+    REQUIRE(alpacacore::test::wanderer::stage_stale_frame(wheel, kSfwFrame));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    CHECK(wrapper.connect(wheel_config(wheel.slave_path())) == "WSFW368");
+    CHECK(wrapper.get_firmware_date() == "2026-01-24");
+    CHECK(wrapper.get_status().position == 3);
+    wrapper.disconnect();
+}
+
+// Falsified by: the protocol wrapper destructor omitting the disconnect that joins its reader.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - destroying a connected wrapper releases the port",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    const auto port = wheel.slave_path();
+    {
+        wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+        REQUIRE(wrapper.connect(wheel_config(port)) == "WSFW368");
+        CHECK(alpacacore::util::is_serial_port_in_use(port));
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
+// Falsified by: wandererastro_filterwheel_driver.cpp set_position's catch not restoring moving_, so Position reports a
+// move that never started.
+TEST_CASE("WandererAstro FilterWheel Driver - a write or read that fails on a live port changes nothing it reports",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(300));
+    const std::string port = wheel.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    auto driver = wanderer::create_wandererastro_filterwheel(0, port, 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_position() == 2);
+    const int fd = wheel_fd(port, before);
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));
+
+    // The cached slot is already the requested slot. A wire write here would fail on the eventfd.
+    CHECK_NOTHROW(driver->set_position(2));
+
+    CHECK(alpaca_error_message([&] { driver->set_position(5); }, alpacacore::AlpacaError::DriverException) ==
+          "Serial write failed: " + alpacacore::util::errno_string(EINVAL));
+    CHECK(driver->get_position() == 2);  // not -1: no move was started
+    CHECK(driver->get_connected());
+
+    const std::uint64_t one = 1;
+    REQUIRE(::write(fd, &one, sizeof(one)) == static_cast<ssize_t>(sizeof(one)));  // the reads fail with EINVAL now
+    REQUIRE(clock.wait_for_now_calls(clock.now_calls() + 2, std::chrono::seconds(5)));
+    REQUIRE(alpacacore::test::wanderer::advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    CHECK(driver->get_link_fault().find("last read error: " + alpacacore::util::errno_string(EINVAL)) !=
+          std::string::npos);
+    CHECK(driver->get_connected());
+    CHECK_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: restoring a different target slot when a new command write fails.
+TEST_CASE("WandererAstro FilterWheel Driver - a failed command preserves the previous move target",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    const auto port = wheel.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    auto driver = wanderer::create_wandererastro_filterwheel(0, port, 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_position() == 2);
+
+    driver->set_position(5);
+    REQUIRE(wait_until_sfw([&] { return wheel.received("2006"); }, std::chrono::seconds(5)));
+    REQUIRE(driver->get_position() == -1);
+
+    std::string arrived = kSfwFrame;
+    const auto position = arrived.find("A3A");
+    REQUIRE(position != std::string::npos);
+    arrived[position + 1] = '6';
+    wheel.set_frame(arrived);
+    REQUIRE(alpacacore::test::wanderer::wait_for_frames(wheel, 2));
+    wheel.set_muted(true);
+    REQUIRE(drain_after_mute(wheel, clock));
+
+    // The reader has seen slot 6, but no Position read has cleared the move latch.
+    const int fd = wheel_fd(port, before);
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::replace_fd_with_eventfd(fd));
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_position() == 5);
+    driver->set_connected(false);
+}
+
+// Falsified by: wandererastro_stream_session.cpp read_pass not re-checking link_lost_ before a field lands,
+// so the position read across a write's loss refills the cleared cache.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a slot read across a write's loss leaves the cache cleared",
+          "[wandererastro][filterwheel][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    const std::string port = wheel.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    std::atomic<int> fd{-1};
+    std::atomic<bool> armed{false};
+    std::atomic<int> write_code{0};
+    std::atomic<bool> fired{false};
+    char previous = 0;  // reader thread only
+    // On the 'A' that ends the slot field ("3A"): the fd keeps reading but no longer writes, and a command meets
+    // that as a loss. Without the re-check that byte would publish slot 3 again.
+    wrapper.set_byte_hook_for_testing([&](char ch) {
+        const bool slot_end = previous == '3' && ch == 'A';
+        previous = ch;
+        if (!slot_end || !armed.exchange(false)) return;
+        alpacacore::test::replace_fd_on_tty(fd.load(), port, O_RDONLY);
+        write_code.store(alpacacore::test::worker_code_of([&] { wrapper.select_filter(4); }));
+        fired.store(true);
+    });
+    wrapper.connect(wheel_config(port));
+    fd.store(wheel_fd(port, before));
+    REQUIRE(fd.load() >= 0);
+    armed.store(true);
+
+    REQUIRE(wait_until([&] { return fired.load(); }, std::chrono::seconds(5)));
+    CHECK(write_code.load() == alpacacore::AlpacaError::NotConnected);
+    REQUIRE(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK_FALSE(wrapper.get_status().valid);
+    CHECK(wrapper.link_fault() == "Serial link lost (errno 9)");
+    CHECK(alpaca_error_message([&] { wrapper.select_filter(4); }, alpacacore::AlpacaError::NotConnected) ==
+          "Wanderer filter wheel link lost; Connect again once the wheel is back");
+    wrapper.disconnect();
+    CHECK(wrapper.link_alive());
+}
+
+// Falsified by: wandererastro_stream_session.cpp end_link_from_reader not returning when a write
+// already latched the loss, so the stale fault's reason replaces the write's.
+TEST_CASE(
+    "WandererAstro FilterWheel Protocol Wrapper - a write's loss keeps its reason when the fault goes stale after it",
+    "[wandererastro][filterwheel][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    const std::string port = wheel.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    wanderer::WandererFilterWheelProtocolWrapper wrapper(clock);
+    std::atomic<int> fd{-1};
+    std::atomic<bool> armed{false};
+    std::atomic<bool> fired{false};
+    wrapper.set_byte_hook_for_testing([&](char) {
+        if (!armed.exchange(false)) return;
+        alpacacore::test::replace_fd_on_tty(fd.load(), port, O_RDONLY);
+        (void)alpacacore::test::worker_code_of([&] { wrapper.select_filter(4); });
+        clock.advance(alpacacore::util::kLinkStalenessBound);
+        fired.store(true);
+    });
+    wrapper.connect(wheel_config(port));
+    fd.store(wheel_fd(port, before));
+    REQUIRE(fd.load() >= 0);
+    REQUIRE(wrapper.get_status().valid);
+    wheel.set_muted(true);
+    REQUIRE(alpacacore::test::wanderer::drain_after_mute(wheel, clock));
+    REQUIRE(alpacacore::test::wanderer::advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    REQUIRE(wrapper.link_fault().has_value());
+    CHECK_FALSE(wrapper.get_status().valid);
+    armed.store(true);
+    wheel.set_muted(false);
+
+    REQUIRE(wait_until([&] { return fired.load(); }, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK(wrapper.link_fault() == "Serial link lost (errno 9)");
+    wrapper.disconnect();
+    CHECK_FALSE(wrapper.link_fault().has_value());
+}
+
+// Falsified by: wandererastro_filterwheel_driver.cpp accepting a move before Connected is published.
+TEST_CASE("WandererAstro FilterWheel Driver - moves wait for a published connection",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    alpacacore::test::Latch established;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.starts_with("Connected to WSFW368 filter wheel"))
+                                               established.block();
+                                       });
+    auto driver = wanderer::create_wandererastro_filterwheel(0, wheel.slave_path());
+    driver->connect();
+    REQUIRE(established.wait_entered());
+
+    CHECK_FALSE(driver->get_connected());
+    require_alpaca_error([&] { driver->set_position(4); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));
+    CHECK(wheel.commands().empty());
+
+    established.release();
+    CHECK(wait_until([&] { return driver->get_connected(); }, std::chrono::seconds(5)));
+    driver->set_connected(false);
+}
+
+// Falsified by: wandererastro_filterwheel_driver.cpp set_connected not checking protocol_.link_alive() after the
+// wrapper connect, so the calibrate fails it with the wrapper's own words instead.
+TEST_CASE("WandererAstro FilterWheel Driver - a link lost between the wrapper connect and the publish fails it",
+          "[wandererastro][filterwheel][unit][fake][link-lost]") {
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    const std::string port = wheel.slave_path();
+    auto driver = wanderer::create_wandererastro_filterwheel(0, port);
+    std::atomic<bool> cut{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.rfind("Connected to WSFW368 filter wheel", 0) != 0) return;
+            wheel.sever_link();
+            cut.store(wait_until([&] { return !driver->get_link_fault().empty(); }, std::chrono::seconds(5)));
+        });
+    CHECK(alpaca_error_message([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
+          "Wanderer filter wheel link lost during connect");
+    CHECK(cut.load());
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+}
+
+// Falsified by: wandererastro_filterwheel_driver.cpp set_connected's calibrate catch not disconnecting the wrapper,
+// so the port stays held by a driver that reports disconnected.
+TEST_CASE("WandererAstro FilterWheel Driver - a homing command that fails on a live port fails the connect",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    const std::string port = wheel.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    auto driver = wanderer::create_wandererastro_filterwheel(0, port);
+    std::atomic<bool> swapped{false};
+    // Between the wrapper connect and the calibrate: the homing write meets an eventfd whose count is full, so the
+    // 8-byte "1500002\r" waits for room until the write deadline (ETIMEDOUT, no loss).
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (message.rfind("Connected to WSFW368 filter wheel", 0) != 0) return;
+            const int fd = wheel_fd(port, before);
+            const std::uint64_t full = 0xfffffffffffffffeULL;
+            swapped.store(fd >= 0 && alpacacore::test::replace_fd_with_eventfd(fd) &&
+                          ::write(fd, &full, sizeof(full)) == static_cast<ssize_t>(sizeof(full)));
+        });
+    CHECK(alpaca_error_message([&] { driver->set_connected(true); }, alpacacore::AlpacaError::DriverException) ==
+          "Serial write failed: " + alpacacore::util::errno_string(ETIMEDOUT));
+    CHECK(swapped.load());
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
+    CHECK_FALSE(wheel.received("1500002"));
+}
+
+// Falsified by: wandererastro_filterwheel_driver.cpp set_connected not returning when the connect task consumes a
+// pending disconnect.
+TEST_CASE("WandererAstro FilterWheel Driver - a Disconnect recorded before the connect task runs keeps it down",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_filterwheel(0, wheel.slave_path());
+    const bool already_connected = GENERATE(false, true);
+    CAPTURE(already_connected);
+    if (already_connected) {
+        driver->set_connected(true);
+        REQUIRE(driver->get_connected());
+    }
+    REQUIRE(wheel.wait_for_quiet(std::chrono::seconds(5)));
+    const auto commands_before_reconnect = wheel.commands();
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "run_connection_task: entry connect=true") held.block();
+                                       });
+    driver->connect();
+    REQUIRE(held.wait_entered());
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(wheel.slave_path()));
+    held.release();
+    CHECK(wait_until([&] { return !driver->get_connecting(); }, std::chrono::seconds(5)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(wheel.slave_path()));
+    CHECK(wheel.commands() == commands_before_reconnect);
+}
+
+// Falsified by: wandererastro_stream_session.cpp lose_link_locked delete the link_lost_at_.note(clock_.now()) call (no
+// stamp at the loss); wandererastro_stream_session.cpp handshake delete the link_lost_at_.consume() call (the relink
+// keeps the stamp).
+TEST_CASE(
+    "WandererAstro FilterWheel Driver - a lost link is stamped once on the task clock and the next Connect clears it",
+    "[wandererastro][filterwheel][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged(kReplugSfwFrame, std::chrono::milliseconds(300));
+    alpacacore::test::FakeSerialStreamer replugged_again(kReplugSfwFrame, std::chrono::milliseconds(300));
+    alpacacore::test::ReplugPort port(wheel);
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, port.path.string(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+
+    const auto lost_at = clock.now();
+    wheel.sever_link();
+    REQUIRE(wait_until_sfw([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    clock.advance(std::chrono::minutes(5));
+    require_alpaca_error([&]() { driver->get_position(); }, alpacacore::AlpacaError::NotConnected);  // a second failure
+    CHECK(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver) == lost_at);
+
+    // A loss that stands unconsumed is cleared by the relink's Connect.
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    replugged.sever_link();
+    REQUIRE(wait_until_sfw([&] { return !driver->get_connected(); }, std::chrono::milliseconds(2000)));
+    port.replug(replugged_again);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
+    driver->set_connected(false);
+}
+
+// A stream that never goes quiet: terminated tokens, none a valid status, and the writer keeps the line full, so the
+// reader never finds it empty. The probe must still end at its 3 s deadline.
+TEST_CASE("WandererAstro FilterWheel scan - a token stream that never goes quiet ends the probe at its deadline",
+          "[wandererastro][filterwheel][autodetect]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
+                                                            tree);
+    std::string flood;
+    while (flood.size() < 256 * 1024) flood += "xA";
+    alpacacore::test::FakeSerialStreamer wheel(flood, 0ms);
+    tree.add_linked_port("ttyUSB0", wheel.slave_path(), "1a86", "", "USB Serial");
+
+    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_filterwheel_ports(); });
+    const bool ended = scan.wait_for(20s) == std::future_status::ready;
+    if (!ended) wheel.sever_link();  // unblock the hung probe so the case can fail instead of hanging
+    CHECK(ended);
+    CHECK(scan.get().empty());
 }

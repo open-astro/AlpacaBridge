@@ -28,10 +28,7 @@ namespace {
 constexpr std::string_view kGeminiBuildOption = "ALPACACORE_ENABLE_GEMINI";
 
 NormalizeResult normalize_gemini_switch(const DeviceConfig& in, Source) {
-    NormalizeResult result;
-    result.config = in;
-    result.rejection = gemini_switch_refusal(in);
-    return result;
+    return NormalizeResult{in, {}, gemini_switch_refusal(in)};
 }
 
 void add_schema(DeviceCatalog& catalog, DeviceType type, std::string_view display_name,

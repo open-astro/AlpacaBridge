@@ -97,7 +97,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # Build options
 option(ALPACAHTTP_BUILD_TESTS "Build test suite" ON)
-option(ALPACAHTTP_ENABLE_DISCOVERY "Enable Alpaca Discovery" ON)
+option(ALPACAHTTP_BUILD_FUZZERS "Build libFuzzer targets" OFF)
+if(ALPACAHTTP_BUILD_FUZZERS AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "ALPACAHTTP_BUILD_FUZZERS requires Clang with libFuzzer support")
+endif()
 
 # Find dependencies
 find_package(nlohmann_json 3.2.0 QUIET)
@@ -145,6 +148,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/CMakeLists.txt")
     if(TARGET alpacacore_weewx)
         add_definitions(-DALPACACORE_ENABLE_WEEWX)
     endif()
+    if(TARGET alpacacore_openweather)
+        add_definitions(-DALPACACORE_ENABLE_OPENWEATHER)
+    endif()
+    if(TARGET alpacacore_remotealpaca)
+        add_definitions(-DALPACACORE_ENABLE_REMOTEALPACA)
+    endif()
     if(TARGET alpacacore_gemini)
         add_definitions(-DALPACACORE_ENABLE_GEMINI)
     endif()
@@ -153,6 +162,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/CMakeLists.txt")
     endif()
     if(TARGET alpacacore_svbony)
         add_definitions(-DALPACACORE_ENABLE_SVBONY)
+    endif()
+    if(TARGET alpacacore_svbony_power)
+        add_definitions(-DALPACACORE_ENABLE_SVBONY_POWER)
     endif()
     if(TARGET alpacacore_gphoto)
         add_definitions(-DALPACACORE_ENABLE_GPHOTO)
@@ -177,8 +189,17 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/CMakeLists.txt")
     if(TARGET alpacacore_astroasis)
         add_definitions(-DALPACACORE_ENABLE_ASTROASIS)
     endif()
+    if(TARGET alpacacore_deepskydad)
+        add_definitions(-DALPACACORE_ENABLE_DEEPSKYDAD)
+    endif()
+    if(TARGET alpacacore_primalucelab)
+        add_definitions(-DALPACACORE_ENABLE_PRIMALUCELAB)
+    endif()
     if(TARGET alpacacore_altair)
         add_definitions(-DALPACACORE_ENABLE_ALTAIR)
+    endif()
+    if(TARGET alpacacore_jackery)
+        add_definitions(-DALPACACORE_ENABLE_JACKERY)
     endif()
 else()
     # AlpacaCore is installed system-wide
@@ -211,6 +232,12 @@ else()
     if(TARGET alpacacore_weewx)
         add_definitions(-DALPACACORE_ENABLE_WEEWX)
     endif()
+    if(TARGET alpacacore_openweather)
+        add_definitions(-DALPACACORE_ENABLE_OPENWEATHER)
+    endif()
+    if(TARGET alpacacore_remotealpaca)
+        add_definitions(-DALPACACORE_ENABLE_REMOTEALPACA)
+    endif()
     if(TARGET alpacacore_gemini)
         add_definitions(-DALPACACORE_ENABLE_GEMINI)
     endif()
@@ -219,6 +246,9 @@ else()
     endif()
     if(TARGET alpacacore_svbony)
         add_definitions(-DALPACACORE_ENABLE_SVBONY)
+    endif()
+    if(TARGET alpacacore_svbony_power)
+        add_definitions(-DALPACACORE_ENABLE_SVBONY_POWER)
     endif()
     if(TARGET alpacacore_gphoto)
         add_definitions(-DALPACACORE_ENABLE_GPHOTO)
@@ -243,13 +273,31 @@ else()
     if(TARGET alpacacore_astroasis)
         add_definitions(-DALPACACORE_ENABLE_ASTROASIS)
     endif()
+    if(TARGET alpacacore_deepskydad)
+        add_definitions(-DALPACACORE_ENABLE_DEEPSKYDAD)
+    endif()
+    if(TARGET alpacacore_primalucelab)
+        add_definitions(-DALPACACORE_ENABLE_PRIMALUCELAB)
+    endif()
     if(TARGET alpacacore_altair)
         add_definitions(-DALPACACORE_ENABLE_ALTAIR)
+    endif()
+    if(TARGET alpacacore_jackery)
+        add_definitions(-DALPACACORE_ENABLE_JACKERY)
     endif()
 endif()
 
 # Include directories
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+if(ALPACAHTTP_BUILD_FUZZERS)
+    # Compile the parser into the fuzz executable so coverage and the sanitizers
+    # apply to the code under test as well as the entry point.
+    add_executable(fuzz_request_parse fuzz/fuzz_request_parse.cpp src/core/request.cpp)
+    target_compile_options(fuzz_request_parse PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+    target_link_options(fuzz_request_parse PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+endif()
+
 
 # Source files
 set(ALPACAHTTP_SOURCES
@@ -259,22 +307,31 @@ set(ALPACAHTTP_SOURCES
     src/core/json_utils.cpp
     src/core/catalog_json.cpp
     src/http/router.cpp
+    src/http/routes/camera_routes.cpp
+    src/http/routes/covercalibrator_routes.cpp
+    src/http/routes/dome_routes.cpp
+    src/http/routes/filterwheel_routes.cpp
+    src/http/routes/focuser_routes.cpp
+    src/http/routes/observingconditions_routes.cpp
+    src/http/routes/rotator_routes.cpp
+    src/http/routes/safetymonitor_routes.cpp
+    src/http/routes/switch_routes.cpp
+    src/http/routes/telescope_routes.cpp
+    src/http/client_connection_ledger.cpp
     src/http/device_call.cpp
+    src/http/management_call.cpp
+    src/http/persisted_config_store.cpp
+    src/http/secret_store.cpp
     src/http/image_payload.cpp
     src/http/server.cpp
     src/http/thread_join.cpp
-    src/util/threading.cpp
     src/util/logging_adapter.cpp
     src/util/error_mapping.cpp
     src/util/host_timezone.cpp
     src/util/wifi_manager.cpp
     src/util/software_update.cpp
+    src/discovery/discovery.cpp
 )
-
-if(ALPACAHTTP_ENABLE_DISCOVERY)
-    list(APPEND ALPACAHTTP_SOURCES src/discovery/discovery.cpp)
-    add_definitions(-DALPACAHTTP_ENABLE_DISCOVERY)
-endif()
 
 # Custom target to clean everything including CMake cache
 # Usage: cmake --build . --target alpacahttp-clean-all
@@ -379,21 +436,122 @@ if(ALPACAHTTP_BUILD_TESTS)
     set(TEST_ROUTING_DIR ${CMAKE_CURRENT_BINARY_DIR}/test_routing_cwd)
     file(MAKE_DIRECTORY ${TEST_ROUTING_DIR})
     add_test(NAME test_routing COMMAND test_routing WORKING_DIRECTORY ${TEST_ROUTING_DIR})
+    # The attacheddevices case (#2312) builds its fake by-id/sysfs tree with
+    # AlpacaCore/tests/fake_usb_serial_tree.h, the one copy both suites use.
+    target_include_directories(test_routing PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests)
     # open-astro#664: the devicecatalog endpoint case reads the committed
     # fixture tests/fixtures/devicecatalog.json, located from the source tree
     # the same way test_route_table finds its type-name fixture.
     target_compile_definitions(test_routing PRIVATE
         ALPACAHTTP_ROUTER_SRC_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src")
 
-    # Test-only server for the hardware-free ConformU job: a test catalog
-    # descriptor over FakeSkyWatcherMount. Not installed and not linked into
-    # alpacabridge or alpacahttp_server. The fake header lives under
-    # AlpacaCore/tests, so that directory is on this target's include path only.
+    # Test-only server for the hardware-free ConformU job (#2078): a test catalog
+    # descriptor over the fake of one scripts/conformu_fake_runs.tsv row. Not
+    # installed and not linked into alpacabridge or alpacahttp_server. The fake
+    # headers live under AlpacaCore/tests, so that directory is on this target's
+    # include path only. Each vendor that is built adds its hosts: the server
+    # links it and gets FAKE_CONFORMU_<VENDOR>, which guards that vendor's
+    # factories (one vendor per CI matrix job, conformu-fake.yml).
+    add_executable(fake_conformu_server tests/fake_conformu_server.cpp)
+    target_link_libraries(fake_conformu_server alpacahttp)
+    target_include_directories(fake_conformu_server PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests)
     if(TARGET alpacacore_skywatcher)
-        add_executable(fake_skywatcher_server tests/fake_skywatcher_server.cpp)
-        target_link_libraries(fake_skywatcher_server alpacahttp alpacacore_skywatcher)
-        target_include_directories(fake_skywatcher_server PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests)
+        target_link_libraries(fake_conformu_server alpacacore_skywatcher)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_SKYWATCHER)
+    endif()
+    if(TARGET alpacacore_zwo)
+        target_link_libraries(fake_conformu_server alpacacore_zwo)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_ZWO)
+        # The libgpiod and ioctl() stubs the two ASIAIR switch hosts run on (#2697). They define C symbols, so the
+        # server compiles them once, as alpacacore_tests does.
+        target_sources(fake_conformu_server PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests/zwo_asiair_stubs.cpp)
+    endif()
+    if(TARGET alpacacore_celestron)
+        target_link_libraries(fake_conformu_server alpacacore_celestron)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_CELESTRON)
+    endif()
+    if(TARGET alpacacore_synscan)
+        target_link_libraries(fake_conformu_server alpacacore_synscan)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_SYNSCAN)
+    endif()
+    if(TARGET alpacacore_onstep)
+        target_link_libraries(fake_conformu_server alpacacore_onstep)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_ONSTEP)
+    endif()
+    if(TARGET alpacacore_bisque)
+        target_link_libraries(fake_conformu_server alpacacore_bisque)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_BISQUE)
+    endif()
+    if(TARGET alpacacore_ioptron)
+        target_link_libraries(fake_conformu_server alpacacore_ioptron)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_IOPTRON)
+    endif()
+    if(TARGET alpacacore_astroasis)
+        target_link_libraries(fake_conformu_server alpacacore_astroasis)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_ASTROASIS)
+    endif()
+    if(TARGET alpacacore_deepskydad)
+        target_link_libraries(fake_conformu_server alpacacore_deepskydad)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_DEEPSKYDAD)
+    endif()
+    if(TARGET alpacacore_primalucelab)
+        target_link_libraries(fake_conformu_server alpacacore_primalucelab)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_PRIMALUCELAB)
+    endif()
+    if(TARGET alpacacore_svbony_power)
+        target_link_libraries(fake_conformu_server alpacacore_svbony_power)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_SVBONY_POWER)
+    endif()
+    if(TARGET alpacacore_gemini)
+        target_link_libraries(fake_conformu_server alpacacore_gemini)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_GEMINI)
+    endif()
+    if(TARGET alpacacore_qhy)
+        target_link_libraries(fake_conformu_server alpacacore_qhy)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_QHY)
+    endif()
+    if(TARGET alpacacore_playerone)
+        target_link_libraries(fake_conformu_server alpacacore_playerone)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_PLAYERONE)
+    endif()
+    if(TARGET alpacacore_wandererastro)
+        target_link_libraries(fake_conformu_server alpacacore_wandererastro)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_WANDERERASTRO)
+    endif()
+    if(TARGET alpacacore_touptek)
+        target_link_libraries(fake_conformu_server alpacacore_touptek)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_TOUPTEK)
+    endif()
+    if(TARGET alpacacore_altair)
+        target_link_libraries(fake_conformu_server alpacacore_altair)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_ALTAIR)
+    endif()
+    if(TARGET alpacacore_svbony)
+        target_link_libraries(fake_conformu_server alpacacore_svbony)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_SVBONY)
+    endif()
+    if(TARGET alpacacore_gphoto)
+        target_link_libraries(fake_conformu_server alpacacore_gphoto)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_GPHOTO)
+    endif()
+    if(TARGET alpacacore_remotealpaca)
+        target_link_libraries(fake_conformu_server alpacacore_remotealpaca)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_REMOTEALPACA)
+    endif()
+    if(TARGET alpacacore_weewx)
+        target_link_libraries(fake_conformu_server alpacacore_weewx)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_WEEWX)
+    endif()
+    if(TARGET alpacacore_openweather)
+        target_link_libraries(fake_conformu_server alpacacore_openweather)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_OPENWEATHER)
+    endif()
+    # The Jackery hosts run over fake_jackery_ble.h; the server still links the real BlueZ adapter and libsystemd
+    # through alpacacore_jackery, which no host calls (decision 0028).
+    if(TARGET alpacacore_jackery)
+        target_link_libraries(fake_conformu_server alpacacore_jackery)
+        target_compile_definitions(fake_conformu_server PRIVATE FAKE_CONFORMU_JACKERY)
     endif()
 
     # #646: route-table snapshot, dispatch reach and rejection fixture. Own
@@ -415,12 +573,18 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_link_libraries(test_device_call alpacahttp)
     add_test(NAME test_device_call COMMAND test_device_call)
 
+    # ManagementCall (management ClientTransactionID, body lookup, envelope and
+    # exception map, #2486) on a parsed Request: no Router.
+    add_executable(test_management_call tests/test_management_call.cpp)
+    target_link_libraries(test_management_call alpacahttp)
+    add_test(NAME test_management_call COMMAND test_management_call)
+
     # Camera imagearray payload (ImageBytes and JSON ImageArray) on synthetic images.
     add_executable(test_image_payload tests/test_image_payload.cpp)
     target_link_libraries(test_image_payload alpacahttp)
     add_test(NAME test_image_payload COMMAND test_image_payload)
 
-    # Threaded storm over the router's persisted_devices_ store (audit 3.0.1
+    # Threaded storm over the router's persisted device list (audit 3.0.1
     # follow-up): configure/remove/configureddevices from concurrent threads,
     # mirroring the per-request server threads. Most valuable under TSan, but
     # a pre-mutex router crashes/corrupts here even without it.
@@ -430,6 +594,28 @@ if(ALPACAHTTP_BUILD_TESTS)
     file(MAKE_DIRECTORY ${TEST_PERSISTED_DIR})
     add_test(NAME test_persisted_devices_concurrency COMMAND test_persisted_devices_concurrency
              WORKING_DIRECTORY ${TEST_PERSISTED_DIR})
+
+    # open-astro#2481: the persisted config store on its own, over a temp
+    # directory (src/http/persisted_config_store.h is an internal seam, hence
+    # src/ on the include path): no Router, no catalog, no shared config file.
+    add_executable(test_persisted_config_store tests/test_persisted_config_store.cpp)
+    target_link_libraries(test_persisted_config_store alpacahttp)
+    target_include_directories(test_persisted_config_store PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME test_persisted_config_store COMMAND test_persisted_config_store)
+
+    # The device secrets file (issue #3195), the same internal seam as the persisted store.
+    add_executable(test_secret_store tests/test_secret_store.cpp)
+    target_link_libraries(test_secret_store alpacahttp)
+    target_include_directories(test_secret_store PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME test_secret_store COMMAND test_secret_store)
+
+    # open-astro#2521: the per-client Connected bookkeeping on its own, over a
+    # test clock (src/http/client_connection_ledger.h is an internal seam,
+    # hence src/ on the include path): no Router, no devices.
+    add_executable(test_client_connection_ledger tests/test_client_connection_ledger.cpp)
+    target_link_libraries(test_client_connection_ledger alpacahttp)
+    target_include_directories(test_client_connection_ledger PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME test_client_connection_ledger COMMAND test_client_connection_ledger)
     
     # Socket-level tests for the Server request-read path (read_request), which
     # test_routing.cpp bypasses. Covers the header-size (431) boundary (#129).
@@ -444,8 +630,8 @@ if(ALPACAHTTP_BUILD_TESTS)
     # Fault injection stays in this standalone helper test, away from the server.
     add_executable(test_socket_send tests/test_socket_send.cpp)
     target_include_directories(test_socket_send PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-    target_link_options(test_socket_send PRIVATE "-Wl,--wrap=poll")
-    foreach(send_case expired retry interrupted nonpositive three)
+    target_link_options(test_socket_send PRIVATE "-Wl,--wrap=poll" "-Wl,--wrap=sendmsg")
+    foreach(send_case expired retry interrupted nonpositive three late pollerror nothing invalid notsock)
         add_test(NAME test_socket_send_${send_case} COMMAND test_socket_send ${send_case})
         set_tests_properties(test_socket_send_${send_case} PROPERTIES TIMEOUT 5)
     endforeach()
@@ -454,6 +640,8 @@ if(ALPACAHTTP_BUILD_TESTS)
     add_executable(test_thread_join tests/test_thread_join.cpp)
     target_link_libraries(test_thread_join alpacahttp)
     target_include_directories(test_thread_join PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    # It scans src/http/server.cpp for a raw .join() (decision 0002 rule 2).
+    target_compile_definitions(test_thread_join PRIVATE ALPACAHTTP_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/..")
     add_test(NAME test_thread_join COMMAND test_thread_join)
 
     # open-astro#664: the JSON bridge of the device catalog (src/core/catalog_json.h,
@@ -480,11 +668,9 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_link_libraries(test_json alpacahttp)
     add_test(NAME test_json COMMAND test_json)
     
-    if(ALPACAHTTP_ENABLE_DISCOVERY)
-        add_executable(test_discovery tests/test_discovery.cpp)
-        target_link_libraries(test_discovery alpacahttp)
-        add_test(NAME test_discovery COMMAND test_discovery)
-    endif()
+    add_executable(test_discovery tests/test_discovery.cpp)
+    target_link_libraries(test_discovery alpacahttp)
+    add_test(NAME test_discovery COMMAND test_discovery)
     
     add_executable(test_config tests/test_config.cpp)
     target_link_libraries(test_config alpacahttp)
@@ -495,6 +681,8 @@ if(ALPACAHTTP_BUILD_TESTS)
     add_test(NAME test_log_text COMMAND test_log_text)
     add_executable(test_log_size_cap tests/test_log_size_cap.cpp)
     target_link_libraries(test_log_size_cap alpacahttp)
+    # A case picks the passwd home the fallback log directory reads.
+    target_link_options(test_log_size_cap PRIVATE "-Wl,--wrap=getpwuid")
     add_test(NAME test_log_size_cap COMMAND test_log_size_cap)
 
     # open-astro#1333: log level of the router's line for a driver exception.
@@ -533,9 +721,35 @@ if(ALPACAHTTP_BUILD_TESTS)
     target_link_libraries(test_yaml_comment alpacahttp)
     add_test(NAME test_yaml_comment COMMAND test_yaml_comment)
 
-    add_executable(test_wifi_manager tests/test_wifi_manager.cpp)
+    # Issue #2898: the manager over a fake NetworkManager bus and a fake nl80211.
+    # fake_nm_bus.cpp defines every sd-bus and netlink call wifi_manager.cpp makes,
+    # so this binary never reaches the host's system bus or the kernel's nl80211;
+    # with --as-needed libsystemd is then not loaded at all, which a case checks.
+    # fake_task_clock.h (the scan's settle wait) lives under AlpacaCore/tests.
+    add_executable(test_wifi_manager tests/test_wifi_manager.cpp tests/fake_nm_bus.cpp)
     target_link_libraries(test_wifi_manager alpacahttp)
+    target_link_options(test_wifi_manager PRIVATE "LINKER:--as-needed")
+    target_include_directories(test_wifi_manager PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests)
     add_test(NAME test_wifi_manager COMMAND test_wifi_manager)
+
+    # Issue #2897: the router's management handlers, common device members and
+    # error paths. Own working directory (the router reads config/ relative to
+    # the cwd). fake_nm_bus.cpp answers the WiFi routes, so the host's system bus
+    # is never reached; the host name and zlib calls are wrapped so a case can
+    # make them fail. fake_usb_serial_tree.h lives under AlpacaCore/tests.
+    # With ALPACACORE_ENABLE_JACKERY on, the Jackery BlueZ adapter is linked in too:
+    # the sd-bus symbols fake_nm_bus.cpp defines bind to the fake, the rest to the
+    # host's libsystemd. That mix is safe only while no case here connects a Jackery
+    # device; a case that does belongs in alpacacore_jackery_c_api_tests (decision 0028).
+    add_executable(test_router_management tests/test_router_management.cpp tests/fake_nm_bus.cpp)
+    target_link_libraries(test_router_management alpacahttp)
+    target_link_options(test_router_management PRIVATE "LINKER:--as-needed" "-Wl,--wrap=gethostname"
+                        "-Wl,--wrap=deflate" "-Wl,--wrap=deflateInit2_")
+    target_include_directories(test_router_management PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/tests)
+    set(TEST_ROUTER_MANAGEMENT_DIR ${CMAKE_CURRENT_BINARY_DIR}/test_router_management_cwd)
+    file(MAKE_DIRECTORY ${TEST_ROUTER_MANAGEMENT_DIR})
+    add_test(NAME test_router_management COMMAND test_router_management
+             WORKING_DIRECTORY ${TEST_ROUTER_MANAGEMENT_DIR})
 
     add_executable(test_wifi_ssid tests/test_wifi_ssid.cpp)
     target_link_libraries(test_wifi_ssid alpacahttp)
@@ -583,5 +797,13 @@ test "$rc" = "$want" && printf '%s' "$err" | grep -q -- "$text"]=])
     add_test(NAME server_cli_missing_config
         COMMAND sh -c "${SERVER_CLI_EXPECT}" sh $<TARGET_FILE:alpacahttp_server> 1 "cannot read config file"
             ${CMAKE_CURRENT_BINARY_DIR}/no_such_config.yaml)
+    # Issue #2088: a stop nobody asked for (here the first bind failing) exits 1 for systemd.
+    find_program(ALPACAHTTP_PYTHON3 python3)
+    if(ALPACAHTTP_PYTHON3)
+        add_test(NAME server_exit_status_unrequested_stop
+            COMMAND ${ALPACAHTTP_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/tests/server_exit_status.py
+                $<TARGET_FILE:alpacahttp_server>)
+        set_tests_properties(server_exit_status_unrequested_stop PROPERTIES TIMEOUT 30)
+    endif()
     set_tests_properties(server_cli_unknown_option server_cli_extra_argument server_cli_missing_config PROPERTIES TIMEOUT 20)
 endif()

@@ -18,6 +18,7 @@
 // is fine here.
 
 #include <alpacacore/util/alignment_mode.h>
+#include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 
 #include <algorithm>
@@ -72,7 +73,7 @@ void register_synscan_factory(DeviceCatalog& catalog) {
             if (type == "network") {
                 info.type = vendor::synscan::ConnectionType::Network;
                 info.host = config.get(kSynScanHost);
-                info.tcp_port = static_cast<int>(config.get(kSynScanTcpPort));
+                info.tcp_port = network_port_or_zero(config.get(kSynScanTcpPort));
             } else {
                 info.type = vendor::synscan::ConnectionType::Serial;
                 info.port_path = config.get(kSynScanPortPath);
@@ -92,9 +93,17 @@ void register_synscan_factory(DeviceCatalog& catalog) {
         if (elevation) {
             telescope->set_site_elevation(*elevation);
         }
+        telescope->set_allow_raw_motion_commands(config.get(kSynScanAllowRawMotionCommands));
+        apply_motion_limit_settings(*telescope, config);  // #2642
         return telescope;
     };
     catalog.add(std::move(factory));
+
+    // The attacheddevices listing (#2312): each serial device's USB identity is the
+    // token list its raw-node scan filter matches, read from the wrapper.
+    // One line, after a named key: a two-line aggregate left a line that held only exception cleanup.
+    const DeviceKey key{"synscan", DeviceType::Telescope};
+    catalog.add_usb_serial_identity({key, vendor::synscan::synscan_usb_tokens(), {}});
 }
 
 }  // namespace alpacacore::catalog
