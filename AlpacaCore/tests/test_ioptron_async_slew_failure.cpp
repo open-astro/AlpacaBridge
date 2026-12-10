@@ -90,12 +90,16 @@ public:
         entered_ = false;
         released_ = false;
         reject_after_release_ = reject_after_release;
+        reject_applied_ = false;
         accept_second_ = accept_second;
     }
 
+    // The paused (stale) worker turns rejection on once released; the second worker turns it off, and only after
+    // the stale worker's rejection is on. Without that order the second worker's reset could land first and leave
+    // its own GOTO rejected (CI, 2026-12-10).
     void before_worker_lock(alpacacore::test::FakeIoptronMount& mount) {
         std::unique_lock<std::mutex> lock(mutex_);
-        ++calls_;
+        const int call = ++calls_;
         const bool pause = pause_next_;
         pause_next_ = false;
         if (pause) {
@@ -104,9 +108,15 @@ public:
             cv_.wait(lock, [&] { return released_; });
         }
         const bool reject = pause && reject_after_release_;
-        const bool accept = calls_ == 2 && accept_second_;
+        const bool accept = !pause && call == 2 && accept_second_;
+        if (accept) cv_.wait(lock, [&] { return !reject_after_release_ || reject_applied_; });
         lock.unlock();
-        if (reject) mount.set_reject_goto(true);
+        if (reject) {
+            mount.set_reject_goto(true);
+            std::lock_guard<std::mutex> applied(mutex_);
+            reject_applied_ = true;
+            cv_.notify_all();
+        }
         if (accept) mount.set_reject_goto(false);
     }
 
@@ -127,6 +137,7 @@ private:
     int calls_ = 0;
     bool pause_next_ = false;
     bool reject_after_release_ = false;
+    bool reject_applied_ = false;
     bool accept_second_ = false;
     bool entered_ = false;
     bool released_ = false;
