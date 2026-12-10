@@ -534,7 +534,8 @@ TEST_CASE("SkyWatcher async - count-frame FindHome rejects a short landing", "[s
 // true with nothing moving, the failure was lost, and the failure stop never ran. (A Park cannot meet this: a
 // MoveAxis while parking is refused with InvalidWhileParked before it touches the epoch.)
 // Only Dec has a way to go here, and it stalls in goto mode, so the body's 180 s wait gives up with Dec still
-// running; the MoveAxis drives the idle RA axis (a jog, started and stopped) or commands nothing (the no-op).
+// running; the MoveAxis drives the idle RA axis (a jog, started and stopped) or commands nothing (the no-op). The
+// jog's stop also stops Dec (#3306), so after a jog the body fails on its landing check instead.
 namespace {
 
 // The body's 180 s wait started before this budget does, so it times out inside it. Kept tight: once the body has
@@ -587,7 +588,9 @@ void check_home_failure_after_move_axis(MidBodyMoveAxis move) {
         kPastSlewTimeout));
     REQUIRE(last == SlewingRead::Threw);  // the failure is kept, not a silent false
     CHECK(message.find("FindHome failed") != std::string::npos);
-    CHECK(message.find("Slew timed out") != std::string::npos);
+    // #3306: the end of a jog that took RA from the FindHome stops Dec too, so the count-frame slew ends short of home
+    // instead of timing out with Dec still stalled.
+    CHECK(message.find(move == MidBodyMoveAxis::Jog ? "did not reach home" : "Slew timed out") != std::string::npos);
     CHECK_FALSE(mount.axis_running(2));  // the failure stop ran
     CHECK_FALSE(mount.axis_running(1));
     CHECK_FALSE(driver->get_at_home());

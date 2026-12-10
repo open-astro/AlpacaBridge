@@ -105,7 +105,7 @@ const OFFERED = {
     observingconditions: ['openweather', 'primalucelab', 'remotealpaca', 'weewx'],
     rotator: ['ifr', 'onstep', 'primalucelab', 'remotealpaca', 'wandererastro', 'zwo'],
     safetymonitor: ['jackery', 'remotealpaca'],
-    switch: ['celestron', 'gemini', 'ioptron', 'jackery', 'onstep', 'playerone', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
+    switch: ['celestron', 'gemini', 'ioptron', 'jackery', 'onstep', 'playerone', 'remotealpaca', 'svbony', 'touptek', 'wandererastro', 'zwo'],
     telescope: ['bisque', 'celestron', 'ioptron', 'onstep', 'remotealpaca', 'skywatcher', 'synscan', 'zwo'],
 };
 
@@ -210,6 +210,7 @@ const INDEX_FIELDS_AT_BASE = [
     { fieldId: 'qhy-cfw3-index', vendor: 'qhy', deviceType: 'filterwheel', configKey: 'filterwheelIndex' },
     { fieldId: 'qhy-focuser-index', vendor: 'qhy', deviceType: 'focuser', configKey: 'focuserIndex' },
     { fieldId: 'svbony-camera-index', vendor: 'svbony', deviceType: 'camera', configKey: 'cameraIndex' },
+    { fieldId: 'svbony-sv241-index', vendor: 'svbony', deviceType: 'switch', configKey: 'sv241Index' },
     { fieldId: 'altair-camera-index', vendor: 'altair', deviceType: 'camera', configKey: 'cameraIndex' },
     { fieldId: 'gphoto-camera-index', vendor: 'gphoto', deviceType: 'camera', configKey: 'cameraIndex' },
     { fieldId: 'touptek-camera-index', vendor: 'touptek', deviceType: 'camera', configKey: 'cameraIndex' },

@@ -274,3 +274,101 @@ TEST_CASE("Celestron motion owner - a failed pulse rearm sends no later guide ch
     CHECK(warnings.load() == 1);
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
 }
+
+// #3306: MoveAxis on one axis takes the slew claim, but the GOTO or FindHome still drives the other axis.
+TEST_CASE(
+    "Celestron motion owner - after a jog, a pulse on the axis the GOTO or FindHome still drives is refused (#3306)",
+    "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    const bool home = GENERATE(false, true);
+    CAPTURE(home);
+    NexstarRig rig;
+    REQUIRE(rig.driver->get_can_pulse_guide());
+    rig.st->hold_home.store(home);
+    rig.st->goto_never_ends.store(!home);
+    if (home) {
+        rig.driver->find_home();
+    } else {
+        rig.driver->slew_to_coordinates_async(5.5, 20.0);
+        REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    }
+    rig.driver->move_axis(0, 0.5);
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(0, 500); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    CHECK(rig.st->guide_command_count(1) == 0);
+    // Ending the jog must not leave the other axis moving with nothing owning it.
+    const int dec_stops = zero_rate_stops(*rig.st, 1);
+    rig.driver->move_axis(0, 0.0);
+    CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
+    rig.driver->abort_slew();
+}
+
+// #3306: the refusal lasts only while the GOTO or FindHome drives that axis. Once that axis's motor reports its motion
+// done (MC_SLEW_DONE, MC_LEVEL_DONE), a pulse there is accepted beside the jog (#2503).
+TEST_CASE(
+    "Celestron motion owner - after a jog, a pulse is accepted once the GOTO or FindHome on the other axis is "
+    "done (#3306)",
+    "[celestron][telescope][pulseguide][motion-owner][goto-safety]") {
+    const bool home = GENERATE(false, true);
+    CAPTURE(home);
+    NexstarRig rig;
+    rig.st->hold_home.store(home);
+    rig.st->goto_never_ends.store(!home);
+    if (home) {
+        rig.driver->find_home();
+    } else {
+        rig.driver->slew_to_coordinates_async(5.5, 20.0);
+        REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    }
+    rig.driver->move_axis(0, 0.5);
+    REQUIRE(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(0, 500); }) ==
+            alpacacore::AlpacaError::InvalidOperation);
+    // A status read with a bad reply is not "done": the refusal holds until a read says so.
+    rig.st->invalid_home_status.store(home);
+    rig.st->invalid_mc_slew_status.store(!home);
+    (void)cel::poll_status_now_for_testing(*rig.driver);
+    CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(0, 500); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    rig.st->invalid_home_status.store(false);
+    rig.st->invalid_mc_slew_status.store(false);
+    rig.st->hold_home.store(false);
+    rig.st->goto_never_ends.store(false);
+    step_virtual(rig.clock, 3s);                             // past the fake GOTO's 1.5 s
+    REQUIRE(cel::poll_status_now_for_testing(*rig.driver));  // one poll tick asks the Dec motor
+    CHECK_NOTHROW(rig.driver->pulse_guide(0, 500));
+    CHECK(rig.st->guide_command_count(1) == 1);
+    CHECK(rig.driver->get_slewing());  // the jog runs on
+    rig.driver->abort_slew();
+}
+
+// #3306: the MoveAxis cap of a jog that took one axis from a GOTO stops both axes, as a MoveAxis stop then does: a stop
+// of the jog's axis alone would leave the GOTO driving the other with nothing owning it.
+// A cap that cannot start stops both axes the same way.
+TEST_CASE("Celestron motion owner - the cap of a jog that took one axis from a GOTO stops both axes (#3306)",
+          "[celestron][telescope][motion-owner][goto-safety][motion-limits]") {
+    const bool refused = GENERATE(false, true);
+    CAPTURE(refused);
+    NexstarRig rig;
+    if (refused) {
+        cel::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+    } else {
+        rig.driver->set_move_axis_time_limit(2s);
+    }
+    rig.st->goto_never_ends.store(true);
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    const int cancels = rig.st->cancel_goto_count.load();
+    const int dec_stops = zero_rate_stops(*rig.st, 1);
+    if (refused) {
+        CHECK(alpacacore::test::error_code_of([&] { rig.driver->move_axis(0, 0.5); }) ==
+              alpacacore::AlpacaError::DriverException);
+    } else {
+        rig.driver->move_axis(0, 0.5);
+    }
+    cel::set_status_poll_paused_for_testing(*rig.driver, false);
+    step_virtual(rig.clock, 6s);  // the cap at 2 s, its verified stop after it
+    CHECK(rig.st->cancel_goto_count.load() > cancels);
+    CHECK(zero_rate_stops(*rig.st, 1) > dec_stops);
+    rig.driver->abort_slew();
+}

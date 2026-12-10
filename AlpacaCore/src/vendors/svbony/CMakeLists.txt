@@ -97,3 +97,19 @@ if(ALPACACORE_ENABLE_SVBONY)
         target_link_libraries(alpacacore_svbony PRIVATE Threads::Threads rt)
     endif()
 endif()
+
+# The SV241 power box (a Switch): a binary serial protocol over USB, no SDK, so no architecture or library checks.
+if(ALPACACORE_ENABLE_SVBONY_POWER)
+    message(STATUS "Building SVBONY SV241 power box support")
+
+    add_library(alpacacore_svbony_power STATIC
+        svbony_sv241_protocol_wrapper.cpp
+        svbony_sv241_switch_driver.cpp
+        svbony_sv241_catalog.cpp
+    )
+    target_include_directories(alpacacore_svbony_power PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    # Base drivers, logging and AsyncConnectable live in alpacacore; this vendor links down to it (open-astro#710).
+    target_link_libraries(alpacacore_svbony_power PRIVATE alpacacore)
+    find_package(Threads REQUIRED)
+    target_link_libraries(alpacacore_svbony_power PRIVATE Threads::Threads)
+endif()

@@ -1106,11 +1106,10 @@ TEST_CASE("SynScan async - a reaper's cancel is not lost between a parked task's
     clock.set_before_block(nullptr);
 }
 
-// Decision 0022: the 8 s Slewing hold is a util::HoldWindow, armed when a GOTO starts. A PIN of the type port
-// (#1836): the slew body's landing check still reads the window (rule 3 is open, the 0022 row is partial), so a GOTO
-// the handset reports done after 1.5 s keeps Slewing true until the hold ends. A change that lands on the handset's
-// report updates this case.
-TEST_CASE("SynScan hold window - a GOTO the handset reports done keeps Slewing until the 8 s hold ends (#1836 PIN)",
+// Decision 0022 rules 2 and 3 (#3330): the 8 s Slewing hold is a util::HoldWindow armed when a GOTO starts, and the
+// landing is the handset's own stopped status, never the window. A GOTO the handset reports for 1.5 s reads Slewing
+// false before the 8 s hold ends, and the landing cleared the window, so a PulseGuide right after is not refused.
+TEST_CASE("SynScan hold window - a GOTO the handset reports done lands before the 8 s hold ends (#3330)",
           "[synscan][telescope][hold-window]") {
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
@@ -1143,17 +1142,129 @@ TEST_CASE("SynScan hold window - a GOTO the handset reports done keeps Slewing u
     REQUIRE(wait_until(
         [&] {
             step_slew();
+            return !driver->get_slewing();
+        },
+        10s));
+    CHECK(clock.now() - start < std::chrono::seconds(8));
+    REQUIRE_NOTHROW(driver->pulse_guide(0, 500));  // North
+    CHECK(driver->get_is_pulse_guiding());
+    driver->set_connected(false);
+}
+
+// Decision 0022 rule 3 (#3330): a stopped status the handset sends before it ever reported the GOTO is not a landing
+// for 8 s after the GOTO went out (no rig run has shown how soon `L` reports a GOTO). The mount already sits on the
+// target, so the 2 s start check passes and only that guard keeps Slewing true.
+TEST_CASE("SynScan hold window - a GOTO the handset never reports keeps Slewing for 8 s on a mount at its target",
+          "[synscan][telescope][hold-window]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->no_motion.store(true);
+    st->land_on_goto.store(false);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> finished{false};
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_tracking(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker = std::this_thread::get_id();
+            body();
+            finished = true;
+        });
+    });
+    const auto step_slew = [&] {
+        if (finished.load() || clock.wait_for_waiter_thread(worker.load(), 10ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(2s);
+        }
+    };
+    // The handset's position, "12AB0500,20000500#".
+    const double ra = 0x12AB0500 / 4294967296.0 * 24.0;
+    const double dec = 0x20000500 / 4294967296.0 * 360.0;
+    const auto start = clock.now();
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(ra, dec));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    REQUIRE(wait_until(
+        [&] {
+            step_slew();
             return clock.now() - start >= 7750ms;
         },
         10s));
-    CHECK_FALSE(st->goto_in_progress());
     CHECK(driver->get_slewing());
     REQUIRE(wait_until(
         [&] {
             step_slew();
-            return !driver->get_slewing();
+            return read_slewing(*driver) != SlewingRead::True;
         },
         10s));
+    CHECK(read_slewing(*driver) == SlewingRead::False);  // landed on target, no error
+    CHECK(clock.now() - start >= std::chrono::seconds(8));
+    driver->set_connected(false);
+}
+
+// A dropped `L` reply is not the handset reporting the GOTO (#3330): the read fails, the wait keeps its cached
+// Slewing, and the next stopped `L` is still before the handset ever reported the GOTO, so it is no landing for 8 s.
+TEST_CASE("SynScan hold window - a dropped first status reply does not count as the handset reporting the GOTO",
+          "[synscan][telescope][hold-window]") {
+    alpacacore::test::FakeTaskClock clock;
+    std::atomic<bool> dropped{false};  // the fake calls a copy of the hook, so the flag lives here
+    auto st = make_handset(clock);
+    st->no_motion.store(true);
+    st->land_on_goto.store(false);
+    {
+        std::lock_guard<std::mutex> lock(st->before_reply_mutex);
+        st->before_reply = [state = st.get(), &dropped](const std::string& command) {
+            if (command != "L" || !state->goto_seen.load() || dropped.exchange(true)) return;
+            state->drop_slew_status = 1;  // the first L after the GOTO goes unanswered
+        };
+    }
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    std::atomic<std::thread::id> worker{};
+    std::atomic<bool> finished{false};
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_tracking(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            worker = std::this_thread::get_id();
+            body();
+            finished = true;
+        });
+    });
+    const auto step_slew = [&] {
+        if (finished.load() || clock.wait_for_waiter_thread(worker.load(), 10ms)) {
+            clock.advance(250ms);
+            clock.wait_for_woken_settled(2s);
+        }
+    };
+    // The handset's position, "12AB0500,20000500#".
+    const double ra = 0x12AB0500 / 4294967296.0 * 24.0;
+    const double dec = 0x20000500 / 4294967296.0 * 360.0;
+    const auto start = clock.now();
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(ra, dec));
+    REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
+    REQUIRE(wait_until(
+        [&] {
+            step_slew();
+            return finished.load() || clock.now() - start >= 7750ms;
+        },
+        10s));
+    CHECK(st->drop_slew_status.load() == 0);  // the drop was consumed
+    CHECK(driver->get_slewing());
+    REQUIRE(wait_until(
+        [&] {
+            step_slew();
+            return read_slewing(*driver) != SlewingRead::True;
+        },
+        10s));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
     CHECK(clock.now() - start >= std::chrono::seconds(8));
     driver->set_connected(false);
 }
@@ -2182,6 +2293,7 @@ TEST_CASE("SynScan hold window - a refused Park leaves a running pulse alone (#2
           "[synscan][telescope][hold-window][pulseguiding][park]") {
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
+    st->no_location.store(true);  // no site: Park parks where the mount is, so it reads the position (#3204)
     std::atomic<bool> silent_position{false};
     alpacacore::test::FakeMountServer server(
         [&silent_position, inner = st->responder()](const std::string& chunk) -> std::string {
@@ -6543,7 +6655,7 @@ TEST_CASE("SynScan V3 - a blocking slew serves the position its slew-end read fo
 }
 
 // A slew overtaken while its slew-end read is on the wire publishes nothing and clears nothing: the frame stays as it
-// was, and the newer slew keeps its start hold until the hold ends.
+// was, and the newer slew keeps Slewing while the handset reports its GOTO.
 TEST_CASE("SynScan SlewToCoordinates - a blocking slew overtaken during its slew-end read leaves the newer slew alone",
           "[synscan][telescope][goto-safety]") {
     BlockingSlewRig rig;
@@ -6565,12 +6677,12 @@ TEST_CASE("SynScan SlewToCoordinates - a blocking slew overtaken during its slew
     rig.start(5.5, 20.0);
     REQUIRE(rig.run_until([&] { return blocked.load(); }));
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(2.5, 10.0));
+    rig.st->goto_never_ends.store(true);  // the newer GOTO runs on: its landing is the handset's (#3330)
     held.release();
     rig.run_until_done();
     CHECK(rig.code.load() == alpacacore::AlpacaError::InvalidOperation);
     CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra_before));
-    // The newer slew's GOTO is acknowledged at once; its start hold keeps Slewing true for 8 s whatever the handset
-    // says.
+    // The newer slew's GOTO is acknowledged at once and reported in progress, so Slewing stays true.
     const auto began = rig.clock.now();
     while (rig.clock.now() - began < 5s && rig.driver->get_slewing()) {
         if (rig.clock.wait_for_waiter_thread(body.load(), 200ms)) {

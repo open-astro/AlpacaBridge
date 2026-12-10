@@ -75,6 +75,7 @@ GUARD_OVERRIDE = {
     ("iguider", "camera"): "IOPTRON",  # the iOptron iGuider guide camera's own catalog vendor (ioptron_catalog.cpp)
     ("ifr", "focuser"): "IOPTRON",  # the iOptron iFR focuser-rotator's own catalog vendor (ioptron_catalog.cpp)
     ("ifr", "rotator"): "IOPTRON",
+    ("svbony", "switch"): "SVBONY_POWER",  # the SV241 power box's own option: no camera SDK (svbony_sv241_catalog.cpp)
 }
 
 # (vendor, device_type, factory) -> reason the router's factory has no registry entry. Empty: every
@@ -418,7 +419,7 @@ def cmake_defined_guards(cmake_text: str) -> dict[str, set[str]]:
     defs: dict[str, set[str]] = {}
     pat = re.compile(r"target_compile_definitions\(\s*alpacacore_tests\s+PRIVATE\s+(ALPACACORE_[A-Z0-9_]+)\s*\)")
     blocks = [(m.start(), m.end(), m.group(1)) for m in re.finditer(
-        r"if\(\s*TARGET\s+alpacacore_([a-z0-9]+)[^)]*\)(?P<body>.*?)\nendif\(\)", cmake_text, re.S)]
+        r"if\(\s*TARGET\s+alpacacore_([a-z0-9_]+)[^)]*\)(?P<body>.*?)\nendif\(\)", cmake_text, re.S)]
     for m in pat.finditer(cmake_text):
         owners = {name for start, end, name in blocks if start <= m.start() < end}
         defs.setdefault(m.group(1), set()).update(owners or {""})

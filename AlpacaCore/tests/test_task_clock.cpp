@@ -278,6 +278,25 @@ TEST_CASE("TaskClock fake - cancel wins", "[util][taskclock][unit]") {
     }
 }
 
+// Falsified by: fake_task_clock.h sleep_for() returning without advance() when sleeps advance (the waiter never
+// wakes and the time stays put).
+TEST_CASE("FakeTaskClock - a sleep that advances moves the time and wakes due waiters", "[util][taskclock][unit]") {
+    FakeTaskClock fake;
+    TaskClock& clock = fake;
+    Waiter waiter(clock, 300ms);
+    REQUIRE(fake.wait_for_waiters(1, kBound));
+    fake.set_sleeps_advance(true);
+    const auto start = clock.now();
+    clock.sleep_for(200ms);  // returns at once, on this thread
+    CHECK(clock.now() - start == 200ms);
+    CHECK_FALSE(waiter.finished_within(50ms));
+    clock.sleep_for(100ms);
+    REQUIRE(waiter.finished_within(kBound));
+    CHECK_FALSE(waiter.result());  // a timeout, not a predicate
+    clock.sleep_for(0ms);
+    CHECK(clock.now() - start == 300ms);
+}
+
 TEST_CASE("TaskClock fake - sleep_for and the waiter rendezvous", "[util][taskclock][unit]") {
     FakeTaskClock fake;
     TaskClock& clock = fake;

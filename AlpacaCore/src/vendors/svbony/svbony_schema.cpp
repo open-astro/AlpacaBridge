@@ -10,7 +10,7 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-// The SVBONY camera schema. No vendor header: compiles in every build
+// The SVBONY camera and SV241 power box schemas. No vendor header: compiles in every build
 // (including vendors-OFF), so `available` in GET /management/v1/devicecatalog
 // reflects only whether a factory is registered.
 
@@ -26,6 +26,14 @@ void register_svbony_schema(DeviceCatalog& catalog) {
     schema.build_option = "ALPACACORE_ENABLE_SVBONY";
     schema.fields = svbony_camera_fields();
     catalog.add(std::move(schema));
+
+    // The SV241 power box: its own build option, as it needs no SDK.
+    Schema sv241;
+    sv241.key = DeviceKey{"svbony", DeviceType::Switch};
+    sv241.display_name = "SVBONY SV241 Pro Power Box";
+    sv241.build_option = "ALPACACORE_ENABLE_SVBONY_POWER";
+    sv241.fields = svbony_sv241_fields();
+    catalog.add(std::move(sv241));
 }
 
 }  // namespace alpacacore::catalog
