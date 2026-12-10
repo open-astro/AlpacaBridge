@@ -1,0 +1,2 @@
+### Changed (tests)
+- **Bisque/TheSkyX fake ConformU report refreshed for 7.0** (issue #3455): the committed fake report for `fake_bisque_mount.h` is now the ConformU 4.6.0-rc.1 run against the 7.0.0~beta1 build (it was the 2026-11-30 run): no errors, warnings or issues, and every member within its target response time. Fake evidence only: no Paramount or real TheSkyX has run the driver, so the 7.0 test plan for Bisque ships on fakes.
