@@ -806,7 +806,8 @@ TEST_CASE("ToupTek Camera Driver - A set point beyond the int range is InvalidVa
           "[touptek][camera][unit]") {
     // Falsified by: set_set_ccd_temperature narrowing lround(temperature * 10) to int with no range check, so
     // 429496730 C (4294967300 deci-C, which wraps to 4) and 1e300, NaN or infinity (lround out of range) reach the
-    // TEC as some other set point and are accepted.
+    // TEC as some other set point and are accepted; or the check moving below ensure_connected(), so a disconnected
+    // camera says NotConnected.
     auto fake = fake_with_one_camera();
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
     driver->set_connected(true);
@@ -821,7 +822,12 @@ TEST_CASE("ToupTek Camera Driver - A set point beyond the int range is InvalidVa
     }
     CHECK(fake.call_count("put_tec_target_deciC") == 1);
 
+    // The refusal comes before the connection check, so a disconnected camera also says InvalidValue.
     driver->set_connected(false);
+    for (const double setpoint : {1e300, std::numeric_limits<double>::quiet_NaN()}) {
+        INFO("disconnected set point " << setpoint);
+        require_alpaca_error([&] { driver->set_set_ccd_temperature(setpoint); }, alpacacore::AlpacaError::InvalidValue);
+    }
 }
 
 TEST_CASE("ToupTek Camera Driver - A camera without a TEC refuses cooler on", "[touptek][camera][unit]") {
