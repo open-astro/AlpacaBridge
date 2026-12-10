@@ -1089,7 +1089,8 @@ TEST_CASE(
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(port));
 }
 
-// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:347 the handshake ready lambda returning true on firmware zero.
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp:347 the handshake ready lambda returning true on
+// firmware zero.
 TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware zero does not mask the first valid date",
           "[wandererastro][filterwheel][unit][fake]") {
     using namespace std::chrono_literals;
