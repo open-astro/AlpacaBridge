@@ -147,7 +147,6 @@ public:
           serial_number_(),
           camera_name_("ZWO Camera"),
           dew_caps_(),
-          connected_(false),
           switch_name_("DewHeater"),
           switch_description_("ZWO camera anti-dew heater control") {}
 
@@ -155,7 +154,7 @@ public:
         // Blocks new connection tasks, then joins the in-flight one — MUST be
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
-        if (connected_.load()) {
+        if (link_.is_open()) {
             try {
                 set_connected(false);
             } catch (const std::exception& e) {
@@ -202,18 +201,13 @@ public:
         return 3;
     }
 
-    bool get_connected() const override {
-        return connected_.load();
-    }
+    bool get_connected() const override { return link_.is_open(); }
 
     // Decision 0009 rule 5: the one fault text. While lost, the loss reason, kept until the next Connect or
     // Disconnect; otherwise the heater read cache's latched fault (rule 1), empty while healthy.
     std::string get_link_fault() const override {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!lost_reason_.empty()) {
-                return lost_reason_;
-            }
+        if (std::string reason = link_.reason(); !reason.empty()) {
+            return reason;
         }
         return status_cache_.fault();
     }
@@ -221,7 +215,7 @@ public:
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
-        return link_lost_at_.consume();
+        return link_.consume_lost_at();
     }
 
     void set_connected(bool connected) override {
@@ -232,20 +226,20 @@ public:
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
         // newer pending disconnect by staying down.
-        if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+        if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        if (connected && consume_pending_disconnect(link_.is_open())) {
             return;
         }
-        if (connected == connected_.load()) {
+        if (connected == link_.is_open()) {
             // A lost camera reads as disconnected, so a Disconnect after a loss lands here and completes: it clears
             // the loss text and the cache's latched fault (decision 0009 rule 5) and what a Disconnect forgets; the
             // loss already dropped the open.
             if (!connected) {
+                link_.begin_disconnect();
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    lost_reason_.clear();
                     forget_camera_locked();
                 }
                 status_cache_.reset();  // after mutex_: the cache lock is never taken under it
@@ -255,11 +249,7 @@ public:
 
         auto& sdk = sdk_;
         if (connected) {
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                lost_reason_.clear();
-            }
-            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
+            (void)link_.begin_connect();  // clears the loss reason; the relink consumes the loss stamp (rule 3)
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 std::vector<ZwoDewHeaterCamera> listing;
@@ -286,7 +276,7 @@ public:
             }
             // After the I/O lock is released: the cache lock is taken before it, never inside it.
             status_cache_.reset();
-            connected_.store(true);
+            link_.publish_open();
             return;
         }
 
@@ -296,11 +286,10 @@ public:
         // the I/O lock, which the close below waits for -- same order as the
         // EFW/CAA/EAF siblings, per the driver-lifecycle.instructions.md
         // disconnect rule.
+        link_.begin_disconnect();
         {
             std::lock_guard<std::mutex> lock(mutex_);
             forget_camera_locked();
-            lost_reason_.clear();
-            connected_.store(false);
         }
         status_cache_.reset();
         std::lock_guard<std::mutex> io(io_mutex_);
@@ -375,7 +364,7 @@ public:
         return status_cache_.get([this, camera_id] {
             std::lock_guard<std::mutex> io(io_mutex_);
             DewStatus fresh;
-            if (!connected_.load()) {
+            if (!link_.is_open()) {
                 // A disconnect that won the I/O lock has closed the camera. Returning (not throwing) keeps
                 // it out of the link-health count; the disconnect's reset() drops this frame.
                 fresh.closed = true;
@@ -495,17 +484,13 @@ public:
 
 private:
     void ensure_connected() const {
-        if (!connected_.load()) {
+        if (!link_.is_open()) {
             throw_not_connected();
         }
     }
 
-    // The loss reason while the camera link is lost, else the plain refusal. Takes mutex_.
-    [[noreturn]] void throw_not_connected() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        throw AlpacaException(lost_reason_.empty() ? "Dew heater not connected" : lost_reason_,
-                              AlpacaError::NotConnected);
-    }
+    // The loss reason while the camera link is lost, else the plain refusal.
+    [[noreturn]] void throw_not_connected() const { link_.throw_not_connected("Dew heater not connected"); }
 
     // Decision 0009 rules 2a and 3 (issue #1667): a NotConnected from a call on the open means the camera is gone (the
     // camera driver met the removal first, or this call did; either way the shared open table retired the open and
@@ -515,25 +500,23 @@ private:
     // stamp is still taken (decision 0009 rule 3, every transport), though a heater times no motion by it (#521).
     enum class HeaterLoss : std::uint8_t { Removed, Stale };
 
-    // Both loss paths hold io_mutex_. Commit the verdict under the same state lock that Disconnect uses to
-    // clear it. A loss from before an explicit disconnect must never become the reason for a later connection.
+    // Both loss paths hold io_mutex_, so no Connect or Disconnect interleaves and the word loaded here is the current
+    // one. The latch commits the closed word, the reason and the task-clock stamp in one step (decision 0009 rules 3
+    // and 5): a loss from before an explicit disconnect never becomes the reason for a later connection.
     void lose_link_locked(HeaterLoss loss, std::string_view detail) const {
+        const auto captured = link_.load();
+        if (!util::LostLinkLatch::is_open(captured)) return;
         std::string label;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!connected_.load()) return;
             label = unit_label_locked();
-            if (loss == HeaterLoss::Removed) {
-                lost_reason_ = label + ": the camera was removed from USB; Connect again when it is back";
-            } else {
-                lost_reason_ = label + ": the heater did not answer for " +
-                               std::to_string(util::kLinkStalenessBound.count()) + " s (" +
-                               printable(std::string(detail)) + "); Connect again when it answers";
-            }
-            connected_.store(false);
         }
-        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
-        link_lost_at_.note(clock_.now());
+        const std::string reason = loss == HeaterLoss::Removed
+                                       ? label + ": the camera was removed from USB; Connect again when it is back"
+                                       : label + ": the heater did not answer for " +
+                                             std::to_string(util::kLinkStalenessBound.count()) + " s (" +
+                                             printable(std::string(detail)) + "); Connect again when it answers";
+        if (!link_.mark_lost(captured, reason, clock_.now())) return;
         if (loss == HeaterLoss::Removed) {
             open_link_ = 0;  // the shared open table already retired this camera
             ALPACA_LOG_WARN("ZWO", label + " lost (" + printable(std::string(detail)) + ")");
@@ -571,14 +554,13 @@ private:
         }
     }
 
-    // The connect publishes the heater capability before setting connected_. Return a locked copy so a
+    // The connect publishes the heater capability before publishing the link open. Return a locked copy so a
     // following connect can replace the capability while the caller is using its snapshot.
     ZWOControlCaps dew_caps_or_throw() const {
         std::lock_guard<std::mutex> lock(mutex_);
         // A disconnect or loss may have raced past the first ensure_connected().
-        if (!connected_.load()) {
-            throw AlpacaException(lost_reason_.empty() ? "Dew heater not connected" : lost_reason_,
-                                  AlpacaError::NotConnected);
+        if (!link_.is_open()) {
+            throw_not_connected();
         }
         return dew_caps_;
     }
@@ -704,8 +686,8 @@ private:
     ZWODewHeaterSdk& sdk_;
     mutable util::TtlStatusCache<DewStatus> status_cache_;
     util::TaskClock& clock_;
-    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
-    mutable util::LinkLostStamp link_lost_at_;
+    // Connected, the loss reason (decision 0009 rule 5) and the loss stamp (rule 3) as one value (issue #3308).
+    mutable util::LostLinkLatch link_;
     int device_number_;
     std::optional<int> camera_id_;
     std::optional<int> camera_index_;
@@ -713,9 +695,6 @@ private:
     std::string serial_number_;
     std::string camera_name_;
     ZWOControlCaps dew_caps_;  // valid while connected; find_dew_caps refuses a camera without this control
-    // Under mutex_: why the camera link was lost; cleared by the next Connect or Disconnect.
-    mutable std::string lost_reason_;
-    mutable std::atomic<bool> connected_;
     // Under io_mutex_: the open this driver holds (open_link_ 0 = none) and the id it is for.
     int open_id_{0};
     mutable std::uint64_t open_link_{0};

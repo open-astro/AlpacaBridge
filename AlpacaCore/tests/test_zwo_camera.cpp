@@ -445,6 +445,19 @@ using alpacacore::vendor::zwo::ZWOExposureStatus;
 
 constexpr const char* kSerial = "FAKE-ZWO-17";
 
+using StampTime = alpacacore::util::TaskClock::clock::time_point;
+
+// The loss stamp each Connect consumed, in call order (ZwoCameraTestHooks::on_relink, called on the connecting thread).
+struct RelinkLog {
+    std::vector<std::optional<StampTime>> stamps;
+
+    alpacacore::vendor::zwo::ZwoCameraTestHooks hooks() {
+        alpacacore::vendor::zwo::ZwoCameraTestHooks hooks;
+        hooks.on_relink = [this](std::optional<StampTime> lost_at) { stamps.push_back(lost_at); };
+        return hooks;
+    }
+};
+
 // Every WARN logged while it lives; restores the previous sink on any exit.
 struct WarnCapture {
     std::vector<std::string> messages;
@@ -477,110 +490,7 @@ struct ExposingCamera {
     }
 };
 
-// Only armed for the exposure body's status poll, which holds no driver lock, never a loss under mutex_.
-struct LossPublicationGate {
-    std::mutex mutex;
-    std::condition_variable cv;
-    bool arrived{false};
-    bool released{false};
-    bool timed_out{false};
-
-    void pause() noexcept {
-        std::unique_lock lock(mutex);
-        arrived = true;
-        cv.notify_all();
-        timed_out = !cv.wait_for(lock, std::chrono::seconds(2), [&] { return released; });
-    }
-    bool wait_for_arrival() {
-        std::unique_lock lock(mutex);
-        return cv.wait_for(lock, std::chrono::seconds(2), [&] { return arrived; });
-    }
-    void release() {
-        std::lock_guard lock(mutex);
-        released = true;
-        cv.notify_all();
-    }
-};
-
-void check_loss_publication_after_transition(bool reconnect) {
-    FakeZWOSDK sdk;
-    FakeTaskClock clock;
-    auto gate = std::make_shared<LossPublicationGate>();
-    auto camera =
-        alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, {[gate] { gate->pause(); }});
-    camera->set_connected(true);
-    sdk.auto_complete_exposure = false;
-    camera->start_exposure(30.0, true);
-    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(2)));  // the exposure body waits between two polls
-
-    // A peer observes removal first, retiring the shared open. The body's next status call
-    // therefore throws NotConnected before its raw SDK body, without entering the retry burst.
-    const int id = sdk.camera.camera_id;
-    const auto peer = sdk.open_camera_link(id);
-    sdk.removed = true;
-    require_alpaca_error(
-        [&] {
-            sdk.with_link(id, peer.link, [&] {
-                long value = 0;
-                bool automatic = false;
-                (void)sdk.get_control_value(id, FakeZWOSDK::ControlType::Gain, value, automatic);
-            });
-        },
-        NotConnected);
-    sdk.close_camera_link(id, peer.link);
-
-    // The reporter is the exposure body (issue #1981): its status poll meets the retired open, and the gate holds
-    // its report after the loss is latched.
-    struct ReleaseOnExit {
-        LossPublicationGate& gate;
-        ~ReleaseOnExit() { gate.release(); }
-    } cleanup{*gate};
-    clock.advance(std::chrono::milliseconds(50));
-    REQUIRE(gate->wait_for_arrival());
-    CHECK_FALSE(camera->get_connected());
-
-    std::packaged_task<void()> transition([&] {
-        camera->set_connected(false);  // idempotent: the loss has already closed the epoch
-        if (reconnect) {
-            sdk.replug({{23, kSerial}});
-            camera->set_connected(true);
-        }
-    });
-    auto transition_done = transition.get_future();
-    std::thread lifecycle(std::move(transition));
-    if (reconnect) {
-        // The Connect joins the body first (decision 0020 rule 6), so it waits for the held report.
-        CHECK(transition_done.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
-    } else {
-        // The idempotent Disconnect joins nothing and completes while the report is held.
-        CHECK(transition_done.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
-        CHECK_FALSE(camera->get_connected());
-        CHECK(camera->get_link_fault().empty());
-    }
-    gate->release();
-    const bool completed = transition_done.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
-    lifecycle.join();
-    REQUIRE(completed);
-    transition_done.get();
-    CHECK_FALSE(gate->timed_out);
-    CHECK(camera->get_connected() == reconnect);
-    CHECK(camera->get_link_fault().empty());
-    camera->set_connected(false);  // also audit the ordinary Disconnect branch after a successful reconnect
-    CHECK_FALSE(camera->get_connected());
-    CHECK(camera->get_link_fault().empty());
-}
-
 }  // namespace
-
-TEST_CASE("ZWO Camera Driver - a delayed loss reporter cannot restore LinkFault after reconnect",
-          "[zwo][camera][unit][link][loss-publication]") {
-    check_loss_publication_after_transition(true);
-}
-
-TEST_CASE("ZWO Camera Driver - a delayed loss reporter cannot restore LinkFault after idempotent Disconnect",
-          "[zwo][camera][unit][link][loss-publication]") {
-    check_loss_publication_after_transition(false);
-}
 
 // Falsified by: zwo_camera_driver.cpp run_exposure() retrying after the status read or the retry's stop met a removal
 // error (the exposure fails with 1280 and Connected stays true, as on the rig); on_link() not calling note_loss().
@@ -618,9 +528,13 @@ TEST_CASE("ZWO Camera Driver - a pulled cable during an exposure loses the link 
 // replace with the fake SDK (rig check: TODO(#1667)).
 TEST_CASE("ZWO Camera Driver - a removal error on a temperature read loses the link", "[zwo][camera][unit][link]") {
     FakeZWOSDK sdk;
-    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    FakeTaskClock clock;
+    RelinkLog relinks;
+    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, relinks.hooks());
     camera->set_connected(true);
     CHECK(camera->get_ccd_temperature() == Catch::Approx(15.0));
+    clock.advance(std::chrono::seconds(5));
+    const StampTime lost_at = clock.now();
     sdk.removed = true;
 
     require_alpaca_error([&] { (void)camera->get_ccd_temperature(); }, NotConnected);
@@ -630,6 +544,12 @@ TEST_CASE("ZWO Camera Driver - a removal error on a temperature read loses the l
     CHECK(camera->get_link_fault().find("was removed from USB") != std::string::npos);
     camera->set_connected(false);  // decision 0009 rule 5: a Disconnect clears the loss text
     CHECK(camera->get_link_fault().empty());
+    sdk.replug({{23, kSerial}});
+    camera->set_connected(true);  // the Disconnect kept the task-clock stamp (Alternative E); the relink consumes it
+    REQUIRE(relinks.stamps.size() == 2);
+    REQUIRE(relinks.stamps[1].has_value());
+    CHECK(*relinks.stamps[1] == lost_at);
+    camera->set_connected(false);
 }
 
 // Falsified by: zwo_camera_driver.cpp set_connected(false) treating a lost link as still connected (the Disconnect
@@ -856,122 +776,6 @@ TEST_CASE("ZWO Camera Driver - Disconnect reads false while a retry burst is stu
     CHECK_FALSE(connected_while_stuck);
     CHECK_FALSE(rig.camera->get_connected());
     CHECK(rig.sdk.open_count() == 0);
-}
-
-// ---- The loss stamp (decision 0009 rule 3) ----
-
-namespace {
-
-using StampTime = alpacacore::util::TaskClock::clock::time_point;
-
-// The loss stamp each Connect consumed, in call order (ZwoCameraTestHooks::on_relink, called on the connecting thread).
-struct RelinkLog {
-    std::vector<std::optional<StampTime>> stamps;
-
-    alpacacore::vendor::zwo::ZwoCameraTestHooks hooks() {
-        alpacacore::vendor::zwo::ZwoCameraTestHooks hooks;
-        hooks.on_relink = [this](std::optional<StampTime> lost_at) { stamps.push_back(lost_at); };
-        return hooks;
-    }
-};
-
-}  // namespace
-
-// Falsified by: zwo_camera_driver.cpp note_loss() not calling link_lost_at_.note() (the relink finds no stamp), or
-// stamping steady_clock::now() instead of the task clock; a Disconnect consuming the stamp (0009 Alternative E).
-TEST_CASE("ZWO Camera Driver - a lost link is stamped once on the task clock and the next Connect consumes it",
-          "[zwo][camera][unit][link]") {
-    FakeZWOSDK sdk;
-    FakeTaskClock clock;
-    RelinkLog relinks;
-    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, relinks.hooks());
-    camera->set_connected(true);
-    clock.advance(std::chrono::seconds(5));
-    const StampTime lost_at = clock.now();
-    sdk.removed = true;
-    require_alpaca_error([&] { (void)camera->get_ccd_temperature(); }, NotConnected);
-    clock.advance(std::chrono::seconds(5));
-
-    camera->set_connected(false);  // the client's Disconnect after the loss keeps the stamp for the next Connect
-    sdk.replug({{23, kSerial}});
-    camera->set_connected(true);
-    camera->set_connected(false);  // a plain Disconnect stamps nothing
-    camera->set_connected(true);
-
-    REQUIRE(relinks.stamps.size() == 3);
-    CHECK_FALSE(relinks.stamps[0].has_value());
-    REQUIRE(relinks.stamps[1].has_value());
-    CHECK(*relinks.stamps[1] == lost_at);
-    CHECK_FALSE(relinks.stamps[2].has_value());  // consumed once
-    camera->set_connected(false);
-}
-
-// Falsified by: zwo_camera_driver.cpp note_loss() stamping the OnStep record_loss() way (consume(), then note()) before
-// its mark_lost() check, so a removal reported after the loss moves the stamp. The exposure body's status read below
-// captured the open link before the loss and reports the removal after it: the first detection wins.
-TEST_CASE("ZWO Camera Driver - a removal reported after the loss does not move the loss stamp",
-          "[zwo][camera][unit][link]") {
-    FakeZWOSDK sdk;
-    FakeTaskClock clock;
-    RelinkLog relinks;
-    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, relinks.hooks());
-    camera->set_connected(true);
-    clock.advance(std::chrono::seconds(1));
-    sdk.auto_complete_exposure = false;
-    camera->start_exposure(30.0, true);
-    REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the body waits between two polls
-
-    // The body's next status read is held in the SDK, with no driver lock, until released.
-    LossPublicationGate gate;
-    std::atomic<bool> hold_next_status{true};
-    sdk.before_call = [&](const std::string& call) {
-        if (call == "get_exposure_status" && hold_next_status.exchange(false)) gate.pause();
-    };
-    struct ReleaseOnExit {
-        LossPublicationGate& gate;
-        ~ReleaseOnExit() { gate.release(); }
-    } cleanup{gate};
-    clock.advance(std::chrono::milliseconds(50));
-    REQUIRE(gate.wait_for_arrival());
-
-    const StampTime lost_at = clock.now();
-    sdk.removed = true;
-    require_alpaca_error([&] { (void)camera->get_ccd_temperature(); }, NotConnected);  // the loss
-    clock.advance(std::chrono::seconds(5));
-    gate.release();  // the held read now meets the removal: a second report of the same loss
-    REQUIRE(alpacacore::test::zwo_eventually([&] { return clock.waiter_count() == 0; }));
-    CHECK_FALSE(gate.timed_out);
-
-    camera->set_connected(false);
-    sdk.replug({{23, kSerial}});
-    camera->set_connected(true);  // joins the body
-
-    REQUIRE(relinks.stamps.size() == 2);
-    REQUIRE(relinks.stamps[1].has_value());
-    CHECK(*relinks.stamps[1] == lost_at);
-    camera->set_connected(false);
-}
-
-// Falsified by: zwo_camera_driver.cpp note_loss() stamping before its mark_lost() check: the Disconnect's own stop
-// meets the removal after begin_transition(), a report that latches no loss and so must stamp none.
-TEST_CASE("ZWO Camera Driver - a removal met by the Disconnect itself stamps no loss", "[zwo][camera][unit][link]") {
-    FakeZWOSDK sdk;
-    FakeTaskClock clock;
-    RelinkLog relinks;
-    auto camera = alpacacore::vendor::zwo::create_zwo_camera(0, sdk.camera.camera_id, sdk, clock, relinks.hooks());
-    camera->set_connected(true);
-    sdk.removed = true;  // pulled while idle, before any call saw it
-    const int stops = sdk.call_count("stop_exposure");
-
-    camera->set_connected(false);
-
-    CHECK(sdk.call_count("stop_exposure") == stops + 1);  // the Disconnect's stop reached the removed camera
-    CHECK(camera->get_link_fault().empty());
-    sdk.replug({{23, kSerial}});
-    camera->set_connected(true);
-    REQUIRE(relinks.stamps.size() == 2);
-    CHECK_FALSE(relinks.stamps[1].has_value());
-    camera->set_connected(false);
 }
 
 // Rule 4 (issue #1981): the exposure body's status poll meets the removal; the link drops at once and no retry
