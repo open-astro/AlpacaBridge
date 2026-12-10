@@ -459,3 +459,39 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - reconnect clears a failed cove
     CHECK(driver->get_cover_state() == alpacacore::CoverState::Closed);
     driver->set_connected(false);
 }
+
+// #3380: Falsified by: wandererastro_covercalibrator_driver.cpp open_cover() not clearing move_failed_.
+TEST_CASE("WandererAstro CoverCalibrator Driver - an Open clears a failed Close",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer cover(kCoverOpenFrame, std::chrono::milliseconds(50));
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_cover_state() == alpacacore::CoverState::Open);
+    driver->close_cover();  // the fake keeps streaming the open angle, so the Close never arrives
+    step_with_frames(clock, std::chrono::seconds(125));
+    REQUIRE(driver->get_link_fault().empty());
+    REQUIRE(driver->get_cover_state() == alpacacore::CoverState::Error);
+    driver->open_cover();
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Open);
+    CHECK_FALSE(driver->get_cover_moving());
+    driver->set_connected(false);
+}
+
+// #3380: Falsified by: wandererastro_covercalibrator_driver.cpp open_cover() not stamping command_at_ with the
+// clock time of the command.
+TEST_CASE("WandererAstro CoverCalibrator Driver - the move bound counts from the Open, not from the clock start",
+          "[wandererastro][covercalibrator][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the driver
+    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(50));
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, cover.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    step_with_frames(clock, std::chrono::seconds(300));  // the clock is well past the bound before the Open
+    REQUIRE(driver->get_link_fault().empty());
+    driver->open_cover();
+    CHECK(driver->get_cover_state() == alpacacore::CoverState::Moving);
+    CHECK(driver->get_cover_moving());
+    driver->set_connected(false);
+}
