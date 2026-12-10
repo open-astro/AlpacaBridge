@@ -65,9 +65,7 @@ struct CoverLink {
         return alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, port, 19200, clock);
     }
     // The first frame's reading, live from the stream.
-    static void require_live(Driver& driver) {
-        REQUIRE(driver.get_cover_state() == alpacacore::CoverState::Closed);
-    }
+    static void require_live(Driver& driver) { REQUIRE(driver.get_cover_state() == alpacacore::CoverState::Closed); }
     static void check_replugged(Driver& driver, const FakeSerialStreamer&) {
         CHECK(driver.get_cover_state() == alpacacore::CoverState::Open);
     }
