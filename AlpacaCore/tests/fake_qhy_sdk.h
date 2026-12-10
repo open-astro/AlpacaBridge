@@ -31,6 +31,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "fake_timed_completion.h"
@@ -178,6 +179,21 @@ public:
     void clear_fail_from() {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
         sync_.failing_fn.clear();
+    }
+
+    /// Like remove_from, but locked, so a case may set and clear it while the driver's workers run (issue #3254).
+    void remove_now(const std::string& fn) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.removing_fn = fn;
+    }
+
+    /// A bare USB pull (issue #3254): every later call except enumerate_cameras(), is_camera_listed() and
+    /// close_camera() throws the generic DriverException, as the SDK's QHYCCD_ERROR does on the rig (#1985), and the
+    /// camera list holds nothing.
+    /// Locked, so a case may pull and restore the camera while the driver's workers run.
+    void set_pulled(bool pulled) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.pulled = pulled;
     }
 
     /// Test-only hook, run at the top of every forward (open-astro#339).
@@ -391,7 +407,23 @@ public:
     std::vector<QHYCameraInfo> enumerate_cameras() override {
         hit("enumerate_cameras");
         require_resource();
+        {
+            std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+            if (sync_.pulled) return {};
+        }
         return cameras;
+    }
+
+    // Issue #3254. The real wrapper throws when the scan itself failed (set throw_from "is_camera_listed"), and a
+    // pulled camera is not listed.
+    bool is_camera_listed(const std::string& camera_id) override {
+        hit("is_camera_listed");
+        require_resource();
+        {
+            std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+            if (sync_.pulled) return false;
+        }
+        return known_id(camera_id);
     }
 
     bool get_camera_model(const std::string& camera_id, std::string& model) override {
@@ -831,6 +863,8 @@ private:
     // across, and the moved-from object stays fully usable.
     struct Sync {
         mutable std::mutex calls_mutex;
+        bool pulled = false;
+        std::string removing_fn;
         std::string failing_fn;  // fail_from(), guarded by calls_mutex
 
         Sync() = default;
@@ -865,10 +899,20 @@ private:
         bool failing = false;
         {
             std::lock_guard<std::mutex> lock(sync_.calls_mutex);
-            failing = sync_.failing_fn == fn;
+            failing = sync_.failing_fn == fn ||
+                      (sync_.pulled && std::string_view(fn) != "enumerate_cameras" &&
+                       std::string_view(fn) != "is_camera_listed" && std::string_view(fn) != "close_camera");
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);
+        }
+        bool removing = false;
+        {
+            std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+            removing = !sync_.removing_fn.empty() && sync_.removing_fn == fn;
+        }
+        if (removing) {
+            throw AlpacaException(std::string(fn) + " failed (code=0xfffffffd)", AlpacaError::NotConnected);
         }
         if (remove_from.count(fn) != 0) {
             throw AlpacaException(std::string(fn) + " failed (code=0xfffffffd)", AlpacaError::NotConnected);
