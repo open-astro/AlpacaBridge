@@ -1865,11 +1865,25 @@ TEST_CASE(
         step_virtual(clock);
     }
     REQUIRE(st->nudge_starts.load() == 1);
-    std::thread writer([&] { driver->set_tracking(false); });  // queued behind the move: goes out after its stop
+    // Step virtual time only once the write holds its ticket: until then the move can end and the landing finish
+    // first, and the write would not be queued behind it.
+    std::atomic<std::thread::id> writer_id{};
+    std::atomic<bool> ticketed{false};
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (std::this_thread::get_id() == writer_id.load()) ticketed.store(true);
+    });
+    std::thread writer([&] {
+        writer_id.store(std::this_thread::get_id());
+        driver->set_tracking(false);  // queued behind the move: goes out after its stop
+    });
+    while (!ticketed.load() && Clock::now() < deadline) {
+        std::this_thread::yield();
+    }
     while (driver->get_slewing() && Clock::now() < deadline) {
         step_virtual(clock);
     }
     writer.join();
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
     CHECK_FALSE(driver->get_slewing());
     // With tracking off the RA drifts east at sidereal rate, so the next round moves RA again.
     const auto wire = st->wire_log();
