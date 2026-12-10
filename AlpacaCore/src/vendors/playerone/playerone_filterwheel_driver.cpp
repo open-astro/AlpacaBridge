@@ -25,6 +25,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -215,6 +216,9 @@ public:
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         ensure_connected();
+        if (after_connected_check_for_testing_) {
+            after_connected_check_for_testing_();
+        }
         int handle = -1;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -265,6 +269,10 @@ public:
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_.consume_lost_at();
+    }
+
+    void set_after_connected_check_for_testing(std::function<void()> hook) {
+        after_connected_check_for_testing_ = std::move(hook);
     }
 
 private:
@@ -426,6 +434,7 @@ private:
 
     PlayerOnePWSDK& sdk_;
     util::TaskClock& clock_;
+    std::function<void()> after_connected_check_for_testing_;  // set before any call; see the free function
     int device_number_;
     int wheel_index_;
     // Under mutex_; mutable: a staleness loss found by the const Position getter closes the wheel.
@@ -459,6 +468,10 @@ std::unique_ptr<FilterWheelDriver> create_playerone_filterwheel(int device_numbe
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {
     return dynamic_cast<PlayerOnePWFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_after_connected_check_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
+    dynamic_cast<PlayerOnePWFilterWheelDriver&>(driver).set_after_connected_check_for_testing(std::move(hook));
 }
 
 }  // namespace alpacacore::vendor::playerone
