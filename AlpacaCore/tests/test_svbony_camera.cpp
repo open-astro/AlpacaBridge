@@ -2151,6 +2151,27 @@ TEST_CASE("SVBONY Camera Driver - a PulseGuide whose drain cannot start changes 
     CHECK(pulses[0].direction == alpacacore::vendor::svbony::SVBGuideDirection::South);
 }
 
+// Decision 0009 rule 3: a loss is applied once. The exposure body's removal, on the link a getter already lost,
+// keeps the getter's reason, and the body closes the dead handle on its way out.
+TEST_CASE("SVBONY Camera Driver - a second removal on a lost link keeps the first reason",
+          "[svbony][camera][unit][fake-sdk][link]") {
+    alpacacore::test::FakeSVBSDK sdk;
+    auto camera = svbony_connected_camera(sdk);
+    ReleaseReadOnExit release{sdk};
+    sdk.block_video_data();
+    camera->start_exposure(0.001, true);
+    REQUIRE(sdk.wait_for_video_data(2s));
+    sdk.fail_with_removal("get_control_value");
+    CHECK(error_of([&] { (void)camera->get_gain(); }).first == alpacacore::AlpacaError::NotConnected);
+    CHECK(sdk.call_count("close_camera") == 0);  // the body is still in its read
+
+    sdk.remove_during_held_read();
+    sdk.release_video_data();
+    REQUIRE(wait_until([&] { return sdk.call_count("close_camera") == 1; }));
+    CHECK(camera->get_link_fault() == "get_control_value: SVB_ERROR_CAMERA_REMOVED");
+    CHECK(sdk.open_count() == 0);
+}
+
 // The close a lost-link exposure body makes on its way out runs in a destructor, which must not throw: a close that
 // throws what is no std::exception is swallowed there, and the Disconnect of the lost camera completes.
 TEST_CASE("SVBONY Camera Driver - an exposure body's close that throws a non-std exception is swallowed",
