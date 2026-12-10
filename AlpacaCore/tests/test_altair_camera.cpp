@@ -16,15 +16,18 @@
 // and the connected cases are deterministic. The fake camera mirrors the
 // ALTAIR178M3 the driver was validated on: mono, uncooled, ST4.
 
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/altair/altair_camera_driver.h>
 #include <alpacacore/version.h>
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
 #include <thread>
 
+#include "../src/catalog/builtin_descriptors.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_touptek_sdk.h"
@@ -215,6 +218,23 @@ TEST_CASE("Altair Camera Driver - Connect refuses a missing camera", "[altair][c
     auto second = alpacacore::vendor::altair::create_altair_camera(0, 1, fake_one);
     require_alpaca_error([&]() { second->set_connected(true); }, AlpacaError::InvalidValue);
     CHECK(fake_one.physical_opens == 0);
+}
+
+// The catalog factory hands the entry's cameraIndex to the driver: index 1 of two cameras opens the second one, where
+// a fixed 0 would open the first and any index past the two would refuse the connect.
+TEST_CASE("Altair Camera Driver - the catalog factory opens the configured cameraIndex", "[altair][camera][unit]") {
+    auto fake = make_fake_with_178m();
+    fake.cameras.push_back(altair_178m("altair-178m-1"));
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_altair_schema(catalog);
+    alpacacore::catalog::register_altair_camera_factory(catalog, fake);
+    alpacacore::catalog::DeviceConfig config;
+    config.set("cameraIndex", std::int64_t{1});
+
+    auto driver = catalog.create(alpacacore::catalog::DeviceKey{"altair", alpacacore::DeviceType::Camera}, config, 0);
+    driver->set_connected(true);
+    CHECK(fake.last_opened_id == "altair-178m-1");
+    driver->set_connected(false);
 }
 
 TEST_CASE("Altair Camera Driver - Unsupported actions", "[altair][camera][unit]") {

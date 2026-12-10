@@ -41,6 +41,9 @@ namespace alpacacore::catalog {
 
 void register_altair_schema(DeviceCatalog& catalog);
 void register_altair_factory(DeviceCatalog& catalog);
+// The Altair camera factory over `sdk`. register_altair_factory() passes the process-wide SDK; a test passes a fake
+// (defined in altair_catalog.cpp, so only with ALPACACORE_ENABLE_ALTAIR).
+void register_altair_camera_factory(DeviceCatalog& catalog, vendor::touptek::ToupTekSDK& sdk);
 void register_astroasis_schema(DeviceCatalog& catalog);
 void register_astroasis_factory(DeviceCatalog& catalog);
 void register_deepskydad_schema(DeviceCatalog& catalog);
