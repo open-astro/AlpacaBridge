@@ -56,13 +56,20 @@ void put_le16(Bytes& out, std::uint16_t v) {
 // The unit's side of the advert: model BE16, GUID, battery, reset mark BE16, XOR salt, salt, CRC LE, RC4.
 Bytes encode_service_data(std::string_view serial, std::uint16_t model, const std::array<std::uint8_t, 6>& guid,
                           std::uint8_t battery, std::uint16_t reset_mark, std::uint8_t salt) {
-    Bytes p;
-    p.push_back(static_cast<std::uint8_t>(model >> 8));
-    p.push_back(static_cast<std::uint8_t>(model & 0xFF));
-    p.insert(p.end(), guid.begin(), guid.end());
-    p.push_back(battery);
-    p.push_back(static_cast<std::uint8_t>(reset_mark >> 8));
-    p.push_back(static_cast<std::uint8_t>(reset_mark & 0xFF));
+    // One list, not insert then push_back: GCC 13 at -O3 reports a false -Wstringop-overflow on that (nightly
+    // 2026-12-09). Reserved for the salt and CRC appended below.
+    Bytes p{static_cast<std::uint8_t>(model >> 8),
+            static_cast<std::uint8_t>(model & 0xFF),
+            guid[0],
+            guid[1],
+            guid[2],
+            guid[3],
+            guid[4],
+            guid[5],
+            battery,
+            static_cast<std::uint8_t>(reset_mark >> 8),
+            static_cast<std::uint8_t>(reset_mark & 0xFF)};
+    p.reserve(p.size() + 3);
     for (auto& b : p) b ^= salt;
     p.push_back(salt);
     put_le16(p, crc16_modbus(p));

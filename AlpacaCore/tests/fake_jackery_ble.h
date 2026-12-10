@@ -53,6 +53,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -108,13 +109,20 @@ public:
         for (std::size_t i = 1; i < serial.size(); ++i) {
             advert.manufacturer.push_back(static_cast<std::uint8_t>(serial[i]));
         }
-        Bytes p;
-        p.push_back(static_cast<std::uint8_t>(model >> 8));
-        p.push_back(static_cast<std::uint8_t>(model & 0xFF));
-        p.insert(p.end(), guid.begin(), guid.end());
-        p.push_back(battery);
-        p.push_back(static_cast<std::uint8_t>(reset_mark >> 8));
-        p.push_back(static_cast<std::uint8_t>(reset_mark & 0xFF));
+        // One list, not insert then push_back: GCC 13 at -O3 reports a false -Wstringop-overflow on that (nightly
+        // 2026-12-09). Reserved for the salt and CRC appended below.
+        Bytes p{static_cast<std::uint8_t>(model >> 8),
+                static_cast<std::uint8_t>(model & 0xFF),
+                guid[0],
+                guid[1],
+                guid[2],
+                guid[3],
+                guid[4],
+                guid[5],
+                battery,
+                static_cast<std::uint8_t>(reset_mark >> 8),
+                static_cast<std::uint8_t>(reset_mark & 0xFF)};
+        p.reserve(p.size() + 3);
         constexpr std::uint8_t salt = 0x5A;
         for (auto& b : p) b ^= salt;
         p.push_back(salt);
@@ -407,9 +415,16 @@ private:
             }
         }
         if (mid_reply_push_) {
-            const Bytes push = push_frame_locked(*mid_reply_push_);
+            Bytes push = push_frame_locked(*mid_reply_push_);
             mid_reply_push_.reset();
-            frames.insert(frames.begin() + 1, push);
+            // The push goes after the first page (frames is never empty). Built by appending, not by
+            // vector::insert: GCC 13 at -O3 reports a false -Warray-bounds inside insert here (nightly 2026-12-09).
+            std::vector<Bytes> with_push;
+            with_push.reserve(frames.size() + 1);
+            with_push.push_back(std::move(frames.front()));
+            with_push.push_back(std::move(push));
+            std::move(frames.begin() + 1, frames.end(), std::back_inserter(with_push));
+            return with_push;
         }
         return frames;
     }
