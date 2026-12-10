@@ -523,6 +523,45 @@ TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A connect after a lost link sta
     CHECK(rig.driver->get_device_firmware() == std::nullopt);
 }
 
+// Falsified by: deepskydad_covercalibrator_driver.cpp delete the link_lost_at_.note(clock_.now()) call in the
+// on_lost callback (no stamp at the loss).
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - A lost link is stamped once on the task clock",
+          "[deepskydad][covercalibrator][fake][link-lost]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    CHECK_FALSE(dsd::consume_link_lost_at_for_testing(*rig.driver).has_value());
+
+    rig.panel.unplug();
+    rig.clock.advance(kPeriod);
+    REQUIRE(rig.clock.wait_for_woken_settled(kBound));
+    REQUIRE_FALSE(rig.driver->get_connected());
+    const auto lost_at = rig.clock.now();
+    // get_connected() drops when the wrapper sees the port gone, a beat before the poll thread runs on_lost.
+    std::optional<std::chrono::steady_clock::time_point> stamp;
+    for (auto give_up = std::chrono::steady_clock::now() + kBound;
+         !stamp && std::chrono::steady_clock::now() < give_up;)
+        if (!(stamp = dsd::consume_link_lost_at_for_testing(*rig.driver))) std::this_thread::yield();
+    CHECK(stamp == lost_at);
+    rig.clock.advance(std::chrono::minutes(5));
+    require_alpaca_error([&] { rig.driver->calibrator_off(); }, AlpacaError::NotConnected);  // a later call
+    CHECK_FALSE(dsd::consume_link_lost_at_for_testing(*rig.driver).has_value());             // stamped once, not again
+}
+
+// Falsified by: deepskydad_covercalibrator_driver.cpp delete the link_lost_at_.consume() call in set_connected (the
+// relink keeps the stamp).
+TEST_CASE("Deep Sky Dad CoverCalibrator Driver - The next Connect clears a loss stamp left unconsumed",
+          "[deepskydad][covercalibrator][fake][link-lost]") {
+    Rig rig;
+    REQUIRE(rig.connect());
+    rig.panel.unplug();
+    rig.clock.advance(kPeriod);
+    REQUIRE(rig.clock.wait_for_woken_settled(kBound));
+    REQUIRE_FALSE(rig.driver->get_connected());
+    // The relink consumes the stamp before it opens the port, so even a Connect the pulled port refuses clears it.
+    require_alpaca_error([&] { rig.driver->set_connected(true); }, AlpacaError::NotConnected);
+    CHECK_FALSE(dsd::consume_link_lost_at_for_testing(*rig.driver).has_value());
+}
+
 TEST_CASE("Deep Sky Dad CoverCalibrator Driver - Auto-detect by index refuses an empty scan and an index past it",
           "[deepskydad][covercalibrator][fake]") {
     FakeDeepSkyDadFlatPanel panel;

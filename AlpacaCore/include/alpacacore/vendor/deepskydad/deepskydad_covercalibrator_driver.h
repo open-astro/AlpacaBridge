@@ -19,6 +19,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -44,6 +45,9 @@ std::unique_ptr<CoverCalibratorDriver> create_deepskydad_covercalibrator_deferre
 
 /// The scan body of the by-index factory: the port of the @p panel_index-th panel found.
 FlatPanelConnectionConfig resolve_deepskydad_flatpanel_by_index(int panel_index);
+
+/// Test seam (decision 0009 rule 3): reads and clears when the link was last lost, on the driver's task clock.
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver);
 
 /// Test seam (#2942): replaces the thread a Deep Sky Dad driver's connect and disconnect tasks run on, so a
 /// test can hold a task before it starts. Set it before the first connect. Other drivers are left alone.

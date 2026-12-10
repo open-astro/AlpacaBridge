@@ -15,6 +15,7 @@
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
@@ -65,6 +66,8 @@ public:
               // A port the wrapper saw gone is already released; its disconnect() would clear the
               // loss reason get_link_fault() keeps until the next Connect or Disconnect (decision 0009 rule 5).
               [this] {
+                  // Every loss ends here, once: a command that saw the port gone is found by the next poll.
+                  link_lost_at_.note(clock_.now());
                   if (protocol_.link_alive()) protocol_.disconnect();
               }) {}
 
@@ -143,6 +146,8 @@ public:
         if (connected_.load()) {
             teardown_locked();  // a lost link: start from a clean driver
         }
+        // After the teardown joined the poll, so a late on_lost cannot stamp past it (decision 0009 rule 3).
+        (void)link_lost_at_.consume();
         std::string firmware;
         util::connect_resolved(
             config_, resolved_, resolver_,
@@ -259,6 +264,10 @@ public:
 
     void set_connect_task_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));
+    }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_lost_at_.consume();
     }
 
     // --- Cover ---
@@ -424,6 +433,7 @@ private:
     std::atomic<bool> connected_{false};
     std::atomic<bool> model_known_{false};  // set once a handshake has read the model; kept across a disconnect
     DeepSkyDadFlatPanelProtocolWrapper protocol_;
+    util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3; consumed by the next Connect
 
     // Lock order: transition_mutex_ -> command_mutex_ (an I/O-level lock: the command's wire
     // exchange and its state commit) -> mutex_ (short state leaf). Getters take mutex_ only.
@@ -461,6 +471,10 @@ std::unique_ptr<CoverCalibratorDriver> create_deepskydad_covercalibrator_deferre
     }
     return std::make_unique<DeepSkyDadCoverCalibratorDriver>(device_number, FlatPanelConnectionConfig{},
                                                              std::move(resolver), clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver) {
+    return dynamic_cast<DeepSkyDadCoverCalibratorDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
