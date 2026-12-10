@@ -1989,6 +1989,49 @@ TEST_CASE("ZWO goto-safety - a configured 20 s cap stops a MoveAxis at 20 s, not
     CHECK(message.find("ran 20 s, the longest allowed") != std::string::npos);
 }
 
+// #3409: a jog that starts while the other axis holds a saved Tracking state keeps none of its own, so that state must
+// outlive the other axis's cap stop, which is the same handover as MoveAxis(axis, 0).
+TEST_CASE("ZWO goto-safety - a MoveAxis cap stop on one axis leaves Tracking to be restored by the other axis",
+          "[zwo][telescope][async][goto-safety][motion-limits]") {
+    Rig rig;
+    rig.connect();
+    rig.driver->set_move_axis_time_limit(std::chrono::seconds(20));
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));
+    rig.mount.set_tracking(false);  // as the jogs drop it on the mount
+    run_polls(rig, std::chrono::seconds(10));
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));  // renewed: only RA's 20 s runs out below
+    run_polls(rig, std::chrono::seconds(12), std::chrono::milliseconds(250));
+    REQUIRE(wait_until([&] { return rig.mount.count(":Qe") == 1 && rig.mount.count(":Qw") == 1; }, 5s));
+    CHECK(rig.mount.count(":Qn") == 0);  // Dec still jogs
+    REQUIRE_FALSE(rig.mount.tracking());
+    const int enables = rig.mount.count(":Te");
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 0.0));
+    CHECK(rig.mount.count(":Te") == enables + 1);
+    CHECK(rig.mount.tracking());
+}
+
+// #3409: the stop of a jog whose time limit cannot start hands the saved Tracking state over the same way.
+TEST_CASE("ZWO goto-safety - a refused MoveAxis cap start on one axis leaves Tracking to be restored by the other axis",
+          "[zwo][telescope][async][goto-safety][motion-limits]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));
+    rig.mount.set_tracking(false);              // as the jogs drop it on the mount
+    rig.tick(std::chrono::milliseconds(2500));  // outlasts the 2 s tracking cache: the restore asks the mount
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
+    });
+    CHECK_THROWS(rig.driver->move_axis(0, 1.0));  // the renewal's cap cannot start: RA is stopped, Dec still jogs
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(
+        *rig.driver, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    const int enables = rig.mount.count(":Te");
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 0.0));
+    CHECK(rig.mount.count(":Te") == enables + 1);
+    CHECK(rig.mount.tracking());
+}
+
 // #2856: the cap's stop ends the MoveAxis in the lease book, so a later slew no route started gets the configured
 // silence interval.
 TEST_CASE("ZWO goto-safety - a MoveAxis cap stop ends that MoveAxis in the lease book",

@@ -861,7 +861,8 @@ TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read at 
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
     const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
-    alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20), std::chrono::seconds(60));
+    // A line that is no status keeps the probe reading, so the first counted read says it is past open().
+    alpacacore::test::FakeSerialStreamer cover("noise\n", std::chrono::milliseconds(20));
     const std::string port = cover.slave_path();
     tree.add_linked_port("ttyUSB0", port, "1a86", "", "USB Serial");
     g_cover_probe_reads.store(0);
@@ -872,7 +873,8 @@ TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read at 
     } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
 
     auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_ports(); });
-    REQUIRE(wait_until([&] { return alpacacore::util::is_serial_port_in_use(port); }, std::chrono::seconds(5)));
+    // Not the registry claim: a cut between the claim and open() leaves the probe nothing to read.
+    REQUIRE(wait_until([] { return g_cover_probe_reads.load() > 0; }, std::chrono::seconds(5)));
     cover.sever_link();
     CHECK(scan.get().empty());
     // A 50 ms pause per failed read over the 2.5 s window is about 50 reads; a spin makes tens of thousands.

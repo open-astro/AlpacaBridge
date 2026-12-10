@@ -1532,7 +1532,11 @@ public:
         std::optional<bool> tracking_before_move;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!manual_axis_slewing_[axis]) {
+            // With the other axis already jogging and holding a saved state, the cache is the Tracking that jog
+            // dropped: saving it would override the saved one (#3409).
+            const int other = 1 - axis;
+            if (!manual_axis_slewing_[axis] &&
+                !(manual_axis_slewing_[other] && manual_axis_tracking_restore_[other].has_value())) {
                 if (tracking_state_valid_) {
                     tracking_before_move = tracking_state_cached_;
                 }
@@ -1637,12 +1641,22 @@ public:
         if (!other_axis_jogging) protocol_.abort_motion();
         std::lock_guard<std::mutex> lock(mutex_);
         manual_axis_slewing_[axis] = false;
-        manual_axis_tracking_restore_[axis] = std::nullopt;
+        hand_tracking_restore_to_other_axis_locked(axis);
         // As MoveAxis(axis, 0) ends the window (decision 0022 rule 2): with the other axis still jogging no ":Q" went
         // out and that jog keeps it.
         if (!other_axis_jogging) slew_hold_.clear();
         write_frame_locked();
         return true;
+    }
+
+    // `axis` stops jogging: its saved Tracking state goes to the other axis while that one still jogs, as MoveAxis
+    // (axis, 0) hands it over, because a later jog saves none while the other holds one (#3409). Caller holds mutex_.
+    void hand_tracking_restore_to_other_axis_locked(int axis) {
+        const int other = 1 - axis;
+        if (manual_axis_slewing_[other] && !manual_axis_tracking_restore_[other].has_value()) {
+            manual_axis_tracking_restore_[other] = manual_axis_tracking_restore_[axis];
+        }
+        manual_axis_tracking_restore_[axis] = std::nullopt;
     }
 
     // True while the cap body of `axis` still owns its move: not cancelled or superseded, connected and the axis still
@@ -1744,7 +1758,7 @@ public:
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
         manual_axis_slewing_[axis] = false;
-        manual_axis_tracking_restore_[axis] = std::nullopt;
+        hand_tracking_restore_to_other_axis_locked(axis);
         write_frame_locked();
         ALPACA_LOG_INFO("ZWO", last_slew_error_);
     }
