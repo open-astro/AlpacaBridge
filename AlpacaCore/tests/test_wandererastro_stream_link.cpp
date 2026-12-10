@@ -1,0 +1,428 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+// The link cases the WandererAstro cover, filter wheel and box share (issue #2690): serial ownership (#1202) and
+// decision 0009 link loss (#1988, #2262). The three drivers read their frames through one
+// wandererastro_stream_session, so each case body is written once and run over a traits struct that says how to
+// build the driver, which frames the pty fake streams and what each device reads and refuses. Device-specific
+// link cases (the hangup-mid-wait Connect, the frame parsers, the write paths) stay in each driver's own file.
+
+#include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
+#include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_box_switch_driver.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_covercalibrator_driver.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_driver.h>
+
+#include <chrono>
+#include <memory>
+#include <string>
+#include <thread>
+
+#include "catch2_compat.h"
+#include "driver_rig.h"
+#include "fake_pty_write.h"
+#include "fake_serial_streamer.h"
+#include "fake_task_clock.h"
+#include "wandererastro_serial_ownership_helpers.h"
+#include "wandererastro_streamer_helpers.h"
+
+namespace {
+
+namespace AlpacaError = alpacacore::AlpacaError;
+using alpacacore::test::FakeSerialStreamer;
+using alpacacore::test::FakeTaskClock;
+using alpacacore::test::require_alpaca_error;
+using alpacacore::test::wait_until;
+using alpacacore::test::wanderer::advance_one_pass;
+using alpacacore::test::wanderer::drain_after_mute;
+using std::chrono::milliseconds;
+
+// Every trait names: the driver type, the frame the fake streams (kFrame), a frame from another unit of the same
+// device (kReplugFrame, so a reconnect shows which unit answered), bytes that never parse (kGarbage), a factory
+// with and without an injected clock, and the device-specific reads the shared bodies call.
+
+struct CoverLink {
+    using Driver = alpacacore::CoverCalibratorDriver;
+    // <model>A<fw>A<closePos>A<openPos>A<curPos>A<voltage>A<brightness>A<dew>A<asiair>
+    static constexpr const char* kFrame = "WandererCoverV4ProA20240301A10.0A270.0A10.0A12.5A0A0A0\n";
+    static constexpr const char* kReplugFrame = "WandererCoverV4ProA20240301A10.0A270.0A270.0A12.5A0A0A0\n";
+    static constexpr const char* kGarbage = "garbage\n";
+
+    static std::unique_ptr<Driver> make(const std::string& port) {
+        return alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, port);
+    }
+    static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
+        return alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, port, 19200, clock);
+    }
+    // The first frame's reading, live from the stream.
+    static void require_live(Driver& driver) {
+        REQUIRE(driver.get_cover_state() == alpacacore::CoverState::Closed);
+    }
+    static void check_replugged(Driver& driver, const FakeSerialStreamer&) {
+        CHECK(driver.get_cover_state() == alpacacore::CoverState::Open);
+    }
+    // A command the driver writes to the device.
+    static void command(Driver& driver) { driver.open_cover(); }
+    // Faulted, not lost: Connected stays true, CoverState reads Unknown and commands refuse with DriverException.
+    static void require_faulted(Driver& driver) {
+        CHECK(driver.get_cover_state() == alpacacore::CoverState::Unknown);
+        require_alpaca_error([&]() { driver.open_cover(); }, AlpacaError::DriverException);
+    }
+    // Every operational member answers NotConnected over a lost link, before any cache or fault check; the name is
+    // static and keeps answering, and DeviceState is the empty list.
+    static void require_lost(Driver& driver) {
+        CHECK_FALSE(driver.get_connected());
+        require_alpaca_error([&]() { (void)driver.get_cover_state(); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { (void)driver.get_cover_moving(); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { (void)driver.get_calibrator_state(); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { (void)driver.get_brightness(); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { (void)driver.get_max_brightness(); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { driver.open_cover(); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { driver.halt_cover(); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { driver.calibrator_on(10); }, AlpacaError::NotConnected);
+        CHECK(driver.get_name() == "WandererAstro WandererCover V4");
+        CHECK(driver.get_device_state().empty());
+    }
+};
+
+struct WheelLink {
+    using Driver = alpacacore::FilterWheelDriver;
+    // <model>A<fw>A<position>A<letters>A<8 per-filter fields>A<deviceID>A
+    static constexpr const char* kFrame = "WSFW368A20260124A3ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n";
+    static constexpr const char* kReplugFrame = "WSFW368A20260124A5ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n";
+    static constexpr const char* kGarbage = "ZZZZZZ\r";
+
+    static std::unique_ptr<Driver> make(const std::string& port) {
+        return alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, port);
+    }
+    static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
+        return alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, port, 19200, clock);
+    }
+    static void require_live(Driver& driver) { REQUIRE(driver.get_position() == 2); }
+    static void check_replugged(Driver& driver, const FakeSerialStreamer& replugged) {
+        CHECK(driver.get_position() == 4);  // the replugged wheel's slot 5, not the old cache
+        // The Connect homed the replugged wheel, as every Connect does.
+        REQUIRE(replugged.wait_for_quiet(std::chrono::seconds(5)));
+        CHECK(replugged.received("1500002"));
+    }
+    static void command(Driver& driver) { driver.set_position(5); }
+    // Faulted, not lost: Connected stays true and Position refuses with DriverException.
+    static void require_faulted(Driver& driver) {
+        require_alpaca_error([&]() { (void)driver.get_position(); }, AlpacaError::DriverException);
+    }
+    // Position and moves answer NotConnected over a lost link, before the fault check or the cache; names and
+    // offsets are driver-side and keep answering, and DeviceState is the empty list.
+    static void require_lost(Driver& driver) {
+        CHECK_FALSE(driver.get_connected());
+        require_alpaca_error([&]() { (void)driver.get_position(); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { driver.set_position(5); }, AlpacaError::NotConnected);
+        CHECK(driver.get_names().size() == 8);
+        CHECK(driver.get_focus_offsets().size() == 8);
+        CHECK(driver.get_device_state().empty());
+    }
+};
+
+struct BoxLink {
+    using Driver = alpacacore::SwitchDriver;
+    // 22 'A'-terminated fields after the identity token; field 14 is the input voltage (13.1 V here, 12.4 V in the
+    // replug frame).
+    static constexpr const char* kFrame =
+        "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A13.10A1A1A1A1A1A1A0A0A0A1A1A120A\n";
+    static constexpr const char* kReplugFrame =
+        "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A12.40A1A1A1A1A1A1A0A0A0A1A1A120A\n";
+    static constexpr const char* kGarbage = "garbageA";
+
+    static std::unique_ptr<Driver> make(const std::string& port) {
+        return alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, port);
+    }
+    static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
+        return alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, port, 19200, clock);
+    }
+    static void require_live(Driver& driver) { REQUIRE(driver.get_switch_value(14) == 13.1); }
+    static void check_replugged(Driver& driver, const FakeSerialStreamer&) {
+        CHECK(driver.get_switch_value(14) == 12.4);  // the replugged box's frame, not the old cache
+    }
+    static void command(Driver& driver) { driver.set_switch(7, false); }
+    // Faulted, not lost: Connected stays true and reads refuse with DriverException.
+    static void require_faulted(Driver& driver) {
+        require_alpaca_error([&]() { (void)driver.get_switch_value(14); }, AlpacaError::DriverException);
+    }
+    // Every operational member answers NotConnected over a lost link, before any cache or fault check; MaxSwitch is
+    // static and keeps answering, and DeviceState is the empty list.
+    static void require_lost(Driver& driver) {
+        CHECK_FALSE(driver.get_connected());
+        require_alpaca_error([&]() { (void)driver.get_switch_value(14); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { (void)driver.get_switch(7); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { driver.set_switch(7, true); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { driver.set_switch_value(10, 128.0); }, AlpacaError::NotConnected);
+        require_alpaca_error([&]() { (void)driver.get_can_write(7); }, AlpacaError::NotConnected);
+        CHECK(driver.get_max_switch() == 24);
+        CHECK(driver.get_device_state().empty());
+    }
+};
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Serial ownership (issue #1202): the link claims its port, releases it, and puts back line settings another
+// program changed.
+// ---------------------------------------------------------------------------
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp connect skipping the
+// SerialPortClaim acquire, so a port another device holds is opened.
+TEMPLATE_TEST_CASE("WandererAstro stream link - refuses a port another device holds (issue #1202)",
+                   "[wandererastro][serial][issue1202]", CoverLink, WheelLink, BoxLink) {
+    namespace util = alpacacore::util;
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(300));
+    const speed_t before = alpacacore::test::wanderer::line_speed(fake.keepalive_fd());
+    auto claim = util::SerialPortClaim::acquire(fake.slave_path(), util::SerialClaimKind::Link, "Other device");
+    REQUIRE(claim);
+
+    auto driver = TestType::make(fake.slave_path());
+    const std::string error = alpacacore::test::wanderer::connect_error([&] { driver->set_connected(true); });
+    CHECK(error.find("Other device") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    // Refused before the open: the holder's line settings are untouched.
+    CHECK(alpacacore::test::wanderer::line_speed(fake.keepalive_fd()) == before);
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp disconnect not releasing the
+// serial claim, so the port stays in use after the Disconnect.
+TEMPLATE_TEST_CASE("WandererAstro stream link - holds its port while connected and releases it (issue #1202)",
+                   "[wandererastro][serial][issue1202]", CoverLink, WheelLink, BoxLink) {
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(300));
+    auto driver = TestType::make(fake.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+    driver->set_connected(false);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+    // TIOCEXCL and the claim are both gone: the same port connects again.
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp the reader pacing its read on
+// VTIME instead of keeping VMIN=1 reads stoppable, so a Disconnect on a retuned silent link never returns.
+TEMPLATE_TEST_CASE("WandererAstro stream link - Disconnect returns after the port is retuned to VMIN=1 (issue #1202)",
+                   "[wandererastro][serial][issue1202]", CoverLink, WheelLink, BoxLink) {
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(300));
+    auto driver = TestType::make(fake.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    // A silent link under a blocking-read retune: a VTIME-paced reader would
+    // park in read() and never see its stop flag.
+    fake.set_muted(true);
+    REQUIRE(fake.wait_for_quiet(std::chrono::seconds(5)));
+    alpacacore::test::wanderer::retune_to_blocking_read(fake.keepalive_fd());
+    std::this_thread::sleep_for(milliseconds(1200));
+
+    CHECK(alpacacore::test::wanderer::returns_within([&] { driver->set_connected(false); }, std::chrono::seconds(3),
+                                                     [&] { fake.set_muted(false); }));
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp the link-fault path not
+// restoring the line settings (the saved speed) before it ends the link.
+TEMPLATE_TEST_CASE("WandererAstro stream link - link fault restores retuned line settings (issue #1202)",
+                   "[wandererastro][serial][issue1202]", CoverLink, WheelLink, BoxLink) {
+    FakeTaskClock clock;  // outlives the driver
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(50));
+    auto driver = TestType::make(fake.slave_path(), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(alpacacore::test::wanderer::line_speed(fake.keepalive_fd()) == B19200);
+
+    // Bytes keep arriving but no frame parses (the wrong baud's garbage), so no
+    // read ever times out and tty_read()'s own restore never runs.
+    fake.set_frame(TestType::kGarbage);
+    REQUIRE(alpacacore::test::wanderer::wait_for_frames(fake, 1));
+    alpacacore::test::wanderer::set_line_speed(fake.keepalive_fd(), B9600);
+    std::this_thread::sleep_for(milliseconds(700));
+    REQUIRE(alpacacore::test::wanderer::line_speed(fake.keepalive_fd()) == B9600);
+
+    REQUIRE(advance_one_pass(clock, milliseconds(10001)));
+    CHECK(wait_until([&] { return !driver->get_link_fault().empty(); }, milliseconds(2000)));
+    CHECK(wait_until([&] { return alpacacore::test::wanderer::line_speed(fake.keepalive_fd()) == B19200; },
+                     milliseconds(2000)));
+    driver->set_connected(false);
+}
+
+// ---------------------------------------------------------------------------
+// Decision 0009 (issues #1988, #2262): a hangup or EBADF is a lost link at once, a silence fault standing for
+// util::kLinkStalenessBound is one too, the loss reason is the one fault text until the next Connect or
+// Disconnect, and only the client relinks.
+// ---------------------------------------------------------------------------
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp read_pass treating a hangup
+// errno as a plain read error for the silence latch (no end of the link).
+TEMPLATE_TEST_CASE("WandererAstro stream link - a cable pulled with the stream running loses the link at once (#1988)",
+                   "[wandererastro][unit][fake][link-lost]", CoverLink, WheelLink, BoxLink) {
+    FakeTaskClock clock;  // never advanced: only the hangup can end the link
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(300));
+    auto driver = TestType::make(fake.slave_path(), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    TestType::require_live(*driver);
+    const std::string port = fake.slave_path();  // emptied by the cut
+
+    fake.sever_link();
+    // Real time: the reader meets the hangup on its next read.
+    CHECK(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    TestType::require_lost(*driver);
+    CHECK(driver->get_link_fault().find("Serial link lost") != std::string::npos);
+    CHECK_FALSE(driver->get_device_firmware().has_value());  // the cached firmware date went with the link
+    CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, milliseconds(2000)));
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp write returning a failed
+// write as a DriverException instead of ending the link, so the command is not NotConnected.
+TEMPLATE_TEST_CASE("WandererAstro stream link - a command on a pulled cable fails NotConnected (#1988)",
+                   "[wandererastro][unit][fake][link-lost]", CoverLink, WheelLink, BoxLink) {
+    FakeTaskClock clock;  // never advanced
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(300));
+    auto driver = TestType::make(fake.slave_path(), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    fake.sever_link();
+    // The write meets the dead port, or the reader already has: either way
+    // the command is NotConnected, never DriverException.
+    require_alpaca_error([&]() { TestType::command(*driver); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(driver->get_link_fault().empty());
+    CHECK_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp check_link_silence never
+// asking health_.fault_stale(now), so the fault stands with Connected true.
+TEMPLATE_TEST_CASE("WandererAstro stream link - a silence fault standing 30 s loses the link (#1988)",
+                   "[wandererastro][unit][fake][link-lost]", CoverLink, WheelLink, BoxLink) {
+    FakeTaskClock clock;  // outlives the driver
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(300));
+    auto driver = TestType::make(fake.slave_path(), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string port = fake.slave_path();
+
+    fake.set_muted(true);
+    REQUIRE(drain_after_mute(fake, clock));
+    REQUIRE(advance_one_pass(clock, milliseconds(10001)));
+    CHECK(driver->get_connected());
+    TestType::require_faulted(*driver);
+    REQUIRE(advance_one_pass(clock, alpacacore::util::kLinkStalenessBound - milliseconds(1)));
+    CHECK(driver->get_connected());
+    TestType::require_faulted(*driver);
+    CHECK(alpacacore::util::is_serial_port_in_use(port));
+
+    // The fault has now stood for the bound: the link is lost.
+    REQUIRE(advance_one_pass(clock, milliseconds(1)));
+    CHECK(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    TestType::require_lost(*driver);
+    CHECK(driver->get_link_fault().find("no status frame") != std::string::npos);
+    CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, milliseconds(2000)));
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp disconnect not clearing
+// loss_reason_, so the reason outlives the Disconnect.
+TEMPLATE_TEST_CASE("WandererAstro stream link - the loss reason stays until the next Disconnect or Connect (#1988)",
+                   "[wandererastro][unit][fake][link-lost]", CoverLink, WheelLink, BoxLink) {
+    FakeTaskClock clock;  // outlives the driver
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(300));
+    FakeSerialStreamer replugged(TestType::kReplugFrame, milliseconds(300));
+    alpacacore::test::ReplugPort port(fake);
+    auto driver = TestType::make(port.path.string(), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_link_fault().empty());
+
+    fake.sever_link();
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    const std::string reason = driver->get_link_fault();
+    CHECK(reason.find("Serial link lost") != std::string::npos);
+    clock.advance(std::chrono::minutes(5));  // nothing ages the kept reason away
+    CHECK(driver->get_link_fault() == reason);
+
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// Falsified by: each driver's set_connected keeping the idempotency check `connected == connected_.load()` (cover:
+// wandererastro_covercalibrator_driver.cpp, wheel: wandererastro_filterwheel_driver.cpp, box:
+// wandererastro_box_switch_driver.cpp), so a Connect over a lost link returns as already connected.
+TEMPLATE_TEST_CASE("WandererAstro stream link - a Connect over a lost link reopens without a Disconnect (#1988)",
+                   "[wandererastro][unit][fake][link-lost]", CoverLink, WheelLink, BoxLink) {
+    FakeTaskClock clock;  // outlives the driver
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(300));
+    FakeSerialStreamer replugged(TestType::kReplugFrame, milliseconds(300));
+    alpacacore::test::ReplugPort port(fake);
+    auto driver = TestType::make(port.path.string(), clock);
+    driver->set_connected(true);
+    TestType::require_live(*driver);
+
+    fake.sever_link();
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+
+    // No Disconnect: a Connect while the raw flag is still set must not be taken as already connected.
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    TestType::check_replugged(*driver, replugged);
+    CHECK(driver->get_link_fault().empty());
+
+    // A Disconnect over a lost link completes and clears the reason.
+    const std::string replugged_port = replugged.slave_path();
+    replugged.sever_link();
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    CHECK_FALSE(driver->get_link_fault().empty());
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(replugged_port));
+}
+
+// Issue #2262: EBADF on the device's own fd is a lost link, as on every serial vendor (the shared util::SerialLink
+// verdict). Before #2262 the wrapper said "EBADF is not one": its reader counted the read as a silent one and
+// Connected kept reading true until the silence fault, then the staleness bound, caught up.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp read_pass counting an EBADF
+// read as a silent one instead of a lost link.
+TEMPLATE_TEST_CASE("WandererAstro stream link - EBADF on the device's fd loses the link at once",
+                   "[wandererastro][unit][fake][link-lost][issue2262]", CoverLink, WheelLink, BoxLink) {
+    FakeTaskClock clock;  // never advanced: only the EBADF can end the link
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(300));
+    const std::string port = fake.slave_path();
+    const auto before = alpacacore::test::fds_open_on(port);
+    auto driver = TestType::make(port, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const int fd = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(port));
+    REQUIRE(fd >= 0);
+    REQUIRE(alpacacore::test::make_fd_unusable(fd));  // the reader's read and a command's write both meet EBADF
+
+    CHECK(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    CHECK(driver->get_link_fault() == "Serial link lost (errno 9)");
+    CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, milliseconds(2000)));
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());  // decision 0009 rule 5: a Disconnect clears the reason
+}
