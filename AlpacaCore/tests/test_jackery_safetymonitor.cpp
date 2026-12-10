@@ -346,8 +346,8 @@ TEST_CASE("Jackery SafetyMonitor Driver - a refused Connect says why and holds n
     rig.unit->absent();
     const std::string text = alpaca_error_message([&] { rig.driver->set_connected(true); }, AlpacaError::NotConnected);
     CHECK(text ==
-          "No Jackery with serial ...0001 answered a 10 s Bluetooth scan; check it is on, in range and not "
-          "connected to the phone app");
+          "No Jackery with serial ...0001 answered a 30 s Bluetooth scan; check it is on, the Wi-Fi/Bluetooth "
+          "icon shows on its screen, it is in range and not connected to the phone app");
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.driver->get_link_fault().empty());  // a refused Connect is not a lost link
     require_alpaca_error([&] { (void)rig.driver->get_is_safe(); }, AlpacaError::NotConnected);

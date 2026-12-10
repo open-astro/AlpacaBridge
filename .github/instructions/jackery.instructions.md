@@ -45,13 +45,17 @@ reply. The open budget is 60 s and 128 attempts (`JackeryLinkTiming`): on the ri
 aborts. Every wait of the open checks the cancel flag at least every 50 ms; the cleanup calls (`StopDiscovery`,
 `StopNotify`, `Device1.Disconnect`) do not, so a cancel never skips them, and their own 1-2 s timeouts bound them.
 
+- **A unit with its wireless asleep** (rig 2026-12-10) went silent for minutes, or sent its serial with no `0xBDEE`
+  service data, even with its screen on; a screen-button press did not wake it. Without service data there is no
+  GUID and so no key: the scan skips that advert and, if no full one follows, the refusal says the unit was heard and
+  names the screen's Wi-Fi/Bluetooth icon. The full advert came back once that icon blinked.
 - **A unit BlueZ already holds connected** (left by a crashed bridge or another client) stops advertising. The scan
   offers its cached advert from `GetManagedObjects` first; a device that is not connected waits for a fresh advert.
 
 - **MTU is never checked.** BlueZ sometimes reports MTU 23 right after connect while 173-byte pages still arrive
   intact. Read it if present and log it at DEBUG only.
 - **Refusals** are `NotConnected` and name the fix: no D-Bus (install `bluez`), no adapter, adapter blocked
-  (`sudo rfkill unblock bluetooth`), adapter off (`sudo bluetoothctl power on`), serial not seen in a 10 s scan, model
+  (`sudo rfkill unblock bluetooth`), adapter off (`sudo bluetoothctl power on`), serial not seen in a 30 s scan, serial heard without service data (the unit's wireless asleep), model
   code not 8, unexpected EE01/EE02 layout, budget spent, or the cancel text. `JackeryLink` logs its refusal at DEBUG;
   the connect task then reports the failure at ERROR, as for every driver. A link that opens but gets no valid first
   status reply fails the Connect with `DriverException`.

@@ -354,8 +354,8 @@ TEST_CASE("Jackery link - a unit not seen in the scan window is refused with the
     std::string message;
     CHECK(rig.code_of([&] { rig.acquire(); }, &message) == AlpacaError::NotConnected);
     CHECK(message ==
-          "No Jackery with serial ...0001 answered a 10 s Bluetooth scan; check it is on, in range and not "
-          "connected to the phone app");
+          "No Jackery with serial ...0001 answered a 30 s Bluetooth scan; check it is on, the Wi-Fi/Bluetooth "
+          "icon shows on its screen, it is in range and not connected to the phone app");
     CHECK(rig.unit->count("connect") == 0);
     CHECK(rig.unit->count("stop_scan") == 1);
 
@@ -437,6 +437,46 @@ TEST_CASE("Jackery link - other units' and malformed adverts are skipped", "[jac
     auto link = rig.acquire();
     CHECK(link->info().address == "AA:BB:CC:DD:EE:FF");
     CHECK(rig.unit->count("next_advert") == 4);
+    link->detach();
+}
+
+TEST_CASE("Jackery link - a unit heard without service data is refused with the wireless-icon text",
+          "[jackery][link][unit]") {
+    // Rig 2026-12-10: with its wireless asleep the unit sent its serial but no 0xBDEE service data, so no key.
+    Rig rig;
+    rig.unit->absent();
+    auto partial = FakeJackeryUnit::advert_for(kSerial, "AA:BB:CC:DD:EE:F1", 8, FakeJackeryUnit::kGuid, 50, 1);
+    partial.service_data.clear();
+    rig.unit->add_advert(partial);
+    std::string message;
+    CHECK(rig.code_of([&] { rig.acquire(); }, &message) == AlpacaError::NotConnected);
+    CHECK(message ==
+          "The Jackery with serial ...0001 is in range but its Bluetooth sent only its serial, not the data a "
+          "connection needs; make sure the Wi-Fi/Bluetooth icon shows on its screen, then Connect again");
+    CHECK(rig.unit->count("connect") == 0);
+    CHECK(rig.unit->count("stop_scan") == 1);
+
+    // Another unit heard without service data is not this unit: the plain not-found text.
+    Rig other;
+    other.unit->absent();
+    auto neighbour =
+        FakeJackeryUnit::advert_for("TESTJACKERY0002", "AA:BB:CC:DD:EE:F2", 8, FakeJackeryUnit::kGuid, 50, 1);
+    neighbour.service_data.clear();
+    other.unit->add_advert(neighbour);
+    CHECK(other.code_of([&] { other.acquire(); }, &message) == AlpacaError::NotConnected);
+    CHECK(message.starts_with("No Jackery with serial ...0001 answered a 30 s Bluetooth scan"));
+}
+
+TEST_CASE("Jackery link - an advert without service data is skipped and the full advert connects",
+          "[jackery][link][unit]") {
+    Rig rig;
+    auto partial = FakeJackeryUnit::advert_for(kSerial, "AA:BB:CC:DD:EE:F1", 8, FakeJackeryUnit::kGuid, 50, 1);
+    partial.service_data.clear();
+    rig.unit->add_advert(partial);
+    auto link = rig.acquire();
+    CHECK(link->info().address == "AA:BB:CC:DD:EE:FF");
+    CHECK(rig.unit->count("next_advert") == 2);
+    CHECK(link->status(kT0).battery_percent == 75);
     link->detach();
 }
 

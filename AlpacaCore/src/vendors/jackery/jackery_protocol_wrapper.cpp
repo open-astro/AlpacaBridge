@@ -261,22 +261,37 @@ private:
         }
     }
 
-    // The scan for the configured serial, within scan_window (and the open's deadline).
+    // The scan for the configured serial, within scan_window (and the open's deadline). A unit whose wireless is
+    // asleep still sends its serial but no 0xBDEE service data, so no key can be derived; the refusal then says it was
+    // heard, and names the screen's wireless icon (rig 2026-12-10: the full advert came back once the icon blinked).
     Sighting scan_locked(SteadyClock::time_point deadline, const std::atomic<bool>* cancel) {
         check_cancel(cancel);
         ble_->start_scan(cancel);
         const auto scan_deadline = std::min(SteadyClock::now() + config_.timing.scan_window, deadline);
+        bool heard_without_service_data = false;
         for (;;) {
             auto advert = ble_->next_advert(scan_deadline, cancel);
             if (!advert) {
                 ble_->stop_scan();
                 check_cancel(cancel);
+                if (heard_without_service_data) {
+                    throw_not_connected("The Jackery with serial " + tail_of(config_.serial) +
+                                        " is in range but its Bluetooth sent only its serial, not the data a "
+                                        "connection needs; make sure the Wi-Fi/Bluetooth icon shows on its screen, "
+                                        "then Connect again");
+                }
                 throw_not_connected("No Jackery with serial " + tail_of(config_.serial) + " answered a " +
                                     duration_text(config_.timing.scan_window) +
-                                    " Bluetooth scan; check it is on, in range and not connected to the phone app");
+                                    " Bluetooth scan; check it is on, the Wi-Fi/Bluetooth icon shows on its screen, "
+                                    "it is in range and not connected to the phone app");
             }
             const auto serial = serial_from_advert(advert->company_id, advert->manufacturer);
             if (!serial || jackery_serial_upper(*serial) != config_.serial) continue;
+            if (advert->service_data.empty()) {
+                heard_without_service_data = true;
+                ALPACA_LOG_DEBUG(kLog, "A Jackery advert carried no service data; waiting for the next one");
+                continue;
+            }
             const auto decoded = decode_service_data(*serial, advert->company_id, advert->service_data);
             if (!decoded) {
                 ALPACA_LOG_DEBUG(kLog, "A Jackery advert failed its checksum; waiting for the next one");
