@@ -19,6 +19,7 @@
 #include <alpacacore/version.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <mutex>
@@ -33,6 +34,10 @@ namespace {
 // we treat the cover as having reached its target once its angle is within this
 // tolerance of the configured open/close angle.
 constexpr double kPositionToleranceDeg = 10.0;
+// Issue #3380: a move that has not reached its angle by then is a failed move. A full travel takes 12.5 s on the
+// bench unit (conformu/WandererAstro/WandererCover V4/Linux-arm64.txt), so a slow but working cover stays well
+// inside it (#2181).
+constexpr auto kMoveTimeout = std::chrono::seconds(120);
 // Maximum flat panel PWM level per the WandererCover serial protocol.
 constexpr int kMaxBrightness = 255;
 }  // namespace
@@ -50,7 +55,8 @@ public:
           device_number_(device_number),
           config_(std::move(config)),
           connected_(false),
-          protocol_(clock) {}
+          protocol_(clock),
+          clock_(clock) {}
 
     ~WandererCoverCalibratorDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
@@ -183,6 +189,7 @@ public:
                 const WandererStatus s = protocol_.get_status();
                 std::lock_guard<std::mutex> lock(state_mutex_);
                 commanded_ = CoverTarget::None;
+                move_failed_ = false;
                 if (s.valid) {
                     commanded_brightness_ = s.brightness;
                     // A lit panel (brightness > 0) is unambiguously Ready. At
@@ -385,6 +392,8 @@ public:
             commanded_ = prev;  // the command never reached the controller
             throw;
         }
+        command_at_ = clock_.now();
+        move_failed_ = false;
     }
 
     void close_cover() override {
@@ -399,6 +408,8 @@ public:
             commanded_ = prev;
             throw;
         }
+        command_at_ = clock_.now();
+        move_failed_ = false;
     }
 
     void halt_cover() override {
@@ -412,6 +423,7 @@ public:
         // .github/instructions/wandererastro.instructions.md.
         std::lock_guard<std::mutex> lock(state_mutex_);
         commanded_ = CoverTarget::None;
+        move_failed_ = false;
     }
 
 private:
@@ -432,13 +444,17 @@ private:
         }
     }
 
-    // Pure cover-state computation from a status snapshot + the active command
-    // target. Caller must hold state_mutex_. No side effects: the move target is
-    // cleared by an explicit command (HaltCover) or overwritten by the next
-    // Open/Close, never as a side effect of a read — so repeated reads of an
-    // idle cover always return the same value and get_cover_moving() agrees
-    // with get_cover_state().
+    // Cover-state computation from a status snapshot + the active command
+    // target. Caller must hold state_mutex_. The move target is cleared by an
+    // explicit command (HaltCover) or overwritten by the next Open/Close, never
+    // as a side effect of a read — so repeated reads of an idle cover always
+    // return the same value and get_cover_moving() agrees with get_cover_state().
+    // The one side effect is latching a timed-out move as failed (see
+    // moving_or_failed_locked()), which only a cover command or reconnect clears.
     CoverState cover_state_locked(const WandererStatus& s) const {
+        if (move_failed_) {
+            return CoverState::Error;
+        }
         if (!s.valid) {
             return CoverState::Unknown;
         }
@@ -446,9 +462,9 @@ private:
         const bool at_open = std::fabs(s.current_position - s.open_position) <= kPositionToleranceDeg;
         switch (commanded_) {
             case CoverTarget::Opening:
-                return at_open ? CoverState::Open : CoverState::Moving;
+                return at_open ? CoverState::Open : moving_or_failed_locked();
             case CoverTarget::Closing:
-                return at_close ? CoverState::Closed : CoverState::Moving;
+                return at_close ? CoverState::Closed : moving_or_failed_locked();
             case CoverTarget::None:
             default:
                 // If the configured open/close angles are within tolerance of
@@ -461,14 +477,30 @@ private:
         }
     }
 
+    // A commanded move that has not arrived: Moving until kMoveTimeout, then a
+    // failed move kept as CoverState::Error (ascom-contract.instructions.md, "A
+    // failed async operation body keeps its error"). Caller must hold state_mutex_.
+    CoverState moving_or_failed_locked() const {
+        if (clock_.now() - command_at_ <= kMoveTimeout) {
+            return CoverState::Moving;
+        }
+        move_failed_ = true;
+        ALPACA_LOG_WARN("WandererAstro", "Cover move failed: the cover did not reach its target angle within " +
+                                             std::to_string(kMoveTimeout.count()) + " s");
+        return CoverState::Error;
+    }
+
     int device_number_;
     ConnectionConfig config_;
     std::atomic<bool> unlisted_model_{false};
     std::atomic<bool> connected_;
     WandererProtocolWrapper protocol_;
+    util::TaskClock& clock_;
 
     mutable std::mutex state_mutex_;
     CoverTarget commanded_ = CoverTarget::None;
+    util::TaskClock::clock::time_point command_at_{};  // when the last Open/Close reached the controller
+    mutable bool move_failed_ = false;                 // latched by a read once a move times out
     // Driver-side calibrator state, updated synchronously on CalibratorOn/Off so
     // reads don't wait for the lagging status stream.
     int commanded_brightness_ = 0;
