@@ -260,7 +260,10 @@ public:
         std::lock_guard<std::mutex> transition_lock(transition_mutex_);
         // A lost link (decision 0009 rule 4): a Disconnect still tears down, and a Connect tears down what the loss
         // left (a failed body, the poller, the handle the poller had not closed yet) before it relinks.
-        const bool lost = !link_.reason().empty();
+        // Under transition_mutex_ a link only goes from open to lost, so is_open() is read first: once it reads
+        // closed, the reason read after it is final.
+        bool open = link_.is_open();
+        bool lost = !open && !link_.reason().empty();
         if (!connected || lost) {
             // Stop the SDK exposure, then join the body, BEFORE taking mutex_ and
             // closing the handle: the body pulls its frame on a raw handle snapshot,
@@ -286,14 +289,20 @@ public:
             // The poller takes mutex_ on every tick, so stop and join its slot
             // out here too -- before mutex_ is taken and the handle closed.
             stop_thermal_poller();
+            if (!connected) {
+                // A loss during the teardown (the SDK event, the poller's last read) is not a redundant Disconnect:
+                // it still closes the handle and drops the reason (decision 0009 rule 5).
+                open = link_.is_open();
+                lost = !open && !link_.reason().empty();
+            }
         }
         // Base gates BEFORE the idempotency check: a connect must honor a newer
-        // pending disconnect by staying down. The link opens only under
-        // transition_mutex_ (a loss only closes it), so the read needs no mutex_.
-        if (connected && consume_pending_disconnect(link_.is_open())) {
+        // pending disconnect by staying down. Both read the snapshot above: a Connect that found the link open
+        // stays a no-op if a loss lands now, and the poller or the next call closes it (no teardown ran here).
+        if (connected && consume_pending_disconnect(open)) {
             return;
         }
-        if (connected == link_.is_open() && (connected || !lost)) {
+        if (connected == open && (connected || !lost)) {
             // Connect/disconnect are idempotent (ASCOM): a redundant call while
             // already in the requested state is a no-op. A redundant Connect must
             // NOT reset exposure state — the Platform-7 `connect` endpoint calls

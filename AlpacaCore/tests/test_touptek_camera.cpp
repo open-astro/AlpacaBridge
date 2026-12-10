@@ -2582,3 +2582,20 @@ TEST_CASE("ToupTek Camera Driver - a StartExposure that meets a loss after its c
     fake.before_call = nullptr;
     CHECK(fake.call_count("trigger") == 0);
 }
+
+// The loss lands while a Disconnect tears down (the SDK event during the body's join): the Disconnect still closes
+// the handle and drops the reason (decision 0009 rule 5), it is not taken for a redundant one.
+TEST_CASE("ToupTek Camera Driver - a loss during a Disconnect's teardown still closes the handle (#3254)",
+          "[touptek][camera][unit][link][issue3254]") {
+    auto fake = make_fake_camera();
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    alpacacore::vendor::touptek::set_disconnect_gap_hook_for_testing(
+        *driver, [&] { fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected); });
+
+    driver->set_connected(false);
+    alpacacore::vendor::touptek::set_disconnect_gap_hook_for_testing(*driver, nullptr);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.call_count("close_camera") == 1);
+}
