@@ -1532,7 +1532,11 @@ public:
         std::optional<bool> tracking_before_move;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (!manual_axis_slewing_[axis]) {
+            // With the other axis already jogging and holding a saved state, the cache is the Tracking that jog
+            // dropped: saving it would override the saved one (#3409).
+            const int other = 1 - axis;
+            if (!manual_axis_slewing_[axis] &&
+                !(manual_axis_slewing_[other] && manual_axis_tracking_restore_[other].has_value())) {
                 if (tracking_state_valid_) {
                     tracking_before_move = tracking_state_cached_;
                 }
