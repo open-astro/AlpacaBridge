@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -118,5 +119,8 @@ void set_telemetry_spawn_for_testing(CameraDriver& driver, std::function<std::th
  * that window. Empty by default. A driver that is not a QHY camera is ignored.
  */
 void set_readout_mode_io_wait_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+
+/// Test seam (issue #3254): reads and clears the loss stamp (decision 0009 rule 3) of a driver from the factories.
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver);
 
 } // namespace alpacacore::vendor::qhy

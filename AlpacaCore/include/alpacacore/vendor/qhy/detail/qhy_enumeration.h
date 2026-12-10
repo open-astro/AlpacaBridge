@@ -72,4 +72,31 @@ std::vector<QHYCameraInfo> enumerate_cameras(Scan scan, GetId get_id, GetModel g
     return cameras;
 }
 
+// Decision 0009 point 2 (issue #3254): does the SDK's camera list still hold @p camera_id? Unlike enumerate_cameras(),
+// a scan that failed is not an empty list here but a throw, because a failed scan is no evidence that a camera left
+// the bus, and a slot whose id cannot be read counts as this camera (it may be).
+template <typename Scan, typename GetId>
+bool camera_listed(Scan scan, GetId get_id, const std::string& camera_id) {
+    const uint32_t count = scan();
+    if (count > 64) {
+        throw AlpacaException("ScanQHYCCD failed: " + sdk_result(count), AlpacaError::DriverException);
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        char id[64] = {};
+        if (get_id(i, id) != 0) {
+            return true;
+        }
+        id[sizeof(id) - 1] = '\0';
+        if (camera_id == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The refusal text of a camera the list no longer holds, one text for the camera and the wheel.
+inline std::string unlisted_reason(const std::string& camera_id) {
+    return "QHY camera " + camera_id + " is no longer listed by the SDK";
+}
+
 }  // namespace alpacacore::vendor::qhy::detail
