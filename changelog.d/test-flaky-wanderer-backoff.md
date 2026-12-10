@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **The WandererAstro Cover back-off scan test no longer cuts the link before the probe has read** (tests, issue #3411): "a port that hangs up mid-probe is read at a back-off pace" severed the pty as soon as the port registry showed the port claimed, which is before `SerialLink::open()` has opened it. A cut in that window makes the open fail, the probe never reads, and the count was `0 > 5` (the CI failure). The case now streams a line that is no status and cuts only after the probe's first counted read. A 100 ms delay between the claim and the open failed it every run before and fails it never after. No production code changes.
