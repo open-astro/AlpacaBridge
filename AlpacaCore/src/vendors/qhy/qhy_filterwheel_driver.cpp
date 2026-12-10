@@ -113,17 +113,14 @@ public:
 
     // Connected follows the link (decision 0009, issue #1985): a removal answer
     // from the wheel's own SDK call closes link_ at once. Lock-free.
-    bool get_connected() const override { return connected_.load() && util::LinkEpoch::is_open(link_.load()); }
+    bool get_connected() const override { return connected_.load() && util::LostLinkLatch::is_open(link_.load()); }
 
-    std::string get_link_fault() const override {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return link_fault_;
-    }
+    std::string get_link_fault() const override { return link_.reason(); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
-        return link_lost_at_.consume();
+        return link_.consume_lost_at();
     }
 
     void set_connected(bool connected) override {
@@ -186,7 +183,7 @@ public:
         // another slot (below), do we consider it settled and start serving
         // it from cache.
         std::string id;
-        util::LinkEpoch::Word word = 0;
+        util::LostLinkLatch::Word word = 0;
         if (const auto cached = cached_or_id(id, word)) {
             return *cached;
         }
@@ -218,7 +215,7 @@ public:
         // not write a reading back into it. A reconnect cannot have run: it
         // needs the I/O lock this read holds.
         if (!get_connected()) {
-            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
+            throw_not_connected();
         }
         if (pending_target_.has_value()) {
             if (pos == pending_target_.value()) {
@@ -282,7 +279,7 @@ public:
         // wheel with fewer slots can run between the early check above and here.
         std::lock_guard<std::mutex> io(io_mutex_);
         std::string id;
-        util::LinkEpoch::Word word = 0;
+        util::LostLinkLatch::Word word = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             validate_position_locked(position);  // NotConnected without a camera id
@@ -348,17 +345,19 @@ public:
 private:
     void ensure_connected() const {
         if (!get_connected()) {
-            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
+            throw_not_connected();
         }
     }
+
+    [[noreturn]] void throw_not_connected() const { link_.throw_not_connected("Filter wheel not connected"); }
 
     // Under mutex_: the connection check, then the settled-position cache, else
     // the id and link word for a live read. Throws NotConnected (also for a
     // disconnect or a loss since the caller's ensure_connected()).
-    std::optional<int> cached_or_id(std::string& id, util::LinkEpoch::Word& word) const {
+    std::optional<int> cached_or_id(std::string& id, util::LostLinkLatch::Word& word) const {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!get_connected() || !camera_id_.has_value()) {
-            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
+            throw_not_connected();
         }
         if (!move_failure_.empty()) {
             throw AlpacaException(move_failure_, AlpacaError::DriverException);
@@ -375,15 +374,14 @@ private:
     // mutex_. Only the wrapper's NotConnected (a removal code, or the handle gone
     // from the map) is loss evidence (decision 0009 point 2(a)); the driver's own
     // NotConnected never reaches here. A word from before a transition cannot
-    // close the newer link (LinkEpoch), and a loss is applied once.
+    // close the newer link (LostLinkLatch), and a loss is applied once.
     template <typename Fn>
-    auto on_link(util::LinkEpoch::Word word, Fn&& fn) const -> decltype(fn()) {
+    auto on_link(util::LostLinkLatch::Word word, Fn&& fn) const -> decltype(fn()) {
         try {
             return fn();
         } catch (const std::exception& e) {
-            if (util::is_link_loss(e) && link_.mark_lost(word)) {
-                // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
-                link_lost_at_.note(clock_.now());
+            // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
+            if (util::is_link_loss(e) && link_.mark_lost(word, e.what(), clock_.now())) {
                 lose_link(e.what());
             }
             throw;
@@ -401,20 +399,19 @@ private:
 
     // Decision 0009 point 2: a camera the SDK no longer lists has left the bus. Latches the loss like a removal code
     // and returns its reason, or "" when the camera is listed. Caller holds io_mutex_, not mutex_.
-    std::string lose_if_unlisted(const std::string& id, util::LinkEpoch::Word word) const {
+    std::string lose_if_unlisted(const std::string& id, util::LostLinkLatch::Word word) const {
         if (camera_listed(id)) {
             return {};
         }
         const std::string reason = detail::unlisted_reason(id);
-        if (link_.mark_lost(word)) {
-            link_lost_at_.note(clock_.now());
+        if (link_.mark_lost(word, reason, clock_.now())) {
             lose_link(reason);
         }
         return reason;
     }
 
-    // The link is lost (decision 0009 point 3): the reason stays for
-    // get_link_fault() until the next Connect or Disconnect, and the wheel's one
+    // The link is lost (decision 0009 point 3; the latch kept the reason for
+    // get_link_fault() until the next Connect or Disconnect), and the wheel's one
     // reference on the shared handle is released here, so the teardown later has
     // nothing to close and never drops the paired camera's reference
     // (close_camera() counts opens, not owners). The move state needs no clearing
@@ -424,7 +421,6 @@ private:
         std::optional<std::string> released;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            link_fault_ = reason;
             released = std::move(open_id_);
             open_id_.reset();
         }
@@ -445,7 +441,7 @@ private:
     // the I/O lock, so a Position read or a move in flight never sees a closed
     // handle (the camera driver shares it; see get_position()).
     void teardown() {
-        link_.begin_transition();
+        link_.begin_disconnect();  // clears the loss reason; the loss stamp stays for the next Connect
         std::optional<std::string> close_id;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -462,7 +458,6 @@ private:
             pending_target_.reset();
             rest_candidate_.reset();
             move_failure_.clear();
-            link_fault_.clear();
             connected_.store(false);
         }
         if (close_id.has_value()) {
@@ -507,8 +502,7 @@ private:
     // under the I/O lock with mutex_ free; identity, limits and names are
     // published under mutex_ at the end, then Connected flips (decision 0016).
     void connect_locked() {
-        link_.begin_transition();
-        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
+        (void)link_.begin_connect();  // the relink consumes the loss stamp (decision 0009 rule 3)
         std::lock_guard<std::mutex> io(io_mutex_);
         std::optional<std::string> known_id;
         {
@@ -640,17 +634,13 @@ private:
     mutable std::string move_failure_;
     std::atomic<bool> connected_;
     // Connected's link half (decision 0009, issue #1985): opened last in a
-    // connect, closed by a loss or a transition. mutable: a const Position read
-    // can lose the link.
-    mutable util::LinkEpoch link_;
-    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
-    mutable util::LinkLostStamp link_lost_at_;
+    // connect, closed by a loss or a transition; the loss reason (rule 5) and the loss stamp (rule 3) with it (issue
+    // #3308). mutable: a const Position read can lose the link.
+    mutable util::LostLinkLatch link_;
     // Guarded by mutex_. The id whose shared-handle reference this driver holds,
     // set at the end of a connect and taken by whichever comes first, the loss
     // or the teardown, so the reference is released exactly once.
     mutable std::optional<std::string> open_id_;
-    // Guarded by mutex_. Why the link was lost; kept until the next Connect or Disconnect.
-    mutable std::string link_fault_;
     // Lock order (decision 0016): transition_mutex_ -> io_mutex_ -> mutex_ -> SDK wrapper.
     // transition_mutex_ serialises whole connect/disconnect transitions; no getter takes it.
     std::mutex transition_mutex_;
