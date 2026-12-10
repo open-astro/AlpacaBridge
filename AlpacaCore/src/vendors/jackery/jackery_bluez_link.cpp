@@ -184,7 +184,9 @@ bool has_string(const Value* list, std::string_view wanted) {
 }
 
 /// The advert in a Device1 property dictionary: Address, the first ManufacturerData entry holding bytes and the
-/// 0xBDEE ServiceData bytes. nullopt when one is missing or holds another type.
+/// 0xBDEE ServiceData bytes. nullopt when the address or the manufacturer data is missing or holds another type. No
+/// 0xBDEE entry leaves service_data empty: a unit with its wireless asleep sends only its serial (rig 2026-12-10), and
+/// JackeryLink names that in its refusal.
 std::optional<BleAdvert> advert_from(const Value* props) {
     const Value* address = dict_get(props, "Address");
     const Value* manufacturer = dict_get(props, "ManufacturerData");
@@ -202,9 +204,9 @@ std::optional<BleAdvert> advert_from(const Value* props) {
         const bool usable = entry.items.size() == 2 && lower(entry.items[0].text) == kServiceDataUuid;
         if (usable && entry.items[1].sig == "ay") service_bytes = &entry.items[1];
     }
-    if (!address || address->sig != "s" || !maker_bytes || !service_bytes) return std::nullopt;
+    if (!address || address->sig != "s" || !maker_bytes) return std::nullopt;
     return BleAdvert{address->text, static_cast<std::uint16_t>(company->number), maker_bytes->bytes,
-                     service_bytes->bytes};
+                     service_bytes ? service_bytes->bytes : std::vector<std::uint8_t>{}};
 }
 
 /// The operator text for an adapter whose power state refuses a connect, or nullopt when it is on.

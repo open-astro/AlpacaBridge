@@ -400,14 +400,11 @@ TEST_CASE("Jackery BlueZ adapter - adverts without usable data are skipped", "[j
     Rig rig;
     const std::string other = std::string(kAdapterPath) + "/dev_AA_BB_CC_DD_EE_F1";
     rig.ble->start_scan(nullptr);
-    SECTION("no 0xBDEE service data") {
+    SECTION("no manufacturer data") {
         rig.bus.add_object(other).interfaces = {
             {kDeviceIface,
              {{"Address", DBusValue::s("AA:BB:CC:DD:EE:F1")},
-              {"ManufacturerData",
-               DBusValue::array(
-                   "{qv}", {DBusValue::entry(DBusValue::q(0x004C), DBusValue::variant(DBusValue::bytes({1, 2})))})},
-              {"ServiceData", DBusValue::dict({{"0000fe9f-0000-1000-8000-00805f9b34fb", DBusValue::bytes({1})}})}}}};
+              {"ServiceData", DBusValue::dict({{"0000bdee-0000-1000-8000-00805f9b34fb", DBusValue::bytes({1})}})}}}};
     }
     SECTION("manufacturer data of the wrong variant type") {
         rig.bus.add_object(other).interfaces = {
@@ -430,6 +427,38 @@ TEST_CASE("Jackery BlueZ adapter - adverts without usable data are skipped", "[j
     const auto advert = rig.ble->next_advert(Rig::soon(), nullptr);
     REQUIRE(advert);
     CHECK(advert->address == kAddress);
+}
+
+TEST_CASE("Jackery BlueZ adapter - an advert without 0xBDEE service data is kept with empty service data",
+          "[jackery][bluez][unit]") {
+    // Rig 2026-12-10: a unit with its wireless asleep sends its serial only; JackeryLink names that in its refusal.
+    Rig rig;
+    const std::string other = std::string(kAdapterPath) + "/dev_AA_BB_CC_DD_EE_F1";
+    rig.ble->start_scan(nullptr);
+    SECTION("no ServiceData at all") {
+        rig.bus.add_object(other).interfaces = {
+            {kDeviceIface,
+             {{"Address", DBusValue::s("AA:BB:CC:DD:EE:F1")},
+              {"ManufacturerData",
+               DBusValue::array(
+                   "{qv}", {DBusValue::entry(DBusValue::q(0x5401), DBusValue::variant(DBusValue::bytes({1, 2})))})}}}};
+    }
+    SECTION("ServiceData under another UUID") {
+        rig.bus.add_object(other).interfaces = {
+            {kDeviceIface,
+             {{"Address", DBusValue::s("AA:BB:CC:DD:EE:F1")},
+              {"ManufacturerData",
+               DBusValue::array(
+                   "{qv}", {DBusValue::entry(DBusValue::q(0x5401), DBusValue::variant(DBusValue::bytes({1, 2})))})},
+              {"ServiceData", DBusValue::dict({{"0000fe9f-0000-1000-8000-00805f9b34fb", DBusValue::bytes({1})}})}}}};
+    }
+    rig.bus.interfaces_added(other);
+    const auto advert = rig.ble->next_advert(Rig::soon(), nullptr);
+    REQUIRE(advert);
+    CHECK(advert->address == "AA:BB:CC:DD:EE:F1");
+    CHECK(advert->company_id == 0x5401);
+    CHECK(advert->manufacturer == std::vector<std::uint8_t>{1, 2});
+    CHECK(advert->service_data.empty());
 }
 
 TEST_CASE("Jackery BlueZ adapter - an empty manufacturer array and an upper-case service UUID still make an advert",

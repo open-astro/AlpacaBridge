@@ -33,7 +33,8 @@ namespace alpacacore::vendor::jackery {
 struct JackeryLinkTiming {
     std::chrono::milliseconds open_budget{60000};  // the whole open, retries included
     int max_connect_attempts = 128;
-    std::chrono::milliseconds scan_window{10000};  // per scan; no matching advert in it refuses the Connect
+    std::chrono::milliseconds scan_window{30000};  // per scan; no usable advert in it refuses the Connect. Rig
+                                                   // 2026-12-10: the unit's full advert came and went for minutes
     std::chrono::milliseconds retry_pause{250};
     std::chrono::milliseconds reply_timeout{5000};  // the app's 5 s
     std::chrono::milliseconds coalesce{2000};       // task-clock window in which a sibling's reply is reused

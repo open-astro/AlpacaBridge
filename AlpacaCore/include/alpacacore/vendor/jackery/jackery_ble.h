@@ -36,7 +36,8 @@ struct BleAdvert {
     std::string address;                     // Device1.Address "AA:BB:CC:DD:EE:FF"
     std::uint16_t company_id = 0;            // ManufacturerData a{qv} key: high byte serial[0], low byte app type
     std::vector<std::uint8_t> manufacturer;  // its 'ay': serial[1..14]
-    std::vector<std::uint8_t> service_data;  // ServiceData["0000bdee-0000-1000-8000-00805f9b34fb"] 'ay' (14 bytes)
+    std::vector<std::uint8_t> service_data;  // ServiceData["0000bdee-0000-1000-8000-00805f9b34fb"] 'ay' (14 bytes);
+                                             // empty when the advert carried none (the unit's wireless asleep)
 };
 
 /// Why a Bluetooth call failed; JackeryLink maps each to a connect refusal, a failed exchange or a loss.
