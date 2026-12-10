@@ -18,6 +18,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/frame_layout.h>
 #include <alpacacore/util/image_validation.h>
+#include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/version_format.h>
@@ -147,7 +148,6 @@ public:
           camera_info_valid_(false),
           serial_number_(),
           sdk_version_(read_sdk_version(sdk)),
-          connected_(false),
           bin_(1),
           start_x_(0),
           start_y_(0),
@@ -176,7 +176,7 @@ public:
         session_.disconnect_and_join();
         stop_thermal_poller();
         pulse_slot_.cancel_all_and_join();
-        if (connected_.load()) {
+        if (link_.is_open() || !link_.reason().empty()) {
             try {
                 // Qualified: virtual dispatch is gone in a destructor anyway;
                 // saying so explicitly keeps clang-analyzer's VirtualCall happy.
@@ -228,7 +228,15 @@ public:
     // is built, so the getter makes no SDK call (e.g. "60.31488.20260519").
     std::optional<std::string> get_device_sdk_version() const override { return sdk_version_; }
 
-    bool get_connected() const override { return connected_.load(); }
+    // Lock-free: one atomic load of the link word (check_docs_drift.py classifies get_connected() by its body).
+    bool get_connected() const override { return util::LinkEpoch::is_open(link_.load()); }
+
+    // Decision 0009 rule 5: the loss reason, kept until the next Connect or Disconnect.
+    std::string get_link_fault() const override { return link_.reason(); }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_.consume_lost_at();
+    }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -238,18 +246,25 @@ public:
         // SDK open, so recording after it would block until the connect is over.
         // A recorded disconnect on a connect that completes is honoured by the
         // task tail (deferred disconnect), so it still wins.
-        if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+        if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
         // transition_mutex_ spans the whole connect/disconnect and is taken by
         // no getter, so mutex_ stays free during the SDK open (decision 0016
-        // item 4). connected_, the handle and the identity change only inside
-        // this lock; mutex_ is taken just to publish them, or to clear connected_
-        // and the handle (the identity stays for the getters).
+        // item 4). The link opens, a Disconnect closes it, and the handle and the
+        // identity change, only inside this lock (a loss closes the link from any
+        // thread, but never opens it); mutex_ is taken just to publish them, or to
+        // clear the link and the handle (the identity stays for the getters).
         // transition_mutex_ also serialises the thermal poller's start (connect
         // path, below) against its stop (disconnect path).
         std::lock_guard<std::mutex> transition_lock(transition_mutex_);
-        if (!connected) {
+        // A lost link (decision 0009 rule 4): a Disconnect still tears down, and a Connect tears down what the loss
+        // left (a failed body, the poller, the handle the poller had not closed yet) before it relinks.
+        // Under transition_mutex_ a link only goes from open to lost, so is_open() is read first: once it reads
+        // closed, the reason read after it is final.
+        bool open = link_.is_open();
+        bool lost = !open && !link_.reason().empty();
+        if (!connected || lost) {
             // Stop the SDK exposure, then join the body, BEFORE taking mutex_ and
             // closing the handle: the body pulls its frame on a raw handle snapshot,
             // so closing under it is a use-after-close (decision 0020 rule 5).
@@ -274,14 +289,20 @@ public:
             // The poller takes mutex_ on every tick, so stop and join its slot
             // out here too -- before mutex_ is taken and the handle closed.
             stop_thermal_poller();
+            if (!connected) {
+                // A loss during the teardown (the SDK event, the poller's last read) is not a redundant Disconnect:
+                // it still closes the handle and drops the reason (decision 0009 rule 5).
+                open = link_.is_open();
+                lost = !open && !link_.reason().empty();
+            }
         }
         // Base gates BEFORE the idempotency check: a connect must honor a newer
-        // pending disconnect by staying down. connected_ only changes under
-        // transition_mutex_, so the read needs no mutex_.
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        // pending disconnect by staying down. Both read the snapshot above: a Connect that found the link open
+        // stays a no-op if a loss lands now, and the poller or the next call closes it (no teardown ran here).
+        if (connected && consume_pending_disconnect(open)) {
             return;
         }
-        if (connected == connected_.load()) {
+        if (connected == open && (connected || !lost)) {
             // Connect/disconnect are idempotent (ASCOM): a redundant call while
             // already in the requested state is a no-op. A redundant Connect must
             // NOT reset exposure state — the Platform-7 `connect` endpoint calls
@@ -304,6 +325,12 @@ public:
         auto& sdk = sdk_;
 
         if (connected) {
+            // A relink after a loss: close the dead handle, then a new epoch (the reason cleared, the loss stamp
+            // consumed). A call that captured the lost link cannot drop the new one.
+            if (lost) {
+                close_held_handle();
+            }
+            (void)link_.begin_connect();
             // Enumerate and resolve the target camera.
             auto cameras = sdk.enumerate_cameras();
             if (cameras.empty()) {
@@ -345,9 +372,9 @@ public:
                 }
             }
 
-            // Everything from here until connected_ is set true must release the
+            // Everything from here until the link is published open must release the
             // freshly opened handle on failure: the destructor only closes when
-            // connected_, so an unguarded throw (put_trigger_mode, get_serial_number,
+            // the link is open or lost, so an unguarded throw (put_trigger_mode, get_serial_number,
             // get_firmware_version, start_pull_mode all propagate) would leak the SDK
             // open — the ref-counted open never balances — and hand a stale handle to
             // the next reconnect. Guard the whole post-open configuration in one try.
@@ -463,7 +490,7 @@ public:
                 stream_clean_ = true;
                 // The disconnect closed the session (decision 0020 rule 8).
                 session_.open();
-                connected_.store(true);
+                link_.publish_open();
             }
             // Started with mutex_ released (never joined here -- see the top of
             // this function); its first tick primes the caches before the
@@ -482,6 +509,12 @@ public:
         // waits on readout_mutex_ (decision 0016 item 6). The exposure body is
         // already joined (disconnect_and_join() above), which also cleared the
         // image, the kept failure and LastExposure*.
+        close_held_handle();
+    }
+
+    // Clears the connection state, ends the link (the loss stamp stays for the next Connect, decision 0009
+    // Alternative E) and closes the handle. Under transition_mutex_, the exposure body already joined.
+    void close_held_handle() {
         {
             std::lock_guard<std::mutex> lock(firmware_mutex_);
             firmware_.clear();
@@ -493,15 +526,19 @@ public:
         // ToupTek device's open can hold (decision 0016 rule 1); connect overwrites it.
         serial_number_.clear();
         reset_connection_state_locked();
-        connected_.store(false);
+        link_.begin_disconnect();
         state_lock.unlock();
+        close_handle(handle);
+    }
+
+    void close_handle(HToupcam handle) {
         if (handle) {
             try {
-                sdk.stop(handle);
+                sdk_.stop(handle);
             } catch (const std::exception& e) {
                 ALPACA_LOG_DEBUG(branding_.label, "Stop before close failed: " + std::string(e.what()));
             }
-            sdk.close_camera(handle);
+            sdk_.close_camera(handle);
         }
     }
 
@@ -724,7 +761,7 @@ public:
     }
 
     bool get_is_pulse_guiding() const override {
-        if (!connected_.load()) return false;
+        if (!link_.is_open()) return false;
         if (!pulse_guiding_.load()) return false;
         try {
             auto& sdk = sdk_;
@@ -915,7 +952,7 @@ public:
         if (mode < 0 || mode >= static_cast<int>(specs.size())) {
             throw AlpacaException("Readout mode index out of range", AlpacaError::InvalidValue);
         }
-        // Then the connection (handle_ and connected_ change together under mutex_),
+        // Then the connection (handle_ and the link change together under mutex_),
         // so a Normal-only camera still throws NotConnected rather than succeeding.
         if (!handle_) {
             throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
@@ -1121,19 +1158,37 @@ public:
             if (ctx.stop_reason() != util::StopReason::None) return;
             // Never touch the SDK while a frame is integrating (see
             // cache_fresh_locked); the cache just ages until it ends.
+            HToupcam lost_handle = nullptr;
+            util::LostLinkLatch::Word captured = link_.load();
             try {
                 std::lock_guard<std::mutex> lock(mutex_);
-                if (!handle_ || !connected_.load()) return;
+                if (!handle_) return;
                 if (exposure_body_running()) continue;
-                read_temperature_locked(handle_, sdk);
-                if (camera_info_valid_ && camera_info_.supports_cooler) {
-                    read_tec_voltage_locked(handle_, sdk);
+                // A StartExposure between its reservation and session_.start() has no body yet but will read handle_.
+                if (!link_.is_open() && session_.starting()) continue;
+                if (!link_.is_open()) {
+                    // A lost link: the handle is closed below, outside mutex_ (a body that may still be in an SDK
+                    // call waits for the next tick, or for the next Connect or Disconnect).
+                    lost_handle = std::exchange(handle_, nullptr);
+                } else {
+                    read_temperature_locked(handle_, sdk);
+                    if (camera_info_valid_ && camera_info_.supports_cooler) {
+                        read_tec_voltage_locked(handle_, sdk);
+                    }
                 }
             } catch (const std::exception& e) {
-                // Transient SDK failure (e.g. USB hiccup mid-exposure): keep the
-                // last good values; the getters fall back to a live read once
-                // the cache ages out.
-                ALPACA_LOG_DEBUG(branding_.label, "Thermal poll failed: " + std::string(e.what()));
+                // NotConnected from the device is a lost link (decision 0009 rule 2a). Any other transient SDK
+                // failure (e.g. USB hiccup mid-exposure): keep the last good values; the getters fall back to a
+                // live read once the cache ages out.
+                if (util::is_link_loss(e)) {
+                    note_loss(captured, e.what());
+                } else {
+                    ALPACA_LOG_DEBUG(branding_.label, "Thermal poll failed: " + std::string(e.what()));
+                }
+            }
+            if (lost_handle) {
+                close_handle(lost_handle);
+                return;
             }
         }
     }
@@ -1182,6 +1237,12 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             if (closing_) {
                 throw AlpacaException("Not connected", AlpacaError::NotConnected);
+            }
+            // A loss between the connection check above and this lock: the poller may be about to close the handle.
+            // The reservation below and then the running body keep it open (the poller skips a lost link's close
+            // while session_.starting() or busy()).
+            if (!link_.is_open() || !handle_) {
+                link_.throw_not_connected("Not connected");
             }
             // Validate before refusing or stopping anything.
             validate_exposure_roi_locked();
@@ -1318,9 +1379,11 @@ public:
             {
                 // Read here, not in start_exposure: a disconnect stops this body and
                 // joins it before Toupcam_Close, so the handle stays open throughout.
-                // Never null: the connect publishes handle_ before session_.open(), and
-                // a disconnect joins this body (session_.disconnect_and_join()) before
-                // it clears handle_.
+                // Never null: the connect publishes handle_ before session_.open(), a
+                // disconnect joins this body (session_.disconnect_and_join()) before it
+                // clears handle_, and the poller closes a lost link's handle only while no
+                // start is reserved and no body is busy (start_exposure checks the link
+                // under its reservation).
                 std::lock_guard<std::mutex> lock(mutex_);
                 handle = handle_;
             }
@@ -1565,7 +1628,8 @@ private:
     std::string firmware_;
     const std::optional<std::string> sdk_version_;  // read at construction; fixed
 
-    std::atomic<bool> connected_;
+    // Connected, the loss reason and the loss stamp as one value (decision 0009, issue #3254).
+    mutable util::LostLinkLatch link_;
     // Bumped with every stream stop (stop_unclean_stream_locked, under mutex_). The
     // exposure body compares it under mutex_ before restarting the stream, before
     // the trigger and before publishing, so an abort, a disconnect or a later
@@ -1644,7 +1708,7 @@ private:
     static constexpr std::chrono::seconds kWatchdogMargin{15};
     // The exposure (decision 0020). Declared after every member the body touches:
     // destroyed first, so the body is joined before they die.
-    util::CaptureSession session_;
+    mutable util::CaptureSession session_;
 
     static void on_event_static(unsigned event, void* ctx) {
         // Pull-mode callbacks fire on an SDK-owned thread. Do not touch the
@@ -1652,12 +1716,27 @@ private:
         // A frame wakes the exposure body, which pulls it (decision 0020 rule 4).
         if (event == kToupEventImage) {
             static_cast<ToupTekCameraDriver*>(ctx)->session_.signal();
+        } else if (event == kToupEventDisconnected) {
+            // The SDK says the camera left the bus (decision 0009 rule 2a). Only the leaf latch and the session are
+            // touched here; the poller, or the next Connect or Disconnect, closes the handle.
+            auto* self = static_cast<ToupTekCameraDriver*>(ctx);
+            self->note_loss(self->link_.load(), self->branding_.label + " camera disconnected (SDK event)");
         }
     }
 
     void ensure_connected() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
+        if (!link_.is_open()) {
+            link_.throw_not_connected("Camera not connected");
+        }
+    }
+
+    // Decision 0009 rule 3: Connected reads false, members refuse with the reason, one WARN, the loss stamped once on
+    // the task clock, an exposure in flight fails with the reason. A link a Disconnect, a relink or another call
+    // closed first is left alone. Needs no driver lock (the SDK's event thread calls it).
+    void note_loss(util::LostLinkLatch::Word captured, const std::string& reason) const {
+        if (link_.mark_lost(captured, reason, clock_.now())) {
+            ALPACA_LOG_WARN(branding_.label, "Camera lost: " + reason);
+            session_.fail(reason);  // a no-op when nothing is exposing
         }
     }
 
@@ -1676,10 +1755,19 @@ private:
     template <typename Fn>
     auto with_handle(Fn&& fn) const -> decltype(fn(handle_)) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!handle_) {
-            throw AlpacaException("Camera handle is null", AlpacaError::NotConnected);
+        if (!handle_ || !link_.is_open()) {
+            link_.throw_not_connected("Camera handle is null");
         }
-        return fn(handle_);
+        const auto captured = link_.load();
+        try {
+            return fn(handle_);
+        } catch (const std::exception& e) {
+            if (!util::is_link_loss(e)) {
+                throw;
+            }
+            note_loss(captured, e.what());
+            link_.throw_not_connected("Camera not connected");
+        }
     }
 
     // Reject runtime sensor-register writes (readout mode / gain / offset) while
@@ -1954,6 +2042,10 @@ void set_disconnect_gap_hook_for_testing(CameraDriver& driver, std::function<voi
     if (auto* camera = dynamic_cast<ToupTekCameraDriver*>(&driver)) {
         camera->set_disconnect_gap_hook_for_testing(std::move(hook));
     }
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
+    return dynamic_cast<ToupTekCameraDriver&>(driver).consume_link_lost_at_for_testing();
 }
 
 void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {

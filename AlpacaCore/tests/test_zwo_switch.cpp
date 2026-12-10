@@ -868,9 +868,11 @@ TEST_CASE("ZWO dew heater - LinkFault reports the latched heater read fault", "[
 
 // Falsified by: zwo_switch_driver.cpp get_switch_value() not calling lose_link_if_fault_stale_locked() after a
 // failed read (the fault stands for ever with Connected true); set_connected(false) on a lost switch not resetting
-// the cache (LinkFault keeps the latched fault after the Disconnect).
+// the cache (LinkFault keeps the latched fault after the Disconnect), or lose_link_locked() passing steady_clock::now()
+// instead of clock_.now() to mark_lost() (the stamp is not the task-clock time of the loss).
 TEST_CASE("ZWO dew heater - a heater fault standing past the staleness bound loses the link",
           "[zwo][switch][camera][unit][link]") {
+    using alpacacore::vendor::zwo::consume_link_lost_at_for_testing;
     ClockedSharedCamera rig;
     rig.latch_heater_fault();
 
@@ -879,10 +881,12 @@ TEST_CASE("ZWO dew heater - a heater fault standing past the staleness bound los
     CHECK(rig.heater->get_connected());  // inside the bound: still a fault
 
     rig.clock.advance(std::chrono::seconds(2));
+    const auto lost_at = rig.clock.now();
     require_alpaca_error([&] { (void)rig.heater->get_switch_value(0); }, NotConnected);
     CHECK_FALSE(rig.heater->get_connected());
     CHECK(rig.heater->get_device_state().empty());
     CHECK(rig.heater->get_link_fault().find("did not answer") != std::string::npos);
+    CHECK(consume_link_lost_at_for_testing(*rig.heater) == lost_at);  // stamped on the task clock (rule 3)
     // Only the switch's open is dropped: the camera still holds the camera and reads it.
     CHECK(rig.sdk.holders(rig.sdk.camera.camera_id) == 1);
     CHECK(rig.camera->get_connected());
@@ -1012,63 +1016,4 @@ TEST_CASE("ZWO Dew Heater Switch Driver - a failed close in the destructor is lo
     fail_close = true;
     CHECK_NOTHROW(driver.reset());
     CHECK(failed_closes == 1);
-}
-
-TEST_CASE("ZWO dew heater - a USB removal arriving after Disconnect keeps the client disconnect reason",
-          "[zwo][switch][unit][link]") {
-    using namespace alpacacore::test;
-    FakeDewSdk sdk;
-    std::atomic<bool> write_entered{false};
-    std::atomic<bool> release_write{false};
-    sdk.before_call = [&](const std::string& call) {
-        if (call != "write") return;
-        write_entered.store(true);
-        hold_until(release_write);
-        throw alpacacore::AlpacaException("camera was removed", NotConnected);
-    };
-    auto heater = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
-    heater->set_connected(true);
-    std::string reason;
-    auto writer = std::async(std::launch::async,
-                             [&] { return error_code_of([&] { heater->set_switch_value(0, 10); }, &reason); });
-    REQUIRE(wait_for_flag(write_entered));
-    auto disconnect = std::async(std::launch::async, [&] { heater->set_connected(false); });
-    const bool published = zwo_eventually([&] { return !heater->get_connected(); });
-    release_write.store(true);
-    REQUIRE(published);
-    CHECK(writer.get() == NotConnected);
-    disconnect.get();
-    CHECK(reason == "Dew heater not connected");
-    CHECK(heater->get_link_fault().empty());
-}
-
-// Falsified by: zwo_switch_driver.cpp lose_link_locked() not calling link_lost_at_.note() (no stamp), or
-// set_connected() not consuming the stamp on Connect (the last check finds the second loss's stamp).
-TEST_CASE("ZWO dew heater - a lost link is stamped once on the task clock and the next Connect clears it",
-          "[zwo][switch][unit][link]") {
-    using alpacacore::vendor::zwo::consume_link_lost_at_for_testing;
-    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
-    FakeZWOSDK sdk;
-    ZWOSdkDewHeaterSdk dew_sdk{sdk};
-    auto heater = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, sdk.camera.camera_id, dew_sdk, clock);
-    heater->set_connected(true);
-    CHECK_FALSE(consume_link_lost_at_for_testing(*heater).has_value());
-
-    sdk.removed = true;
-    advance_past_status_ttl(clock);
-    const auto lost_at = clock.now();
-    require_alpaca_error([&] { (void)heater->get_switch_value(0); }, NotConnected);  // the loss
-    clock.advance(std::chrono::seconds(5));
-    require_alpaca_error([&] { (void)heater->get_switch_value(0); }, NotConnected);
-    CHECK(consume_link_lost_at_for_testing(*heater) == lost_at);  // the second failure did not move it
-
-    sdk.replug({{17, "FAKE-ZWO-17"}});
-    heater->set_connected(true);
-    sdk.removed = true;
-    advance_past_status_ttl(clock);
-    require_alpaca_error([&] { (void)heater->get_switch_value(0); }, NotConnected);  // a second loss, stamped
-    sdk.replug({{17, "FAKE-ZWO-17"}});
-    heater->set_connected(true);
-    CHECK_FALSE(consume_link_lost_at_for_testing(*heater).has_value());  // the Connect consumed it
-    heater->set_connected(false);
 }

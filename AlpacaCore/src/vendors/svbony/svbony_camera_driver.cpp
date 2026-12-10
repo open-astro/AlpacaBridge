@@ -194,14 +194,11 @@ public:
     }
 
     // Lock-free: one atomic load of the link word (check_docs_drift.py classifies get_connected() by its body).
-    bool get_connected() const override { return util::LinkEpoch::is_open(link_.load()); }
+    bool get_connected() const override { return util::LostLinkLatch::is_open(link_.load()); }
 
     // Decision 0009 rule 5: the SDK error text of the call that lost the link, kept until the next Connect or
     // Disconnect.
-    std::string get_link_fault() const override {
-        std::lock_guard<std::mutex> lost(lost_mutex_);
-        return lost_reason_;
-    }
+    std::string get_link_fault() const override { return link_.reason(); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -245,16 +242,20 @@ public:
             // connect() unconditionally, so wiping here would abort an in-flight
             // exposure or discard a just-completed image. Matches the QHY driver.
             if (!connected) {
-                std::lock_guard<std::mutex> lost(lost_mutex_);
-                lost_reason_.clear();
+                link_.begin_disconnect();
             }
             return;
         }
 
         auto& sdk = sdk_;
         // A new epoch first: from here a call that captured the old link can no longer drop the new one, and a
-        // Connect after a loss reads as disconnected until it publishes (decision 0009 rule 3).
-        link_.begin_transition();
+        // Connect after a loss reads as disconnected until it publishes (decision 0009 rule 3). The loss reason is
+        // cleared with it (rule 5, also when the close below throws), and a Connect consumes the loss stamp.
+        if (connected) {
+            (void)link_.begin_connect();
+        } else {
+            link_.begin_disconnect();  // the loss stamp stays for the next Connect (Alternative E)
+        }
 
         // Decision 0016 rule 4: the SDK handshake and close run under transition_mutex_ with mutex_
         // released, so Name and the other identity getters answer while they run. Set before mutex_ is
@@ -279,11 +280,6 @@ public:
             close_pulses();  // the pulse drain a lost link left (#2735)
             release_open(/*swallow_all=*/true);
             opened_.store(false);
-            {
-                std::lock_guard<std::mutex> lost(lost_mutex_);
-                lost_reason_.clear();
-            }
-            (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
             SVBCameraInfo info = resolve_camera();
             const int resolved_id = info.camera_id;
             ALPACA_LOG_INFO("SVBONY", "SDK version: " + sdk.get_sdk_version());
@@ -448,14 +444,6 @@ public:
         // Operational members fail ensure_connected_locked() from here on, so none reaches the SDK
         // while the camera closes; capture_stop_failed_ is still written under mutex_.
         lock.unlock();
-        struct ClearLossReason {
-            SVBONYCameraDriver& driver;
-            // Decision 0009 rule 5: a Disconnect clears the loss reason, also when the close below throws.
-            ~ClearLossReason() {
-                std::lock_guard<std::mutex> lost(driver.lost_mutex_);
-                driver.lost_reason_.clear();
-            }
-        } clear_loss_reason{*this};
         const int close_id = open_id_.load();
         if (close_id < 0) {
             // Nothing open: never opened, or the handle a lost link left was closed already.
@@ -1282,7 +1270,7 @@ public:
     }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
-        return link_lost_at_.consume();
+        return link_.consume_lost_at();
     }
 
     void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
@@ -1318,10 +1306,9 @@ private:
 
     std::unordered_map<SVBControlType, SVBControlCaps> control_caps_;
 
-    // Connected (decision 0009): an epoch word, so a removal captured before a relink never drops the new link.
-    mutable util::LinkEpoch link_;
-    // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
-    mutable util::LinkLostStamp link_lost_at_;
+    // Connected (decision 0009): an epoch word, so a removal captured before a relink never drops the new link; the
+    // loss reason (rule 5) and the loss stamp (rule 3) with it (issue #3308). Its mutex is a leaf.
+    mutable util::LostLinkLatch link_;
     // True from a Connect's publish until a Disconnect or the next Connect tears that connection down; it stays true
     // across a lost link, whose driver state and dead handle wait for that teardown. Written under transition_mutex_
     // and mutex_.
@@ -1329,11 +1316,10 @@ private:
     // The id this driver opened and has not closed (-1 none). Closed once, by whoever exchanges it out: the
     // Disconnect, the next Connect, or the loss (release_open()).
     mutable std::atomic<int> open_id_{-1};
-    // Vendor-local leaf under mutex_ (driver lifecycle: shared leaf mutexes): the loss reason and the unit label.
+    // Vendor-local leaf under mutex_ (driver lifecycle: shared leaf mutexes): the unit label.
     // Taken with nothing else acquired under it.
     mutable std::mutex lost_mutex_;
-    mutable std::string lost_reason_;  // get_link_fault(); empty while the link is open or after a clear
-    std::string unit_label_;           // "SVBONY camera <serial>", set at connect
+    std::string unit_label_;  // "SVBONY camera <serial>", set at connect
     // True while set_connected runs its SDK handshake or close with mutex_ released.
     std::atomic<bool> transition_in_flight_{false};
     mutable std::mutex mutex_;
@@ -1407,10 +1393,7 @@ private:
     }
 
     // NotConnected, with the loss reason once the link was lost (decision 0009 rule 5).
-    [[noreturn]] void throw_not_connected() const {
-        std::lock_guard<std::mutex> lost(lost_mutex_);
-        throw AlpacaException(lost_reason_.empty() ? "Camera not connected" : lost_reason_, AlpacaError::NotConnected);
-    }
+    [[noreturn]] void throw_not_connected() const { link_.throw_not_connected("Camera not connected"); }
 
     // Runs one device SDK call of the open camera. NotConnected from the call (the wrapper's
     // SVB_ERROR_CAMERA_REMOVED or SVB_ERROR_CAMERA_CLOSED, and only those) is a lost link at once (decision 0009
@@ -1433,21 +1416,18 @@ private:
 
     // Decision 0009 rule 3: Connected reads false, the reason is kept, one WARN, the exposure in flight fails with
     // the reason and the dead handle is closed. A link that a Disconnect, a relink or another call closed first is
-    // left alone (LinkEpoch), so a loss is applied and logged once.
-    void note_loss(util::LinkEpoch::Word captured, const std::exception& e, LinkCaller caller) const {
-        std::string reason;
+    // left alone (LostLinkLatch), so a loss is applied and logged once.
+    void note_loss(util::LostLinkLatch::Word captured, const std::exception& e, LinkCaller caller) const {
         std::string label;
         {
             std::lock_guard<std::mutex> lost(lost_mutex_);
-            if (!link_.mark_lost(captured)) {
-                return;
-            }
-            lost_reason_ = printable(e.what());
-            reason = lost_reason_;
             label = unit_label_;
         }
-        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
-        link_lost_at_.note(clock_.now());
+        const std::string reason = printable(e.what());
+        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
+        if (!link_.mark_lost(captured, reason, clock_.now())) {
+            return;
+        }
         ALPACA_LOG_WARN("SVBONY", label + " lost: " + reason);
         if (caller == LinkCaller::Body) {
             return;  // the body's own throw ends the exposure with the reason, and it closes the handle on its way out

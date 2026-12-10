@@ -1001,6 +1001,28 @@ TEST_CASE("iOptron GOTO deadline - a short synchronous GOTO that never arrives f
     driver->set_connected(false);
 }
 
+// The maximum slewing speed can be lowered on the hand controller while connected: the GOTO reads :GSR# again, so the
+// synchronous wait gets the 256x deadline (2 x 90 / 1.07 + 10 = 179 s), not the 40 s of the speed read at connect.
+TEST_CASE("iOptron GOTO deadline - a synchronous GOTO follows a maximum slewing speed lowered after the connect",
+          "[ioptron][telescope][slewfailure][goto-safety]") {
+    alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_goto_tracks_off(true);  // the accepted GOTO reads status 2 (slewing) until it is stopped
+    mount.set_position(0.0, -80.0);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = safety_driver(mount, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    mount.set_max_slew_speed_reply("7#");
+
+    const auto began = clock.now();
+    const std::exception_ptr error = run_stepping_clock(clock, [&] { driver->slew_to_coordinates(6.0, -80.0); });
+    const auto waited = clock.now() - began;
+    CHECK(contains(message_of(error), "SlewToCoordinates timed out"));
+    CHECK(waited >= std::chrono::seconds(178));
+    CHECK(waited < std::chrono::seconds(184));
+    driver->set_connected(false);
+}
+
 // Issue #2396: a synchronous wait that another client's GOTO superseded does not own the mount. When it times out,
 // it sends no :Q# and leaves the newer GOTO's state alone: the newer GOTO keeps slewing.
 TEST_CASE("iOptron goto-safety - a superseded synchronous GOTO that times out does not stop the newer GOTO",
