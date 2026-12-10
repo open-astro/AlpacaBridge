@@ -396,6 +396,19 @@ TEST_CASE("Jackery BlueZ adapter - a unit BlueZ already holds connected is offer
     CHECK(rig.ble->connect(kAddress, Rig::soon(), nullptr) == 247);
 }
 
+TEST_CASE("Jackery BlueZ adapter - a connected unit cached without service data is not offered",
+          "[jackery][bluez][unit]") {
+    // A connected unit sends no fresh advert, so a cached one without 0xBDEE data would only make JackeryLink refuse
+    // with the "heard without service data" text, which names the wrong fix for a unit that is merely held.
+    Rig rig;
+    auto props = FakeBluezBus::jackery_device_properties();
+    props[5].second = DBusValue::b(true);  // Connected
+    props.erase(props.begin() + 4);        // no ServiceData
+    rig.bus.object(kDevicePath)->interfaces = {{kDeviceIface, props}};
+    rig.ble->start_scan(nullptr);
+    CHECK_FALSE(rig.ble->next_advert(Rig::soon(5ms), nullptr));
+}
+
 TEST_CASE("Jackery BlueZ adapter - adverts without usable data are skipped", "[jackery][bluez][unit]") {
     Rig rig;
     const std::string other = std::string(kAdapterPath) + "/dev_AA_BB_CC_DD_EE_F1";
