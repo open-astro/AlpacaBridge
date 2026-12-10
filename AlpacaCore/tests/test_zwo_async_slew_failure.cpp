@@ -1899,7 +1899,7 @@ TEST_CASE("ZWO goto-safety - a MoveAxis dead-man stop on one axis leaves Trackin
     Rig rig;
     rig.connect();
     REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.0));
-    rig.mount.set_tracking(false);  // as the jog drops it on the mount
+    rig.mount.set_tracking(false);            // as the jog drops it on the mount
     run_polls(rig, std::chrono::seconds(4));  // a poll between the jogs caches it
     REQUIRE_NOTHROW(rig.driver->move_axis(1, 1.0));
     run_polls(rig, std::chrono::seconds(36));
