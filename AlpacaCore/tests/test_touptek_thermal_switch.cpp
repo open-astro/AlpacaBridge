@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/touptek/touptek_camera_driver.h>
 #include <alpacacore/vendor/touptek/touptek_thermal_switch_driver.h>
@@ -25,6 +26,7 @@
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
+#include "fake_task_clock.h"
 #include "fake_touptek_sdk.h"
 
 namespace {
@@ -304,6 +306,54 @@ TEST_CASE("ToupTek Thermal Switch Driver - a latched link fault is the get_link_
     fake.throw_from.clear();
     (void)driver->get_switch_value(0);
     CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// Decision 0009 rule 2(b), issue #3253: a latched status fault that has stood for util::kLinkStalenessBound on the
+// task clock is a lost link, found by the next failed read (the driver has no poll).
+// Falsified by: touptek_thermal_switch_driver.cpp read_value() without lose_link_if_fault_stale_locked() in its catch
+// (the fault stands for ever with Connected true), or that function passing link_.mark_lost() another time than
+// clock_.now() (a wrong loss stamp), or not closing the camera at the loss (close_camera not called), or a Connect
+// that leaves the loss reason in get_link_fault().
+TEST_CASE("ToupTek Thermal Switch Driver - a status fault standing for the staleness bound loses the link",
+          "[touptek][switch][unit][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    fake.throw_from.insert("get_heat");
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::DriverException);
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound - std::chrono::seconds(1));
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::DriverException);
+    CHECK(driver->get_connected());  // just under the bound: a fault (rule 1)
+
+    clock.advance(std::chrono::seconds(1));
+    const auto lost_at = clock.now();
+    const int closes = fake.call_count("close_camera");
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(fake.call_count("close_camera") == closes + 1);  // the camera may still be attached
+    require_alpaca_error([&] { driver->set_switch_value(0, 1.0); }, AlpacaError::NotConnected);
+    clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
+    CHECK(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*driver) == lost_at);  // once (rule 3)
+    CHECK(fake.call_count("open_camera_by_id") == 1);  // nothing reopened it (rule 4)
+
+    // The next Connect relinks with a fresh open and clears the reason.
+    fake.throw_from.clear();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(fake.call_count("open_camera_by_id") == 2);
+    CHECK(driver->get_link_fault().empty());
+    (void)driver->get_switch_value(0);
     driver->set_connected(false);
 }
 

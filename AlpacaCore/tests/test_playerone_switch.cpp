@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/vendor/playerone/playerone_switch_driver.h>
 #include <alpacacore/version.h>
 
@@ -353,6 +354,7 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
     std::atomic<bool> read_started{false};
     std::atomic<bool> write_started{false};
     std::atomic<int> busy{0};
+    std::atomic<int> closes{0};
     std::atomic<bool> closed_while_busy{false};
     int heater{40};
     int fan{70};
@@ -371,6 +373,7 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
         }
     }
     void close_camera(int) override {
+        ++closes;
         if (busy > 0) {
             closed_while_busy = true;
         }
@@ -517,6 +520,52 @@ TEST_CASE("Player One Switch Driver - a dead link is not served from the cache",
     sdk.fail_reads = false;
     CHECK(driver->get_switch_value(0) == 40.0);
     CHECK(driver->get_link_fault().empty());
+}
+
+// Decision 0009 rule 2(b), issue #3253: a latched status fault that has stood for util::kLinkStalenessBound on the
+// task clock is a lost link, found by the next failed read (the driver has no poll).
+// Falsified by: playerone_switch_driver.cpp get_switch_value() without lose_link_if_fault_stale_locked() in its catch
+// (the fault stands for ever with Connected true), or that function passing link_.mark_lost() another time than
+// clock_.now() (a wrong loss stamp), or not closing the camera at the loss (close_camera not called), or a Connect
+// that leaves the loss reason in get_link_fault().
+TEST_CASE("Player One Switch Driver - a status fault standing for the staleness bound loses the link",
+          "[playerone][switch][unit][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_switch_value(0) == 40.0);
+
+    sdk.fail_reads = true;
+    advance_past_status_ttl(clock);
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::DriverException);
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound - std::chrono::seconds(1));
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::DriverException);
+    CHECK(driver->get_connected());  // just under the bound: a fault (rule 1)
+
+    clock.advance(std::chrono::seconds(1));
+    const auto lost_at = clock.now();
+    const int closes = sdk.closes;
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(sdk.closes == closes + 1);  // the camera may still be attached
+    require_alpaca_error([&] { driver->set_switch_value(0, 10.0); }, AlpacaError::NotConnected);
+    clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
+    CHECK(alpacacore::vendor::playerone::consume_link_lost_at_for_testing(*driver) == lost_at);  // once (rule 3)
+
+    // The next Connect relinks and clears the reason.
+    sdk.fail_reads = false;
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(driver->get_switch_value(0) == 40.0);
+    driver->set_connected(false);
 }
 
 TEST_CASE("Player One Switch Driver - no-I/O getters do not wait behind the connect handshake",

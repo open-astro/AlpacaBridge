@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/touptek/touptek_focuser_driver.h>
 #include <alpacacore/version.h>
@@ -27,6 +28,7 @@
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
+#include "fake_task_clock.h"
 #include "fake_touptek_sdk.h"
 
 namespace {
@@ -493,6 +495,58 @@ TEST_CASE("ToupTek AAF Focuser Driver - A dead link refuses reads instead of ser
     fake.throw_from.clear();
     CHECK(driver->get_position() == 0);
     CHECK(driver->get_link_fault().empty());
+}
+
+// Decision 0009 rule 2(b), issue #3253: a latched status fault that has stood for util::kLinkStalenessBound on the
+// task clock is a lost link, found by the next failed read (the driver has no poll).
+// Falsified by: touptek_focuser_driver.cpp read_status() without lose_link_if_fault_stale_locked() in its catch
+// (the fault stands for ever with Connected true), or that function passing link_.mark_lost() another time than
+// clock_.now() (a wrong loss stamp), or not closing the focuser at the loss (close_focuser not called), or a Connect
+// that leaves the loss reason in get_link_fault().
+TEST_CASE("ToupTek AAF Focuser Driver - a status fault standing for the staleness bound loses the link",
+          "[touptek][focuser][unit][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    alpacacore::test::FakeToupTekSDK::ToupFocuserInfo focuser;
+    focuser.id = "fake-aaf-0";
+    focuser.name = "FakeAAF";
+    fake.focusers.push_back(focuser);
+    auto driver = alpacacore::vendor::touptek::create_touptek_focuser_by_id(0, "fake-aaf-0", fake, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_position() == 0);
+
+    fake.throw_from.insert("aaf_get");
+    clock.advance(std::chrono::milliseconds(150));
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        CHECK_THROWS(driver->get_position());
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound - std::chrono::seconds(1));
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::DriverException);
+    CHECK(driver->get_connected());  // just under the bound: a fault (rule 1)
+
+    clock.advance(std::chrono::seconds(1));
+    const auto lost_at = clock.now();
+    const int closes = fake.call_count("close_focuser");
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(fake.call_count("close_focuser") == closes + 1);  // the focuser may still be attached
+    require_alpaca_error([&] { driver->move(100); }, AlpacaError::NotConnected);
+    clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*driver) == lost_at);  // once (rule 3)
+    CHECK(fake.call_count("open_focuser_by_id") == 1);  // nothing reopened it (rule 4)
+
+    // The next Connect relinks with a fresh open and clears the reason.
+    fake.throw_from.clear();
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(fake.call_count("open_focuser_by_id") == 2);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(driver->get_position() == 0);
+    driver->set_connected(false);
 }
 
 // --- Line coverage (#2892): each case reaches its lines through FakeToupTekSDK ---
