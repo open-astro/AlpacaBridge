@@ -4369,7 +4369,8 @@ private:
                             "Alt 0 on an Alt-Az mount) cannot be computed; parking at the current position");
             return measure_equatorial(lock);
         }
-        const double lst = util::local_sidereal_hours(std::chrono::system_clock::now(), site_longitude_cached_);
+        // The instant SiderealTime and the pier gate use, so the target sits where the mount's clock puts it (#3426).
+        const double lst = util::local_sidereal_hours(sidereal_instant_locked(), site_longitude_cached_);
         const double latitude = site_latitude_cached_;
         if (alignment == AlignmentMode::AltAz) {
             return latitude >= 0.0 ? std::make_pair(util::wrap_hours(lst - 12.0), 90.0 - latitude)
