@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <exception>
@@ -229,6 +230,53 @@ bool wait_until(Pred&& pred, std::chrono::milliseconds bound = std::chrono::seco
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return static_cast<bool>(pred());
+}
+
+// Aborts the run when the case that holds it has not ended within `bound` of real time. For a hang no wait in the
+// case can bound: a driver thread that deadlocks or loops while it holds the state lock that the case's next getter or
+// Disconnect needs, so the test thread itself blocks in a driver call. A mutant that does that fails in `bound`
+// instead of at Mull's timeout (#3274). Catch2's SIGABRT handler names the case. Give a bound far above the case's run
+// time under load: it never fires on a passing run.
+class CaseWatchdog {
+public:
+    explicit CaseWatchdog(std::chrono::seconds bound)
+        : thread_([this, bound] {
+              std::unique_lock<std::mutex> lock(mutex_);
+              if (!cv_.wait_for(lock, bound, [this] { return ended_; })) {
+                  std::fprintf(stderr, "CaseWatchdog: the case ran past its %lld s bound; aborting\n",
+                               static_cast<long long>(bound.count()));
+                  std::abort();
+              }
+          }) {}
+    CaseWatchdog(const CaseWatchdog&) = delete;
+    CaseWatchdog& operator=(const CaseWatchdog&) = delete;
+    ~CaseWatchdog() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ended_ = true;
+        }
+        cv_.notify_all();
+        thread_.join();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool ended_ = false;
+    std::thread thread_;  // last: it starts once the members it reads exist
+};
+
+// Joins `worker` once `done()` holds, stepping `clock` by `step` for up to `grace` of real time so a late worker
+// still gets its wakes. A worker that has not returned by then is stuck (a deadlock a mutant made, say): the case
+// fails and the binary aborts, since the thread holds the case's fixtures and can be neither joined nor abandoned
+// (as drain_cgx_clock_task does). A run that would hang until Mull's timeout fails in seconds instead (#3274).
+inline void join_or_abort(std::thread& worker, const std::function<bool()>& done, FakeTaskClock& clock,
+                          std::chrono::nanoseconds step, std::chrono::milliseconds grace = std::chrono::seconds(10)) {
+    if (!clock.drain_until(done, step, grace)) {
+        FAIL_CHECK("a worker thread did not return; aborting instead of hanging in join()");
+        std::abort();
+    }
+    worker.join();
 }
 
 // Finish a call already in flight. Ignore waiters that predate it (for example, a paused status poll).

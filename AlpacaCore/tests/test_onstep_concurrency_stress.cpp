@@ -46,6 +46,7 @@
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
+#include "driver_rig.h"
 #include "fake_mount_server.h"
 #include "fake_pty_write.h"
 #include "onstep_controller.h"
@@ -214,6 +215,9 @@ TEST_CASE("OnStep telescope - destruction races an in-flight connect", "[onstep]
 // (#2223): a link it left held would still be registered after it.
 TEST_CASE("OnStep telescope - destruction mid-operation (MoveAxis re-send or Park body live)",
           "[onstep][telescope][stress]") {
+    // A Park body that deadlocks holding the state lock blocks Slewing and the destructor: the case fails in 60 s
+    // instead of hanging (#3274).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     auto mount = std::make_shared<AcceptingOnStep>();
     alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
     REQUIRE(server.ok());

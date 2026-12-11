@@ -1429,8 +1429,9 @@ TEST_CASE("OnStep Telescope Driver - a refused re-send stops nothing after a new
         }
     });
     std::thread newer([&] {
-        while (starts.load() == 0) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        // Bounded: a first start that fails before the spawn never counts, and the case must fail, not hang.
+        if (!alpacacore::test::wait_until([&] { return starts.load() != 0; }, std::chrono::seconds(5))) {
+            return;
         }
         try {
             driver->move_axis(1, 1.0);
@@ -2101,7 +2102,7 @@ void run_synchronous_slew(alpacacore::test::FakeTaskClock& clock, const std::fun
         clock.advance(std::chrono::milliseconds(250));
         (void)clock.wait_for_woken_settled(std::chrono::seconds(5));
     }
-    runner.join();
+    alpacacore::test::join_or_abort(runner, [&] { return done.load(); }, clock, std::chrono::milliseconds(250));
     CHECK(done);
     if (error) {
         std::rethrow_exception(error);
@@ -2139,6 +2140,10 @@ struct ParkHomeBodies {
 // the code of the command before it, which any other command resets, as
 // OnStepX does (ProcessCmds.cpp).
 struct ParkHomeFake {
+    // One per case: a Park or FindHome body that deadlocks or spins holding the state lock blocks the case's next
+    // Slewing read or Disconnect, which no wait in the case can bound. The case then fails in 60 s, not at Mull's
+    // timeout (#3274); a passing case ends long before.
+    alpacacore::test::CaseWatchdog watchdog{std::chrono::seconds(60)};
     std::mutex mutex;
     std::vector<std::string> log;
     std::string version = "10.23a";
@@ -4804,6 +4809,9 @@ TEST_CASE("OnStep Telescope Driver - the aperture and focal length members read 
 }
 
 TEST_CASE("OnStep Telescope Driver - CanMoveAxis is true for the RA and Dec axes only", "[onstep][telescope][unit]") {
+    // A MoveAxis(2) that passed its argument check would index past the driver's two axes, and may never return:
+    // the case fails in 60 s instead of hanging (#3274).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     auto mount = std::make_shared<ScriptedOnStep>();
     alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
     REQUIRE(server.ok());
@@ -4845,6 +4853,10 @@ TEST_CASE("OnStep Telescope Driver - SiderealTime follows the clock to under a s
 namespace {
 
 struct BoundedOnStep {
+    // First, so it outlives the driver's teardown: a slew or Park body that deadlocks holding the state lock blocks
+    // the case's next poll tick, Slewing read or Disconnect, which no wait in the case can bound. The case then fails
+    // in 60 s, not at Mull's timeout (#3274); a passing case ends long before.
+    alpacacore::test::CaseWatchdog watchdog{std::chrono::seconds(60)};
     alpacacore::test::FakeTaskClock clock;  // outlives the driver (decision 0005)
     std::shared_ptr<ScriptedOnStep> mount = std::make_shared<ScriptedOnStep>();
     alpacacore::test::FakeMountServer server{[m = mount](const std::string& chunk) { return m->reply(chunk); }};
