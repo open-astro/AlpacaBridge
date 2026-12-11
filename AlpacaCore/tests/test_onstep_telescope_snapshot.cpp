@@ -3929,6 +3929,19 @@ TEST_CASE("OnStep limit stop - a flip a limit stops part-way fails even when the
     }
 }
 
+// #2885 for a flip west: a flip the mount stops where it started still shows pier east, side 0, at the position it
+// left. The side check reads side 0 like side 1; skipping it would judge the unchanged position a landing (#3274).
+TEST_CASE("OnStep limit stop - a flip west a limit stops where it started fails while the mount shows pier east",
+          "[onstep][telescope][snapshot][limit-stop][pierside]") {
+    Rig rig(false);
+    set_pier(rig, "B");
+    connect_paused(rig);
+    place(rig, -kThirdOfAnHour, kEastStatus);
+    REQUIRE_NOTHROW(rig.driver->set_side_of_pier(1));  // the flip west
+    show(rig, "nNpET187#");                            // still east, the position unchanged
+    CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
+}
+
 // The kept stop is raised until the next motion command or a reconnect clears it (the shared rule "A failed async
 // operation body keeps its error"), as a refusal the park_home_ body kept is.
 TEST_CASE("OnStep limit stop - the next motion command or a reconnect clears a kept slew stop",
