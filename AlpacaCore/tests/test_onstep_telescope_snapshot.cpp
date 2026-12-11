@@ -2783,7 +2783,9 @@ TEST_CASE("OnStep rate offsets - a 40 arcsec/s offset shows in two reads 10 s ap
     for (const bool ra : {false, true}) {
         for (const int phase_ms : {0, 250, 500, 750}) {
             CAPTURE(ra, phase_ms);
-            Rig rig;
+            // No site in the config: the connect reads the mount's instead of writing it, two bare-digit acks
+            // (100 ms each) fewer per connect (#3274); no read here depends on the site.
+            Rig rig(/*with_site=*/false);
             connect_moving(rig);
             const double rate = ascom_rate(ra, 40.0);
             const double motion = measured_motion(rig, ra, rate, milliseconds(phase_ms));
@@ -2801,7 +2803,9 @@ TEST_CASE("OnStep rate offsets - a 0.05 arcsec/s offset shows in two reads 10 s 
     for (const bool ra : {false, true}) {
         for (const int phase_ms : {0, 250, 500, 750}) {
             CAPTURE(ra, phase_ms);
-            Rig rig;
+            // No site in the config: the connect reads the mount's instead of writing it, two bare-digit acks
+            // (100 ms each) fewer per connect (#3274); no read here depends on the site.
+            Rig rig(/*with_site=*/false);
             connect_moving(rig);
             const double rate = ascom_rate(ra, 0.05);
             const double expected = expected_motion(ra, rate, 10.0);
@@ -3037,7 +3041,7 @@ TEST_CASE("OnStep rate offsets - no model while the mount is not just tracking, 
     };
     for (const auto& [name, status] : states) {
         CAPTURE(name);
-        Rig rig;
+        Rig rig(/*with_site=*/false);  // the connect reads the site, two bare-digit acks fewer (#3274)
         connect_moving(rig);
         REQUIRE(rig.tick(false));
         rig.driver->set_declination_rate(40.0);
