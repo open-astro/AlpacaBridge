@@ -247,10 +247,10 @@ private:
 // throws AlpacaException when it is not usable.
 namespace detail {
 
-StatusInfo parse_status(const std::string& reply);    // ":GU"
-double parse_guide_rate(const std::string& reply);    // ":Ggr"
-SiteInfo parse_site_info(const std::string& reply);   // ":GMGE"
-TimeInfo parse_time_info(const std::string& reply);   // ":GMTI"
+StatusInfo parse_status(const std::string& reply);   // ":GU"
+double parse_guide_rate(const std::string& reply);   // ":Ggr"
+SiteInfo parse_site_info(const std::string& reply);  // ":GMGE"
+TimeInfo parse_time_info(const std::string& reply);  // ":GMTI"
 
 }  // namespace detail
 
