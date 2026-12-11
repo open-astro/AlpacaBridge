@@ -35,6 +35,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -2107,6 +2108,28 @@ void run_synchronous_slew(alpacacore::test::FakeTaskClock& clock, const std::fun
     }
 }
 
+// The Park and FindHome bodies a case follows (track_bodies()): how many run, counted before each thread exists,
+// and their threads, so a stepping loop can tell a body that waits on the clock from one at work or ended.
+struct ParkHomeBodies {
+    std::mutex mutex;
+    int running = 0;
+    std::set<std::thread::id> live;
+
+    bool none_runs() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return running == 0;
+    }
+    bool one_waits(const alpacacore::test::FakeTaskClock& clock) {
+        std::set<std::thread::id> threads;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            threads = live;
+        }
+        const auto waiting = clock.waiter_threads();
+        return std::any_of(threads.begin(), threads.end(), [&](const auto& id) { return waiting.count(id) != 0; });
+    }
+};
+
 // #1430: a scripted OnStepX 10.23a for Park and FindHome. A stop (:Q...) ends
 // the guide move, GOTO, home or pulse guide after `brake_ms` of braking ('g',
 // no 'N', 'h' or 'G' stays until then); :hP# and :hC# are refused with
@@ -2147,6 +2170,8 @@ struct ParkHomeFake {
     // The fake time of the first :hP# or :hC#, and of every :hP#.
     std::optional<alpacacore::util::TaskClock::clock::time_point> first_try_at;
     std::vector<alpacacore::util::TaskClock::clock::time_point> park_tries;
+    // Set by track_bodies(): settle() and run_clock() step on the body itself.
+    std::shared_ptr<ParkHomeBodies> bodies;
 
     void settle_locked() {
         if (stopping && clock.now() - stop_at >= std::chrono::milliseconds(brake_ms)) {
@@ -2266,6 +2291,42 @@ void start_move(alpacacore::TelescopeDriver& driver, ParkHomeFake& mount, int ax
     REQUIRE(mount.clock.wait_for_wait_count(before + 1, std::chrono::seconds(5)));
 }
 
+// Puts the Park/FindHome slot's spawn seam on `mount.bodies`, so settle() and run_clock() step on the body itself:
+// a step goes out once a body waits on the clock, or at once when none runs, instead of after a real-time bound that
+// guesses the body has ended (200 ms a step in settle(), 1 s in run_clock()). Call it after the connect and before
+// the first Park or FindHome; a case that sets the seam itself does not call it.
+void track_bodies(alpacacore::TelescopeDriver& driver, ParkHomeFake& mount) {
+    auto bodies = std::make_shared<ParkHomeBodies>();
+    mount.bodies = bodies;
+    alpacacore::vendor::onstep::set_park_home_spawn_for_testing(driver, [bodies](std::function<void()> body) {
+        {
+            std::lock_guard<std::mutex> lock(bodies->mutex);
+            ++bodies->running;
+        }
+        try {
+            return std::thread([bodies, body = std::move(body)] {
+                {
+                    std::lock_guard<std::mutex> lock(bodies->mutex);
+                    bodies->live.insert(std::this_thread::get_id());
+                }
+                struct Done {
+                    ParkHomeBodies& bodies;
+                    ~Done() {
+                        std::lock_guard<std::mutex> lock(bodies.mutex);
+                        bodies.live.erase(std::this_thread::get_id());
+                        --bodies.running;
+                    }
+                } done{*bodies};
+                body();
+            });
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(bodies->mutex);
+            --bodies->running;
+            throw;
+        }
+    });
+}
+
 // The background part of a Park or FindHome (#1430) runs on the fake clock:
 // advance it in `step`s until Slewing reads false, so the stop, the settle
 // wait and the retries run without a sleep for a driver timer (decision 0005
@@ -2277,6 +2338,19 @@ void start_move(alpacacore::TelescopeDriver& driver, ParkHomeFake& mount, int ax
 void settle(ParkHomeFake& mount, alpacacore::TelescopeDriver& driver, std::uint64_t waits_before,
             std::chrono::milliseconds step = std::chrono::milliseconds(100)) {
     const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    if (mount.bodies) {
+        // track_bodies(): each step waits for a body to wait on the clock, so none lands while it works, a 1 s
+        // :GE# timeout included; once none runs, Slewing waits for the status poll, which the steps wake.
+        while (driver.get_slewing()) {
+            REQUIRE(std::chrono::steady_clock::now() < give_up);
+            REQUIRE(alpacacore::test::wait_until(
+                [&] { return mount.bodies->none_runs() || mount.bodies->one_waits(mount.clock); },
+                std::chrono::seconds(10)));
+            mount.clock.advance(step);
+            REQUIRE(mount.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        }
+        return;
+    }
     std::uint64_t waits_wanted = waits_before;
     while (driver.get_slewing()) {
         REQUIRE(std::chrono::steady_clock::now() < give_up);
@@ -2394,7 +2468,9 @@ TEST_CASE("OnStep Telescope Driver - Park taken by the mount despite a garbled r
 
 // The 6 s settle and the 3 s of retries run on the task clock: a mount that
 // brakes for a minute ends the Park after about 9 s of fake time. A deadline
-// read from the real clock would let fake time run far past that.
+// read from the real clock would let fake time run far past that. 1 s steps
+// land on both deadlines exactly, with three tries (6, 7 and 8 s) instead of
+// sixteen, each waiting out the 100 ms quiet gap of its bare-digit reply.
 TEST_CASE("OnStep Telescope Driver - Park gives up when the mount does not stop in time", "[onstep][telescope][unit]") {
     auto mount = std::make_shared<ParkHomeFake>();
     mount->brake_ms = 60000;
@@ -2402,11 +2478,12 @@ TEST_CASE("OnStep Telescope Driver - Park gives up when the mount does not stop 
     REQUIRE(server.ok());
     auto driver = connect_park_home_fake(server, *mount);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    track_bodies(*driver, *mount);
 
     start_move(*driver, *mount, 0, 1.0);
     const auto t0 = mount->clock.now();
     try {
-        on_clock(*mount, *driver, [&] { driver->park(); });
+        on_clock(*mount, *driver, [&] { driver->park(); }, std::chrono::seconds(1));
         FAIL("Park returned success although the mount never stopped");
     } catch (const alpacacore::AlpacaException& ex) {
         CHECK(ex.error_code() == alpacacore::AlpacaError::InvalidOperation);
@@ -2598,6 +2675,7 @@ TEST_CASE("OnStep Telescope Driver - Park and FindHome accepted without a clean 
     REQUIRE(server.ok());
     auto driver = connect_park_home_fake(server, *mount);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    track_bodies(*driver, *mount);
 
     SECTION("FindHome on firmware without :GE#") {
         mount->has_ge = false;
@@ -2634,6 +2712,7 @@ TEST_CASE("OnStep Telescope Driver - Park and FindHome stop a MoveAxis on firmwa
     REQUIRE(server.ok());
     auto driver = connect_park_home_fake(server, *mount);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    track_bodies(*driver, *mount);
 
     SECTION("Park, axis 0") {
         start_move(*driver, *mount, 0, 1.0);
@@ -3158,8 +3237,17 @@ void pause_poll(alpacacore::TelescopeDriver& driver) {
 void run_clock(ParkHomeFake& mount, std::chrono::milliseconds total) {
     for (auto t = std::chrono::milliseconds(0); t < total; t += std::chrono::milliseconds(100)) {
         // A body reaches its wait first. None within the bound means it has ended (the poll is paused), so
-        // nothing is left to advance for.
-        if (!mount.clock.wait_for_waiters(1, std::chrono::seconds(1))) break;
+        // nothing is left to advance for. With track_bodies() that is known at once: no waiter and no body.
+        if (mount.bodies) {
+            if (!alpacacore::test::wait_until(
+                    [&] { return mount.clock.waiter_count() >= 1 || mount.bodies->none_runs(); },
+                    std::chrono::seconds(1)) ||
+                mount.clock.waiter_count() == 0) {
+                break;
+            }
+        } else if (!mount.clock.wait_for_waiters(1, std::chrono::seconds(1))) {
+            break;
+        }
         mount.clock.advance(std::chrono::milliseconds(100));
         (void)mount.clock.wait_for_woken_settled(std::chrono::seconds(5));
     }
@@ -3208,6 +3296,7 @@ TEST_CASE("OnStep Telescope Driver - a newer command ends a Park still finishing
     REQUIRE(server.ok());
     auto driver = connect_park_home_fake(server, *mount);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    track_bodies(*driver, *mount);
     pause_poll(*driver);
     start_move(*driver, *mount, 0, 1.0);
     REQUIRE_NOTHROW(driver->park());
@@ -3598,10 +3687,12 @@ TEST_CASE("OnStep Telescope Driver - Park refused by firmware without :GE# is re
     REQUIRE(server.ok());
     auto driver = connect_park_home_fake(server, *mount);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    track_bodies(*driver, *mount);
 
     try {
-        // 1 s steps: each try also waits out the 1 s :GE# timeout in real time.
-        on_clock(*mount, *driver, [&] { driver->park(); }, std::chrono::seconds(1));
+        // Each try waits out the 1 s :GE# timeout in real time. One 3 s step
+        // spans the retry window: the call's try, one retry, then the refusal.
+        on_clock(*mount, *driver, [&] { driver->park(); }, std::chrono::seconds(3));
         FAIL("Park returned success although the mount refused it");
     } catch (const alpacacore::AlpacaException& ex) {
         CHECK(ex.error_code() == alpacacore::AlpacaError::InvalidOperation);
