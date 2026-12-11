@@ -490,6 +490,11 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_.consume_lost_at();
     }
+    void set_capture_seams_for_testing(std::function<void()> cancel_gap,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+        session_.set_cancel_gap_for_testing(std::move(cancel_gap));
+        session_.set_spawn_for_testing(std::move(spawn));
+    }
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
@@ -1869,6 +1874,11 @@ std::unique_ptr<CameraDriver> create_gphoto_camera(int device_number, int camera
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<GPhotoCameraDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_capture_seams_for_testing(CameraDriver& driver, std::function<void()> cancel_gap,
+                                   std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<GPhotoCameraDriver&>(driver).set_capture_seams_for_testing(std::move(cancel_gap), std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::gphoto
