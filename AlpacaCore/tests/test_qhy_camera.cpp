@@ -6385,6 +6385,43 @@ TEST_CASE(
     CHECK(fake.underflow_closes == 0);
 }
 
+// #3528: a close that fails at the end of the body is logged, as the loss's own close is: the body still ends, the
+// loss and its reason stand, and the Disconnect closes nothing again (the body took the open before it failed).
+TEST_CASE("QHY Camera Driver - a close that fails when the exposure body ends keeps the loss (#3528)",
+          "[qhy][camera][unit][link][issue3528]") {
+    std::atomic<int> close_warns{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Warn, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn &&
+                message.find("close_camera after link loss failed") != std::string_view::npos) {
+                ++close_warns;
+            }
+        });
+    auto fake = make_fake();
+    fake.exposure_remaining = 1'000'000;
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->start_exposure(30.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("get_exposure_remaining") > 0; }));
+
+    fake.fail_from("close_camera");
+    fake.set_pulled(true);
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return close_warns.load() > 0; }, std::chrono::seconds(5)));  // the body's last step
+    CHECK(close_warns.load() == 1);
+    CHECK(fake.call_count("close_camera") == 1);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
+    CHECK(not_connected_text([&] { (void)driver->get_image_ready(); }) == driver->get_link_fault());
+
+    fake.clear_fail_from();
+    fake.set_pulled(false);
+    driver->set_connected(false);  // joins the ended body
+    CHECK(fake.call_count("close_camera") == 1);
+    CHECK(fake.underflow_closes == 0);
+}
+
 // The frame read answers false with no code: the camera's absence from the list is then the evidence.
 TEST_CASE("QHY Camera Driver - a failed frame read of a camera gone from the list is a lost link (#3254)",
           "[qhy][camera][unit][link][issue3254]") {
