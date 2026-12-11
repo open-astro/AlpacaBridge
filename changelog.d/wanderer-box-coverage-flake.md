@@ -1,0 +1,2 @@
+### Added (tests)
+- **WandererAstro Box: the probe's hang-up path is covered on every run** (AlpacaCore tests): a new case severs the pty when the discovery probe flushes and checks that the probe ends at once and lists nothing. Before it, only the scan test's streaming Cover port reached that `break` in `await_frame()`, and only when the 3.5 s deadline fell between two streamed units; on a loaded runner it missed (7 of 40 loaded runs on a coverage build), which failed the full-line-coverage gate on stable/7.0 (CI run 48677362401).
