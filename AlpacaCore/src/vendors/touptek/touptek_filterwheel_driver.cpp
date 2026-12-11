@@ -222,6 +222,10 @@ public:
                         superseded = consume_pending_disconnect(link_.is_open());
                         connecting_homing_ = false;
                         if (!superseded && settled) {
+                            // A move of the previous session is not this one's (#3420). Cleared here, under the I/O
+                            // lock the refill writes these under, so a read still in flight cannot set them after.
+                            move_.reset();
+                            move_failure_.clear();
                             handle_ = handle;
                             info_ = info;
                             slots_.publish_slot_count(slots, kLogTag);
@@ -327,6 +331,14 @@ public:
         if (status.position == kMovingPosition) {
             status_cache_.invalidate();
         }
+        {
+            // After the device read, never before it: the reads must go on, or a wheel unplugged after a failed move
+            // would never become a lost link (the driver has no poll of its own).
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (!move_failure_.empty()) {
+                throw AlpacaException(move_failure_, AlpacaError::DriverException);
+            }
+        }
         return status.position;
     }
 
@@ -365,6 +377,11 @@ public:
             // Single absolute move; the wheel was homed at connect so the firmware
             // can traverse to any slot. get_position() reports -1 until it arrives.
             sdk_.set_filter_wheel_position(handle, position);
+            // Timed from the SDK's acceptance, under the I/O lock: no read can run before this, and a frame read
+            // before the move cannot end it. A refused move changes nothing: Position keeps raising an earlier failure.
+            std::lock_guard<std::mutex> lock(mutex_);
+            move_ = Move{position, clock_.now() + kMoveDeadline};
+            move_failure_.clear();
         } catch (...) {
             // A refused or half-done move leaves the cached frame untrusted.
             status_cache_.invalidate();
@@ -432,8 +449,31 @@ private:
                 return fresh;
             }
             fresh.position = sdk_.get_filter_wheel_position(handle);
+            judge_move_locked(fresh.position);
             return fresh;
         });
+    }
+
+    // Issue #3420: the wheel can drop the first move after an open, and the SDK then answers -1 for ever. A move still
+    // reading -1 at its deadline has failed (the failed-async rule): the text is kept for Position to raise until the
+    // next accepted move or a reconnect. A slot ends the move. Caller holds io_mutex_, so @p position was read after
+    // the latest move was sent.
+    void judge_move_locked(int position) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!move_) {
+            return;
+        }
+        if (position == kMovingPosition) {
+            if (clock_.now() < move_->deadline) {
+                return;
+            }
+            // The SDK sends nothing for a second move to the same slot, so the text names what recovers the wheel.
+            move_failure_ = "Filter wheel move to position " + std::to_string(move_->target) +
+                            " did not finish within " + std::to_string(kMoveDeadline.count()) +
+                            " s; disconnect and connect the wheel, then move it again";
+            ALPACA_LOG_WARN(kLogTag, move_failure_);
+        }
+        move_.reset();
     }
 
     void ensure_connected() const {
@@ -557,6 +597,13 @@ private:
 
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr int kMovingPosition = -1;  // the SDK's value while the wheel moves
+    // The slowest move of the AFW-M ConformU report took 5.2 s.
+    static constexpr std::chrono::seconds kMoveDeadline{15};
+
+    struct Move {
+        int target{};
+        util::TaskClock::clock::time_point deadline;
+    };
 
     // Injected SDK seam (issue #104); see touptek_sdk_wrapper.h.
     ToupTekSDK& sdk_;
@@ -569,6 +616,11 @@ private:
     mutable HToupcam handle_{nullptr};
     ToupFilterWheelInfo info_{};
     util::FilterWheelSlots slots_;
+    // The move in flight, empty once a read showed it landed or failed, and the text of a failed one, empty when none
+    // (#3420). Written under io_mutex_ and mutex_ (set_position(), the connect's publish, judge_move_locked()), read
+    // under mutex_; mutable because the const Position refill judges the move.
+    mutable std::optional<Move> move_;
+    mutable std::string move_failure_;
 
     // Connected, the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),
     // begin_disconnect() and publish_open() in set_connected(), mark_lost() on a fault past the staleness bound.

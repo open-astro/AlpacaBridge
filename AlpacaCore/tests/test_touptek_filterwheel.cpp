@@ -474,6 +474,124 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - Position reads -1 while moving and 
     CHECK(wheel.reads() == 3);
 }
 
+// --- A move that never lands (#3420) ---
+// The AFW can drop the first move after an open: the SDK then reads -1 for ever. The driver gives a move 15 s, then
+// Position raises the failure until the next accepted move or a reconnect (the failed-async rule).
+
+namespace {
+
+// Position's error text, checked to be a DriverException; empty when the read returns.
+std::string position_failure(const alpacacore::FilterWheelDriver& driver) {
+    std::string message;
+    const int code = alpacacore::test::error_code_of([&] { (void)driver.get_position(); }, &message);
+    if (code == 0) return {};
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    return message;
+}
+
+constexpr const char* kStuckMoveText =
+    "Filter wheel move to position 3 did not finish within 15 s; disconnect and connect the wheel, then move it again";
+
+}  // namespace
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a move that never lands fails Position at its deadline",
+          "[touptek][filterwheel][unit][stuck-move]") {
+    ConnectedAfw wheel;
+    wheel.fake.wheel_dropped_moves = 1;
+    wheel.driver->set_position(3);
+    CHECK(wheel.driver->get_position() == -1);
+    wheel.clock.advance(15s - 1ms);
+    CHECK(wheel.driver->get_position() == -1);
+
+    wheel.clock.advance(1ms);
+    CHECK(position_failure(*wheel.driver) == kStuckMoveText);
+    // Kept: raised again, and the wheel is still connected and healthy.
+    wheel.clock.advance(60s);
+    CHECK(position_failure(*wheel.driver) == kStuckMoveText);
+    CHECK(wheel.driver->get_connected());
+    CHECK(wheel.driver->get_link_fault().empty());
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - the next accepted move clears a failed one",
+          "[touptek][filterwheel][unit][stuck-move]") {
+    ConnectedAfw wheel;
+    wheel.fake.wheel_dropped_moves = 1;
+    wheel.driver->set_position(3);
+    wheel.clock.advance(15s);
+    REQUIRE(position_failure(*wheel.driver) == kStuckMoveText);
+
+    SECTION("another slot lands") {
+        wheel.driver->set_position(2);
+        CHECK(wheel.driver->get_position() == 2);
+    }
+    SECTION("the same slot is a no-op in the SDK and fails again at its own deadline") {
+        wheel.driver->set_position(3);
+        CHECK(wheel.driver->get_position() == -1);
+        wheel.clock.advance(15s - 1ms);
+        CHECK(wheel.driver->get_position() == -1);
+        wheel.clock.advance(1ms);
+        CHECK(position_failure(*wheel.driver) == kStuckMoveText);
+    }
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a move the SDK refuses keeps the earlier failure",
+          "[touptek][filterwheel][unit][stuck-move]") {
+    ConnectedAfw wheel;
+    wheel.fake.wheel_dropped_moves = 1;
+    wheel.driver->set_position(3);
+    wheel.clock.advance(15s);
+    REQUIRE(position_failure(*wheel.driver) == kStuckMoveText);
+
+    wheel.fake.throw_from.insert("set_filter_wheel_position");
+    require_alpaca_error([&] { wheel.driver->set_position(2); }, alpacacore::AlpacaError::DriverException);
+    CHECK(position_failure(*wheel.driver) == kStuckMoveText);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a reconnect clears a failed move and a running deadline",
+          "[touptek][filterwheel][unit][stuck-move]") {
+    ConnectedAfw wheel;
+    wheel.fake.wheel_dropped_moves = 1;
+    wheel.driver->set_position(3);
+    SECTION("failed") {
+        wheel.clock.advance(15s);
+        REQUIRE(position_failure(*wheel.driver) == kStuckMoveText);
+    }
+    SECTION("still inside its deadline") { CHECK(wheel.driver->get_position() == -1); }
+    wheel.driver->set_connected(false);
+    wheel.connect();
+    wheel.clock.advance(20s);
+    wheel.fake.wheel_position_script = {-1, 0};  // a moving frame the old deadline must not judge
+    CHECK(wheel.driver->get_position() == -1);
+    CHECK(wheel.driver->get_position() == 0);
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a landed move ends its deadline",
+          "[touptek][filterwheel][unit][stuck-move]") {
+    ConnectedAfw wheel;
+    wheel.driver->set_position(4);
+    CHECK(wheel.driver->get_position() == 4);
+    wheel.clock.advance(20s);
+    wheel.fake.wheel_position_script = {-1, 4};  // turned by hand, or by its own button: no move of ours
+    CHECK(wheel.driver->get_position() == -1);
+    CHECK(wheel.driver->get_position() == 4);
+}
+
+// The failure is raised after the device read, so a wheel that is then unplugged still becomes a lost link.
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a failed move does not hide a lost link",
+          "[touptek][filterwheel][unit][stuck-move][link]") {
+    ConnectedAfw wheel;
+    wheel.fake.wheel_dropped_moves = 1;
+    wheel.driver->set_position(3);
+    wheel.clock.advance(15s);
+    REQUIRE(position_failure(*wheel.driver) == kStuckMoveText);
+
+    wheel.fake.throw_from.insert(kPositionCall);
+    for (int i = 0; i < 3; ++i) CHECK_THROWS(wheel.driver->get_position());  // the third latches the fault
+    wheel.clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wheel.driver->get_connected());
+}
+
 // Decision 0016: a member that needs no device access never waits behind a Position refill.
 // Falsified by: touptek_filterwheel_driver.cpp get_position() holding mutex_ across the SDK read (get_names()
 // waits the whole 400 ms delay).
