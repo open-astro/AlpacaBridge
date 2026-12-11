@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -284,6 +285,7 @@ void wait_for_exchange(HeldOnStep& mount, std::size_t before) {
 struct Command {
     const char* name;
     std::function<void(alpacacore::TelescopeDriver&)> run;
+    bool blind = false;  // no held reply: on the wire only for its drain slices
 };
 
 // Members that reach the wire with a held reply, each with the driver's state
@@ -300,51 +302,130 @@ std::vector<Command> commands() {
         {"UTCDate write", [](auto& d) { d.set_utc_date(std::chrono::system_clock::now()); }},
         {"SiteLatitude write", [](auto& d) { d.set_site_latitude(kSiteLatitude); }},
         // Five blind stops, each drained for 50 ms: no held reply, but 250 ms on the wire.
-        {"AbortSlew", [](auto& d) { d.abort_slew(); }},
+        {"AbortSlew", [](auto& d) { d.abort_slew(); }, true},
     };
+}
+
+// Runs body(i) for each of `n` runs at once, each on its own thread, and rethrows the first run's exception on the
+// case's thread once all are joined (#3274). Each run has its own rig, so the runs share nothing but wall time:
+// their held replies overlap instead of adding up. A run's thread never asserts (Catch2 assertions belong to the
+// case's thread); it leaves what the case checks in its result.
+void run_each_at_once(std::size_t n, const std::function<void(std::size_t)>& body) {
+    std::vector<std::exception_ptr> errors(n);
+    std::vector<std::thread> runs;
+    runs.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        runs.emplace_back([&, i] {
+            try {
+                body(i);
+            } catch (...) {
+                errors[i] = std::current_exception();
+            }
+        });
+    }
+    for (auto& t : runs) {
+        t.join();
+    }
+    for (const auto& error : errors) {
+        if (error) {
+            std::rethrow_exception(error);
+        }
+    }
+}
+
+// `n` rigs, each on its own fake mount, connected at once: every connect spends most of its time in read slices.
+std::vector<std::unique_ptr<Rig>> connected_rigs(std::size_t n, bool moving = false) {
+    std::vector<std::unique_ptr<Rig>> rigs;
+    for (std::size_t i = 0; i < n; ++i) {
+        rigs.push_back(std::make_unique<Rig>(moving));
+        REQUIRE(rigs.back()->server.ok());
+    }
+    run_each_at_once(n, [&](std::size_t i) { rigs[i]->driver->set_connected(true); });
+    for (const auto& rig : rigs) {
+        REQUIRE(rig->driver->get_connected());
+    }
+    return rigs;
+}
+
+// One command on the wire with every reply held, `list` read in rounds until it returns.
+struct CommandRun {
+    bool on_wire = false;  // the fake saw the command before the reads began
+    Sampled sampled;
+};
+
+CommandRun sample_behind(Rig& rig, const Command& command, const std::vector<Getter>& list) {
+    CommandRun run;
+    rig.mount->latency_ms = static_cast<int>(kLatency.count());
+    const std::size_t before = rig.mount->served();
+    std::atomic<bool> done{false};
+    std::thread issuer([&] {
+        try {
+            command.run(*rig.driver);
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): only the reads are under test
+        }
+        done = true;
+    });
+    run.on_wire = alpacacore::test::wait_until([&] { return rig.mount->served() > before; }, std::chrono::seconds(2));
+    if (run.on_wire) {
+        run.sampled = slowest_reads(*rig.driver, list, [&] { return !done.load(); });
+    }
+    rig.mount->latency_ms = 0;
+    issuer.join();
+    return run;
+}
+
+// Every command at once, each on its own connected rig, `list` read behind each; checked on the case's thread.
+void check_none_waits_behind_any_command(const std::vector<Getter>& list) {
+    const auto all = commands();
+    auto rigs = connected_rigs(all.size());
+    for (const auto& rig : rigs) {
+        rig->driver->set_target_right_ascension(2.0);
+        rig->driver->set_target_declination(20.0);
+    }
+    std::vector<CommandRun> runs(all.size());
+    std::vector<std::size_t> held;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (!all[i].blind) {
+            held.push_back(i);
+        }
+    }
+    run_each_at_once(held.size(),
+                     [&](std::size_t k) { runs[held[k]] = sample_behind(*rigs[held[k]], all[held[k]], list); });
+    // A blind command is on the wire for a few rounds only; alone, it does not share the cores with nine others'
+    // readers, so a loaded runner still fits rounds into its window.
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (all[i].blind) {
+            runs[i] = sample_behind(*rigs[i], all[i], list);
+        }
+    }
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        CAPTURE(all[i].name);
+        REQUIRE(runs[i].on_wire);
+        check_no_getter_waited(runs[i].sampled);
+    }
 }
 
 }  // namespace
 
 TEST_CASE("OnStep getters - none waits behind a command that is on the wire", "[onstep][getter-locks]") {
-    for (const auto& command : commands()) {
-        CAPTURE(command.name);
-        Rig rig;
-        REQUIRE(rig.server.ok());
-        rig.driver->set_connected(true);
-        REQUIRE(rig.driver->get_connected());
-        rig.driver->set_target_right_ascension(2.0);
-        rig.driver->set_target_declination(20.0);
-
-        rig.mount->latency_ms = static_cast<int>(kLatency.count());
-        const std::size_t before = rig.mount->served();
-        std::atomic<bool> done{false};
-        std::thread issuer([&] {
-            try {
-                command.run(*rig.driver);
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): only the getters are under test
-            }
-            done = true;
-        });
-        wait_for_exchange(*rig.mount, before);
-        const auto sampled = slowest_reads(*rig.driver, all_getters(), [&] { return !done.load(); });
-        rig.mount->latency_ms = 0;
-        issuer.join();
-        check_no_getter_waited(sampled);
-    }
+    check_none_waits_behind_any_command(all_getters());
 }
 
 // Park and FindHome that first stop a running motion finish in the park_home_
 // body (#1430): its :GU# settle poll and the :hP#, or the :hC# and :GE#, run
 // there after the call has returned.
 TEST_CASE("OnStep getters - none waits behind a Park or FindHome body on the wire", "[onstep][getter-locks]") {
-    for (const bool home : {false, true}) {
-        CAPTURE(home);
-        Rig rig(true);
-        REQUIRE(rig.server.ok());
-        rig.driver->set_connected(true);
-        REQUIRE(rig.driver->get_connected());
-
+    const std::vector<bool> homes = {false, true};
+    auto rigs = connected_rigs(homes.size(), true);
+    struct BodyRun {
+        bool polled = false;   // the body polled :GU# after the call returned
+        bool stopped = false;  // the call sent the stops
+        Sampled sampled;
+    };
+    std::vector<BodyRun> runs(homes.size());
+    run_each_at_once(homes.size(), [&](std::size_t i) {
+        Rig& rig = *rigs[i];
+        const bool home = homes[i];
         rig.mount->latency_ms = static_cast<int>(kLatency.count());
         const char* const last = home ? ":GE" : ":hP";
         // The call reads :GU# once, sees the move and sends the stops; the body's first :GU# is the next.
@@ -355,15 +436,21 @@ TEST_CASE("OnStep getters - none waits behind a Park or FindHome body on the wir
             rig.driver->park();
         }
         // The call has sent the stops and returned; the body is on the wire once it polls.
-        for (int i = 0; i < 400 && rig.mount->count(":GU") < polls + 2; ++i) {
-            std::this_thread::sleep_for(milliseconds(5));
+        runs[i].polled =
+            alpacacore::test::wait_until([&] { return rig.mount->count(":GU") >= polls + 2; }, std::chrono::seconds(2));
+        runs[i].stopped = rig.mount->count(":Q") > 0;
+        if (runs[i].polled && runs[i].stopped) {
+            runs[i].sampled = slowest_reads(*rig.driver, all_getters(), [&] { return rig.mount->count(last) == 0; });
         }
-        REQUIRE(rig.mount->count(":GU") >= polls + 2);
-        REQUIRE(rig.mount->count(":Q") > 0);
-        const auto sampled = slowest_reads(*rig.driver, all_getters(), [&] { return rig.mount->count(last) == 0; });
         rig.mount->latency_ms = 0;
-        check_no_getter_waited(sampled);
-        CHECK(rig.mount->count(last) == 1);  // the body went on to the park or home
+    });
+    for (std::size_t i = 0; i < homes.size(); ++i) {
+        const bool home = homes[i];
+        CAPTURE(home);
+        REQUIRE(runs[i].polled);
+        REQUIRE(runs[i].stopped);
+        check_no_getter_waited(runs[i].sampled);
+        CHECK(rigs[i]->mount->count(home ? ":GE" : ":hP") == 1);  // the body went on to the park or home
     }
 }
 
@@ -497,31 +584,7 @@ TEST_CASE("OnStep setters - none without wire I/O waits behind a command that is
         {"TargetDeclination write", [](auto& d) { d.set_target_declination(30.0); }},
         {"DoesRefraction write", [](auto& d) { d.set_does_refraction(true); }},  // the firmware's own value
     };
-    for (const auto& command : commands()) {
-        CAPTURE(command.name);
-        Rig rig;
-        REQUIRE(rig.server.ok());
-        rig.driver->set_connected(true);
-        REQUIRE(rig.driver->get_connected());
-        rig.driver->set_target_right_ascension(2.0);
-        rig.driver->set_target_declination(20.0);
-
-        rig.mount->latency_ms = static_cast<int>(kLatency.count());
-        const std::size_t before = rig.mount->served();
-        std::atomic<bool> done{false};
-        std::thread issuer([&] {
-            try {
-                command.run(*rig.driver);
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): only the setters are under test
-            }
-            done = true;
-        });
-        wait_for_exchange(*rig.mount, before);
-        const auto sampled = slowest_reads(*rig.driver, setters, [&] { return !done.load(); });
-        rig.mount->latency_ms = 0;
-        issuer.join();
-        check_no_getter_waited(sampled);
-    }
+    check_none_waits_behind_any_command(setters);
 }
 
 // A target written while a slew's exchanges run lands after the slew, so it
