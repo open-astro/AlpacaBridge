@@ -694,6 +694,22 @@ TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips 
     connected->set_connected(false);
 }
 
+// A port that goes silent is read to the probe's deadline: the first read_until() times out, so the probe gives up
+// on every run. A decoy that keeps streaming only reaches the deadline by timing (the loop's own deadline check can
+// win instead).
+// Falsified by: wandererastro_box_protocol_wrapper.cpp await_frame() answering a state where its read times out (the
+// non-Terminator break), so a port silent to the deadline is listed as a box.
+TEST_CASE("WandererAstro Box scan - gives up on a port that is silent until the probe deadline",
+          "[wandererastro][switch][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
+    alpacacore::test::FakeSerialStreamer quiet(kBoxFrame, std::chrono::milliseconds(20));
+    quiet.set_muted(true);
+    REQUIRE(quiet.wait_for_quiet(std::chrono::seconds(5)));  // no write in flight; the probe's flush drops the rest
+    tree.add_linked_port("ttyUSB0", quiet.slave_path(), "1a86", "", "USB Serial");
+    CHECK(wanderer::enumerate_wandererbox_ports().empty());
+}
+
 // Falsified by: wandererastro_box_switch_driver.cpp set_connected not assigning the auto-detected port to
 // effective.serial_port, so the connect refuses an empty portPath.
 TEST_CASE("WandererAstro Box Switch Driver - auto-detect picks the indexed box and names what it found",

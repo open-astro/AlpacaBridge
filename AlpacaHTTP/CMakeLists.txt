@@ -426,6 +426,10 @@ if(ALPACAHTTP_BUILD_TESTS)
     # Test executables
     add_executable(test_routing tests/test_routing.cpp)
     target_link_libraries(test_routing alpacahttp)
+    # Release only: test_routing.cpp is one ~12,900-line main(), and GCC's -O2/-O3 instruction
+    # scheduling is superlinear in function size (46 min on the arm64 nightly); -O1 skips it.
+    # The libraries under test keep -O3; -O1 comes after CMAKE_CXX_FLAGS_RELEASE, so it wins.
+    target_compile_options(test_routing PRIVATE $<$<CONFIG:Release>:-O1>)
     # Own working directory (open-astro#274 review): the router resolves its
     # state file as the relative path config/registered_devices.json, so every
     # test binary sharing a cwd shares that file. test_routing now asserts on
