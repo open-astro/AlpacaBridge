@@ -626,6 +626,48 @@ TEST_CASE("Player One Switch Driver - a stale fault met by a read from before a 
     driver->set_connected(false);
 }
 
+// A read whose refill failed finds a stale fault only after a Disconnect and Connect ran in its gap (the read-gap
+// seam): the fault is the new session's own, but mark_lost() refuses the word the read captured, so the new session
+// stays up. The [timing] case above reaches that refusal only when its read wins the I/O lock over the Disconnect's
+// reset (CI run 48690993813 missed it); this one reaches it on every run.
+TEST_CASE("Player One Switch Driver - a stale fault met after a relink in the read's gap keeps the new link",
+          "[playerone][switch][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+    bool relinked = false;
+    int closes = 0;
+    alpacacore::vendor::playerone::set_read_gap_hook_for_testing(*driver, [&] {
+        if (relinked) return;  // the new session's own failed reads below pass through here too
+        relinked = true;
+        sdk.fail_reads = false;
+        driver->set_connected(false);
+        driver->set_connected(true);
+        sdk.fail_reads = true;
+        advance_past_status_ttl(clock);  // past a frame the connect may have left
+        // The third failed read latches the new session's fault.
+        for (int i = 0; i < 3; ++i) {
+            CHECK_THROWS(driver->get_switch_value(0));
+        }
+        clock.advance(alpacacore::util::kLinkStalenessBound);
+        closes = sdk.closes;
+    });
+    sdk.fail_reads = true;
+    advance_past_status_ttl(clock);
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(relinked);
+    CHECK(driver->get_connected());
+    // The new session's own fault stands, but no loss reason: the refused loss left the link alone.
+    CHECK(driver->get_link_fault().find("did not answer") == std::string::npos);
+    CHECK(sdk.closes == closes);  // the new session's camera stays open
+    CHECK_FALSE(alpacacore::vendor::playerone::consume_link_lost_at_for_testing(*driver).has_value());
+    alpacacore::vendor::playerone::set_read_gap_hook_for_testing(*driver, nullptr);
+    sdk.fail_reads = false;
+    CHECK(driver->get_switch_value(0) == 40.0);
+    driver->set_connected(false);
+}
+
 // Decision 0009 rule 5, issue #3253: a Disconnect of a lost link still runs although Connected already reads false;
 // it drops the kept loss reason and does not close the camera a second time.
 // Falsified by: playerone_switch_driver.cpp set_connected() early return without
