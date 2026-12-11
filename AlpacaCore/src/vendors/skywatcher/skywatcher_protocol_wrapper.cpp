@@ -649,7 +649,9 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, const SkyWatch
         if (seen.count(host) != 0) continue;
         seen.insert(host);
         results.push_back({host, port, version});
-        ALPACA_LOG_INFO("SkyWatcher", "Discovered motor controller at " + host + " (MC firmware " + version + ")");
+        std::string found = "Discovered motor controller at ";
+        found.append(host).append(" (MC firmware ").append(version).append(")");
+        ALPACA_LOG_INFO("SkyWatcher", found);
     }
     close(fd);
 }

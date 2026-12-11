@@ -754,14 +754,14 @@ int64_t parse_int64_field(const std::string& text, const char* context) {
 
 // Helper: Convert iOptron format (0.01 arc-seconds) to RA hours
 double ioptron_format_to_ra(int64_t value) {
-    double ra_arcsec = value / 100.0;
+    double ra_arcsec = static_cast<double>(value) / 100.0;
     double ra_degrees = ra_arcsec / 3600.0;
     return units::deg_to_hours(ra_degrees);
 }
 
 // Helper: Convert iOptron format (0.01 arc-seconds) to Dec degrees
 double ioptron_format_to_dec(int64_t value) {
-    double dec_arcsec = value / 100.0;
+    double dec_arcsec = static_cast<double>(value) / 100.0;
     return dec_arcsec / 3600.0;
 }
 
@@ -1301,7 +1301,7 @@ public:
         double dec_arcsec = dec_degrees * 3600.0;
         return static_cast<int64_t>(std::round(dec_arcsec * 100.0));
     }
-    
+
     // Helper: Format signed integer to string with sign
     std::string format_signed_int(int64_t value, int width) {
         std::ostringstream oss;
@@ -1407,9 +1407,7 @@ MountInfo iOptronProtocolWrapper::get_mount_info() {
     }
 }
 
-Position iOptronProtocolWrapper::get_position() {
-    return detail::parse_position(send_command(":GEP"));
-}
+Position iOptronProtocolWrapper::get_position() { return detail::parse_position(send_command(":GEP")); }
 
 Position detail::parse_position(const std::string& reply) {
     const std::string response = strip_status_prefix(reply);
@@ -1432,7 +1430,7 @@ Position detail::parse_position(const std::string& reply) {
     
     std::string dec_str = response.substr(0, 9);  // Sign + 8 digits
     std::string ra_str = response.substr(9, 9);   // 9 digits
-    
+
     int64_t dec_value = parse_signed_int(dec_str);
     int64_t ra_value = parse_int64_field(ra_str, ":GEP RA");
     // 0.01 arcsec of a 360 degree circle.
@@ -1449,9 +1447,7 @@ Position detail::parse_position(const std::string& reply) {
     return pos;
 }
 
-AltAz iOptronProtocolWrapper::get_alt_az() {
-    return detail::parse_alt_az(send_command(":GAC"));
-}
+AltAz iOptronProtocolWrapper::get_alt_az() { return detail::parse_alt_az(send_command(":GAC")); }
 
 AltAz detail::parse_alt_az(const std::string& reply) {
     const std::string response = strip_status_prefix(reply);
@@ -1466,20 +1462,18 @@ AltAz detail::parse_alt_az(const std::string& reply) {
     
     std::string alt_str = response.substr(0, 9);  // Sign + 8 digits
     std::string az_str = response.substr(9, 9);   // 9 digits
-    
+
     int64_t alt_value = parse_signed_int(alt_str);
     int64_t az_value = parse_int64_field(az_str, ":GAC azimuth");
 
     AltAz altaz;
     altaz.altitude_degrees = ioptron_format_to_dec(alt_value);
     altaz.azimuth_degrees = ioptron_format_to_dec(az_value);
-    
+
     return altaz;
 }
 
-MountStatus iOptronProtocolWrapper::get_status() {
-    return detail::parse_status(send_command(":GLS"));
-}
+MountStatus iOptronProtocolWrapper::get_status() { return detail::parse_status(send_command(":GLS")); }
 
 MountStatus detail::parse_status(const std::string& reply) {
     const std::string response = strip_status_prefix(reply);
@@ -1509,9 +1503,7 @@ MountStatus detail::parse_status(const std::string& reply) {
     return status;
 }
 
-SiteInfo iOptronProtocolWrapper::get_site_location() {
-    return detail::parse_site_location(send_command(":GLS"));
-}
+SiteInfo iOptronProtocolWrapper::get_site_location() { return detail::parse_site_location(send_command(":GLS")); }
 
 SiteInfo detail::parse_site_location(const std::string& reply) {
     const std::string gls_response = strip_status_prefix(reply);
@@ -1566,9 +1558,7 @@ void detail::apply_gut_site_fields(SiteInfo& site, const std::string& gut_respon
     site.dst_observed = (gut_response[4] == '1');
 }
 
-AltAz iOptronProtocolWrapper::get_park_position() {
-    return detail::parse_park_position(send_command(":GPC"));
-}
+AltAz iOptronProtocolWrapper::get_park_position() { return detail::parse_park_position(send_command(":GPC")); }
 
 AltAz detail::parse_park_position(const std::string& response) {
     if (response.length() < 17) {
@@ -1588,7 +1578,7 @@ AltAz detail::parse_park_position(const std::string& response) {
     AltAz park;
     park.altitude_degrees = ioptron_format_to_dec(alt_value);
     park.azimuth_degrees = ioptron_format_to_dec(az_value);
-    
+
     return park;
 }
 

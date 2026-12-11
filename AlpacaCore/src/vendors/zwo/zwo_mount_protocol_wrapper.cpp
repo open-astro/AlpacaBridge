@@ -1397,9 +1397,7 @@ void ZWOMountProtocolWrapper::abort_motion() {
     send_command_blind(":Q");
 }
 
-StatusInfo ZWOMountProtocolWrapper::get_status() {
-    return detail::parse_status(send_command(":GU", false));
-}
+StatusInfo ZWOMountProtocolWrapper::get_status() { return detail::parse_status(send_command(":GU", false)); }
 
 StatusInfo detail::parse_status(const std::string& reply) {
     StatusInfo status;
@@ -1583,9 +1581,7 @@ void ZWOMountProtocolWrapper::pulse_guide(int direction, int duration_ms) {
     send_command_blind(cmd.str());
 }
 
-double ZWOMountProtocolWrapper::get_guide_rate() {
-    return detail::parse_guide_rate(send_command(":Ggr", false));
-}
+double ZWOMountProtocolWrapper::get_guide_rate() { return detail::parse_guide_rate(send_command(":Ggr", false)); }
 
 double detail::parse_guide_rate(const std::string& reply) {
     const std::string response = trim_copy(reply);
@@ -1647,9 +1643,7 @@ double ZWOMountProtocolWrapper::set_guide_rate(double guide_rate) {
     }
 }
 
-SiteInfo ZWOMountProtocolWrapper::get_site_info() {
-    return detail::parse_site_info(send_command(":GMGE", false));
-}
+SiteInfo ZWOMountProtocolWrapper::get_site_info() { return detail::parse_site_info(send_command(":GMGE", false)); }
 
 SiteInfo detail::parse_site_info(const std::string& reply) {
     const std::string response = trim_copy(reply);
@@ -1718,9 +1712,7 @@ bool ZWOMountProtocolWrapper::set_site_info_if(const std::function<std::optional
     return true;
 }
 
-TimeInfo ZWOMountProtocolWrapper::get_time_info() {
-    return detail::parse_time_info(send_command(":GMTI", false));
-}
+TimeInfo ZWOMountProtocolWrapper::get_time_info() { return detail::parse_time_info(send_command(":GMTI", false)); }
 
 TimeInfo detail::parse_time_info(const std::string& reply) {
     const std::string response = trim_copy(reply);
