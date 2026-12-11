@@ -6649,9 +6649,10 @@ TEST_CASE("QHY Camera Driver - a generic failure on a listed camera keeps the li
 // hardware this step meets a lost link only as that code (or a handle already closed); a bare pull, which answers the
 // generic code, is found by the telemetry poll instead (the "idle cooled camera" case above). The second run throws a
 // generic error, which the real wrapper never does here: it pins only that the driver then asks the camera list.
-TEST_CASE("QHY Camera Driver - a removal code on a regulation step is a lost link and any other throw asks the list "
-          "(#3527)",
-          "[qhy][camera][unit][link][issue3527][taskclock]") {
+TEST_CASE(
+    "QHY Camera Driver - a removal code on a regulation step is a lost link and any other throw asks the list "
+    "(#3527)",
+    "[qhy][camera][unit][link][issue3527][taskclock]") {
     using alpacacore::vendor::qhy::consume_link_lost_at_for_testing;
     for (const bool unlisted : {false, true}) {
         INFO((unlisted ? "generic throw (fake only), camera unlisted" : "removal code"));
