@@ -432,7 +432,9 @@ TEST_CASE("OnStep shared link - switch then telescope share one link", "[onstep]
     CHECK_FALSE(telescope->get_connected());
     CHECK(aux->get_connected());
     const int polls = controller.state->count(":GXX1#");
-    CHECK(alpacacore::test::wait_until([&] { return controller.state->count(":GXX1#") >= polls + 1; },
+    // The poll keeps going with the telescope gone: two more polls, counted before the Disconnect below, which may
+    // cancel the poll it holds before that poll's :GXX1# goes out.
+    CHECK(alpacacore::test::wait_until([&] { return controller.state->count(":GXX1#") >= polls + 2; },
                                        std::chrono::milliseconds(4000)));
     aux->set_switch(0, true);
     CHECK(controller.state->count(":SXX1,V1#") == 1);
@@ -459,7 +461,6 @@ TEST_CASE("OnStep shared link - switch then telescope share one link", "[onstep]
     aux->set_connected(false);
     CHECK(poll_held.load());  // the Disconnect waited for the poll on the wire
     CHECK(onstep::detail::registered_link_for_testing(controller.info()) == nullptr);
-    CHECK(controller.state->count(":GXX1#") >= polls + 2);  // the poll kept going with the telescope gone
     (void)alpacacore::test::wait_until([&] { return poll_held.load(); });  // a poll still held leaves before its locals
 }
 
