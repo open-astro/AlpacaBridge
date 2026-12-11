@@ -1679,6 +1679,75 @@ TEST_CASE("GPhoto camera fake - camera gone while an abort closes the shutter ke
     CHECK(fake.close_count == fake.open_count);
 }
 
+// CI run 48664545411 (#3524): CaptureSession::cancel() takes the exposure from the body under the session mutex and
+// only then marks the slot cancelled. A bulb hold that ends in that gap sends the release, and a release that finds
+// the camera gone must still read as a stop, not as a failure that drops the link. The seams hold cancel() in the gap
+// until the body's thread has ended, so the body always runs its catch there.
+TEST_CASE("GPhoto camera fake - a release that finds the camera gone inside the abort's cancel gap keeps it connected",
+          "[gphoto][camera][unit][fakesdk][canon]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    AbortOnlyHold hold;
+    hold.install(fake, clock);
+    auto cam = make_canon_camera();
+    cam.choices["shutterspeed2"] = {"bulb"};  // B mode: press, hold, release
+    cam.choice_value["shutterspeed2"] = "bulb";
+    fake.cameras.push_back(cam);
+    FakeRawDecoder decoder;
+    alpacacore::test::Latch body_ended;  // outlives the driver, whose body thread releases it
+    std::atomic<bool> ended_in_gap{false};
+    std::atomic<int> lost_lines{0};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("Camera lost") != std::string_view::npos) ++lost_lines;
+                                       });
+
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected() == true);
+    alpacacore::vendor::gphoto::set_capture_seams_for_testing(
+        *driver,
+        [&] {
+            body_ended.block();
+            std::lock_guard<std::mutex> lock(body_ended.mutex);
+            ended_in_gap.store(body_ended.open);
+        },
+        [&](std::function<void()> run) {
+            return std::thread([run = std::move(run), &body_ended] {
+                run();
+                body_ended.release();
+            });
+        });
+
+    std::atomic<int> choice_writes{0};
+    fake.before_call = [&](const std::string& name) {
+        hold.on_call(name, clock);
+        if (name == "set_choice_value" && ++choice_writes == 2) {  // 1: press, 2: release
+            throw alpacacore::vendor::gphoto::GPhotoDeviceGoneException("Failed to set eosremoterelease = Release Full",
+                                                                        alpacacore::AlpacaError::DriverException);
+        }
+    };
+    driver->start_exposure(10.0, true);  // only the abort ends the hold
+    await_flag(hold.holding);
+    const int closes = fake.close_count;
+
+    driver->abort_exposure();  // returns once the body has ended inside the gap
+    CHECK(ended_in_gap.load());
+    CHECK(alpacacore::test::error_code_of([&] { await_aborted_body(*driver); }) == 0);
+
+    CHECK_FALSE(hold.past_cap);
+    CHECK(choice_writes.load() == 2);
+    CHECK(driver->get_connected() == true);
+    CHECK(fake.close_count == closes);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK(lost_lines.load() == 0);
+    CHECK_FALSE(alpacacore::vendor::gphoto::consume_link_lost_at_for_testing(*driver).has_value());
+
+    driver->set_connected(false);
+    CHECK(fake.close_count == fake.open_count);
+}
+
 // The TaskClock cases below pin each driver wait to the injected clock. Virtual time starts at the epoch while
 // the real steady_clock reads machine uptime, so a deadline SET from the real clock never trips against fake
 // time, and a CHECK against the real clock trips at once against a fake-time deadline: each case asserts the
