@@ -106,9 +106,12 @@ jobs:
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-24.04-arm
-    # The Release compile of AlpacaHTTP/tests/test_routing.cpp is the critical
+    # The Release compile of AlpacaHTTP/tests/test_routing.cpp was the critical
     # path: 16-20 min through 2026-11-22, 28 min on 2026-11-23, when the job
-    # hit the old 40 min bound with 4242 of 5775 tests passed (run 45176256685).
+    # hit the old 40 min bound with 4242 of 5775 tests passed (run 45176256685),
+    # 46 min on 2026-12-10 (run 48475717797), and over 69 min, cancelled at this
+    # bound, the same day (run 48612811744). That TU now builds at -O1
+    # (AlpacaHTTP/CMakeLists.txt); the libraries under test stay -O3.
     timeout-minutes: 75
     steps:
       - name: Checkout
@@ -337,11 +340,22 @@ jobs:
           key: ccache-nightly-sanitizers-${{ github.sha }}
 
   fuzz-request:
-    name: Fuzz HTTP requests (arm64)
+    name: Fuzz ${{ matrix.target }} (arm64)
     # Run even when the check job finds that main has not moved.
     needs: check
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - request_parse
+          - discovery_probe
+          - celestron_aux_beacon
+          - remote_alpaca_reply
+          - skywatcher_udp_reply
+          - ioptron_reply
+          - zwo_mount_reply
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -355,27 +369,31 @@ jobs:
             clang libclang-rt-dev cmake ninja-build g++ pkg-config \
             libsystemd-dev nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
 
-      - name: Build the instrumented request parser
+      - name: Build the instrumented parser
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           cmake -G Ninja -S AlpacaHTTP -B AlpacaHTTP/build-fuzz \
             -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DALPACAHTTP_BUILD_FUZZERS=ON -DALPACAHTTP_BUILD_TESTS=OFF \
             -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_BUILD_TESTS=OFF
-          cmake --build AlpacaHTTP/build-fuzz --target fuzz_request_parse
+          cmake --build AlpacaHTTP/build-fuzz --target "fuzz_${TARGET}"
 
-      - name: Fuzz the request parser for five minutes
+      - name: Fuzz the parser for five minutes
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          cp -a AlpacaHTTP/fuzz/corpus/request_parse "${RUNNER_TEMP}/request-corpus"
-          mkdir -p "${RUNNER_TEMP}/request-fuzz-findings"
-          AlpacaHTTP/build-fuzz/fuzz_request_parse -max_total_time=300 -timeout=10 \
-            -artifact_prefix="${RUNNER_TEMP}/request-fuzz-findings/" "${RUNNER_TEMP}/request-corpus"
+          cp -a Alpaca*/fuzz/corpus/"${TARGET}" "${RUNNER_TEMP}/fuzz-corpus"
+          mkdir -p "${RUNNER_TEMP}/fuzz-findings"
+          "AlpacaHTTP/build-fuzz/fuzz_${TARGET}" -max_total_time=300 -timeout=10 \
+            -artifact_prefix="${RUNNER_TEMP}/fuzz-findings/" "${RUNNER_TEMP}/fuzz-corpus"
 
       - name: Upload failing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: request-fuzz-findings
-          path: ${{ runner.temp }}/request-fuzz-findings/
+          name: ${{ matrix.target }}-fuzz-findings
+          path: ${{ runner.temp }}/fuzz-findings/
           if-no-files-found: ignore
           retention-days: 7
 

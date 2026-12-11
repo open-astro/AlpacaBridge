@@ -307,7 +307,7 @@ TEST_CASE("QHY C API wrapper - a failed open, stream mode or init reaches the cl
     Open open("QHY163M-1");
     fq::qhy().script("InitQHYCCD", {kDeviceLost});
     std::tie(code, message) = failure_of([] { sdk().init_camera("QHY163M-1"); });
-    CHECK(code == AlpacaError::DriverException);  // the camera keeps check_result's mapping (#1985)
+    CHECK(code == AlpacaError::NotConnected);  // the removal code is NotConnected on every call (#3254)
     CHECK(message == "InitQHYCCD failed (code=0xfffffffd)");
     CHECK(fq::qhy().calls_of("QHY163M-1") == std::vector<std::string>{"OpenQHYCCD", "OpenQHYCCD", "SetQHYCCDStreamMode",
                                                                       "CloseQHYCCD", "OpenQHYCCD",
@@ -503,7 +503,7 @@ TEST_CASE("QHY C API wrapper - a cooler OFF action keeps the handle past the clo
     CHECK(camera.param_writes == std::vector<std::pair<int, double>>{{CONTROL_MANULPWM, 0.0}});
     fq::qhy().script("SetQHYCCDParam", {kDeviceLost});
     const auto [code, message] = failure_of(off);
-    CHECK(code == AlpacaError::DriverException);
+    CHECK(code == AlpacaError::NotConnected);
     CHECK(message == "SetQHYCCDParam(MANULPWM,0) failed (code=0xfffffffd)");
     off = nullptr;
     CHECK_FALSE(camera.open);
@@ -591,6 +591,55 @@ TEST_CASE("QHY C API wrapper - an exposure arms, reports what is left, downloads
     CHECK_FALSE(sdk().get_single_frame("QHY5III678M-1", buffer.data(), w, h, bpp, channels));  // cancelled
 }
 
+// Issue #3254: the removal code reaches the camera driver as NotConnected from the exposure calls too; a plain failure
+// of the frame read stays the bool the driver turns into its own failure.
+TEST_CASE("QHY C API wrapper - the removal code on an exposure call is NotConnected", "[qhy][qhy-c-api][issue3254]") {
+    fq::reset();
+    auto& camera = add_camera("QHY5III678M-3", "QHY5III678M");
+    camera.frame = {1, 2, 3, 4};
+    camera.frame_w = 2;
+    camera.frame_h = 1;
+    camera.frame_bpp = 16;
+    camera.frame_channels = 1;
+    Open open("QHY5III678M-3");
+    sdk().init_camera("QHY5III678M-3");
+    std::vector<std::uint8_t> buffer(sdk().get_mem_length("QHY5III678M-3"), 0);
+    std::uint32_t w = 0;
+    std::uint32_t h = 0;
+    std::uint32_t bpp = 0;
+    std::uint32_t channels = 0;
+
+    fq::qhy().script("ExpQHYCCDSingleFrame", {kDeviceLost});
+    auto [code, message] = failure_of([] { (void)sdk().start_single_frame("QHY5III678M-3"); });
+    CHECK(code == AlpacaError::NotConnected);
+    CHECK(message == "ExpQHYCCDSingleFrame failed (code=0xfffffffd)");
+
+    REQUIRE_FALSE(sdk().start_single_frame("QHY5III678M-3"));
+    fq::qhy().script("GetQHYCCDSingleFrame", {kDeviceLost});
+    std::tie(code, message) =
+        failure_of([&] { (void)sdk().get_single_frame("QHY5III678M-3", buffer.data(), w, h, bpp, channels); });
+    CHECK(code == AlpacaError::NotConnected);
+    CHECK(message == "GetQHYCCDSingleFrame failed (code=0xfffffffd)");
+
+    fq::qhy().script("GetQHYCCDSingleFrame", {kError});
+    CHECK_FALSE(sdk().get_single_frame("QHY5III678M-3", buffer.data(), w, h, bpp, channels));
+}
+
+// Issue #3254: the camera list answers whether a camera is still on the bus; a failed scan is a throw.
+TEST_CASE("QHY C API wrapper - is_camera_listed answers from the scan, and a failed scan throws",
+          "[qhy][qhy-c-api][issue3254]") {
+    fq::reset();
+    (void)sdk().enumerate_cameras();  // the resource comes up through the wrapper
+    add_camera("QHY294M-1", "QHY294M");
+    CHECK(sdk().is_camera_listed("QHY294M-1"));
+    CHECK_FALSE(sdk().is_camera_listed("QHY294M-9"));
+
+    fq::qhy().script("ScanQHYCCD", {kError});
+    CHECK(error_code_of([] { (void)sdk().is_camera_listed("QHY294M-1"); }) == AlpacaError::DriverException);
+    CHECK(sdk().is_camera_listed("QHY294M-1"));  // the next scan answers again
+    fq::reset();
+}
+
 TEST_CASE("QHY C API wrapper - a guide pulse and a cooler step pass their values through", "[qhy][qhy-c-api]") {
     fq::reset();
     auto& camera = add_camera("QHY5III462C-2", "QHY5III462C");
@@ -602,6 +651,19 @@ TEST_CASE("QHY C API wrapper - a guide pulse and a cooler step pass their values
     fq::qhy().script("ControlQHYCCDTemp", {kError});
     CHECK_NOTHROW(sdk().control_temp("QHY5III462C-2", -15.0));  // the PID step's result is not read
     CHECK(camera.temp_targets == std::vector<double>{-12.5});
+}
+
+// Issue #3527: the removal code from a cooler step reaches the camera driver as NotConnected; a plain failure of the
+// PID step is still not read.
+TEST_CASE("QHY C API wrapper - the removal code on a cooler step is NotConnected", "[qhy][qhy-c-api][issue3527]") {
+    fq::reset();
+    add_camera("QHY5III462C-3", "QHY5III462C");
+    Open open("QHY5III462C-3");
+    fq::qhy().script("ControlQHYCCDTemp", {kDeviceLost, kError});
+    auto [code, message] = failure_of([] { sdk().control_temp("QHY5III462C-3", -10.0); });
+    CHECK(code == AlpacaError::NotConnected);
+    CHECK(message == "ControlQHYCCDTemp failed (code=0xfffffffd)");
+    CHECK_NOTHROW(sdk().control_temp("QHY5III462C-3", -10.0));
 }
 
 // ---- Integrated filter wheel -----------------------------------------------------------------------------------

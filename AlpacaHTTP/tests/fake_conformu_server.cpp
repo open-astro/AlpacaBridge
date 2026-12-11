@@ -492,13 +492,13 @@ const std::vector<ConformuHost> kHosts = {
 #endif
 #ifdef FAKE_CONFORMU_PRIMALUCELAB
     {"primalucelab", "observingconditions", "fake_primalucelab_ecco.h", alpacacore::DeviceType::ObservingConditions,
-     "primalucelab-ecco-fake", "PrimaLuceLab ECCO2 Observing Conditions (fake, test only)",
-     "ALPACACORE_ENABLE_PRIMALUCELAB", "FakePrimaLuceLabEcco (simulated ECCO2 over a pseudo-terminal)",
+     "primalucelab-fake", "PrimaLuceLab ECCO2 Observing Conditions (fake, test only)", "ALPACACORE_ENABLE_PRIMALUCELAB",
+     "FakePrimaLuceLabEcco (simulated ECCO2 over a pseudo-terminal)",
      [] { return !cu::primalucelab_ecco().slave_path().empty(); },
      driver_of(cu::make_primalucelab_ecco_observingconditions)},
 #endif
 #ifdef FAKE_CONFORMU_SVBONY_POWER
-    {"svbony", "switch", "fake_svbony_sv241.h", alpacacore::DeviceType::Switch, "svbony-sv241-fake",
+    {"svbony", "switch", "fake_svbony_sv241.h", alpacacore::DeviceType::Switch, "svbony-fake",
      "SVBONY SV241 Pro power box (fake, test only)", "ALPACACORE_ENABLE_SVBONY_POWER",
      "FakeSvbonySv241 (simulated SV241 Pro over a pseudo-terminal)",
      [] { return !cu::svbony_sv241().slave_path().empty(); }, driver_of(cu::make_svbony_sv241_switch)},

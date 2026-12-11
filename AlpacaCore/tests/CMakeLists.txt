@@ -304,6 +304,8 @@ endif()
 if(TARGET alpacacore_wandererastro)
     list(APPEND TEST_SOURCES test_wandererastro_covercalibrator.cpp test_wandererastro_rotator.cpp
          test_wandererastro_filterwheel.cpp test_wandererastro_box_switch.cpp)
+    # The link cases the cover, wheel and box share, one template set over the stream session (#2690).
+    list(APPEND TEST_SOURCES test_wandererastro_stream_link.cpp)
     # cover/wheel/box over the pty streamer fake + fail-fast rotator [stress], #271
     list(APPEND TEST_SOURCES test_wandererastro_concurrency_stress.cpp)
     include(CheckCXXSourceCompiles)

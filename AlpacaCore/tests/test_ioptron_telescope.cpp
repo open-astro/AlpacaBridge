@@ -5676,8 +5676,12 @@ TEST_CASE("iOptron GOTO deadline - a mount set to a lower maximum slewing speed 
           "[ioptron][telescope][unit][fake][goto-safety]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
+    int speed_reads = 2;  // at connect and for the GOTO
     SECTION("256x maximum") { mount.set_max_slew_speed_reply("7#"); }
-    SECTION(":GSR# unanswered") { mount.set_max_slew_speed_reply(""); }
+    SECTION(":GSR# unanswered") {
+        mount.set_max_slew_speed_reply("");
+        speed_reads = 1;  // not asked again: every GOTO would wait out the reply timeout
+    }
     mount.set_system_status(1);
     mount.set_position(0.0, -80.0);
     FakeTaskClock clock;
@@ -5688,6 +5692,7 @@ TEST_CASE("iOptron GOTO deadline - a mount set to a lower maximum slewing speed 
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(6.0, -80.0));
     REQUIRE(wait_for_goto_dispatch(mount));
+    CHECK(mount.count(":GSR#") == speed_reads);
     mount.set_system_status(2);  // slewing for 90 s at the lower speed
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
     advance_polling(clock, std::chrono::seconds(90));
@@ -5697,6 +5702,115 @@ TEST_CASE("iOptron GOTO deadline - a mount set to a lower maximum slewing speed 
     CHECK(mount.count(":Q#") == 0);
     CHECK(slewing_failure(*driver).empty());
     CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+// The speed can be lowered on the hand controller while the driver is connected. Every GOTO reads :GSR# again, so its
+// deadline follows the speed the mount slews at now (256x: 179 s or more), not the one read at connect (40 s, at most
+// 70 s for the Alt/Az target). A read that fails or is not understood gives that GOTO the 300 s cap.
+TEST_CASE("iOptron GOTO deadline - a maximum slewing speed lowered after the connect lengthens the next deadline",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    mount.set_position(0.0, -80.0);
+    std::string speed_reply = "7#";
+    bool alt_az = false;
+    SECTION("256x, equatorial") {}
+    SECTION("256x, Alt/Az") {
+        alt_az = true;
+        mount.set_system_status(0);  // an Alt/Az slew needs Tracking off
+    }
+    SECTION("a reply the driver does not know") { speed_reply = "5#"; }
+    SECTION(":GSR# unanswered") { speed_reply = ""; }
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    mount.set_max_slew_speed_reply(speed_reply);  // changed on the hand controller
+    if (alt_az) {
+        REQUIRE_NOTHROW(driver->slew_to_alt_az_async(80.0, 120.0));
+    } else {
+        REQUIRE_NOTHROW(driver->slew_to_coordinates_async(6.0, -80.0));
+    }
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") == 1; }));
+    mount.set_system_status(2);  // slewing for 90 s at the lower speed
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(90));
+    CHECK(mount.count(":Q#") == 0);
+    CHECK(slewing_failure(*driver).empty());
+    mount.set_system_status(alt_az ? 0 : 1);  // landed on the target
+    advance_polling(clock, std::chrono::seconds(5));
+    CHECK(mount.count(":Q#") == 0);
+    CHECK(slewing_failure(*driver).empty());
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+// The longer deadline is still a deadline: a GOTO that never arrives is stopped at it, and the error names it.
+TEST_CASE("iOptron GOTO deadline - a GOTO that never arrives at a lowered speed is stopped at the longer deadline",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    mount.set_position(0.0, -80.0);
+    mount.ignore_stops(0);  // modelled motion: the GOTO runs (status 2, the RA moves) until a :Q# stops it
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    mount.set_max_slew_speed_reply("7#");
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(6.0, -80.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(177));
+    CHECK(mount.count(":Q#") == 0);
+    CHECK(mount.moving());
+
+    advance_polling(clock, std::chrono::seconds(3));
+    CHECK(wait_until([&] { return mount.count(":Q#") == 1; }));
+    CHECK_FALSE(mount.moving());
+    CHECK(contains(slewing_failure(*driver), "did not end within 179 s"));
+    driver->set_connected(false);
+}
+
+// A speed raised on the hand controller never shortens the deadline already armed for the GOTO that finds it out (the
+// watchdog may be waiting for it); the next GOTO gets the shorter one.
+TEST_CASE("iOptron GOTO deadline - a maximum slewing speed raised after the connect shortens the next GOTO's deadline",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    mount.set_position(0.0, -80.0);
+    mount.set_max_slew_speed_reply("7#");
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread watchdog;
+    watchdog.attach(*driver);
+
+    mount.set_max_slew_speed_reply("9#");
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(6.0, -80.0));
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") == 1; }));
+    mount.set_system_status(2);
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(60));
+    CHECK(mount.count(":Q#") == 0);
+    mount.set_system_status(1);  // landed on the target, tracking
+    advance_polling(clock, std::chrono::seconds(5));
+    REQUIRE_FALSE(driver->get_slewing());
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(0.0, -80.0));
+    REQUIRE(wait_until([&] { return mount.count(":MS1#") == 2; }));
+    mount.set_system_status(2);  // never arrives
+    REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
+    advance_polling(clock, std::chrono::seconds(42));
+    CHECK(wait_until([&] { return mount.count(":Q#") >= 1; }));
+    CHECK(contains(slewing_failure(*driver), "did not end within 40 s"));
     driver->set_connected(false);
 }
 

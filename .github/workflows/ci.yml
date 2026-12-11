@@ -599,7 +599,7 @@ jobs:
         run: python3 -I scripts/coverage_ratchet.py --pr coverage/combined-raw.json --require-full
 
   fuzz-request-replay:
-    name: Replay HTTP request fuzz corpus (arm64)
+    name: Replay fuzz corpora (arm64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
@@ -615,16 +615,21 @@ jobs:
             clang libclang-rt-dev cmake ninja-build g++ pkg-config \
             libsystemd-dev nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
 
-      - name: Build the instrumented request parser
+      - name: Build the instrumented parsers
         run: |
           cmake -G Ninja -S AlpacaHTTP -B AlpacaHTTP/build-fuzz \
             -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DALPACAHTTP_BUILD_FUZZERS=ON -DALPACAHTTP_BUILD_TESTS=OFF \
             -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_BUILD_TESTS=OFF
-          cmake --build AlpacaHTTP/build-fuzz --target fuzz_request_parse
+          cmake --build AlpacaHTTP/build-fuzz --target fuzzers
 
       - name: Replay checked-in inputs
-        run: AlpacaHTTP/build-fuzz/fuzz_request_parse -runs=0 AlpacaHTTP/fuzz/corpus/request_parse
+        run: |
+          set -euo pipefail
+          for corpus in Alpaca{HTTP,Core}/fuzz/corpus/*/; do
+            name="$(basename "$corpus")"
+            "AlpacaHTTP/build-fuzz/fuzz_${name}" -runs=0 "$corpus"
+          done
 
   sanitizers:
     name: Sanitizers (ASan + UBSan, arm64)
@@ -680,7 +685,7 @@ jobs:
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           CCACHE_MAXSIZE: 2G
           ALPACACORE_ENABLE_ALL_VENDORS: "OFF"
-          CXXFLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
+          CXXFLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -D_GLIBCXX_ASSERTIONS"
           LDFLAGS: "-fsanitize=address,undefined"
           ASAN_OPTIONS: "abort_on_error=1:detect_leaks=1"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
@@ -1198,6 +1203,20 @@ jobs:
           scripts/build_deb.sh
           ls -l ../alpacabridge_*_arm64.deb
           dpkg-deb --info ../alpacabridge_*_arm64.deb
+
+      - name: Check the hardening flags reached CMake
+        # CMake does not read CPPFLAGS, so debian/rules passes them (issue #3428).
+        run: |
+          set -euo pipefail
+          # The container's default shell is sh, where a bash [[ ]] test would never fail.
+          flags="$(grep '^CMAKE_CXX_FLAGS:' obj-*/CMakeCache.txt)"
+          echo "$flags"
+          for want in -D_FORTIFY_SOURCE= -D_GLIBCXX_ASSERTIONS; do
+            case "$flags" in
+              *"$want"*) ;;
+              *) echo "::error::the .deb was built without $want"; exit 1 ;;
+            esac
+          done
 
       - name: Install the .deb
         # Recommends (NetworkManager, polkit) are not needed to run the checks.

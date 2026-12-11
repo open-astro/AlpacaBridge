@@ -3794,6 +3794,53 @@ int main() {
     }
 
     {
+        // case: a client accepted after stop() stopped the reactor is closed gracefully, never parked
+        // stop() stops the reactor before it closes the listener, so the accept
+        // loop can still take a client in between. Until this case the only
+        // test that did was the restart-keeps-running block above, when its
+        // retry connect happened to land in that window (CI run 48703108022).
+        // The accept seam holds the accepted client until stop()'s reactor
+        // wake, which comes after reactor_accepting_ is cleared.
+        Watchdog watchdog(std::chrono::seconds(20), "accept after the reactor stopped");
+        LogWaiter logs;
+        Gate accepted;
+        Gate reactor_stopped;
+        std::atomic<bool> hold_accept{false};
+        std::atomic<bool> stopping{false};
+        alpacahttp::Server::SystemCalls calls;
+        calls.accept = [&](int fd, sockaddr* address, socklen_t* length) {
+            const int client = ::accept(fd, address, length);
+            if (client >= 0 && hold_accept.exchange(false)) {
+                accepted.open();
+                EXPECT(reactor_stopped.wait());
+            }
+            return client;
+        };
+        calls.write = [&](int fd, const void* data, std::size_t size) {
+            if (stopping.load()) {
+                reactor_stopped.open();
+            }
+            return ::write(fd, data, size);
+        };
+        alpacahttp::Server late_server(lifecycle_config("TestServerAcceptAfterReactorStop"), calls);
+        late_server.start_async();
+        const std::uint16_t late_port = logs.wait_listening_port(1);
+        EXPECT(late_port != 0);
+        hold_accept = true;
+        const int client = connect_local(late_port);
+        EXPECT(client >= 0);
+        // Unread request bytes: a plain close() would answer them with a reset.
+        send_all(client, kGet11);
+        EXPECT(accepted.wait());
+        stopping = true;
+        late_server.stop();
+        EXPECT(!late_server.is_running());
+        // EOF: no response, no reset, and not left parked with no reactor to close it.
+        EXPECT(peer_closed(client, 5000));
+        ::close(client);
+    }
+
+    {
         // case: a header block past the cap with no terminator yet is answered 431
         Watchdog watchdog(std::chrono::seconds(20), "431 before the terminator");
         LogWaiter logs;

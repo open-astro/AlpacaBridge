@@ -54,6 +54,9 @@ namespace alpacacore::test {
  * - Moves that take time (`aaf_moving_reads`, `wheel_moving_reads`, both 0 =
  *   settle at once by default): the AAF and AFW report a move in progress for a
  *   number of reads after it starts. The ConformU factories set them (#2697).
+ * - An AFW move the wheel drops (`wheel_dropped_moves`, #3420): the SDK takes it
+ *   and the position reads -1 until a move to another slot or a home. A second
+ *   move to the same slot sends nothing and succeeds, as the SDK's S_FALSE does.
  *
  * KNOWN PARITY GAPS: a move lasts a count of reads, not a time, and the AAF
  * position does not sweep: it reads the start position until the move ends,
@@ -90,6 +93,21 @@ public:
     void clear_fail(const std::string& fn) {
         std::lock_guard<std::mutex> lock(sync_->calls_mutex);
         sync_->failing.erase(fn);
+    }
+    // A pulled camera (issue #3254): every SDK call that takes a handle throws NotConnected, as the real wrapper does
+    // for a removed device, until it is cleared. close_camera is not such a call (the wrapper's close never throws).
+    void set_device_gone(bool gone) { sync_->gone = gone; }
+    // The SDK's own event thread calling back with @p event (TOUPCAM_EVENT_DISCONNECTED, say). A no-op when no
+    // stream is running, as on hardware.
+    void raise_event(unsigned event) {
+        void (*callback)(unsigned, void*) = nullptr;
+        void* ctx = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(sync_->wait_mutex);
+            callback = sync_->event_callback;
+            ctx = sync_->event_ctx;
+        }
+        if (callback != nullptr) callback(event, ctx);
     }
     // Persistent, not a one-shot: runs before every call until it is cleared (after the call is counted, before
     // throw_from), so a case can make one named call block. Null in every ordinary test; the contract sweep
@@ -168,6 +186,8 @@ public:
     // After set_filter_wheel_position, this many position reads answer -1 (moving), as the AFW does while it turns;
     // then the target. 0 lands at once.
     int wheel_moving_reads = 0;
+    // The next this many moves are accepted and never land (#3420): the position reads -1 from then on.
+    int wheel_dropped_moves = 0;
     // After an AAF SETPOSITION, this many ISMOVING reads answer 1 and GETPOSITION answers the start position; the next
     // ISMOVING read lands the focuser on the target. A HALT ends the move at the start position. 0 lands at once.
     int aaf_moving_reads = 0;
@@ -694,6 +714,10 @@ public:
     void reset_filter_wheel(HToupcam h) override {
         hit("reset_filter_wheel");
         require_open(h);
+        if (wheel_dropped_target_) {  // the home recovers a wheel that dropped a move
+            wheel_dropped_target_.reset();
+            wheel_position_ = 0;
+        }
     }
     int get_filter_wheel_position(HToupcam h) override {
         hit("get_filter_wheel_position");
@@ -718,7 +742,17 @@ public:
     void set_filter_wheel_position(HToupcam h, int position) override {
         hit("set_filter_wheel_position");
         require_open(h);
+        if (wheel_dropped_target_ == position) return;  // S_FALSE: the SDK's target already, nothing is sent
+        wheel_dropped_target_.reset();
         wheel_position_script.clear();
+        if (wheel_dropped_moves > 0) {
+            --wheel_dropped_moves;
+            wheel_dropped_target_ = position;
+            wheel_target_.reset();
+            wheel_moving_left_ = 0;
+            wheel_position_ = -1;
+            return;
+        }
         if (wheel_moving_reads > 0) {
             wheel_target_ = position;
             wheel_moving_left_ = wheel_moving_reads;
@@ -743,6 +777,7 @@ private:
         bool hold_next_wait = false;
         bool held_wait_entered = false;
         bool frame_pending = false;  // a trigger's event the hold kept back
+        std::atomic<bool> gone{false};  // set_device_gone()
         void (*event_callback)(unsigned, void*) = nullptr;
         void* event_ctx = nullptr;
         // real_time_exposure: one thread per trigger, each waiting for its deadline. A stop() or the
@@ -914,6 +949,9 @@ private:
     }
 
     void require_open(HToupcam handle) const {
+        if (sync_->gone) {
+            throw AlpacaException("fake: device not found", AlpacaError::NotConnected);
+        }
         for (const auto& [id, h] : handles_by_id_) {
             if (h == handle) return;
         }
@@ -961,6 +999,7 @@ private:
     int wheel_position_ = 0;
     std::optional<int> wheel_target_;  // a move still turning (wheel_moving_reads)
     int wheel_moving_left_ = 0;
+    std::optional<int> wheel_dropped_target_;  // the SDK's target of a move the wheel dropped (wheel_dropped_moves)
 };
 
 }  // namespace alpacacore::test

@@ -62,6 +62,7 @@ struct AltaircamApi {
 };
 
 static_assert(ALTAIRCAM_EVENT_IMAGE == touptek::kToupEventImage);
+static_assert(ALTAIRCAM_EVENT_DISCONNECTED == touptek::kToupEventDisconnected);
 
 }  // namespace
 

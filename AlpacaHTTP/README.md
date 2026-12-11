@@ -37,19 +37,33 @@ cmake --build . --clean-first --parallel
 ### Build Options
 
 - `ALPACAHTTP_BUILD_TESTS`: Enable test suite (default: ON)
-- `ALPACAHTTP_BUILD_FUZZERS`: Build the Clang libFuzzer target (default: OFF)
+- `ALPACAHTTP_BUILD_FUZZERS`: Build the Clang libFuzzer targets (default: OFF)
 
-### HTTP request parser fuzzing
+### Parser fuzzing
+
+Each target reads its input with one parser of data from the network, without a socket.
+The targets of vendor parsers are in `AlpacaCore/fuzz/`, the others in `AlpacaHTTP/fuzz/`.
+The seed inputs are in `corpus/<name>/` beside them.
+
+| Target | Parser |
+| --- | --- |
+| `fuzz_request_parse` | HTTP requests |
+| `fuzz_discovery_probe` | Alpaca discovery datagrams |
+| `fuzz_celestron_aux_beacon` | Celestron SkyPortal beacon datagrams |
+| `fuzz_remote_alpaca_reply` | JSON and ImageBytes replies of an upstream Alpaca server |
+| `fuzz_skywatcher_udp_reply` | Sky-Watcher motor controller replies |
+| `fuzz_ioptron_reply` | iOptron mount replies |
+| `fuzz_zwo_mount_reply` | ZWO mount replies |
 
 On Linux arm64, use Clang with its libFuzzer and sanitizer runtimes installed.
-Build the parser harness and replay the checked-in requests from the repository root.
+Build the targets and replay the checked-in inputs of one from the repository root.
 
 ```bash
 cmake -G Ninja -S AlpacaHTTP -B AlpacaHTTP/build-fuzz \
   -DCMAKE_CXX_COMPILER=clang++ -DALPACAHTTP_BUILD_FUZZERS=ON \
   -DALPACAHTTP_BUILD_TESTS=OFF -DALPACACORE_BUILD_TESTS=OFF \
   -DALPACACORE_ENABLE_ALL_VENDORS=OFF
-cmake --build AlpacaHTTP/build-fuzz --target fuzz_request_parse
+cmake --build AlpacaHTTP/build-fuzz --target fuzzers
 AlpacaHTTP/build-fuzz/fuzz_request_parse -runs=0 AlpacaHTTP/fuzz/corpus/request_parse
 ```
 
@@ -63,9 +77,9 @@ AlpacaHTTP/build-fuzz/fuzz_request_parse -max_total_time=300 -timeout=10 \
   -artifact_prefix=AlpacaHTTP/build-fuzz/artifacts/ AlpacaHTTP/build-fuzz/corpus
 ```
 
-The nightly workflow uploads failing inputs under `request-fuzz-findings`.
+The nightly workflow uploads failing inputs of each target under `<name>-fuzz-findings`.
 Reproduce the failure locally with the input file as the only argument to the
-fuzzer. Add the input to `AlpacaHTTP/fuzz/corpus/request_parse/` in the fix PR
+fuzzer. Add the input to its `corpus/<name>/` directory in the fix PR
 so CI replays it on future changes.
 
 ## Configuration

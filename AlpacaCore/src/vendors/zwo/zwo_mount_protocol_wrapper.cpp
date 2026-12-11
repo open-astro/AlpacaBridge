@@ -1397,9 +1397,11 @@ void ZWOMountProtocolWrapper::abort_motion() {
     send_command_blind(":Q");
 }
 
-StatusInfo ZWOMountProtocolWrapper::get_status() {
+StatusInfo ZWOMountProtocolWrapper::get_status() { return detail::parse_status(send_command(":GU", false)); }
+
+StatusInfo detail::parse_status(const std::string& reply) {
     StatusInfo status;
-    status.raw = trim_copy(send_command(":GU", false));
+    status.raw = trim_copy(reply);
     if (status.raw.empty()) throw AlpacaException("No ZWO mount status response", AlpacaError::DriverException);
     throw_if_mount_error(status.raw, ":GU");
 
@@ -1579,8 +1581,10 @@ void ZWOMountProtocolWrapper::pulse_guide(int direction, int duration_ms) {
     send_command_blind(cmd.str());
 }
 
-double ZWOMountProtocolWrapper::get_guide_rate() {
-    const std::string response = trim_copy(send_command(":Ggr", false));
+double ZWOMountProtocolWrapper::get_guide_rate() { return detail::parse_guide_rate(send_command(":Ggr", false)); }
+
+double detail::parse_guide_rate(const std::string& reply) {
+    const std::string response = trim_copy(reply);
     throw_if_mount_error(response, ":Ggr");
     if (response.empty()) {
         throw AlpacaException("Invalid guide rate response", AlpacaError::DriverException);
@@ -1591,6 +1595,9 @@ double ZWOMountProtocolWrapper::get_guide_rate() {
     } catch (const std::exception&) {
         // Non-numeric device response must surface as AlpacaException, not a
         // raw std::invalid_argument/std::out_of_range from std::stod.
+        throw AlpacaException("Invalid guide rate response: '" + response + "'", AlpacaError::DriverException);
+    }
+    if (!std::isfinite(value)) {  // std::stod reads "nan" and "inf"
         throw AlpacaException("Invalid guide rate response: '" + response + "'", AlpacaError::DriverException);
     }
     // Some firmware revisions return the 0.1-0.9 rate, others return a value scaled by 15.
@@ -1636,8 +1643,10 @@ double ZWOMountProtocolWrapper::set_guide_rate(double guide_rate) {
     }
 }
 
-SiteInfo ZWOMountProtocolWrapper::get_site_info() {
-    const std::string response = trim_copy(send_command(":GMGE", false));
+SiteInfo ZWOMountProtocolWrapper::get_site_info() { return detail::parse_site_info(send_command(":GMGE", false)); }
+
+SiteInfo detail::parse_site_info(const std::string& reply) {
+    const std::string response = trim_copy(reply);
     throw_if_mount_error(response, ":GMGE");
 
     SiteInfo info;
@@ -1703,9 +1712,16 @@ bool ZWOMountProtocolWrapper::set_site_info_if(const std::function<std::optional
     return true;
 }
 
-TimeInfo ZWOMountProtocolWrapper::get_time_info() {
-    const std::string response = trim_copy(send_command(":GMTI", false));
+TimeInfo ZWOMountProtocolWrapper::get_time_info() { return detail::parse_time_info(send_command(":GMTI", false)); }
+
+TimeInfo detail::parse_time_info(const std::string& reply) {
+    const std::string response = trim_copy(reply);
     throw_if_mount_error(response, ":GMTI");
+    // libstdc++ std::regex recurses once per repeated character, so a long run of spaces overflows the stack (a crash,
+    // as open-astro#711). "MM/DD/YY&HH:MM:SS&sHH:MM" is 24 characters.
+    if (response.size() > 64) {
+        throw AlpacaException("Invalid time response from ZWO mount", AlpacaError::DriverException);
+    }
 
     const std::size_t first_sep = response.find('&');
     if (first_sep == std::string::npos) {

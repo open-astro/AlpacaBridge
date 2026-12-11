@@ -362,6 +362,7 @@ TEST_CASE("LockedQHYSDK - every method forwards to its own counterpart", "[qhy][
 
     const std::string id = "fake-qhy-0";
     sdk.enumerate_cameras();
+    sdk.is_camera_listed(id);
     std::string model;
     sdk.get_camera_model(id, model);
     sdk.open_camera(id);
@@ -407,6 +408,7 @@ TEST_CASE("LockedQHYSDK - every method forwards to its own counterpart", "[qhy][
 
     const std::vector<std::string> methods{
         "enumerate_cameras",
+        "is_camera_listed",
         "get_camera_model",
         "open_camera",
         "init_camera",
@@ -444,7 +446,7 @@ TEST_CASE("LockedQHYSDK - every method forwards to its own counterpart", "[qhy][
     // number here and the list above in the same change as the interface.
     // What this CASE catches (mutation-verified) is a forward wired to the
     // wrong inner method, or to none.
-    CHECK(methods.size() == 28);
+    CHECK(methods.size() == 29);
     for (const auto& name : methods) {
         INFO("method: " << name);
         CHECK(fake.call_count(name.c_str()) == ((name == "set_param" || name == "close_camera") ? 2 : 1));
