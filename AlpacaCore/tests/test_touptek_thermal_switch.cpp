@@ -418,6 +418,49 @@ TEST_CASE("ToupTek Thermal Switch Driver - a stale fault met by a read from befo
     fake.before_call = nullptr;
 }
 
+// A read whose refill failed finds a stale fault only after a Disconnect and Connect ran in its gap (the read-gap
+// seam): the fault is the new session's own, but mark_lost() refuses the word the read captured, so the new session
+// stays up. The [timing] case above reaches that refusal only when its read wins the I/O lock over the Disconnect's
+// reset (CI run 48690993813 missed it); this one reaches it on every run.
+TEST_CASE("ToupTek Thermal Switch Driver - a stale fault met after a relink in the read's gap keeps the new link",
+          "[touptek][switch][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.cameras.push_back(alpacacore::test::FakeToupTekSDK::default_camera("fake-cam-0", "FakeCam One"));
+    auto driver = alpacacore::vendor::touptek::create_touptek_thermal_switch(0, 0, fake, clock);
+    driver->set_connected(true);
+    bool relinked = false;
+    int closes = 0;
+    alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, [&] {
+        if (relinked) return;  // the new session's own failed reads below pass through here too
+        relinked = true;
+        fake.throw_from.clear();
+        driver->set_connected(false);
+        driver->set_connected(true);
+        fake.throw_from.insert("get_heat");
+        clock.advance(std::chrono::milliseconds(150));  // past a frame the connect may have left
+        // The third failed read latches the new session's fault.
+        for (int i = 0; i < 3; ++i) {
+            CHECK_THROWS(driver->get_switch_value(0));
+        }
+        clock.advance(alpacacore::util::kLinkStalenessBound);
+        closes = fake.call_count("close_camera");
+    });
+    fake.throw_from.insert("get_heat");
+    clock.advance(std::chrono::milliseconds(150));
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE(relinked);
+    CHECK(driver->get_connected());
+    // The new session's own fault stands, but no loss reason: the refused loss left the link alone.
+    CHECK(driver->get_link_fault().find("did not answer") == std::string::npos);
+    CHECK(fake.call_count("close_camera") == closes);  // the new session's open stays
+    CHECK_FALSE(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*driver).has_value());
+    alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, nullptr);
+    fake.throw_from.clear();
+    (void)driver->get_switch_value(0);
+    driver->set_connected(false);
+}
+
 // Decision 0009 rule 5, issue #3253: a Disconnect of a lost link still runs although Connected already reads false;
 // it drops the kept loss reason and does not release the shared open a second time.
 // Falsified by: touptek_thermal_switch_driver.cpp set_connected() early return without
