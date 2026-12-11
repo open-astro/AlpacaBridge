@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_approx.hpp>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -121,6 +122,9 @@ struct SnapshotMount {
     std::atomic<bool> silent_status{false};    // :GU# gets no reply, so its read times out
     std::atomic<bool> overlong_goto{false};    // :MS# answers more than one reply may hold, so its send throws
     std::atomic<int> alt_seconds{0};           // :GA# answers +45*00:<alt_seconds>
+    // Ends a bare-digit reply ("0", "1", the :MS# digit) with a '#', which the driver's read takes at once instead of
+    // waiting out its 100 ms idle gap (#3274); the digit read is the same. For cases that do not test the ack framing.
+    std::atomic<bool> hash_acks{false};
     std::mutex mutex;
     // The pier-side settings (#2179), under `mutex`. An empty reply is answered like an unknown command ("0#").
     std::string version = "10.23a";  // :GVN#
@@ -384,6 +388,7 @@ struct SnapshotMount {
         if (hook) hook(chunk);
         if (mute.load()) return "";
         std::string r = answer(chunk);
+        if (hash_acks.load() && r.size() == 1 && std::isdigit(static_cast<unsigned char>(r[0])) != 0) r += '#';
         if (!r.empty() && latency_ms.load() > 0) std::this_thread::sleep_for(milliseconds(latency_ms.load()));
         return r;
     }
@@ -461,7 +466,7 @@ void synchronous_slew(Rig& rig, double ra, double dec) {
             (void)rig.clock.wait_for_woken_settled(seconds(5));
         }
     }
-    slew.join();
+    alpacacore::test::join_or_abort(slew, [&] { return done.load(); }, rig.clock, milliseconds(250));
     REQUIRE(done.load());
     if (error) std::rethrow_exception(error);
 }
@@ -576,7 +581,8 @@ TEST_CASE(
     "OnStep snapshot - a stale frame is served, three failed ticks refuse it, and past the bound the link is "
     "lost",
     "[onstep][telescope][snapshot]") {
-    Rig rig;
+    Rig rig(true, 100);  // a muted tick fails after 100 ms, not 300 (#3274)
+    rig.mount->hash_acks = true;
     rig.connect();
     rig.pause();
     const double ra = rig.driver->get_right_ascension();
@@ -715,6 +721,9 @@ TEST_CASE(
 // tick that would send the GOTO's tracking restore, cancelled by a disconnect inside its :GU#, sends none.
 TEST_CASE("OnStep snapshot - a poll body cancelled mid-sample sends no tracking restore",
           "[onstep][telescope][snapshot]") {
+    // With 20 s reads, a mount that never answers holds the synchronous connect for minutes: the case fails in 60 s
+    // instead (#3274). It passes in under a second.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig(/*with_site=*/true, /*response_timeout_ms=*/20000);  // the held :GU# must not time out
     rig.connect();
     REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));  // the poll body parks for its first tick
@@ -725,6 +734,8 @@ TEST_CASE("OnStep snapshot - a poll body cancelled mid-sample sends no tracking 
     rig.clock.advance(seconds(3));  // past the slew grace: the tick reads the end
     for (int i = 0; i < 2000 && rig.mount->count(":GU#") == polls; ++i) std::this_thread::sleep_for(milliseconds(1));
     REQUIRE(rig.mount->count(":GU#") == polls + 1);  // the tick is inside its :GU#, holding the operation lock
+    // Running before the disconnect, so the read below that shows it cancelled is the disconnect's doing (#3274).
+    REQUIRE(onstep::status_poll_running_for_testing(*rig.driver));
 
     auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
     for (int i = 0; i < 5000 && onstep::status_poll_running_for_testing(*rig.driver); ++i) {
@@ -741,12 +752,14 @@ namespace {
 
 // Pauses the status poll from another thread, which cancels it as a Disconnect does (stop_status_poller()), from inside
 // the poll's own tick (a mount reply hook or the after-sample hook). Returns once the cancel is set while the tick
-// still runs; the pause's join ends with the tick. `seen` reads false when the cancel never showed (#2942).
+// still runs; the pause's join ends with the tick. `seen` reads false when the cancel never showed (#2942), or when
+// the poll did not read as running before the pause, so a running read that is always false cannot pass (#3274).
 std::future<void> pause_poll_inside_its_tick(alpacacore::TelescopeDriver& driver, std::atomic<bool>& seen) {
+    const bool was_running = onstep::status_poll_running_for_testing(driver);
     auto pause =
         std::async(std::launch::async, [&driver] { onstep::set_status_poll_paused_for_testing(driver, true); });
-    seen = alpacacore::test::wait_until([&driver] { return !onstep::status_poll_running_for_testing(driver); },
-                                        seconds(5));
+    seen = was_running && alpacacore::test::wait_until(
+                              [&driver] { return !onstep::status_poll_running_for_testing(driver); }, seconds(5));
     return pause;
 }
 
@@ -2783,7 +2796,9 @@ TEST_CASE("OnStep rate offsets - a 40 arcsec/s offset shows in two reads 10 s ap
     for (const bool ra : {false, true}) {
         for (const int phase_ms : {0, 250, 500, 750}) {
             CAPTURE(ra, phase_ms);
-            Rig rig;
+            // No site in the config: the connect reads the mount's instead of writing it, two bare-digit acks
+            // (100 ms each) fewer per connect (#3274); no read here depends on the site.
+            Rig rig(/*with_site=*/false);
             connect_moving(rig);
             const double rate = ascom_rate(ra, 40.0);
             const double motion = measured_motion(rig, ra, rate, milliseconds(phase_ms));
@@ -2801,7 +2816,9 @@ TEST_CASE("OnStep rate offsets - a 0.05 arcsec/s offset shows in two reads 10 s 
     for (const bool ra : {false, true}) {
         for (const int phase_ms : {0, 250, 500, 750}) {
             CAPTURE(ra, phase_ms);
-            Rig rig;
+            // No site in the config: the connect reads the mount's instead of writing it, two bare-digit acks
+            // (100 ms each) fewer per connect (#3274); no read here depends on the site.
+            Rig rig(/*with_site=*/false);
             connect_moving(rig);
             const double rate = ascom_rate(ra, 0.05);
             const double expected = expected_motion(ra, rate, 10.0);
@@ -3037,7 +3054,7 @@ TEST_CASE("OnStep rate offsets - no model while the mount is not just tracking, 
     };
     for (const auto& [name, status] : states) {
         CAPTURE(name);
-        Rig rig;
+        Rig rig(/*with_site=*/false);  // the connect reads the site, two bare-digit acks fewer (#3274)
         connect_moving(rig);
         REQUIRE(rig.tick(false));
         rig.driver->set_declination_rate(40.0);
@@ -3336,6 +3353,8 @@ TEST_CASE("OnStep rate offsets - a MoveAxis serves the frame until a frame measu
 // not calling drop_offset_model_locked() (the landing frame).
 TEST_CASE("OnStep rate offsets - a GOTO, Park or FindHome serves the frame until a frame measured after it",
           "[onstep][telescope][rates][offset-model]") {
+    // A Park or FindHome body that deadlocks holding the state lock blocks the getters: fail in 60 s, not hang (#3274).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
     const double frame = model_running(rig);
 
@@ -3414,6 +3433,7 @@ void goto_started(Rig& rig, const char* version = "10.23a", const char* before =
 TEST_CASE("OnStep limit stop - a GOTO the mount stops at a limit fails Slewing and gets no tracking restore",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("stopped at the horizon limit (2)") {
         goto_started(rig);
         show(rig, "nNpEW182#");  // the GOTO ended, tracking off
@@ -3472,6 +3492,7 @@ TEST_CASE("OnStep limit stop - a GOTO the mount stops at a limit fails Slewing a
         for (const auto& [digit, reason] : codes) {
             CAPTURE(reason);
             Rig each;
+            each.mount->hash_acks = true;
             goto_started(each);
             show(each, (std::string("nNpEW18") + digit + "#").c_str());
             const auto [code, message] = thrown_by([&] { (void)each.driver->get_slewing(); });
@@ -3494,6 +3515,7 @@ TEST_CASE("OnStep limit stop - a GOTO the mount stops at a limit fails Slewing a
 TEST_CASE("OnStep limit stop - a GOTO that lands with no stop code, or at its target with a 4.x latched code, lands",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("error 0") {
         goto_started(rig);
         show(rig, "nNpEW180#");
@@ -3609,6 +3631,7 @@ void lose_and_relink(Rig& rig) {
 TEST_CASE("OnStep limit stop - a park a relink leaves running still fails when the mount stops it, a GOTO is stopped",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("a park, relinked while it parks, stopped at the horizon limit (2)") {
         connect_rates(rig);
         show(rig, "NpEW180#");
@@ -3906,6 +3929,19 @@ TEST_CASE("OnStep limit stop - a flip a limit stops part-way fails even when the
     }
 }
 
+// #2885 for a flip west: a flip the mount stops where it started still shows pier east, side 0, at the position it
+// left. The side check reads side 0 like side 1; skipping it would judge the unchanged position a landing (#3274).
+TEST_CASE("OnStep limit stop - a flip west a limit stops where it started fails while the mount shows pier east",
+          "[onstep][telescope][snapshot][limit-stop][pierside]") {
+    Rig rig(false);
+    set_pier(rig, "B");
+    connect_paused(rig);
+    place(rig, -kThirdOfAnHour, kEastStatus);
+    REQUIRE_NOTHROW(rig.driver->set_side_of_pier(1));  // the flip west
+    show(rig, "nNpET187#");                            // still east, the position unchanged
+    CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
+}
+
 // The kept stop is raised until the next motion command or a reconnect clears it (the shared rule "A failed async
 // operation body keeps its error"), as a refusal the park_home_ body kept is.
 TEST_CASE("OnStep limit stop - the next motion command or a reconnect clears a kept slew stop",
@@ -4002,7 +4038,7 @@ void base_rate(Rig& rig, const char* us_per_step, const char* steps_per_degree) 
 // only when onstepx_ is set (the last), or get_bare_flag() comparing a '#'-framed reply with its '#' (the fifth).
 TEST_CASE("OnStep home watch - a tangent-arm or sector-gear mount's FindHome ends without AtHome and is not failed",
           "[onstep][telescope][snapshot][limit-stop]") {
-    Rig rig;
+    Rig rig(false);  // the mount's site: a configured one costs two bare-digit acks a connect, and none matters here
     SECTION("OnStep 4.x tangent arm, home as a GOTO") {
         {
             std::lock_guard<std::mutex> lock(rig.mount->mutex);
@@ -4111,6 +4147,7 @@ TEST_CASE("OnStep home watch - a tangent-arm or sector-gear mount's FindHome end
 TEST_CASE("OnStep limit stop - GOTOs repeated into a standing meridian limit log one WARN, the repeats at INFO",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("repeats at INFO, re-armed by another code") {
         goto_started(rig);
         LevelCounter counter("meridian limit");
@@ -4245,7 +4282,7 @@ TEST_CASE(
 // without parking or never ended fails AtPark, a slow park parks".
 TEST_CASE("OnStep park watch - the park and home bound follows a slow mount's base slew rate, never under 20 minutes",
           "[onstep][telescope][snapshot][limit-stop]") {
-    Rig rig;
+    Rig rig(false);  // the mount's site: a configured one costs two bare-digit acks a connect, and none matters here
     SECTION("a 0.25 deg/s base gives 144 minutes") {
         base_rate(rig, "1000.000", "4000");
         connect_rates(rig);
@@ -4349,6 +4386,7 @@ struct OnStepPolledRig : alpacacore::test::PolledRig<PolledOnStep, alpacacore::T
 TEST_CASE("OnStep PolledState - getters answer during a slow tick, three failed probes latch, the bound loses the link",
           "[onstep][telescope][snapshot][polledstate]") {
     OnStepPolledRig rig;
+    rig.fake().mount->hash_acks = true;
     REQUIRE(rig.connect());
     auto& mount = *rig.fake().mount;
 

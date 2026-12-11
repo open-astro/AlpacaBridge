@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -44,7 +45,27 @@ struct CapRig {
     std::atomic<int> emergency_stops{0};
     std::mutex mutex;
     std::vector<std::pair<MoveAxisCap::Outcome, std::string>> outcomes;  // under mutex
+    // The bodies whose threads have not returned, counted before each thread exists (the slots' spawn seam), so
+    // run_stop() can tell a body that has not reached its wait yet from one that has returned (#3274).
+    std::atomic<int> live{0};
 
+    CapRig() {
+        cap.set_spawn_for_testing([this](std::function<void()> fn) {
+            ++live;
+            try {
+                return std::thread([this, fn = std::move(fn)] {
+                    struct Returned {
+                        std::atomic<int>& live;
+                        ~Returned() { --live; }
+                    } returned{live};
+                    fn();
+                });
+            } catch (...) {
+                --live;
+                throw;
+            }
+        });
+    }
     ~CapRig() { cap.join(); }
 
     MoveAxisCap::Body body() {
@@ -88,12 +109,16 @@ struct CapRig {
     }
 
     // Lets a body past its limit run its verified stop to the end: 250 ms polls, 10 s in all. Call it only once
-    // every body still waiting is past its limit, or it moves their deadlines closer too.
+    // every body still waiting is past its limit, or it moves their deadlines closer too. Each step first waits for a
+    // body to wait on the clock, or for every body to have returned, which ends the stepping (#3274: waiting 100 ms for
+    // a waiter on each step left of the 40 cost about 3 s a case). No waiter alone does not end it: a body whose
+    // thread starts late, after the advance that passed its limit (a renewal's, with the superseded body's stale wait
+    // counted for it before), has not reached its stop yet.
     void run_stop() {
         for (int i = 0; i < 40; ++i) {
-            if (clock.wait_for_waiters(1, 100ms)) {
-                advance(250ms);
-            }
+            REQUIRE(alpacacore::test::wait_until([this] { return clock.waiter_count() > 0 || live.load() == 0; }, 5s));
+            if (clock.waiter_count() == 0) return;
+            advance(250ms);
         }
     }
 
@@ -129,8 +154,14 @@ TEST_CASE("MoveAxisCap - a renewal supersedes the earlier cap and its body sends
     rig.move(1);
     REQUIRE(rig.clock.wait_for_waiters(1, 2s));
     rig.advance(30s);
+    // The renewal cancels the first body, which may still be registered, not yet run, when the renewal's body starts:
+    // a count of one waiter could be the first body's, and the case stepped on before the renewal's body had a wait.
+    // Under load that body then started after every advance below, and run_stop() found no waiter and returned
+    // before its stop (#3274: 3 in 102 full runs of the OnStep binary on a loaded board). The next wait registered
+    // after the cancel is the renewal body's.
+    const auto waits = rig.clock.wait_count();
     rig.move(1);  // renews: its own 60 s from here
-    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, 2s));
     rig.advance(40s);                            // 70 s: past the first move's 60 s
     REQUIRE(rig.clock.wait_for_waiters(1, 2s));  // the renewal's body waits on; the first body has returned
     CHECK(rig.stops.load() == 0);

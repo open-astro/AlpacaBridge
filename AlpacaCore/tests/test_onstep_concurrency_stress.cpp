@@ -46,6 +46,7 @@
 
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
+#include "driver_rig.h"
 #include "fake_mount_server.h"
 #include "fake_pty_write.h"
 #include "onstep_controller.h"
@@ -214,6 +215,9 @@ TEST_CASE("OnStep telescope - destruction races an in-flight connect", "[onstep]
 // (#2223): a link it left held would still be registered after it.
 TEST_CASE("OnStep telescope - destruction mid-operation (MoveAxis re-send or Park body live)",
           "[onstep][telescope][stress]") {
+    // A Park body that deadlocks holding the state lock blocks Slewing and the destructor: the case fails in 60 s
+    // instead of hanging (#3274).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     auto mount = std::make_shared<AcceptingOnStep>();
     alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
     REQUIRE(server.ok());
@@ -221,7 +225,11 @@ TEST_CASE("OnStep telescope - destruction mid-operation (MoveAxis re-send or Par
     info.response_timeout_ms = 200;
     mount->ignore_stops = true;  // a Park waits in its body for a mount that never stops
 
-    for (int i = 0; i < 10; ++i) {
+    // One pass per combination of the two choices below (a Park body or only
+    // the re-send live, a disconnect in flight or not). Each pass costs about
+    // 0.6 s of bare-digit acks and blind-command slices; a destructor that
+    // leaves a body unjoined or the link held fails on the pass that reaches it.
+    for (int i = 0; i < 4; ++i) {
         mount->moving = false;
         auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, info);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
@@ -330,11 +338,13 @@ TEST_CASE("OnStep telescope - Park and FindHome race the getters and a reconnect
             }
         });
     }
-    // Each pass costs about 4.4 s of wire time, nearly all of it the 200 ms
-    // TCP read slice each blind command waits for a stray ack (five stops in
-    // AbortSlew, Park and FindHome alike, two per MoveAxis): 60 passes made
-    // this the slowest case in the suite at 265 s. 20 passes keep every
-    // command racing the readers 20 times and four reconnects.
+    // Each blind command waits one TCP read slice for a stray ack (five stops
+    // in AbortSlew, Park and FindHome alike, two per MoveAxis). At the
+    // production 200 ms slice a pass cost about 4.4 s of wire time, and 60
+    // passes made this the slowest case in the suite at 265 s; this binary's
+    // 50 ms test slice (onstep_read_slice.h) brings a pass to about 0.7 s.
+    // 20 passes keep every command racing the readers 20 times and four
+    // reconnects.
     for (int i = 0; i < 20; ++i) {
         guard([&] { driver->move_axis(i % 2, 1.0); });
         guard([&] { driver->park(); });

@@ -30,6 +30,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/util/motion_policy.h>
+#include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 #include <alpacacore/vendor/onstep/onstep_telescope_driver.h>
@@ -43,6 +44,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -108,6 +110,12 @@ public:
     /// Delay every reply by `ms`, so a test can act while an exchange holds
     /// the driver's link.
     void hold_replies(int ms) { hold_ms_.store(ms); }
+
+    /// Ends the bare-digit acks (":S..." and ":GXEE#", "1") with a '#', which
+    /// the driver's read takes at once instead of waiting out its 100 ms idle
+    /// gap (#3274); the digit read is the same. For cases that do not test the
+    /// ack framing.
+    void hash_acks(bool on) { hash_acks_.store(on); }
 
     /// A mount that stops answering with the adapter still plugged in (mount
     /// unpowered, cable pulled at the mount end; #1414): the port stays open
@@ -240,6 +248,9 @@ private:
                 if (const int hold = hold_ms_.load(); hold > 0) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(hold));
                 }
+                if (hash_acks_.load() && reply == "1") {
+                    reply += '#';
+                }
                 if (!reply.empty()) {
                     alpacacore::test::pty_write_bounded(pty_.master_fd(), reply.c_str(), reply.size(), stop_);
                 }
@@ -250,6 +261,7 @@ private:
     alpacacore::test::PtyPair pty_;
     std::atomic<bool> stop_{false};
     std::atomic<int> hold_ms_{0};
+    std::atomic<bool> hash_acks_{false};
     std::atomic<bool> muted_{false};
     mutable std::mutex mutex_;
     std::string mute_on_;                         // under mutex_
@@ -508,13 +520,17 @@ TEST_CASE("OnStep link loss - Connected=true on a lost link reconnects instead o
 // show through the new link's warm-up while Connecting is still true.
 TEST_CASE("OnStep link loss - Connected stays false through the relink's warm-up", "[onstep][serial][connected]") {
     FakeOnStepSerialMount first;
+    first.hash_acks(true);
     PortLink link(first.slave_path());
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, serial_info(link));
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
     FakeOnStepSerialMount replugged;
-    replugged.hold_replies(300);  // a slow warm-up on the new link
+    replugged.hash_acks(true);
+    // A slow warm-up on the new link from the relink's last stop (:Qw#) on, so the firmware query that follows is
+    // held; the stops before it are not (#3274).
+    replugged.run_once_on(":Qw#", [&replugged] { replugged.hold_replies(300); });
     first.sever_link();
     link.repoint(replugged.slave_path());
 
@@ -527,9 +543,11 @@ TEST_CASE("OnStep link loss - Connected stays false through the relink's warm-up
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     REQUIRE(replugged.received(":GVP#"));
+    REQUIRE(replugged.received(":Qw#"));  // the hold is armed: the :GVP# reply is held
     const bool connected_mid_relink = driver->get_connected();
     CHECK(driver->get_connecting());
     CHECK_FALSE(connected_mid_relink);
+    replugged.hold_replies(0);  // sampled: the rest of the warm-up need not be slow (#3274)
     const auto done_by = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while (driver->get_connecting() && std::chrono::steady_clock::now() < done_by) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -688,14 +706,17 @@ TEST_CASE("OnStep link loss - the reconnect after a link loss stops motion whate
     // The loss stamps read the driver's clock (decision 0005); declared before the driver.
     alpacacore::test::FakeTaskClock clock;
     FakeOnStepSerialMount first;
+    first.hash_acks(true);
     PortLink link(first.slave_path());
-    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, serial_info(link), clock);
+    // A 200 ms reply timeout: the status-unreadable section's :GU# reads time out sooner (#3274).
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, quick_serial_info(link), clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     // A first connect has no recorded loss, so it stops nothing.
     CHECK_FALSE(first.received_any_stop());
 
     FakeOnStepSerialMount replugged;
+    replugged.hash_acks(true);
     first.sever_link();
     link.repoint(replugged.slave_path());
 
@@ -1388,6 +1409,7 @@ TEST_CASE("OnStep link loss - a write past the staleness bound throws the fault 
 // of reporting it accepted.
 TEST_CASE("OnStep link loss - FindHome fails when the mount goes silent after :hC#", "[onstep][serial][connected]") {
     FakeOnStepSerialMount mount;
+    mount.hash_acks(true);
     mount.set_reply(":GU#", "nNpEo190#");  // not at home
     PortLink link(mount.slave_path());
     auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, quick_serial_info(link));
@@ -2289,6 +2311,9 @@ TEST_CASE("OnStep protocol wrapper - a response timeout of 0 waits the default f
 // DriverException and keeps the link; one whose connection the controller reset meanwhile loses the link.
 TEST_CASE("OnStep network - a send that times out fails the command, one the controller reset loses the link",
           "[onstep][network][wrapper]") {
+    // A socket with no send timeout blocks its send to the deaf listener for good, on this thread: the case fails in
+    // 60 s instead of hanging (#3274). It passes in about 3 s.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     SECTION("a timed-out send keeps the link") {
         DeafListener deaf;
         REQUIRE(deaf.port() > 0);
@@ -2311,6 +2336,15 @@ TEST_CASE("OnStep network - a send that times out fails the command, one the con
         REQUIRE(wrapper.connect(network_info(deaf.port())));
         DisconnectOnExit disconnect{wrapper};
         deaf.wait_accepted();
+        // The send times out with nothing sent (EAGAIN) at once, through util::send_all()'s send seam: the section
+        // above runs the real SO_SNDTIMEO timeout, whose partial send then waits out kPartialIoRetryBudget (#3274).
+        struct RestoreSend {
+            ~RestoreSend() { alpacacore::util::send_syscall_for_testing().store(nullptr); }
+        } restore_send;
+        alpacacore::util::send_syscall_for_testing().store([](int, const void*, std::size_t, int) -> ssize_t {
+            errno = EAGAIN;
+            return -1;
+        });
         OneShotHook hook(LinkLossHookPoint::WriteFailed, [&] { deaf.reset(); });
         const auto t = thrown_by([&] { (void)wrapper.send_command(oversized_command()); });
         CHECK(t.code == alpacacore::AlpacaError::NotConnected);

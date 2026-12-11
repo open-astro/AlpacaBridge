@@ -508,7 +508,9 @@ TEST_CASE("OnStep shared link - a focuser poll never lands between a command and
         controller.state->set_park_reply = "0#";
         controller.state->ge_code = "12#";
     }
-    constexpr int kSetParks = 300;  // the window between a reply and its :GE# is short: many tries to land in it
+    // The window between a reply and its :GE# is short: many tries to land in it. Without the hold_sequence() a poll
+    // lands in about one try in sixteen: 19 of 20 runs of 50 tries failed, and 80 of 80 runs of 150 (#3274).
+    constexpr int kSetParks = 150;
     controller.state->focuser_latency_ms = 0;  // the poll asks again as soon as it can
     std::atomic<bool> stop{false};
     std::thread hammer([&] {

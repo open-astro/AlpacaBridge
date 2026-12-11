@@ -257,11 +257,16 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if
   it nears 360 minutes.
 - OnStep, Celestron, Sky-Watcher and ZWO have no weekly rows and no baseline yet (#3166, #3255, #3274). Mull runs the whole
-  single-vendor test binary once per mutant, and those binaries take 13 to 20 minutes each (803 s OnStep, 935 s
+  single-vendor test binary once per mutant, and those binaries took 13 to 20 minutes each (803 s OnStep, 935 s
   Celestron, 1205 s Sky-Watcher on a 12-core x86_64 host with the clang 18 Mull flags; OnStep did 2091 mutants in
   28.8 h on 20 workers). About 350 mutants per shard on 4 workers need about 19 h, far past the 360-minute hosted
   job limit, and a job that times out writes no report. Add rows for them only once their binaries are faster or a
   shard fits the limit.
+  #3274 cut the OnStep-only binary to about 439 s on an arm64 board (a 50 ms TCP read slice in the test binary,
+  faster slow cases, and `CaseWatchdog` so a case a mutant hangs aborts instead of timing out). A full run of its
+  3239 mutants on two arm64 boards at 64 workers each took 210 and 206 minutes with one timeout, about two thirds
+  of ten 330-minute hosted rows at 16 workers by SynScan's board-to-runner ratio. Its rows wait for a baseline:
+  about 1035 survivors are untriaged.
   A manual run takes a `vendors` input (space-separated vendor names, empty for every row); a row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
