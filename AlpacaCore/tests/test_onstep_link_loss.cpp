@@ -2289,6 +2289,9 @@ TEST_CASE("OnStep protocol wrapper - a response timeout of 0 waits the default f
 // DriverException and keeps the link; one whose connection the controller reset meanwhile loses the link.
 TEST_CASE("OnStep network - a send that times out fails the command, one the controller reset loses the link",
           "[onstep][network][wrapper]") {
+    // A socket with no send timeout blocks its send to the deaf listener for good, on this thread: the case fails in
+    // 60 s instead of hanging (#3274). It passes in about 3 s.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     SECTION("a timed-out send keeps the link") {
         DeafListener deaf;
         REQUIRE(deaf.port() > 0);

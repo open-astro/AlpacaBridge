@@ -461,7 +461,7 @@ void synchronous_slew(Rig& rig, double ra, double dec) {
             (void)rig.clock.wait_for_woken_settled(seconds(5));
         }
     }
-    slew.join();
+    alpacacore::test::join_or_abort(slew, [&] { return done.load(); }, rig.clock, milliseconds(250));
     REQUIRE(done.load());
     if (error) std::rethrow_exception(error);
 }
@@ -715,6 +715,9 @@ TEST_CASE(
 // tick that would send the GOTO's tracking restore, cancelled by a disconnect inside its :GU#, sends none.
 TEST_CASE("OnStep snapshot - a poll body cancelled mid-sample sends no tracking restore",
           "[onstep][telescope][snapshot]") {
+    // With 20 s reads, a mount that never answers holds the synchronous connect for minutes: the case fails in 60 s
+    // instead (#3274). It passes in under a second.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig(/*with_site=*/true, /*response_timeout_ms=*/20000);  // the held :GU# must not time out
     rig.connect();
     REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));  // the poll body parks for its first tick
@@ -3336,6 +3339,8 @@ TEST_CASE("OnStep rate offsets - a MoveAxis serves the frame until a frame measu
 // not calling drop_offset_model_locked() (the landing frame).
 TEST_CASE("OnStep rate offsets - a GOTO, Park or FindHome serves the frame until a frame measured after it",
           "[onstep][telescope][rates][offset-model]") {
+    // A Park or FindHome body that deadlocks holding the state lock blocks the getters: fail in 60 s, not hang (#3274).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
     const double frame = model_running(rig);
 

@@ -307,6 +307,9 @@ std::vector<Command> commands() {
 }  // namespace
 
 TEST_CASE("OnStep getters - none waits behind a command that is on the wire", "[onstep][getter-locks]") {
+    // A mount whose replies never arrive makes each command's connect wait out every read: the case would run for
+    // half an hour. It fails in 120 s instead (#3274); it passes in about 15 s.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     for (const auto& command : commands()) {
         CAPTURE(command.name);
         Rig rig;
@@ -492,6 +495,9 @@ TEST_CASE("OnStep getters - a MoveAxis ended between the re-send tick's reads an
 // wait behind a command on the wire.
 TEST_CASE("OnStep setters - none without wire I/O waits behind a command that is on the wire",
           "[onstep][getter-locks]") {
+    // A mount whose replies never arrive makes each command's connect wait out every read: the case would run for
+    // half an hour. It fails in 120 s instead (#3274); it passes in about 15 s.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     const std::vector<Getter> setters = {
         {"TargetRightAscension write", [](auto& d) { d.set_target_right_ascension(3.0); }},
         {"TargetDeclination write", [](auto& d) { d.set_target_declination(30.0); }},

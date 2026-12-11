@@ -626,6 +626,9 @@ TEST_CASE("OnStep Switch Driver - a poll that loses the link drops Connected, on
 // (InvalidOperation) and sends nothing.
 TEST_CASE("OnStep Switch Driver - a reconnect to other features between a member's steps refuses it",
           "[onstep][switch][unit]") {
+    // The reconnect runs inside the member's own call, on this thread, so a member that never returns blocks the
+    // case with no wait to bound it. It fails in 60 s instead (#3274); it passes in well under a second.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Controller controller;
     auto driver = controller.aux_switch();
     driver->set_connected(true);
