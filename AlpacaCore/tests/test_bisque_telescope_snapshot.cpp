@@ -48,20 +48,8 @@ using std::chrono::milliseconds;
 using std::chrono::seconds;
 
 constexpr auto kLatency = milliseconds(100);
-// A getter that reached TheSkyX would pay kLatency, so the budget only has to sit below it. Sanitized builds run
-// several times slower on a loaded runner and get more room; the transaction count is the strict check.
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define ALPACACORE_TESTS_SANITIZED 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(undefined_behavior_sanitizer)
-#define ALPACACORE_TESTS_SANITIZED 1
-#endif
-#endif
-#if defined(ALPACACORE_TESTS_SANITIZED)
-constexpr auto kGetterBudget = milliseconds(60);
-#else
-constexpr auto kGetterBudget = milliseconds(20);
-#endif
+// Longer than the Latch's 20 s cap, so a read PositionReadHold holds ends at the cap, never at a driver timeout.
+constexpr int kHeldReadTimeoutMs = 30000;
 
 bq::ConnectionInfo loopback(int port, int timeout_ms = 300) {
     bq::ConnectionInfo info;
@@ -106,6 +94,27 @@ bool has_entry(const alpacacore::TelescopeDriver& driver, const std::string& nam
     }
     return false;
 }
+
+// Holds every GetRaDec in the fake, while the driver holds its wire lock for the exchange, until release() or the
+// Latch's 20 s cap; `ended` is set before the held reply goes out. A getter that waits on the wire (the wire lock, or
+// a mutex_ held across the exchange) returns only after that, so `ended` still false once it returned proves it did
+// not wait, at any runner speed. Use with a Rig(kHeldReadTimeoutMs), whose reply timeout outlasts the cap.
+struct PositionReadHold {
+    alpacacore::test::FakeBisqueMount& mount;
+    alpacacore::test::Latch latch;
+    std::atomic<bool> ended{false};
+    explicit PositionReadHold(alpacacore::test::FakeBisqueMount& m) : mount(m) {
+        mount.on_position_read = [this] {
+            latch.block();
+            ended = true;
+        };
+    }
+    // The case joins every exchange the hold reached (tick.get(), the pulse end) before this runs.
+    ~PositionReadHold() {
+        latch.release();
+        mount.on_position_read = nullptr;
+    }
+};
 
 using alpacacore::test::parse_timestamp;
 using alpacacore::test::time_stamp_of;
@@ -290,10 +299,17 @@ TEST_CASE("Bisque UTCDate - held time reply cannot block getters or overwrite a 
     }
 }
 
+// Falsified by: bisque_telescope_driver.cpp, probe(): hold mutex_ across sample_frame(), so every getter waits for
+// the held read.
 TEST_CASE("Bisque snapshot - getters and DeviceState make no TheSkyX transaction at 100 ms per transaction",
           "[bisque][telescope][snapshot]") {
-    Rig rig;
+    Rig rig(kHeldReadTimeoutMs);
     rig.mount.latency_ms = static_cast<int>(kLatency.count());
+    // A tick holds the wire lock in its position read for the whole case: a getter that asked TheSkyX, or waited for
+    // the wire, could not return before the hold ends.
+    PositionReadHold hold(rig.mount);
+    auto tick = std::async(std::launch::async, [&] { return rig.poll(); });
+    REQUIRE(hold.latch.wait_entered());
     const int before = rig.mount.transactions.load();
 
     const std::pair<const char*, std::function<void()>> reads[] = {
@@ -312,9 +328,12 @@ TEST_CASE("Bisque snapshot - getters and DeviceState make no TheSkyX transaction
     };
     for (const auto& [name, read] : reads) {
         CAPTURE(name);
-        CHECK(timed(read) < kGetterBudget);
+        read();
+        CHECK_FALSE(hold.ended.load());
+        CHECK(rig.mount.transactions.load() == before);
     }
-    CHECK(rig.mount.transactions.load() == before);
+    hold.latch.release();
+    CHECK(tick.get());
     // DeviceState drops a getter that throws, so a read that quietly failed would still be fast: name what must be in
     // it.
     for (const char* name :
@@ -652,25 +671,19 @@ TEST_CASE("Bisque snapshot - the position after a pulse guide is measured at pul
 // four sample exchanges block every getter.
 TEST_CASE("Bisque snapshot - a getter is not blocked by the position measurement at pulse end",
           "[bisque][telescope][snapshot]") {
-    Rig rig;
+    Rig rig(kHeldReadTimeoutMs);
     REQUIRE(rig.poll());
-    rig.mount.latency_ms = static_cast<int>(kLatency.count());
     rig.mount.guide_ra_step_hours = 0.25;
-    const int before = rig.mount.transactions.load();
+    // The guide sends no GetRaDec: the first one held is the measurement's.
+    PositionReadHold hold(rig.mount);
     rig.driver->pulse_guide(2, 100);
-    // The guide is one transaction; the next one is the first exchange of the measurement.
-    const auto deadline = std::chrono::steady_clock::now() + seconds(5);
-    while (rig.mount.transactions.load() < before + 2 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(milliseconds(2));
-    }
-    REQUIRE(rig.mount.transactions.load() >= before + 2);
-    CHECK(timed([&] { (void)rig.driver->get_is_pulse_guiding(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)rig.driver->get_right_ascension(); }) < kGetterBudget);
-    const auto done = std::chrono::steady_clock::now() + seconds(5);
-    while (rig.driver->get_is_pulse_guiding() && std::chrono::steady_clock::now() < done) {
-        std::this_thread::sleep_for(milliseconds(5));
-    }
-    REQUIRE_FALSE(rig.driver->get_is_pulse_guiding());
+    REQUIRE(hold.latch.wait_entered());
+    CHECK(rig.driver->get_is_pulse_guiding());
+    CHECK_FALSE(hold.ended.load());
+    (void)rig.driver->get_right_ascension();
+    CHECK_FALSE(hold.ended.load());
+    hold.latch.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_is_pulse_guiding(); }));
     CHECK(rig.driver->get_right_ascension() == 5.75);
 }
 
@@ -1168,24 +1181,26 @@ TEST_CASE("Bisque snapshot - a tick's slew outcome and its frame arrive together
 }
 
 // Falsified by: bisque_telescope_driver.cpp, probe(): hold mutex_ from the token to the publish, across the exchanges.
-TEST_CASE("Bisque snapshot - getters answer from the frame within the budget while a tick holds 200 ms replies",
+TEST_CASE("Bisque snapshot - getters answer from the frame while a tick holds its position read on the wire",
           "[bisque][telescope][snapshot][polled]") {
-    Rig rig(5000);
+    Rig rig(kHeldReadTimeoutMs);
     REQUIRE(rig.poll());
-    rig.mount.latency_ms = 200;
-    const int before = rig.mount.transactions.load();
+    PositionReadHold hold(rig.mount);
     auto tick = std::async(std::launch::async, [&] { return rig.poll(); });
-    const auto deadline = std::chrono::steady_clock::now() + seconds(5);
-    while (rig.mount.transactions.load() == before && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(milliseconds(1));
+    REQUIRE(hold.latch.wait_entered());  // the tick is on the wire
+    const std::pair<const char*, std::function<void()>> reads[] = {
+        {"RightAscension", [&] { (void)rig.driver->get_right_ascension(); }},
+        {"Declination", [&] { (void)rig.driver->get_declination(); }},
+        {"Tracking", [&] { (void)rig.driver->get_tracking(); }},
+        {"Slewing", [&] { (void)rig.driver->get_slewing(); }},
+        {"Connected", [&] { (void)rig.driver->get_connected(); }},
+        {"DeviceState", [&] { (void)rig.driver->get_device_state(); }},
+    };
+    for (const auto& [name, read] : reads) {
+        CAPTURE(name);
+        read();
+        CHECK_FALSE(hold.ended.load());
     }
-    REQUIRE(rig.mount.transactions.load() > before);
-    CHECK(tick.wait_for(milliseconds(0)) == std::future_status::timeout);  // the tick is on the wire
-    CHECK(timed([&] { (void)rig.driver->get_right_ascension(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)rig.driver->get_declination(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)rig.driver->get_tracking(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)rig.driver->get_slewing(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)rig.driver->get_connected(); }) < kGetterBudget);
-    CHECK(timed([&] { (void)rig.driver->get_device_state(); }) < kGetterBudget);
+    hold.latch.release();
     CHECK(tick.get());
 }
