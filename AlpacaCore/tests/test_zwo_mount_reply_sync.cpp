@@ -578,6 +578,30 @@ TEST_CASE("ZWO mount wrapper - the mount clock reply is parsed or refused", "[zw
     CHECK(message == "Invalid clock response from ZWO mount");
 }
 
+TEST_CASE("ZWO mount wrapper - an overlong clock reply is refused before a pattern reads it",
+          "[zwo][telescope][unit][wrapper]") {
+    std::string message;
+    const auto refused = [&](const std::string& reply) {
+        return code_of([&] { (void)alpacacore::vendor::zwo::detail::parse_time_info(reply); }, &message) ==
+               AlpacaError::DriverException;
+    };
+    // The date pattern alone would accept the spaces; 60000 of them, a reply the wrapper still reads whole, overflow
+    // the stack inside std::regex.
+    CHECK(refused("11/29/26" + std::string(100, ' ') + "&22:05:01&+05:30"));
+    CHECK(message == "Invalid time response from ZWO mount");
+}
+
+TEST_CASE("ZWO mount wrapper - a guide rate that is not a finite number is refused",
+          "[zwo][telescope][unit][wrapper]") {
+    for (const char* reply : {"nan", "inf", "-inf"}) {
+        std::string message;
+        CHECK(code_of([&] { (void)alpacacore::vendor::zwo::detail::parse_guide_rate(reply); }, &message) ==
+              AlpacaError::DriverException);
+        CHECK(message == std::string("Invalid guide rate response: '") + reply + "'");
+    }
+    CHECK(alpacacore::vendor::zwo::detail::parse_guide_rate("0.50") == 0.5);
+}
+
 TEST_CASE("ZWO mount wrapper - invalid site and time writes are InvalidValue and send nothing",
           "[zwo][telescope][unit][wrapper]") {
     ScriptedRig rig;

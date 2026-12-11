@@ -243,4 +243,15 @@ private:
     std::unique_ptr<Impl> pimpl_;
 };
 
+// The reply parsing, apart from the link, for the fuzz target. Each takes the reply as send_command() returns it and
+// throws AlpacaException when it is not usable.
+namespace detail {
+
+StatusInfo parse_status(const std::string& reply);   // ":GU"
+double parse_guide_rate(const std::string& reply);   // ":Ggr"
+SiteInfo parse_site_info(const std::string& reply);  // ":GMGE"
+TimeInfo parse_time_info(const std::string& reply);  // ":GMTI"
+
+}  // namespace detail
+
 } // namespace alpacacore::vendor::zwo
