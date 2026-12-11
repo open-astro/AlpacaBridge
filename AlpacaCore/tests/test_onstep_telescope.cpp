@@ -1635,6 +1635,7 @@ TEST_CASE("OnStep Telescope Driver - AbortSlew reports a stop it could not send"
 // as tcflush() does on serial.
 TEST_CASE("OnStep Telescope Driver - AbortSlew over TCP keeps its stops and the next reply's framing",
           "[onstep][telescope][unit]") {
+    const alpacacore::test::ProductionOnStepReadSlice production_slice;  // the case times the 200 ms TCP slice
     auto log = std::make_shared<std::vector<std::string>>();
     auto log_mutex = std::make_shared<std::mutex>();
     alpacacore::test::FakeMountServer server([log, log_mutex](const std::string& chunk) {
