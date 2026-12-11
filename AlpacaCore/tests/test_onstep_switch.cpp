@@ -22,6 +22,7 @@
 #include <alpacacore/version.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <limits>
@@ -29,6 +30,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -430,13 +432,35 @@ TEST_CASE("OnStep shared link - switch then telescope share one link", "[onstep]
     CHECK_FALSE(telescope->get_connected());
     CHECK(aux->get_connected());
     const int polls = controller.state->count(":GXX1#");
-    CHECK(alpacacore::test::wait_until([&] { return controller.state->count(":GXX1#") >= polls + 2; },
+    CHECK(alpacacore::test::wait_until([&] { return controller.state->count(":GXX1#") >= polls + 1; },
                                        std::chrono::milliseconds(4000)));
     aux->set_switch(0, true);
     CHECK(controller.state->count(":SXX1,V1#") == 1);
     CHECK(controller.server.accepted_connections() == 1);
+
+    // The Disconnect lands while the next poll is on the wire, held for 200 ms: the Disconnect joins the poll before
+    // it lets go of the link, so no poll outlives it holding the link (#3274; a teardown without the poll's join
+    // left the link registered only when a poll happened to be in flight).
+    const auto me = std::this_thread::get_id();
+    std::atomic<bool> polling{false};
+    std::atomic<bool> poll_held{false};
+    onstep::detail::set_link_loss_hook([&](onstep::detail::LinkLossHookPoint point) {
+        if (point != onstep::detail::LinkLossHookPoint::BeforeExchange || std::this_thread::get_id() == me ||
+            polling.exchange(true)) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        poll_held = true;
+    });
+    struct ClearHook {
+        ~ClearHook() { onstep::detail::set_link_loss_hook({}); }
+    } clear_hook;
+    REQUIRE(alpacacore::test::wait_until([&] { return polling.load(); }, std::chrono::milliseconds(4000)));
     aux->set_connected(false);
+    CHECK(poll_held.load());  // the Disconnect waited for the poll on the wire
     CHECK(onstep::detail::registered_link_for_testing(controller.info()) == nullptr);
+    CHECK(controller.state->count(":GXX1#") >= polls + 2);  // the poll kept going with the telescope gone
+    (void)alpacacore::test::wait_until([&] { return poll_held.load(); });  // a poll still held leaves before its locals
 }
 
 // A hangup is a lost link for every device on it (decision 0009 rule 2a).
