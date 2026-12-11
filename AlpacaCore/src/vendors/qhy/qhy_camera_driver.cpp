@@ -2337,6 +2337,7 @@ private:
         try {
             const auto link_word = link_.load();
             telemetry_slot_.start([this, id, stopped, link_word](util::OperationContext& ctx) {
+                bool ask_list_on_unsupported = true;  // once per run of "unsupported" answers, not every second
                 do {
                     {
                         std::lock_guard<std::mutex> lk(mutex_);
@@ -2357,6 +2358,7 @@ private:
                     double temp_c = 0.0;
                     try {
                         if (sdk_.is_control_available(id, control::CURTEMP)) {
+                            ask_list_on_unsupported = true;
                             temp_c = sdk_.get_param(id, control::CURTEMP);
                             have_temp = true;
                             if (temp_c == kParamReadError) {  // the SDK's failed-read answer: a pull or a bad read
@@ -2364,6 +2366,11 @@ private:
                             }
                         } else {
                             unsupported = true;
+                            // The wrapper answers false for a failed query too, so a pulled camera reads as one
+                            // without CURTEMP (#3527).
+                            if (std::exchange(ask_list_on_unsupported, false)) {
+                                (void)loss_evidence(link_word, id, nullptr);
+                            }
                         }
                         probed = true;
                     } catch (const std::exception& e) {
@@ -2435,6 +2442,8 @@ private:
             throw AlpacaException("Failed to apply binning: " + std::string(e.what()), AlpacaError::DriverException);
         }
         if (!supported) {
+            // The wrapper answers false, not a throw, for a failed support query: a pulled camera lands here.
+            if (!loss_evidence(link_word, id, nullptr).empty()) link_.throw_not_connected("Camera not connected");
             throw AlpacaException("Bin value not supported: " + std::to_string(bin_x), AlpacaError::InvalidValue);
         }
         lock.lock();

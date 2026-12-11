@@ -6203,7 +6203,9 @@ TEST_CASE("QHY Camera Driver - a bare pull on an idle cooled camera is found by 
     REQUIRE(driver->get_connected());
     REQUIRE(clock.wait_for_waiters(2, seconds(2)));  // both workers wait out their 1 s step
 
-    fake.set_pulled(true);  // every call fails with the generic error, and the camera leaves the list
+    // Every call fails with the generic error and the camera leaves the list. The CURTEMP support query answers false
+    // and the regulation step returns, as the real wrapper does (#3527), so only the poll's false answer finds it.
+    fake.set_pulled(true);
     clock.advance(seconds(1));
     REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
     CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
@@ -6565,7 +6567,7 @@ TEST_CASE("QHY Camera Driver - a removal code or a bare pull on a BinX or BinY w
             auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
             driver->set_connected(true);
             if (pulled) {
-                fake.set_pulled(true);
+                fake.set_pulled(true);  // the bin support query answers false, as the real wrapper does
             } else {
                 fake.remove_now("set_bin_mode");
             }
@@ -6643,13 +6645,16 @@ TEST_CASE("QHY Camera Driver - a generic failure on a listed camera keeps the li
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
 
-// set_pulled() would also fail the telemetry poll, which finds a pull on its own (#3254). Here only the regulation step
-// fails: with the removal code, or with the generic error of a camera that has left the list.
-TEST_CASE("QHY Camera Driver - a removal code or an unlisted camera on a regulation step is a lost link (#3527)",
+// Only the regulation step fails here. The real wrapper reads only the removal code from ControlQHYCCDTemp, so on
+// hardware this step meets a lost link only as that code (or a handle already closed); a bare pull, which answers the
+// generic code, is found by the telemetry poll instead (the "idle cooled camera" case above). The second run throws a
+// generic error, which the real wrapper never does here: it pins only that the driver then asks the camera list.
+TEST_CASE("QHY Camera Driver - a removal code on a regulation step is a lost link, and any other throw asks the list "
+          "(#3527)",
           "[qhy][camera][unit][link][issue3527][taskclock]") {
     using alpacacore::vendor::qhy::consume_link_lost_at_for_testing;
     for (const bool unlisted : {false, true}) {
-        INFO((unlisted ? "unlisted" : "removal code"));
+        INFO((unlisted ? "generic throw (fake only), camera unlisted" : "removal code"));
         auto fake = FakeQHYSDK::with_one_cooled_camera();
         FakeTaskClock clock;
         LockedQHYSDK sdk(fake);

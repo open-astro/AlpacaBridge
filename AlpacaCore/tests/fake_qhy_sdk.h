@@ -189,7 +189,8 @@ public:
 
     /// A bare USB pull (issue #3254): every later call except enumerate_cameras(), is_camera_listed() and
     /// close_camera() throws the generic DriverException, as the SDK's QHYCCD_ERROR does on the rig (#1985), and the
-    /// camera list holds nothing.
+    /// camera list holds nothing. is_control_available() answers false and control_temp() returns, as the real
+    /// wrapper does for a generic code: the one reads only QHYCCD_SUCCESS, the other only the removal code (#3527).
     /// Locked, so a case may pull and restore the camera while the driver's workers run.
     void set_pulled(bool pulled) {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
@@ -539,6 +540,7 @@ public:
     bool is_control_available(const std::string& camera_id, int control_id) override {
         hit("is_control_available");
         require_open(camera_id);
+        if (pulled_now()) return false;
         return controls_available.count(control_id) != 0;
     }
 
@@ -728,6 +730,7 @@ public:
     void control_temp(const std::string& camera_id, double target_temp_c) override {
         hit("control_temp");
         require_open(camera_id);
+        if (pulled_now()) return;
         last_temp_target = target_temp_c;
         // ControlQHYCCDTemp runs a PID over many calls -- which is why the
         // driver polls it about once a second -- so the TEC approaches the
@@ -881,6 +884,11 @@ private:
     };
     Sync sync_;
 
+    bool pulled_now() {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        return sync_.pulled;
+    }
+
     void hit(const char* fn) {
         {
             std::lock_guard<std::mutex> lock(sync_.calls_mutex);
@@ -901,7 +909,8 @@ private:
             std::lock_guard<std::mutex> lock(sync_.calls_mutex);
             failing = sync_.failing_fn == fn ||
                       (sync_.pulled && std::string_view(fn) != "enumerate_cameras" &&
-                       std::string_view(fn) != "is_camera_listed" && std::string_view(fn) != "close_camera");
+                       std::string_view(fn) != "is_camera_listed" && std::string_view(fn) != "close_camera" &&
+                       std::string_view(fn) != "is_control_available" && std::string_view(fn) != "control_temp");
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);
