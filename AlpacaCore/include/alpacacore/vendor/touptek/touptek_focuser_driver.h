@@ -15,6 +15,7 @@
 #include <alpacacore/focuser_driver.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -57,5 +58,10 @@ std::unique_ptr<FocuserDriver> create_touptek_focuser_by_id(int device_number, c
 /// Test seam (#3253): reads and clears the AAF's loss stamp (decision 0009 rule 3); a driver that is not a ToupTek AAF
 /// is a bad_cast.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver);
+
+/// Test seam (#3253): runs `hook` in a status read whose refill failed, before the staleness check, with no driver
+/// lock held, so a case can reconnect there; null clears it. Set it before any concurrent call. A driver that is not a
+/// ToupTek AAF is a bad_cast.
+void set_read_gap_hook_for_testing(FocuserDriver& driver, std::function<void()> hook);
 
 } // namespace alpacacore::vendor::touptek

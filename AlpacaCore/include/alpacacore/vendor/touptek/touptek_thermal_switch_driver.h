@@ -59,6 +59,11 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
 /// call. A driver that is not a ToupTek thermal switch is a bad_cast.
 void set_write_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
 
+/// Test seam (#3253): runs `hook` in a status read whose refill failed, before the staleness check, with no driver
+/// lock held, so a case can reconnect there; null clears it. Set it before any concurrent call. A driver that is not a
+/// ToupTek thermal switch is a bad_cast.
+void set_read_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
+
 /**
  * @brief Every attached ToupTek camera for a thermal switch's camera picker:
  * enumeration index, display name, and whether its flags show a dew heater or

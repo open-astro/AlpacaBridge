@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -329,6 +330,7 @@ public:
         try {
             status = fetch_status();
         } catch (const std::exception&) {
+            if (read_gap_hook_) read_gap_hook_();  // test seam: set_read_gap_hook_for_testing(), no lock held
             // Decision 0009 rule 2(b), issue #3253: a fault that has stood past the staleness bound is a lost link,
             // found here by the next failed read (the driver has no poll of its own).
             {
@@ -349,6 +351,8 @@ public:
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_.consume_lost_at();
     }
+
+    void set_read_gap_hook_for_testing(std::function<void()> hook) { read_gap_hook_ = std::move(hook); }
 
     void set_switch_value(int id, double value) override {
         validate_switch_id(id);
@@ -598,10 +602,15 @@ private:
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
     mutable util::TtlStatusCache<ThermalStatus> status_cache_;
+    std::function<void()> read_gap_hook_;  // set by a test before any concurrent call; null in production
 };
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
     return dynamic_cast<PlayerOneSwitchDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_read_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
+    dynamic_cast<PlayerOneSwitchDriver&>(driver).set_read_gap_hook_for_testing(std::move(hook));
 }
 
 std::unique_ptr<SwitchDriver> create_playerone_switch(int device_number, int camera_index,
