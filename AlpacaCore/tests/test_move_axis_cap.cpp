@@ -88,12 +88,14 @@ struct CapRig {
     }
 
     // Lets a body past its limit run its verified stop to the end: 250 ms polls, 10 s in all. Call it only once
-    // every body still waiting is past its limit, or it moves their deadlines closer too.
+    // every body still waiting is past its limit, or it moves their deadlines closer too. Every caller has just
+    // advance()d, which returns once each woken body has registered its next wait or exited, so no waiter left means
+    // every body has returned and there is nothing more to step (#3274: waiting 100 ms for a waiter on each step left
+    // of the 40 cost about 3 s a case).
     void run_stop() {
         for (int i = 0; i < 40; ++i) {
-            if (clock.wait_for_waiters(1, 100ms)) {
-                advance(250ms);
-            }
+            if (clock.waiter_count() == 0) return;
+            advance(250ms);
         }
     }
 
