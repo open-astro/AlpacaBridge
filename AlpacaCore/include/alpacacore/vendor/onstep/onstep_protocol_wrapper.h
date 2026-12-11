@@ -796,6 +796,11 @@ struct SerialScanForTesting {
 };
 /// Installs @p scan for every scan until the next call; std::nullopt puts the defaults back.
 void set_serial_scan_for_testing(std::optional<SerialScanForTesting> scan);
+/// The read slice over TCP: the drain after a blind command waits it for a first byte and ends after one quiet slice,
+/// so each blind command costs at least one slice. Production keeps 200 ms (the socket timeout); a test binary that
+/// connects thousands of times sets a shorter one (#3274). Zero puts the production slice back. Real time throughout
+/// (decision 0005 rule 6): only the length changes. The serial slice is not affected.
+void set_tcp_read_slice_for_testing(std::chrono::milliseconds slice);
 }  // namespace detail
 
 }  // namespace alpacacore::vendor::onstep

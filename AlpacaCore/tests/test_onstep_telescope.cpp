@@ -49,6 +49,7 @@
 #include "fake_mount_server.h"
 #include "fake_task_clock.h"
 #include "onstep_controller.h"
+#include "onstep_read_slice.h"
 #include "sidereal_time_check.h"
 
 using alpacacore::DeviceType;
@@ -1688,6 +1689,7 @@ TEST_CASE("OnStep Telescope Driver - AbortSlew over TCP keeps its stops and the 
 
 TEST_CASE("OnStep protocol wrapper - a reply-bearing TCP command waits for a deferred stop acknowledgement",
           "[onstep][telescope][unit]") {
+    const alpacacore::test::ProductionOnStepReadSlice production_slice;  // the case times the 200 ms TCP slice
     std::promise<void> stop_received;
     auto received = stop_received.get_future();
     alpacacore::test::FakeMountServer server([&](const std::string& chunk) {

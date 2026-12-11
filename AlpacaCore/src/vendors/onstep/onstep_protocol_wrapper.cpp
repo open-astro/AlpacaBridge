@@ -405,6 +405,11 @@ std::optional<detail::SerialScanForTesting>& serial_scan_override() {
     static std::optional<detail::SerialScanForTesting> scan;
     return scan;
 }
+// The TCP read slice a test installed (detail::set_tcp_read_slice_for_testing), in ms; 0 is the production slice.
+std::atomic<int>& tcp_read_slice_override_ms() {
+    static std::atomic<int> ms{0};
+    return ms;
+}
 detail::SerialScanForTesting serial_scan_settings() {
     std::lock_guard<std::mutex> lock(serial_scan_mutex());
     return serial_scan_override().value_or(detail::SerialScanForTesting{});
@@ -1653,8 +1658,11 @@ private:
     // The read slice of the byte-at-a-time loop: kSerialReadSliceMs over
     // serial, the socket's SO_RCVTIMEO (kSocketTimeoutMs) over TCP.
     std::chrono::milliseconds read_slice() const {
-        return std::chrono::milliseconds(connection_type_ == ConnectionType::Serial ? kSerialReadSliceMs
-                                                                                    : kSocketTimeoutMs);
+        if (connection_type_ == ConnectionType::Serial) {
+            return std::chrono::milliseconds(kSerialReadSliceMs);
+        }
+        const int override_ms = tcp_read_slice_override_ms().load(std::memory_order_relaxed);
+        return std::chrono::milliseconds(override_ms > 0 ? override_ms : kSocketTimeoutMs);
     }
 
     // One read for both transports: util::read_until on the tty or
@@ -2172,6 +2180,11 @@ void run_connection_check_hook() { run_link_loss_hook(LinkLossHookPoint::AfterCo
 void set_serial_scan_for_testing(std::optional<SerialScanForTesting> scan) {
     std::lock_guard<std::mutex> lock(serial_scan_mutex());
     serial_scan_override() = std::move(scan);
+}
+
+void set_tcp_read_slice_for_testing(std::chrono::milliseconds slice) {
+    tcp_read_slice_override_ms().store(slice.count() > 0 ? static_cast<int>(slice.count()) : 0,
+                                       std::memory_order_relaxed);
 }
 
 std::shared_ptr<OnStepProtocolWrapper> registered_link_for_testing(const ConnectionInfo& info) {
