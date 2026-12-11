@@ -6233,7 +6233,7 @@ TEST_CASE("QHY Camera Driver - a generic error from a camera that is still liste
 
 // A pull during an exposure: the poll of the exposure-remaining and the buffer size fail with the generic error, the
 // camera has left the list, and the loss fails the exposure with its reason. The body is still in the SDK when the
-// loss is found, so the open stays until the relink joins it.
+// loss is found, so it closes the open itself when it ends (#3528), and the relink joins it and opens again.
 TEST_CASE("QHY Camera Driver - a pull during an exposure fails it and the relink joins the body (#3254)",
           "[qhy][camera][unit][link][issue3254]") {
     auto fake = make_fake();
@@ -6257,6 +6257,130 @@ TEST_CASE("QHY Camera Driver - a pull during an exposure fails it and the relink
     CHECK_FALSE(driver->get_image_ready());  // the loss failure went with the joined body
     driver->set_connected(false);
     CHECK(fake.ref_count("fake-qhy-0") == 0);
+}
+
+// #3528: the exposure body finds the pull while it is inside the SDK, so the loss leaves the open to the body, which
+// closes it after its last SDK call (the cancel that follows the failed buffer size), with no Connect or Disconnect.
+// The paired wheel's Connect after a replug then opens a fresh handle instead of reusing the dead one.
+TEST_CASE("QHY Camera Driver - a pull during an exposure closes the dead handle when the body ends (#3528)",
+          "[qhy][camera][unit][link][issue3528]") {
+    std::mutex order_mutex;
+    std::vector<std::string> order;  // cancel_exposure and close_camera, in call order
+    auto fake = make_fake();
+    fake.exposure_remaining = 1'000'000;  // the exposure poll keeps polling until the SDK fails
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "cancel_exposure" || fn == "close_camera") {
+            std::lock_guard<std::mutex> lock(order_mutex);
+            order.push_back(fn);
+        }
+    };
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->start_exposure(30.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("get_exposure_remaining") > 0; }));
+
+    fake.set_pulled(true);
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return fake.call_count("close_camera") > 0; }, std::chrono::seconds(5)));
+    (void)sdk.is_camera_listed("fake-qhy-0");  // a locked forward: queued behind the close, so the close has finished
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+    {
+        std::lock_guard<std::mutex> lock(order_mutex);
+        CHECK(order == std::vector<std::string>{"cancel_exposure", "close_camera"});  // never under the body's cancel
+    }
+
+    fake.set_pulled(false);
+    driver->set_connected(false);
+    CHECK(fake.call_count("close_camera") == 1);  // the Disconnect closes nothing again
+    CHECK(fake.underflow_closes == 0);
+    fake.before_call = nullptr;
+}
+
+// #3528: the close at the end of the body is the camera's one release, so a second owner of the handle (the paired
+// wheel) keeps its count, also when a Disconnect waits in its join for the body that holds the open. The racing run
+// holds the body in its cancel after the loss; LockedQHYSDK queues every cancel on one mutex, which would hold the
+// Disconnect's cancel too, so that run gives the driver the fake itself: while the body is held the Disconnect's
+// cancel is the only other call, and the rest of the Disconnect waits in its join.
+TEST_CASE("QHY Camera Driver - a pull during an exposure keeps a second owner's count, a racing Disconnect too (#3528)",
+          "[qhy][camera][unit][link][issue3528]") {
+    for (const bool racing_disconnect : {false, true}) {
+        INFO("racing Disconnect: " << racing_disconnect);
+        auto fake = make_fake();
+        fake.exposure_remaining = 1'000'000;
+        SdkGate gate;  // holds the body in its cancel after the failed buffer size
+        gate.armed = racing_disconnect;
+        gate.arm(fake, "cancel_exposure");
+        alpacacore::test::Latch disconnect_parked;
+        LockedQHYSDK locked(fake);
+        alpacacore::vendor::qhy::QHYSDK& sdk = racing_disconnect
+                                                   ? static_cast<alpacacore::vendor::qhy::QHYSDK&>(fake)
+                                                   : static_cast<alpacacore::vendor::qhy::QHYSDK&>(locked);
+        auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+        driver->set_connected(true);
+        sdk.open_camera("fake-qhy-0");  // the paired wheel's open
+        REQUIRE(fake.ref_count("fake-qhy-0") == 2);
+        driver->start_exposure(30.0, true);
+        REQUIRE(wait_until([&] { return fake.call_count("get_exposure_remaining") > 0; }));
+
+        fake.set_pulled(true);
+        if (racing_disconnect) {
+            const bool held = wait_until([&] { return gate.entered.load(); }, std::chrono::seconds(5));
+            gate.armed = false;  // the Disconnect's own cancel goes through
+            if (!held) gate.release = true;
+            REQUIRE(held);
+            CHECK_FALSE(driver->get_connected());  // the loss is latched before the body's cancel
+            alpacacore::vendor::qhy::set_disconnect_stop_hook_for_testing(*driver, [&] { disconnect_parked.block(); });
+            std::thread disconnector([&] { driver->set_connected(false); });
+            const bool parked = disconnect_parked.wait_entered();
+            disconnect_parked.release();  // on to the join, which waits for the held body
+            gate.release = true;
+            disconnector.join();
+            REQUIRE(parked);
+            alpacacore::vendor::qhy::set_disconnect_stop_hook_for_testing(*driver, {});
+        } else {
+            REQUIRE(wait_until([&] { return fake.call_count("close_camera") > 0; }, std::chrono::seconds(5)));
+            (void)sdk.is_camera_listed("fake-qhy-0");  // queued behind the close
+            CHECK(fake.ref_count("fake-qhy-0") == 1);
+            driver->set_connected(false);
+        }
+        CHECK(fake.ref_count("fake-qhy-0") == 1);
+        CHECK(fake.call_count("close_camera") == 1);
+        CHECK(fake.underflow_closes == 0);
+
+        fake.set_pulled(false);
+        sdk.close_camera("fake-qhy-0");  // the wheel's own release
+        CHECK(fake.ref_count("fake-qhy-0") == 0);
+        fake.before_call = nullptr;
+    }
+}
+
+// #3528: a loss another call finds during an exposure (a guide pulse, here a removal code) takes the same path: the
+// body still holds the open, and closes it when it ends.
+TEST_CASE(
+    "QHY Camera Driver - a loss a guide pulse finds during an exposure closes the handle when the body ends "
+    "(#3528)",
+    "[qhy][camera][unit][link][issue3528]") {
+    auto fake = make_fake();
+    fake.exposure_remaining = 1'000'000;
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->start_exposure(30.0, true);
+    REQUIRE(wait_until([&] { return fake.call_count("get_exposure_remaining") > 0; }));
+
+    fake.remove_now("guide");
+    driver->pulse_guide(0, 10);
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
+    CHECK(driver->get_link_fault().find("guide") != std::string::npos);
+    REQUIRE(wait_until([&] { return fake.call_count("close_camera") > 0; }, std::chrono::seconds(5)));
+    (void)sdk.is_camera_listed("fake-qhy-0");  // queued behind the close
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+
+    fake.remove_now("");
+    driver->set_connected(false);
+    CHECK(fake.call_count("close_camera") == 1);
+    CHECK(fake.underflow_closes == 0);
 }
 
 // The frame read answers false with no code: the camera's absence from the list is then the evidence.

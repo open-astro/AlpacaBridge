@@ -1,0 +1,3 @@
+### Changed
+
+- **QHY camera: a pull during an exposure releases the camera's handle when the exposure body ends**, issue #3528. The loss found by the exposure body, or by a guide pulse during the exposure, used to leave the dead SDK handle open until the client's next Connect or Disconnect, because the body was still inside the SDK. The body now closes it after its last SDK call (the cancel that follows a failed buffer-size read included), with no client call. The close is the camera's one release on the shared handle, so the paired integrated filter wheel keeps its count, also when a Disconnect waits for the body, and a wheel Connect after a replug no longer reuses the dead handle. Covered by the `[issue3528]` cases in `test_qhy_camera.cpp`.
