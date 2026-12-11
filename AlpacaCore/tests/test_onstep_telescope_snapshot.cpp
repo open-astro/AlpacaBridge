@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_approx.hpp>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -121,6 +122,9 @@ struct SnapshotMount {
     std::atomic<bool> silent_status{false};    // :GU# gets no reply, so its read times out
     std::atomic<bool> overlong_goto{false};    // :MS# answers more than one reply may hold, so its send throws
     std::atomic<int> alt_seconds{0};           // :GA# answers +45*00:<alt_seconds>
+    // Ends a bare-digit reply ("0", "1", the :MS# digit) with a '#', which the driver's read takes at once instead of
+    // waiting out its 100 ms idle gap (#3274); the digit read is the same. For cases that do not test the ack framing.
+    std::atomic<bool> hash_acks{false};
     std::mutex mutex;
     // The pier-side settings (#2179), under `mutex`. An empty reply is answered like an unknown command ("0#").
     std::string version = "10.23a";  // :GVN#
@@ -384,6 +388,7 @@ struct SnapshotMount {
         if (hook) hook(chunk);
         if (mute.load()) return "";
         std::string r = answer(chunk);
+        if (hash_acks.load() && r.size() == 1 && std::isdigit(static_cast<unsigned char>(r[0])) != 0) r += '#';
         if (!r.empty() && latency_ms.load() > 0) std::this_thread::sleep_for(milliseconds(latency_ms.load()));
         return r;
     }
@@ -576,7 +581,8 @@ TEST_CASE(
     "OnStep snapshot - a stale frame is served, three failed ticks refuse it, and past the bound the link is "
     "lost",
     "[onstep][telescope][snapshot]") {
-    Rig rig;
+    Rig rig(true, 100);  // a muted tick fails after 100 ms, not 300 (#3274)
+    rig.mount->hash_acks = true;
     rig.connect();
     rig.pause();
     const double ra = rig.driver->get_right_ascension();
@@ -3414,6 +3420,7 @@ void goto_started(Rig& rig, const char* version = "10.23a", const char* before =
 TEST_CASE("OnStep limit stop - a GOTO the mount stops at a limit fails Slewing and gets no tracking restore",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("stopped at the horizon limit (2)") {
         goto_started(rig);
         show(rig, "nNpEW182#");  // the GOTO ended, tracking off
@@ -3472,6 +3479,7 @@ TEST_CASE("OnStep limit stop - a GOTO the mount stops at a limit fails Slewing a
         for (const auto& [digit, reason] : codes) {
             CAPTURE(reason);
             Rig each;
+            each.mount->hash_acks = true;
             goto_started(each);
             show(each, (std::string("nNpEW18") + digit + "#").c_str());
             const auto [code, message] = thrown_by([&] { (void)each.driver->get_slewing(); });
@@ -3494,6 +3502,7 @@ TEST_CASE("OnStep limit stop - a GOTO the mount stops at a limit fails Slewing a
 TEST_CASE("OnStep limit stop - a GOTO that lands with no stop code, or at its target with a 4.x latched code, lands",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("error 0") {
         goto_started(rig);
         show(rig, "nNpEW180#");
@@ -3609,6 +3618,7 @@ void lose_and_relink(Rig& rig) {
 TEST_CASE("OnStep limit stop - a park a relink leaves running still fails when the mount stops it, a GOTO is stopped",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("a park, relinked while it parks, stopped at the horizon limit (2)") {
         connect_rates(rig);
         show(rig, "NpEW180#");
@@ -4111,6 +4121,7 @@ TEST_CASE("OnStep home watch - a tangent-arm or sector-gear mount's FindHome end
 TEST_CASE("OnStep limit stop - GOTOs repeated into a standing meridian limit log one WARN, the repeats at INFO",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("repeats at INFO, re-armed by another code") {
         goto_started(rig);
         LevelCounter counter("meridian limit");
@@ -4349,6 +4360,7 @@ struct OnStepPolledRig : alpacacore::test::PolledRig<PolledOnStep, alpacacore::T
 TEST_CASE("OnStep PolledState - getters answer during a slow tick, three failed probes latch, the bound loses the link",
           "[onstep][telescope][snapshot][polledstate]") {
     OnStepPolledRig rig;
+    rig.fake().mount->hash_acks = true;
     REQUIRE(rig.connect());
     auto& mount = *rig.fake().mount;
 
