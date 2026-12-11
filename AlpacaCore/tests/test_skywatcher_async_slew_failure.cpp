@@ -740,8 +740,8 @@ TEST_CASE("SkyWatcher async - a GoTo whose disconnect stop failed is stopped by 
     sw::set_status_poll_paused_for_testing(*driver, true);
     const double lst = driver->get_sidereal_time();
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(std::fmod(lst - 5.0 + 24.0, 24.0), 20.0));
-    // The GOTO itself, not RA running: tracking already runs RA, and a disconnect between the body's pre-dispatch
-    // tracking stop and its ":J" leaves both axes at rest (CI run 48677415910).
+    // The GOTO itself, not RA running: tracking already runs RA, so the stop refusals below could land before the
+    // body's pre-dispatch ":K2", fail the slew with no ":J" sent and leave both axes at rest (CI run 48677415910).
     REQUIRE(run_clock_until(clock, [&] { return mount.axis_in_goto(1); }, std::chrono::milliseconds(5000)));
     mount.reject_instant_stop(1, 10);  // the cancelled body's ":L" fails too, as on a faulted link
     reconnect_through_refused_disconnect_stop(*driver, mount);
