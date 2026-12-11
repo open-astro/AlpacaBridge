@@ -131,8 +131,14 @@ TEST_CASE("MoveAxisCap - a renewal supersedes the earlier cap and its body sends
     rig.move(1);
     REQUIRE(rig.clock.wait_for_waiters(1, 2s));
     rig.advance(30s);
+    // The renewal cancels the first body, which may still be registered, not yet run, when the renewal's body starts:
+    // a count of one waiter could be the first body's, and the case stepped on before the renewal's body had a wait.
+    // Under load that body then started after every advance below, and run_stop() found no waiter and returned
+    // before its stop (#3274: 3 in 102 full runs of the OnStep binary on a loaded board). The next wait registered
+    // after the cancel is the renewal body's.
+    const auto waits = rig.clock.wait_count();
     rig.move(1);  // renews: its own 60 s from here
-    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, 2s));
     rig.advance(40s);                            // 70 s: past the first move's 60 s
     REQUIRE(rig.clock.wait_for_waiters(1, 2s));  // the renewal's body waits on; the first body has returned
     CHECK(rig.stops.load() == 0);
