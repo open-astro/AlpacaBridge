@@ -734,6 +734,8 @@ TEST_CASE("OnStep snapshot - a poll body cancelled mid-sample sends no tracking 
     rig.clock.advance(seconds(3));  // past the slew grace: the tick reads the end
     for (int i = 0; i < 2000 && rig.mount->count(":GU#") == polls; ++i) std::this_thread::sleep_for(milliseconds(1));
     REQUIRE(rig.mount->count(":GU#") == polls + 1);  // the tick is inside its :GU#, holding the operation lock
+    // Running before the disconnect, so the read below that shows it cancelled is the disconnect's doing (#3274).
+    REQUIRE(onstep::status_poll_running_for_testing(*rig.driver));
 
     auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
     for (int i = 0; i < 5000 && onstep::status_poll_running_for_testing(*rig.driver); ++i) {
@@ -750,12 +752,14 @@ namespace {
 
 // Pauses the status poll from another thread, which cancels it as a Disconnect does (stop_status_poller()), from inside
 // the poll's own tick (a mount reply hook or the after-sample hook). Returns once the cancel is set while the tick
-// still runs; the pause's join ends with the tick. `seen` reads false when the cancel never showed (#2942).
+// still runs; the pause's join ends with the tick. `seen` reads false when the cancel never showed (#2942), or when
+// the poll did not read as running before the pause, so a running read that is always false cannot pass (#3274).
 std::future<void> pause_poll_inside_its_tick(alpacacore::TelescopeDriver& driver, std::atomic<bool>& seen) {
+    const bool was_running = onstep::status_poll_running_for_testing(driver);
     auto pause =
         std::async(std::launch::async, [&driver] { onstep::set_status_poll_paused_for_testing(driver, true); });
-    seen = alpacacore::test::wait_until([&driver] { return !onstep::status_poll_running_for_testing(driver); },
-                                        seconds(5));
+    seen = was_running && alpacacore::test::wait_until(
+                              [&driver] { return !onstep::status_poll_running_for_testing(driver); }, seconds(5));
     return pause;
 }
 
@@ -3923,6 +3927,19 @@ TEST_CASE("OnStep limit stop - a flip a limit stops part-way fails even when the
         show(rig, "nNpEW187#");  // the side the flip left is the side it ended on
         CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
     }
+}
+
+// #2885 for a flip west: a flip the mount stops where it started still shows pier east, side 0, at the position it
+// left. The side check reads side 0 like side 1; skipping it would judge the unchanged position a landing (#3274).
+TEST_CASE("OnStep limit stop - a flip west a limit stops where it started fails while the mount shows pier east",
+          "[onstep][telescope][snapshot][limit-stop][pierside]") {
+    Rig rig(false);
+    set_pier(rig, "B");
+    connect_paused(rig);
+    place(rig, -kThirdOfAnHour, kEastStatus);
+    REQUIRE_NOTHROW(rig.driver->set_side_of_pier(1));  // the flip west
+    show(rig, "nNpET187#");                            // still east, the position unchanged
+    CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
 }
 
 // The kept stop is raised until the next motion command or a reconnect clears it (the shared rule "A failed async

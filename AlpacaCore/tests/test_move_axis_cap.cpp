@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -44,7 +45,27 @@ struct CapRig {
     std::atomic<int> emergency_stops{0};
     std::mutex mutex;
     std::vector<std::pair<MoveAxisCap::Outcome, std::string>> outcomes;  // under mutex
+    // The bodies whose threads have not returned, counted before each thread exists (the slots' spawn seam), so
+    // run_stop() can tell a body that has not reached its wait yet from one that has returned (#3274).
+    std::atomic<int> live{0};
 
+    CapRig() {
+        cap.set_spawn_for_testing([this](std::function<void()> fn) {
+            ++live;
+            try {
+                return std::thread([this, fn = std::move(fn)] {
+                    struct Returned {
+                        std::atomic<int>& live;
+                        ~Returned() { --live; }
+                    } returned{live};
+                    fn();
+                });
+            } catch (...) {
+                --live;
+                throw;
+            }
+        });
+    }
     ~CapRig() { cap.join(); }
 
     MoveAxisCap::Body body() {
@@ -88,12 +109,14 @@ struct CapRig {
     }
 
     // Lets a body past its limit run its verified stop to the end: 250 ms polls, 10 s in all. Call it only once
-    // every body still waiting is past its limit, or it moves their deadlines closer too. Every caller has just
-    // advance()d, which returns once each woken body has registered its next wait or exited, so no waiter left means
-    // every body has returned and there is nothing more to step (#3274: waiting 100 ms for a waiter on each step left
-    // of the 40 cost about 3 s a case).
+    // every body still waiting is past its limit, or it moves their deadlines closer too. Each step first waits for a
+    // body to wait on the clock, or for every body to have returned, which ends the stepping (#3274: waiting 100 ms for
+    // a waiter on each step left of the 40 cost about 3 s a case). No waiter alone does not end it: a body whose
+    // thread starts late, after the advance that passed its limit (a renewal's, with the superseded body's stale wait
+    // counted for it before), has not reached its stop yet.
     void run_stop() {
         for (int i = 0; i < 40; ++i) {
+            REQUIRE(alpacacore::test::wait_until([this] { return clock.waiter_count() > 0 || live.load() == 0; }, 5s));
             if (clock.waiter_count() == 0) return;
             advance(250ms);
         }
