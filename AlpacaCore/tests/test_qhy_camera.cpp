@@ -5697,7 +5697,7 @@ TEST_CASE("QHY Camera Driver - a bin the SDK refuses to apply leaves the binning
     const int width = driver->get_num_x();
 
     fake.fail_from("set_bin_mode");
-    driver->set_bin_x(2);
+    CHECK(error_code_of([&] { driver->set_bin_x(2); }) == AlpacaError::DriverException);  // not success (#3527)
     fake.clear_fail_from();
     CHECK(driver->get_bin_x() == 1);
     CHECK(driver->get_bin_y() == 1);
@@ -6510,5 +6510,167 @@ TEST_CASE("QHY Camera Driver - a failed temperature read of a camera gone from t
         }
         CHECK(disconnect_stepping(clock, *driver) < seconds(2));
         fake.before_call = nullptr;  // no worker is left inside the fake
+    }
+}
+
+// --- Decision 0009: the readout-mode, binning and regulation calls are loss evidence too (issue #3527) --------------
+
+TEST_CASE("QHY Camera Driver - a removal code or a bare pull on a ReadoutMode write is a lost link (#3527)",
+          "[qhy][camera][unit][link][issue3527]") {
+    for (const bool pulled : {false, true}) {
+        INFO((pulled ? "bare pull" : "removal code"));
+        auto fake = make_fake();
+        LockedQHYSDK sdk(fake);
+        auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+        driver->set_connected(true);
+        if (pulled) {
+            fake.set_pulled(true);
+        } else {
+            fake.remove_now("set_readout_mode");
+        }
+        const std::string reason = not_connected_text([&] { driver->set_readout_mode(1); });
+        CHECK(reason.find(pulled ? "no longer listed" : "0xfffffffd") != std::string::npos);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(driver->get_link_fault() == reason);
+        CHECK(fake.ref_count("fake-qhy-0") == 0);
+        fake.set_pulled(false);
+        fake.remove_now("");
+        driver->set_connected(false);
+    }
+}
+
+// The restores after the mode switch (gain, offset, binning, frame size) are device calls too.
+TEST_CASE("QHY Camera Driver - a removal code on a restore after a ReadoutMode switch is a lost link (#3527)",
+          "[qhy][camera][unit][link][issue3527]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    fake.remove_now("set_bin_mode");
+    const std::string reason = not_connected_text([&] { driver->set_readout_mode(1); });
+    CHECK(reason.find("0xfffffffd") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault() == reason);
+    fake.remove_now("");
+    driver->set_connected(false);
+}
+
+TEST_CASE("QHY Camera Driver - a removal code or a bare pull on a BinX or BinY write is a lost link (#3527)",
+          "[qhy][camera][unit][link][issue3527]") {
+    for (const bool pulled : {false, true}) {
+        for (const bool axis_y : {false, true}) {
+            INFO((pulled ? "bare pull" : "removal code") << (axis_y ? " BinY" : " BinX"));
+            auto fake = make_fake();
+            LockedQHYSDK sdk(fake);
+            auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+            driver->set_connected(true);
+            if (pulled) {
+                fake.set_pulled(true);
+            } else {
+                fake.remove_now("set_bin_mode");
+            }
+            const std::string reason = not_connected_text([&] {
+                if (axis_y) {
+                    driver->set_bin_y(2);
+                } else {
+                    driver->set_bin_x(2);
+                }
+            });
+            CHECK(reason.find(pulled ? "no longer listed" : "0xfffffffd") != std::string::npos);
+            CHECK_FALSE(driver->get_connected());
+            CHECK(driver->get_link_fault() == reason);
+            CHECK(fake.ref_count("fake-qhy-0") == 0);
+            fake.set_pulled(false);
+            fake.remove_now("");
+            driver->set_connected(false);
+        }
+    }
+}
+
+// The binning write used to log the failure and return success with the binning unchanged.
+TEST_CASE("QHY Camera Driver - a failed binning write on a listed camera throws and keeps BinX and BinY (#3527)",
+          "[qhy][camera][unit][link][issue3527]") {
+    for (const char* failing : {"set_bin_mode", "set_resolution"}) {
+        INFO(failing);
+        auto fake = make_fake();
+        LockedQHYSDK sdk(fake);
+        auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+        driver->set_connected(true);
+        REQUIRE(driver->get_bin_x() == 1);
+        fake.fail_from(failing);
+        CHECK(error_code_of([&] { driver->set_bin_x(2); }) == AlpacaError::DriverException);
+        CHECK(error_code_of([&] { driver->set_bin_y(2); }) == AlpacaError::DriverException);
+        CHECK(driver->get_bin_x() == 1);
+        CHECK(driver->get_bin_y() == 1);
+        CHECK(driver->get_connected());
+        CHECK(driver->get_link_fault().empty());
+        fake.clear_fail_from();
+        driver->set_connected(false);
+    }
+}
+
+// The ReadoutMode switch, the binning write and the regulation step each fail with the generic error.
+TEST_CASE("QHY Camera Driver - a generic failure on a listed camera keeps the link on all three paths (#3527)",
+          "[qhy][camera][unit][link][issue3527][taskclock]") {
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    FakeTaskClock clock;
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
+    driver->set_connected(true);
+    REQUIRE(driver->get_cooler_on());
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+
+    fake.fail_from("set_readout_mode");
+    CHECK(error_code_of([&] { driver->set_readout_mode(1); }) == AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    fake.fail_from("set_bin_mode");
+    CHECK(error_code_of([&] { driver->set_bin_x(2); }) == AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+
+    fake.fail_from("control_temp");
+    const int steps = fake.call_count("control_temp");
+    // The second failed step runs after the first one's handling has returned.
+    REQUIRE(wait_until(
+        [&] {
+            clock.advance(seconds(1));
+            return fake.call_count("control_temp") >= steps + 2;
+        },
+        std::chrono::seconds(5)));
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    fake.clear_fail_from();
+    CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+}
+
+// set_pulled() would also fail the telemetry poll, which finds a pull on its own (#3254). Here only the regulation step
+// fails: with the removal code, or with the generic error of a camera that has left the list.
+TEST_CASE("QHY Camera Driver - a removal code or an unlisted camera on a regulation step is a lost link (#3527)",
+          "[qhy][camera][unit][link][issue3527][taskclock]") {
+    using alpacacore::vendor::qhy::consume_link_lost_at_for_testing;
+    for (const bool unlisted : {false, true}) {
+        INFO((unlisted ? "unlisted" : "removal code"));
+        auto fake = FakeQHYSDK::with_one_cooled_camera();
+        FakeTaskClock clock;
+        LockedQHYSDK sdk(fake);
+        auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+        TeardownGuard teardown{clock, driver};
+        driver->set_connected(true);
+        REQUIRE(driver->get_cooler_on());
+        REQUIRE(clock.wait_for_waiters(2, seconds(2)));  // both workers wait out their 1 s step: none is in the fake
+        if (unlisted) {
+            fake.fail_from("control_temp");
+            fake.cameras.clear();
+        } else {
+            fake.remove_now("control_temp");
+        }
+        clock.advance(seconds(1));
+        REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::seconds(5)));
+        CHECK(driver->get_link_fault().find(unlisted ? "no longer listed" : "0xfffffffd") != std::string::npos);
+        CHECK(driver->get_device_state().empty());
+        CHECK(consume_link_lost_at_for_testing(*driver).has_value());
+        fake.clear_fail_from();
+        fake.remove_now("");
+        CHECK(disconnect_stepping(clock, *driver) < seconds(2));
     }
 }

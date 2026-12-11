@@ -1070,8 +1070,18 @@ public:
             std::atomic<bool>& active;
             ~ModeChangeGuard() { active.store(false); }
         } mode_change_guard{mode_change_active_};
+        const auto link_word = link_.load();
         lock.unlock();
-        sdk_.set_readout_mode(id, static_cast<uint32_t>(mode));
+        // Decision 0009 (#3527): the switch and its restores are device calls; a loss they find ends the change.
+        const auto lost_on = [&](const std::exception& e) {
+            if (!loss_evidence(link_word, id, &e).empty()) link_.throw_not_connected("Camera not connected");
+        };
+        try {
+            sdk_.set_readout_mode(id, static_cast<uint32_t>(mode));
+        } catch (const std::exception& e) {
+            lost_on(e);
+            throw;
+        }
         const auto range = read_exposure_range(id);
 
         // set_readout_mode() re-runs InitQHYCCD on the same handle to fix
@@ -1100,6 +1110,7 @@ public:
                 sdk_.set_param(id, control::GAIN, static_cast<double>(*gain));
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN("QHY", "Failed to restore gain after readout mode change: " + std::string(e.what()));
+                lost_on(e);
             }
         }
         if (offset.has_value()) {
@@ -1107,6 +1118,7 @@ public:
                 sdk_.set_param(id, control::OFFSET, static_cast<double>(*offset));
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN("QHY", "Failed to restore offset after readout mode change: " + std::string(e.what()));
+                lost_on(e);
             }
         }
 
@@ -1120,6 +1132,7 @@ public:
             sdk_.set_bin_mode(id, static_cast<uint32_t>(bin), static_cast<uint32_t>(bin));
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("QHY", "Failed to restore binning after readout mode change: " + std::string(e.what()));
+            lost_on(e);
         }
         if (info_valid) {
             try {
@@ -1127,6 +1140,7 @@ public:
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN("QHY", "Failed to reset ROI after readout mode change: " +
                                 std::string(e.what()));
+                lost_on(e);
             }
         }
         const auto applied_gain = read_control(id, control::GAIN, "Gain");
@@ -2238,8 +2252,10 @@ private:
         // check cannot replace a newer connection's body (#510). Order: this -> mutex_.
         std::lock_guard<std::mutex> start_lock(slot_start_mutex_);
         std::string id;
+        util::LostLinkLatch::Word link_word = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            link_word = link_.load();
             if (!link_.is_open() || disconnecting_ || !cooler_on_ || temp_active_ ||
                 generation != connection_generation_) {
                 return;
@@ -2254,7 +2270,7 @@ private:
             on_worker_start_(QHYWorker::TempControl);
         }
         try {
-            temp_slot_.start([this, id, generation](util::OperationContext& ctx) {
+            temp_slot_.start([this, id, generation, link_word](util::OperationContext& ctx) {
                 do {
                     double target = 0.0;
                     {
@@ -2286,6 +2302,7 @@ private:
                         sdk_.control_temp(id, target);
                     } catch (const std::exception& e) {
                         ALPACA_LOG_DEBUG("QHY", "Temp control error: " + std::string(e.what()));
+                        (void)loss_evidence(link_word, id, &e);  // decision 0009 (#3527); otherwise regulation goes on
                     }
                 } while (ctx.wait_for(std::chrono::seconds(1)));
             });
@@ -2401,17 +2418,24 @@ private:
         const std::string id = camera_id_.value_or("");
         const int max_w = static_cast<int>(camera_info_.max_width) / bin_x;
         const int max_h = static_cast<int>(camera_info_.max_height) / bin_y;
+        const auto link_word = link_.load();
         lock.unlock();
-        if (!bin_is_supported(sdk_, id, bin_x)) {
-            throw AlpacaException("Bin value not supported: " + std::to_string(bin_x),
-                                  AlpacaError::InvalidValue);
-        }
+        // Decision 0009 (#3527): a loss is NotConnected with its reason; any other failure is the write's
+        // DriverException, and BinX/BinY keep their values.
+        bool supported = false;
         try {
-            sdk_.set_bin_mode(id, static_cast<uint32_t>(bin_x), static_cast<uint32_t>(bin_y));
-            sdk_.set_resolution(id, 0, 0, static_cast<uint32_t>(max_w), static_cast<uint32_t>(max_h));
+            supported = bin_is_supported(sdk_, id, bin_x);
+            if (supported) {
+                sdk_.set_bin_mode(id, static_cast<uint32_t>(bin_x), static_cast<uint32_t>(bin_y));
+                sdk_.set_resolution(id, 0, 0, static_cast<uint32_t>(max_w), static_cast<uint32_t>(max_h));
+            }
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("QHY", "Failed to apply binning: " + std::string(e.what()));
-            return;
+            if (!loss_evidence(link_word, id, &e).empty()) link_.throw_not_connected("Camera not connected");
+            throw AlpacaException("Failed to apply binning: " + std::string(e.what()), AlpacaError::DriverException);
+        }
+        if (!supported) {
+            throw AlpacaException("Bin value not supported: " + std::to_string(bin_x), AlpacaError::InvalidValue);
         }
         lock.lock();
         ensure_connected();

@@ -622,7 +622,9 @@ void QHYSDKWrapper::control_temp(const std::string& camera_id, double target_tem
     auto ref = pimpl_->get_handle_ref(camera_id);
     std::lock_guard<std::mutex> call_lock(*ref.call_mutex);
     // ControlQHYCCDTemp implements PID cooler control — must be called ~every second
-    ControlQHYCCDTemp(ref.handle.get(), target_temp_c);
+    // Only the removal code is read (#3527): a plain failure of one PID step is not, so a cooled camera's bus is not
+    // rescanned every second by the driver's loss check.
+    throw_if_device_lost(ControlQHYCCDTemp(ref.handle.get(), target_temp_c), "ControlQHYCCDTemp");
 }
 
 // ────────────────────────────────────────────────────────────────────────────
