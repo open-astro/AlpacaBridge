@@ -720,10 +720,12 @@ TEST_CASE("WandererAstro Box Switch Driver - auto-detect picks the indexed box a
 
 // Repeats @p unit every 20 ms, but only once the probe has flushed its input (tcflush TCIOFLUSH): the pty master is
 // in packet mode, which reports a flush on the slave as a status byte with TIOCPKT_FLUSHWRITE. Every byte the probe
-// reads therefore comes from the start of a unit, whatever the scheduling.
+// reads therefore comes from the start of a unit, whatever the scheduling. With @p hang_up_at_flush the stream sends
+// nothing and severs the pty at that flush instead: the probe has the port open by then, so its read sees the loss.
 class FlushGatedStream {
 public:
-    explicit FlushGatedStream(std::string unit) : unit_(std::move(unit)) {
+    explicit FlushGatedStream(std::string unit, bool hang_up_at_flush = false)
+        : unit_(std::move(unit)), hang_up_at_flush_(hang_up_at_flush) {
         int on = 1;
         if (::ioctl(pty_.master_fd(), TIOCPKT, &on) != 0) throw std::runtime_error("FlushGatedStream: TIOCPKT failed");
         worker_ = std::thread([this] { run(); });
@@ -748,6 +750,10 @@ private:
                 const ssize_t n = ::read(pty_.master_fd(), status, sizeof(status));
                 if (n > 0 && (status[0] & TIOCPKT_FLUSHWRITE) != 0) flushed = true;
             }
+            if (flushed && hang_up_at_flush_) {
+                pty_.sever();
+                return;
+            }
             if (flushed) {
                 alpacacore::test::pty_write_bounded(pty_.master_fd(), unit_, stop_);
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -757,6 +763,7 @@ private:
 
     alpacacore::test::PtyPair pty_{"FlushGatedStream"};
     const std::string unit_;
+    const bool hang_up_at_flush_;
     std::atomic<bool> stop_{false};
     std::thread worker_;
 };
@@ -778,6 +785,25 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery overflows its r
     REQUIRE(found.size() == 1);
     CHECK(found.front().port_path == box.slave_path());
     CHECK(found.front().firmware_version == 20250410);
+}
+
+// A port that hangs up while the probe listens ends that probe at once instead of after its 3.5 s listen. The cut
+// comes at the probe's flush, so the probe's read always sees it; the scan test's streaming Cover port reaches the same
+// break only when the deadline falls in a gap between its units, which a loaded runner sometimes misses.
+// Falsified by: wandererastro_box_protocol_wrapper.cpp:155 await_frame()'s break replaced by a continue (the probe
+// keeps reading the dead line until its deadline).
+TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery ends a probe at once when the port hangs up",
+          "[wandererastro][switch][unit][fake][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
+    FlushGatedStream box(kBoxFrame, true);
+    tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
+
+    const auto started = std::chrono::steady_clock::now();
+    const auto found = wanderer::enumerate_wandererbox_ports();
+    const auto elapsed = std::chrono::steady_clock::now() - started;
+    CHECK(found.empty());
+    CHECK(elapsed < std::chrono::milliseconds(2500));
 }
 
 // Falsified by: wandererastro_box_protocol_wrapper.cpp frame_parser() not dropping an overlong token (no
