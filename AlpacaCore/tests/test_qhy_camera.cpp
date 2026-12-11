@@ -6252,7 +6252,7 @@ TEST_CASE("QHY Camera Driver - a pull during an exposure fails it and the relink
     CHECK(not_connected_text([&] { (void)driver->get_image_ready(); }) == driver->get_link_fault());
 
     fake.set_pulled(false);
-    driver->set_connected(true);  // joins the failed body, closes the old open, reopens
+    driver->set_connected(true);  // joins the failed body (which already closed the old open), reopens
     REQUIRE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
     CHECK(fake.ref_count("fake-qhy-0") == 1);
