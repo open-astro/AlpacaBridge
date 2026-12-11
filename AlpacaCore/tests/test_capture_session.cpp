@@ -580,6 +580,39 @@ TEST_CASE("CaptureSession - cancel returns while the body is still in the SDK an
     CHECK(h.session->camera_state() == CameraState::Idle);
 }
 
+// CI run 48664545411 (#3524): cancel() takes the exposure from the body under the session mutex and marks the slot
+// cancelled only after it unlocks. A body that checked its stop reason in that gap read None, so a driver treated an
+// error raised by its own stop (a GPhoto shutter release) as a failure. The stop reason follows the ownership; a body
+// that published its frame is not stopped by that.
+TEST_CASE("CaptureSession - a body reads Cancelled once cancel takes its exposure, before the slot is told",
+          "[util][capture-session]") {
+    Harness h;
+    auto p = std::make_shared<Probe>();
+    auto sdk = h.gate();
+    h.session->set_cancel_gap_for_testing([p, sdk] {
+        sdk->open();
+        (void)wait_until([&] { return p->exited.load(); });
+    });
+    h.session->start(10.0, sdk_blocked_body(p, sdk));
+    REQUIRE(wait_until([&] { return p->entered.load(); }));
+
+    h.session->cancel();  // returns once the body has ended inside the gap
+    CHECK(p->exited);
+    CHECK(p->reason == StopReason::Cancelled);
+    CHECK(p->accepted == 0);
+
+    REQUIRE(wait_until([&] { return !h.session->busy(); }));
+    auto published = std::make_shared<Probe>();
+    h.session->start(1.0, [published](CaptureControl& c) {
+        published->accepted = c.image_ready(frame(5)) ? 1 : 0;
+        published->reason = c.stop_reason();
+        published->exited = true;
+    });
+    REQUIRE(wait_until([&] { return published->exited.load(); }));
+    CHECK(published->accepted == 1);
+    CHECK(published->reason == StopReason::None);
+}
+
 // Falsified by: capture_session.h start() waiting the kStartTimeout constant instead of the bound the session was
 // built with (#2831).
 TEST_CASE("CaptureSession - a session built with its own start bound waits that long before refusing",
