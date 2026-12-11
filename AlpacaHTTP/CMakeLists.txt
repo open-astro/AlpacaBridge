@@ -293,9 +293,28 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 if(ALPACAHTTP_BUILD_FUZZERS)
     # Compile the parser into the fuzz executable so coverage and the sanitizers
     # apply to the code under test as well as the entry point.
-    add_executable(fuzz_request_parse fuzz/fuzz_request_parse.cpp src/core/request.cpp)
-    target_compile_options(fuzz_request_parse PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
-    target_link_options(fuzz_request_parse PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+    # `fuzzers` builds them all. A vendor target lives in AlpacaCore/fuzz, because AlpacaHTTP includes no vendor
+    # header, and compiles its wrapper rather than linking the vendor library, so no vendor SDK is needed.
+    set(ALPACACORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore)
+    add_custom_target(fuzzers)
+    function(add_fuzzer name)
+        add_executable(${name} ${ARGN})
+        target_compile_options(${name} PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+        target_link_options(${name} PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+        target_link_libraries(${name} PRIVATE alpacacore)
+        add_dependencies(fuzzers ${name})
+    endfunction()
+    function(add_vendor_fuzzer name wrapper)
+        add_fuzzer(${name} ${ALPACACORE_DIR}/fuzz/${name}.cpp ${ALPACACORE_DIR}/src/vendors/${wrapper})
+    endfunction()
+    add_fuzzer(fuzz_request_parse fuzz/fuzz_request_parse.cpp src/core/request.cpp)
+    add_fuzzer(fuzz_discovery_probe fuzz/fuzz_discovery_probe.cpp
+        src/discovery/discovery.cpp src/core/config.cpp src/util/logging_adapter.cpp)
+    add_vendor_fuzzer(fuzz_celestron_aux_beacon celestron/celestron_aux_beacon.cpp)
+    add_vendor_fuzzer(fuzz_remote_alpaca_reply remotealpaca/remote_alpaca_client.cpp)
+    add_vendor_fuzzer(fuzz_skywatcher_udp_reply skywatcher/skywatcher_protocol_wrapper.cpp)
+    add_vendor_fuzzer(fuzz_ioptron_reply ioptron/ioptron_protocol_wrapper.cpp)
+    add_vendor_fuzzer(fuzz_zwo_mount_reply zwo/zwo_mount_protocol_wrapper.cpp)
 endif()
 
 

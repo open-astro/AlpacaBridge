@@ -600,11 +600,25 @@ private:
     iOptronProtocolWrapper(const iOptronProtocolWrapper&) = delete;
     iOptronProtocolWrapper& operator=(const iOptronProtocolWrapper&) = delete;
 
-    void apply_gut_site_fields(SiteInfo& site, const std::string& gut_response);
-
     // PIMPL pattern - hides platform-specific implementation
     class Impl;
     std::unique_ptr<Impl> pimpl_;
 };
+
+// The reply parsing, apart from the link, for the fuzz target. Each throws AlpacaException when the reply is not
+// usable. The :GEP#, :GAC# and :GLS# forms drop a status prefix themselves; parse_utc_time() above is the :GUT# time.
+namespace detail {
+
+Position parse_position(const std::string& reply);                         // :GEP#
+AltAz parse_alt_az(const std::string& reply);                              // :GAC#
+MountStatus parse_status(const std::string& reply);                        // :GLS#
+SiteInfo parse_site_location(const std::string& reply);                    // :GLS#
+AltAz parse_park_position(const std::string& response);                    // :GPC#
+std::pair<double, double> parse_guide_rates(const std::string& response);  // :AG#
+int parse_altitude_limit(const std::string& response);                     // :GAL#
+// Timezone and DST from a :GUT# reply without its status prefix, into `site`.
+void apply_gut_site_fields(SiteInfo& site, const std::string& gut_response);
+
+}  // namespace detail
 
 } // namespace alpacacore::vendor::ioptron

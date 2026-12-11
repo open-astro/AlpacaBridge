@@ -752,6 +752,27 @@ int64_t parse_int64_field(const std::string& text, const char* context) {
     }
 }
 
+// Helper: Convert iOptron format (0.01 arc-seconds) to RA hours
+double ioptron_format_to_ra(int64_t value) {
+    double ra_arcsec = value / 100.0;
+    double ra_degrees = ra_arcsec / 3600.0;
+    return units::deg_to_hours(ra_degrees);
+}
+
+// Helper: Convert iOptron format (0.01 arc-seconds) to Dec degrees
+double ioptron_format_to_dec(int64_t value) {
+    double dec_arcsec = value / 100.0;
+    return dec_arcsec / 3600.0;
+}
+
+// Helper: Parse signed integer from string
+int64_t parse_signed_int(const std::string& str) {
+    if (str.empty()) return 0;
+    bool negative = (str[0] == '-');
+    size_t start = (str[0] == '-' || str[0] == '+') ? 1 : 0;
+    return (negative ? -1 : 1) * parse_int64_field(str.substr(start), "signed field");
+}
+
 } // namespace
 
 // PIMPL implementation class
@@ -1281,27 +1302,6 @@ public:
         return static_cast<int64_t>(std::round(dec_arcsec * 100.0));
     }
     
-    // Helper: Convert iOptron format (0.01 arc-seconds) to RA hours
-    double ioptron_format_to_ra(int64_t value) {
-        double ra_arcsec = value / 100.0;
-        double ra_degrees = ra_arcsec / 3600.0;
-        return units::deg_to_hours(ra_degrees);
-    }
-    
-    // Helper: Convert iOptron format (0.01 arc-seconds) to Dec degrees
-    double ioptron_format_to_dec(int64_t value) {
-        double dec_arcsec = value / 100.0;
-        return dec_arcsec / 3600.0;
-    }
-    
-    // Helper: Parse signed integer from string
-    int64_t parse_signed_int(const std::string& str) {
-        if (str.empty()) return 0;
-        bool negative = (str[0] == '-');
-        size_t start = (str[0] == '-' || str[0] == '+') ? 1 : 0;
-        return (negative ? -1 : 1) * parse_int64_field(str.substr(start), "signed field");
-    }
-    
     // Helper: Format signed integer to string with sign
     std::string format_signed_int(int64_t value, int width) {
         std::ostringstream oss;
@@ -1408,9 +1408,11 @@ MountInfo iOptronProtocolWrapper::get_mount_info() {
 }
 
 Position iOptronProtocolWrapper::get_position() {
-    std::string response = send_command(":GEP");
+    return detail::parse_position(send_command(":GEP"));
+}
 
-    response = strip_status_prefix(std::move(response));
+Position detail::parse_position(const std::string& reply) {
+    const std::string response = strip_status_prefix(reply);
 
     // Exactly sign + 17 digits + pier digit + pointing digit. A reply of any other shape is not a :GEP# reply (a
     // late :GLS# reply is 23 characters and also starts with a sign); parsed anyway, its fields moved the reported
@@ -1431,7 +1433,7 @@ Position iOptronProtocolWrapper::get_position() {
     std::string dec_str = response.substr(0, 9);  // Sign + 8 digits
     std::string ra_str = response.substr(9, 9);   // 9 digits
     
-    int64_t dec_value = pimpl_->parse_signed_int(dec_str);
+    int64_t dec_value = parse_signed_int(dec_str);
     int64_t ra_value = parse_int64_field(ra_str, ":GEP RA");
     // 0.01 arcsec of a 360 degree circle.
     if (ra_value >= 129600000) {
@@ -1439,8 +1441,8 @@ Position iOptronProtocolWrapper::get_position() {
     }
 
     Position pos;
-    pos.dec_degrees = pimpl_->ioptron_format_to_dec(dec_value);
-    pos.ra_hours = pimpl_->ioptron_format_to_ra(ra_value);
+    pos.dec_degrees = ioptron_format_to_dec(dec_value);
+    pos.ra_hours = ioptron_format_to_ra(ra_value);
     pos.side_of_pier = response[18] - '0';
     pos.pointing_state = response[19] - '0';
     
@@ -1448,10 +1450,12 @@ Position iOptronProtocolWrapper::get_position() {
 }
 
 AltAz iOptronProtocolWrapper::get_alt_az() {
-    std::string response = send_command(":GAC");
+    return detail::parse_alt_az(send_command(":GAC"));
+}
 
-    response = strip_status_prefix(std::move(response));
-    
+AltAz detail::parse_alt_az(const std::string& reply) {
+    const std::string response = strip_status_prefix(reply);
+
     if (response.length() < 17) {
         throw AlpacaException("Invalid Alt/Az response from mount");
     }
@@ -1463,21 +1467,23 @@ AltAz iOptronProtocolWrapper::get_alt_az() {
     std::string alt_str = response.substr(0, 9);  // Sign + 8 digits
     std::string az_str = response.substr(9, 9);   // 9 digits
     
-    int64_t alt_value = pimpl_->parse_signed_int(alt_str);
+    int64_t alt_value = parse_signed_int(alt_str);
     int64_t az_value = parse_int64_field(az_str, ":GAC azimuth");
 
     AltAz altaz;
-    altaz.altitude_degrees = pimpl_->ioptron_format_to_dec(alt_value);
-    altaz.azimuth_degrees = pimpl_->ioptron_format_to_dec(az_value);
+    altaz.altitude_degrees = ioptron_format_to_dec(alt_value);
+    altaz.azimuth_degrees = ioptron_format_to_dec(az_value);
     
     return altaz;
 }
 
 MountStatus iOptronProtocolWrapper::get_status() {
-    std::string response = send_command(":GLS");
+    return detail::parse_status(send_command(":GLS"));
+}
 
-    response = strip_status_prefix(std::move(response));
-    
+MountStatus detail::parse_status(const std::string& reply) {
+    const std::string response = strip_status_prefix(reply);
+
     if (response.length() < 23) {
         throw AlpacaException("Invalid status response from mount");
     }
@@ -1504,7 +1510,11 @@ MountStatus iOptronProtocolWrapper::get_status() {
 }
 
 SiteInfo iOptronProtocolWrapper::get_site_location() {
-    std::string gls_response = strip_status_prefix(send_command(":GLS"));
+    return detail::parse_site_location(send_command(":GLS"));
+}
+
+SiteInfo detail::parse_site_location(const std::string& reply) {
+    const std::string gls_response = strip_status_prefix(reply);
 
     if (gls_response.length() < 23) {
         throw AlpacaException("Invalid site info response from mount");
@@ -1514,8 +1524,8 @@ SiteInfo iOptronProtocolWrapper::get_site_location() {
 
     // Parse longitude (first 8 digits after sign)
     std::string lon_str = gls_response.substr(0, 9);
-    int64_t lon_value = pimpl_->parse_signed_int(lon_str);
-    site.longitude_degrees = pimpl_->ioptron_format_to_dec(lon_value);
+    int64_t lon_value = parse_signed_int(lon_str);
+    site.longitude_degrees = ioptron_format_to_dec(lon_value);
 
     // Parse latitude (next 8 digits, but stored as lat + 90 degrees)
     std::string lat_str = gls_response.substr(9, 8);
@@ -1535,30 +1545,32 @@ SiteInfo iOptronProtocolWrapper::get_site_location() {
 
 SiteInfo iOptronProtocolWrapper::get_site_info() {
     SiteInfo site = get_site_location();
-    apply_gut_site_fields(site, strip_status_prefix(send_command(":GUT")));
+    detail::apply_gut_site_fields(site, strip_status_prefix(send_command(":GUT")));
     return site;
 }
 
 SiteInfo iOptronProtocolWrapper::get_site_info(const std::string& gut_reply) {
     SiteInfo site = get_site_location();
-    apply_gut_site_fields(site, gut_reply);
+    detail::apply_gut_site_fields(site, gut_reply);
     return site;
 }
 
 // Timezone and DST from a :GUT# reply (status prefix stripped). Only the first 17 characters must be there: the
 // UTC field after them is parse_utc_time()'s to judge, so an unusable UTC still leaves usable site fields.
-void iOptronProtocolWrapper::apply_gut_site_fields(SiteInfo& site, const std::string& gut_response) {
+void detail::apply_gut_site_fields(SiteInfo& site, const std::string& gut_response) {
     if (gut_response.length() < 17) {
         throw AlpacaException("Invalid site info response from mount");
     }
     std::string tz_str = gut_response.substr(0, 4);  // Sign + 3 digits
-    site.timezone_offset_minutes = static_cast<int>(pimpl_->parse_signed_int(tz_str));
+    site.timezone_offset_minutes = static_cast<int>(parse_signed_int(tz_str));
     site.dst_observed = (gut_response[4] == '1');
 }
 
 AltAz iOptronProtocolWrapper::get_park_position() {
-    std::string response = send_command(":GPC");
-    
+    return detail::parse_park_position(send_command(":GPC"));
+}
+
+AltAz detail::parse_park_position(const std::string& response) {
     if (response.length() < 17) {
         throw AlpacaException("Invalid park position response from mount");
     }
@@ -1574,8 +1586,8 @@ AltAz iOptronProtocolWrapper::get_park_position() {
     int64_t az_value = parse_int64_field(az_str, ":GPC azimuth");
 
     AltAz park;
-    park.altitude_degrees = pimpl_->ioptron_format_to_dec(alt_value);
-    park.azimuth_degrees = pimpl_->ioptron_format_to_dec(az_value);
+    park.altitude_degrees = ioptron_format_to_dec(alt_value);
+    park.azimuth_degrees = ioptron_format_to_dec(az_value);
     
     return park;
 }
@@ -1847,7 +1859,10 @@ void iOptronProtocolWrapper::set_custom_tracking_rate(double rate_multiplier) {
 
 // Guiding rate commands
 std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
-    const std::string response = send_command(":AG");
+    return detail::parse_guide_rates(send_command(":AG"));
+}
+
+std::pair<double, double> detail::parse_guide_rates(const std::string& response) {
     if (response.size() != 4 || response.find_first_not_of("0123456789") != std::string::npos) {
         throw AlpacaException("Invalid guide rate response");
     }
@@ -1870,9 +1885,10 @@ std::pair<double, double> iOptronProtocolWrapper::get_guide_rates() {
     #endif
 }
 
-int iOptronProtocolWrapper::get_altitude_limit() {
+int iOptronProtocolWrapper::get_altitude_limit() { return detail::parse_altitude_limit(send_command(":GAL")); }
+
+int detail::parse_altitude_limit(const std::string& response) {
     // "snn" once the '#' is stripped (RS-232 v3.10 :GAL#). Anything else is no limit at all, never 0 (issue #2766).
-    const std::string response = send_command(":GAL");
     const auto digit = [](char c) { return c >= '0' && c <= '9'; };
     if (response.size() != 3 || (response[0] != '+' && response[0] != '-') || !digit(response[1]) ||
         !digit(response[2])) {
