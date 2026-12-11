@@ -616,7 +616,7 @@ command channel. Nothing scans the network; the host is typed in.
   every command waits behind it (#1449), and before the cap a byte inside every slice could hold it for hours. After an aborted GOTO, `AbortSlew` also reads
   `:GU#` once to decide the tracking restore (#1230): 0.59s in total on the TeSeek HM-17. The fd is
   non-blocking (`util::SerialLink`), so a port another program retunes to `VMIN=1` can no longer park
-  the drain after a blind command (the TeSeek HM-17 hang reported on #1202).
+  the drain after a blind command (the TeSeek HM-17 hang reported on #1202). The test binary shortens the TCP slice to 50 ms at static init (`AlpacaCore/tests/onstep_read_slice.cpp`, through `set_tcp_read_slice_for_testing`, #3274), because it connects thousands of times and Mull runs it once per mutant; production never calls the setter and keeps 200 ms, and a case that times the 200 ms slice puts it back with `ProductionOnStepReadSlice` (`onstep_read_slice.h`).
 - **A pulled adapter is a lost link, not a stuck one** (#1241, decision 0009): the wrapper records
   the node the configured path reached at connect, and `link_alive()` (no I/O) reports the link
   lost when that path is gone or points elsewhere, or when a read or write on the fd fails with
