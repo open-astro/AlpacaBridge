@@ -86,7 +86,10 @@ public:
     /// deadline, with no poll step. True when the signal came and the body still owns the session; false when
     /// the body must stop. A signal raised before the wait is kept, so an early event is not lost.
     inline bool wait_for_signal();
-    StopReason stop_reason() const { return ctx_.stop_reason(); }
+    /// Why the body must stop: the slot's reason, or Cancelled from the moment an abort, a cancel, a disconnect or
+    /// the watchdog takes the exposure from this body (before the slot is told), so an error the stop itself raises
+    /// is never read as a failure (#3524). A body that published its frame reads None.
+    inline StopReason stop_reason() const;
     /// This body's session token: what begin_stop() returns while the body owns the session, so a
     /// driver can tell a stop meant for this exposure from one meant for an earlier one (#2043).
     std::uint64_t token() const { return token_; }
@@ -346,6 +349,10 @@ public:
         slot_.set_spawn_for_testing(std::move(spawn));
     }
 
+    /// Runs `gap` inside cancel() after the exposure is taken from its body and before the slot is told, so a test
+    /// can act in that window. Null in production. Call with nothing running.
+    void set_cancel_gap_for_testing(std::function<void()> gap) { cancel_gap_for_testing_ = std::move(gap); }
+
     /// Cancels the exposure in flight and joins its body; the frame is
     /// discarded. A no-op when nothing is exposing.
     void abort() {
@@ -381,6 +388,7 @@ public:
         ++pending_;
         cv_.notify_all();  // wakes a body in wait_for_signal(), as abort() does
         lock.unlock();
+        if (cancel_gap_for_testing_) cancel_gap_for_testing_();
         slot_.cancel();
         lock.lock();
         --pending_;
@@ -700,6 +708,7 @@ private:
     TaskClock::clock::time_point deadline_{};
 
     std::mutex join_mutex_;
+    std::function<void()> cancel_gap_for_testing_;
     OperationGeneration generation_;
     // Declared last: destroyed first, joining every thread before the members above die.
     mutable AsyncOperation slot_;
@@ -711,6 +720,16 @@ inline void CaptureReservation::release() noexcept {
     }
     session_ = nullptr;
     id_ = 0;
+}
+
+inline StopReason CaptureControl::stop_reason() const {
+    const StopReason reason = ctx_.stop_reason();  // the slot mutex, released before the session's: never nested
+    if (reason != StopReason::None) {
+        return reason;
+    }
+    std::lock_guard<std::mutex> lock(session_.mutex_);
+    // No start() runs while this body has not returned, so owner_ moved off token_ by a stop or by image_ready().
+    return session_.owner_ != token_ && !session_.published_ ? StopReason::Cancelled : StopReason::None;
 }
 
 inline bool CaptureControl::wait_for(std::chrono::nanoseconds d) {
