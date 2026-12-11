@@ -13,10 +13,12 @@
 #pragma once
 
 #include <alpacacore/switch_driver.h>
+#include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/thermal_camera_choice.h>
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace alpacacore::vendor::touptek {
@@ -43,8 +45,24 @@ class ToupTekSDK;  // fault-injection seam (touptek_sdk_wrapper.h, issue #104)
  */
 std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, int camera_index);
 
-// Test seam: identical driver wired to an injected SDK implementation.
-std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, int camera_index, ToupTekSDK& sdk);
+// Test seam: identical driver wired to an injected SDK implementation and task clock (decision 0005). `sdk` and
+// `clock` must outlive the driver.
+std::unique_ptr<SwitchDriver> create_touptek_thermal_switch(int device_number, int camera_index, ToupTekSDK& sdk,
+                                                            util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam (#3253): reads and clears the switch's loss stamp (decision 0009 rule 3); a driver that is not a ToupTek
+/// thermal switch is a bad_cast.
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
+
+/// Test seam (#3502): runs `hook` in a switch write after the element and value are resolved and before the I/O lock,
+/// with no driver lock held, so a case can reconnect the switch there; null clears it. Set it before any concurrent
+/// call. A driver that is not a ToupTek thermal switch is a bad_cast.
+void set_write_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
+
+/// Test seam (#3253): runs `hook` in a status read whose refill failed, before the staleness check, with no driver
+/// lock held, so a case can reconnect there; null clears it. Set it before any concurrent call. A driver that is not a
+/// ToupTek thermal switch is a bad_cast.
+void set_read_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
 
 // Test seam: `hook` runs in a write after its connected/handle check, holding only the I/O lock. Ignored for any
 // other driver. Not for production use.

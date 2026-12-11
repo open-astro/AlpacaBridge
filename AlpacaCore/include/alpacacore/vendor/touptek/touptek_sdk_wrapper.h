@@ -110,6 +110,8 @@ struct ToupFilterWheelInfo {
 // TOUPCAM_EVENT_IMAGE (= ALTAIRCAM_EVENT_IMAGE): the pull-mode callback's "a frame is ready" event. Each brand's
 // wrapper .cpp static_asserts it against its SDK header.
 inline constexpr unsigned kToupEventImage = 0x0004;
+// TOUPCAM_EVENT_DISCONNECTED (= ALTAIRCAM_EVENT_DISCONNECTED): the SDK's "camera disconnected" event (0x0081).
+inline constexpr unsigned kToupEventDisconnected = 0x0081;
 
 /**
  * AAF (Astro Auto Focuser) action codes.

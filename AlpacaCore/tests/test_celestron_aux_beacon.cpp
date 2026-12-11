@@ -95,10 +95,13 @@ int hold_free_port(Socket& holder) {
     return bound_port(holder.fd());
 }
 
-int free_port() {
-    Socket probe;
-    return hold_free_port(probe);
-}
+// A free UDP port that stays held, with SO_REUSEADDR, for the case's whole life. A port probed and released could be
+// handed by the kernel to any socket bound to port 0 without SO_REUSEADDR (a sender here, or one in a parallel test
+// process) before the listener binds it, and the listener's bind then fails with EADDRINUSE.
+struct HeldPort {
+    Socket holder;
+    int port = hold_free_port(holder);
+};
 
 // Broadcasts its datagrams from `source` (a 127/8 address) every 50 ms until destroyed, so a datagram lands after
 // the listener has bound whatever the scheduling, as the adapter's 2 s beacon does.
@@ -196,7 +199,8 @@ private:
 TEST_CASE("Celestron SkyPortal beacon - escapes control bytes and backslashes in the debug log",
           "[celestron][beacon]") {
     BeaconLogCapture capture("SkyPortal beacon from 127.0.0.10:");
-    const int port = free_port();
+    const HeldPort held;
+    const int port = held.port;
     REQUIRE(port > 0);
     const std::string payload = R"({"manufacturer":"Celestron",)"
                                 "\n\t"
@@ -214,7 +218,8 @@ TEST_CASE("Celestron SkyPortal beacon - escapes control bytes and backslashes in
 }
 
 TEST_CASE("Celestron SkyPortal beacon - finds one adapter and parses its beacon", "[celestron][beacon]") {
-    const int port = free_port();
+    const HeldPort held;
+    const int port = held.port;
     REQUIRE(port > 0);
     BeaconSender adapter("127.0.0.2", port, {kCapturedBeacon});
     REQUIRE(adapter.ok());
@@ -233,7 +238,8 @@ TEST_CASE("Celestron SkyPortal beacon - finds one adapter and parses its beacon"
 
 TEST_CASE("Celestron SkyPortal beacon - the address is the datagram's source, not the payload's ip field",
           "[celestron][beacon]") {
-    const int port = free_port();
+    const HeldPort held;
+    const int port = held.port;
     REQUIRE(port > 0);
     BeaconSender adapter("127.0.0.3", port, {beacon_from("10.9.8.7", "Celestron-0001")});
     REQUIRE(adapter.ok());
@@ -244,7 +250,8 @@ TEST_CASE("Celestron SkyPortal beacon - the address is the datagram's source, no
 }
 
 TEST_CASE("Celestron SkyPortal beacon - an empty window returns nothing within its bound", "[celestron][beacon]") {
-    const int port = free_port();
+    const HeldPort held;
+    const int port = held.port;
     REQUIRE(port > 0);
     const auto started = std::chrono::steady_clock::now();
 
@@ -257,7 +264,8 @@ TEST_CASE("Celestron SkyPortal beacon - an empty window returns nothing within i
 }
 
 TEST_CASE("Celestron SkyPortal beacon - two adapters are both listed", "[celestron][beacon]") {
-    const int port = free_port();
+    const HeldPort held;
+    const int port = held.port;
     REQUIRE(port > 0);
     // Both factory-default adapters claim 1.2.3.4 in their payload; only the source address tells them apart.
     BeaconSender first("127.0.0.4", port, {beacon_from("1.2.3.4", "Celestron-AAAA")});
@@ -276,7 +284,8 @@ TEST_CASE("Celestron SkyPortal beacon - two adapters are both listed", "[celestr
 }
 
 TEST_CASE("Celestron SkyPortal beacon - garbage datagrams are ignored", "[celestron][beacon]") {
-    const int port = free_port();
+    const HeldPort held;
+    const int port = held.port;
     REQUIRE(port > 0);
     BeaconSender noise("127.0.0.6", port,
                        {
@@ -307,7 +316,8 @@ TEST_CASE("Celestron SkyPortal beacon - adapters past the cap of 16 are counted 
     const milliseconds last_quiet_for = GENERATE(milliseconds(0), milliseconds(450));
     INFO("17th adapter quiet for " << last_quiet_for.count() << " ms");
     BeaconLogCapture capture("SkyPortal beacon listen on");
-    const int port = free_port();
+    const HeldPort held;
+    const int port = held.port;
     REQUIRE(port > 0);
     std::vector<std::unique_ptr<BeaconSender>> adapters;
     for (int host = 1; host <= 17; ++host) {
@@ -383,7 +393,8 @@ TEST_CASE("Celestron SkyPortal beacon - datagrams without a printable source add
           "[celestron][beacon]") {
     using alpacacore::vendor::celestron::detail::BeaconSocketOps;
     BeaconLogCapture capture("SkyPortal beacon listen on");
-    const int port = free_port();
+    const HeldPort held;
+    const int port = held.port;
     REQUIRE(port > 0);
     BeaconSender adapter("127.0.0.11", port, {kCapturedBeacon});
     REQUIRE(adapter.ok());

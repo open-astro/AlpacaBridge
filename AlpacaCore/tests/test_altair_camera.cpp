@@ -367,3 +367,24 @@ TEST_CASE("Altair Camera Driver - LastExposure follows successful frames across 
     driver->set_connected(true);
     check_error(AlpacaError::InvalidOperation);
 }
+
+// The Altair camera is the ToupTek driver, so one case proves the path under the Altair label (#3254).
+TEST_CASE("Altair Camera Driver - an SDK disconnected event is a lost link; the next Connect clears it (#3254)",
+          "[altair][camera][unit][link][issue3254]") {
+    auto fake = make_fake_with_178m();
+    auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault() == "Altair camera disconnected (SDK event)");
+    require_alpaca_error([&] { (void)driver->get_camera_state(); }, AlpacaError::NotConnected);
+
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+    CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
+}

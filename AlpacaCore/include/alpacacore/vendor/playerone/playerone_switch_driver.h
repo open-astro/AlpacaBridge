@@ -17,7 +17,9 @@
 #include <alpacacore/util/thermal_camera_choice.h>
 #include <alpacacore/vendor/playerone/playerone_sdk_wrapper.h>
 
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,15 @@ std::unique_ptr<SwitchDriver> create_playerone_switch(int device_number, int cam
 std::unique_ptr<SwitchDriver> create_playerone_switch(int device_number, int camera_index,
                                                       const std::string& camera_serial, PlayerOneSDK& sdk,
                                                       util::TaskClock& clock = util::default_task_clock());
+
+/// Test seam (#3253): reads and clears the switch's loss stamp (decision 0009 rule 3); a driver that is not a Player
+/// One thermal switch is a bad_cast.
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver);
+
+/// Test seam (#3253): runs `hook` in a status read whose refill failed, before the staleness check, with no driver
+/// lock held, so a case can reconnect there; null clears it. Set it before any concurrent call. A driver that is not a
+/// Player One thermal switch is a bad_cast.
+void set_read_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
 
 /**
  * @brief Every attached Player One camera for a thermal switch's camera picker:

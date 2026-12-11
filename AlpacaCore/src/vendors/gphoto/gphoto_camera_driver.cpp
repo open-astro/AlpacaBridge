@@ -15,6 +15,7 @@
 #include <alpacacore/util/capture_session.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/gphoto/gphoto_camera_driver.h>
@@ -428,7 +429,7 @@ public:
     ~GPhotoCameraDriver() override {
         shutdown_connection();
         session_.disconnect_and_join();  // the body is gone before the camera closes
-        if (connected_.load()) {
+        if (link_.is_open()) {
             try {
                 set_connected(false);  // NOLINT(clang-analyzer-optin.cplusplus.VirtualCall): most-derived class
             } catch (const std::exception& e) {
@@ -483,7 +484,17 @@ public:
 
     int get_interface_version() const override { return 4; }  // ICameraV4 (Platform 7)
 
-    bool get_connected() const override { return connected_.load(); }
+    bool get_connected() const override { return util::LinkEpoch::is_open(link_.load()); }
+    std::string get_link_fault() const override { return link_.reason(); }
+
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_.consume_lost_at();
+    }
+    void set_capture_seams_for_testing(std::function<void()> cancel_gap,
+                                       std::function<std::thread(std::function<void()>)> spawn) {
+        session_.set_cancel_gap_for_testing(std::move(cancel_gap));
+        session_.set_spawn_for_testing(std::move(spawn));
+    }
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
     void set_connected(bool connected) override {
@@ -496,24 +507,26 @@ public:
         // until this reconnect clears them. libgphoto2 has no capture cancel, so the join waits for a native
         // capture to return, and for a stopped bulb or mirror lock-up body's brief wait for its discarded frame
         // (decision 0020 rule 5). transition_mutex_ keeps it apart from the connect's session_.open().
-        if (!connected || !connected_.load()) {
+        if (!connected || !link_.is_open()) {
             session_.disconnect_and_join();
         }
         std::unique_lock<std::mutex> lock(mutex_);
-        if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+        if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        if (connected && consume_pending_disconnect(link_.is_open())) {
             return;
         }
-        if (connected == connected_.load()) {
+        if (connected == link_.is_open()) {
+            // A Disconnect of a lost link closes nothing (the loss closed the handle) and clears the reason.
+            if (!connected) link_.begin_disconnect();
             return;  // Idempotent (ASCOM)
         }
 
         auto& sdk = sdk_;
         // Set before mutex_ is released, so a name refresh can never slip between the unlock and the flag.
         // clear_in_flight is declared after lock so it is destroyed first: on a connect it clears the flag
-        // while mutex_ is still held and after connected_ is set, so a refresh never sees both false between.
+        // while mutex_ is still held and after link_ is set, so a refresh never sees both false between.
         transition_in_flight_.store(true);
         struct ClearInFlight {
             std::atomic<bool>& flag;
@@ -521,8 +534,11 @@ public:
         } clear_in_flight{transition_in_flight_};
 
         if (connected) {
+            // A new epoch first, the loss reason cleared with it; the relink consumes the loss stamp (decision 0009
+            // rule 3). The link stays closed until publish_open() below.
+            (void)link_.begin_connect();
             // The handshake lands in locals and is published under mutex_ at the end, so a failed connect publishes
-            // nothing. connected_ stays false throughout, so no operational member reaches the handle meanwhile.
+            // nothing. link_ stays false throughout, so no operational member reaches the handle meanwhile.
             lock.unlock();
             auto cameras = sdk.enumerate_cameras();
             if (camera_index_ < 0 || camera_index_ >= static_cast<int>(cameras.size())) {
@@ -573,19 +589,19 @@ public:
             apply_widget_config_locked(std::move(config));
             session_.open();
 
-            // connected_ is published last on every path (review PR #485): AsyncConnectable's pending-disconnect
-            // contract reads connected_==true as "this connect's work is done", and ensure_connected() keeps every
+            // link_ is published last on every path (review PR #485): AsyncConnectable's pending-disconnect
+            // contract reads link_==true as "this connect's work is done", and ensure_connected() keeps every
             // operational call off the handle until then.
             if (cached) {
                 set_geometry_locked(cached->width, cached->height, cached->bayer_offset_x, cached->bayer_offset_y,
                                     cached->max_adu);
-                connected_.store(true);
+                link_.publish_open();
                 return;
             }
             if (skip_priming) {
                 ALPACA_LOG_DEBUG(kLogTag,
                                  "Skipping the sensor geometry priming capture (mirror lock-up on or unknown)");
-                connected_.store(true);
+                link_.publish_open();
                 return;
             }
 
@@ -604,7 +620,7 @@ public:
                                     std::string(e.what()));
             }
             lock.lock();
-            connected_.store(true);
+            link_.publish_open();
             return;
         }
 
@@ -613,10 +629,10 @@ public:
         // instead of hitting a just-closed camera (driver-lifecycle.instructions.md disconnect
         // rule). The exposure body is already joined and the session closed, so no exposure starts in the gap; the
         // close then runs with mutex_ released.
-        // connected_ was true, so handle_ is the open handle: the two change together under mutex_.
+        // link_ was true, so handle_ is the open handle: the two change together under mutex_.
         const int close_handle = handle_;
         handle_ = -1;
-        connected_.store(false);
+        link_.begin_disconnect();
         lock.unlock();
         sdk.close_camera(close_handle);
     }
@@ -998,7 +1014,7 @@ public:
             } catch (const GPhotoDeviceGoneException& e) {
                 // Same teardown as an exposure body that finds the camera gone (#1064): report disconnected so the
                 // client reconnects, instead of leaving Connected true on a dead handle.
-                mark_device_gone_locked(active_handle);
+                mark_device_gone_locked(active_handle, e.what());
                 throw AlpacaException(std::string("Camera is no longer connected: ") + e.what(),
                                       AlpacaError::NotConnected);
             }
@@ -1085,7 +1101,8 @@ private:
     const GPhotoOptions options_;
 
     mutable std::mutex mutex_;
-    std::atomic<bool> connected_{false};
+    // Connected, the loss reason and the loss stamp as one value (decision 0009, issue #3254).
+    util::LostLinkLatch link_;
     // Serialises sync set_connected() calls; taken first, never by a getter (driver-lifecycle #528).
     std::mutex transition_mutex_;
     // True while set_connected runs its SDK handshake or close with mutex_ released.
@@ -1162,8 +1179,8 @@ private:
     util::CaptureSession session_;
 
     void ensure_connected() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
+        if (!link_.is_open()) {
+            link_.throw_not_connected("Camera not connected");
         }
     }
 
@@ -1176,10 +1193,10 @@ private:
     template <typename Fn>
     auto with_handle(Fn&& fn) const -> decltype(fn(0)) {
         std::lock_guard<std::mutex> lock(mutex_);
-        // Under mutex_, so a disconnect cannot land between the check and the call. connected_ (not just handle_)
+        // Under mutex_, so a disconnect cannot land between the check and the call. link_ (not just handle_)
         // keeps the call off the handle while a connect is still priming it.
-        if (!connected_.load() || handle_ < 0) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
+        if (!link_.is_open() || handle_ < 0) {
+            link_.throw_not_connected("Camera not connected");
         }
         return fn(handle_);
     }
@@ -1267,11 +1284,11 @@ private:
     // priming capture, and re-checks under mutex_ so an enumerate that overlapped a connect cannot overwrite what
     // the connect published (decision 0016 rule 6).
     void refresh_cached_camera_info_if_needed() {
-        if (connected_.load() || transition_in_flight_.load()) return;
+        if (link_.is_open() || transition_in_flight_.load()) return;
         try {
             auto cameras = sdk_.enumerate_cameras();
             std::lock_guard<std::mutex> lock(mutex_);
-            if (connected_.load() || transition_in_flight_.load()) return;
+            if (link_.is_open() || transition_in_flight_.load()) return;
             if (camera_index_ >= 0 && camera_index_ < static_cast<int>(cameras.size())) {
                 camera_info_ = cameras[static_cast<std::size_t>(camera_index_)];
                 camera_info_valid_ = true;
@@ -1449,12 +1466,16 @@ private:
         store_cached_sensor_geometry(model, cached_geometry_of(decoded));
     }
 
-    // Requires mutex_ held. The camera behind `handle` left the USB bus: forget the handle, report
-    // disconnected and close it. A handle that is no longer current is left alone.
-    void mark_device_gone_locked(int handle) {
+    // Requires mutex_ held. The camera behind `handle` left the USB bus (decision 0009 rule 3): report disconnected
+    // with `reason`, stamp the loss once on the task clock, forget the handle and close it. A handle that is no longer
+    // current is left alone. An exposure body cannot outlive its link (every Connect and Disconnect joins it first),
+    // so the word loaded here is the link the handle belongs to.
+    void mark_device_gone_locked(int handle, const std::string& reason) {
         if (handle_ != handle) return;
         handle_ = -1;
-        connected_.store(false);
+        if (link_.mark_lost(link_.load(), reason, clock_.now())) {
+            ALPACA_LOG_WARN(kLogTag, "Camera lost: " + reason);
+        }
         try {
             sdk_.close_camera(handle);
         } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the device is gone
@@ -1514,7 +1535,7 @@ private:
             // reconnects; reconnecting enumerates the camera again. The session keeps the message below.
             if (dynamic_cast<const GPhotoDeviceGoneException*>(&e) != nullptr) {
                 std::lock_guard<std::mutex> lock(mutex_);
-                mark_device_gone_locked(handle);
+                mark_device_gone_locked(handle, e.what());
             }
             throw AlpacaException("Exposure failed: " + std::string(e.what()), AlpacaError::DriverException);
         }
@@ -1849,6 +1870,15 @@ std::unique_ptr<CameraDriver> create_gphoto_camera(int device_number, int camera
                                                    RawDecoder& decoder, util::TaskClock& clock,
                                                    const GPhotoOptions& options) {
     return std::make_unique<GPhotoCameraDriver>(device_number, camera_index, sdk, decoder, clock, options);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
+    return dynamic_cast<GPhotoCameraDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_capture_seams_for_testing(CameraDriver& driver, std::function<void()> cancel_gap,
+                                   std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<GPhotoCameraDriver&>(driver).set_capture_seams_for_testing(std::move(cancel_gap), std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::gphoto

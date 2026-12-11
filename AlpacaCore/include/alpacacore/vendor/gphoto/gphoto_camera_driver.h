@@ -17,9 +17,11 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace alpacacore::vendor::gphoto {
@@ -96,5 +98,14 @@ std::unique_ptr<CameraDriver> create_gphoto_camera(int device_number, int camera
                                                    RawDecoder& decoder,
                                                    util::TaskClock& clock = util::default_task_clock(),
                                                    const GPhotoOptions& options = {});
+
+/// Test seam (issue #3254): reads and clears the loss stamp (decision 0009 rule 3) of a driver from the factories.
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver);
+
+/// Test seam: `cancel_gap` runs inside the exposure session's cancel() (AbortExposure) after the session has taken the
+/// exposure from its body and before the body's slot is told; `spawn` replaces the body's thread factory. Call after
+/// Connect, with no exposure running.
+void set_capture_seams_for_testing(CameraDriver& driver, std::function<void()> cancel_gap,
+                                   std::function<std::thread(std::function<void()>)> spawn);
 
 }  // namespace alpacacore::vendor::gphoto

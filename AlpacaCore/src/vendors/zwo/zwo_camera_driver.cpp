@@ -183,10 +183,7 @@ public:
     bool get_connected() const override { return link_.is_open(); }
 
     // Decision 0009 rule 5: why the link was lost, kept until the next Connect or Disconnect.
-    std::string get_link_fault() const override {
-        std::lock_guard<std::mutex> lost(lost_mutex_);
-        return lost_reason_;
-    }
+    std::string get_link_fault() const override { return link_.reason(); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -214,15 +211,21 @@ public:
             // Connect releases what the loss left.
             if (!connected) {
                 stop_pulse_timer();  // the timer a loss cancelled
-                std::lock_guard<std::mutex> lost(lost_mutex_);
-                lost_reason_.clear();
+                link_.begin_disconnect();
             }
             return;
         }
         // A new epoch first: Connected reads false from here on, before anything that can wait on the SDK, so
         // an exposure body stuck in a hung SDK call cannot keep a Disconnect from showing (issue #1667), and a
-        // call that captured the old link can no longer drop the new one (decision 0009 rule 3).
-        link_.begin_transition();
+        // call that captured the old link can no longer drop the new one (decision 0009 rule 3). The loss reason is
+        // cleared with it, and a Connect consumes the loss stamp, so the next loss is stamped afresh (a camera times
+        // no motion by it); a Disconnect keeps the stamp for that Connect (Alternative E).
+        std::optional<util::LostLinkLatch::time_point> lost_at;
+        if (connected) {
+            lost_at = link_.begin_connect();
+        } else {
+            link_.begin_disconnect();
+        }
 
         if (!connected) {
             // Decision 0020 rules 5 and 6: stop the SDK exposure, then join the body, both before mutex_ is taken and
@@ -257,12 +260,6 @@ public:
             // Before the open below, so no turn-off from the old link outlives it.
             stop_pulse_timer();
             release_open();  // an open left from a lost link: the table retired it, so this only forgets it
-            {
-                std::lock_guard<std::mutex> lost(lost_mutex_);
-                lost_reason_.clear();
-            }
-            // The relink consumes the loss stamp, so the next loss is stamped afresh; a camera times no motion by it.
-            const auto lost_at = link_lost_at_.consume();
             if (test_hooks_.on_relink) test_hooks_.on_relink(lost_at);
             const int resolved_id = resolve_camera_id();
             const auto opened = sdk_.open_camera_link(resolved_id);
@@ -353,7 +350,7 @@ public:
         // connection check instead of hitting a just-closed camera, and a throwing close can't trap the
         // driver half-connected — same order as the switch/EFW/CAA/EAF
         // siblings, per the driver-lifecycle.instructions.md disconnect rule (issue #116). The
-        // disconnected state itself was published by begin_transition() above.
+        // disconnected state itself was published by begin_connect()/begin_disconnect() above.
         const std::optional<int> close_id = camera_id_;
         serial_number_.clear();
         camera_id_.reset();
@@ -364,9 +361,6 @@ public:
         if (close_id.has_value()) {
             release_open();
         }
-        // A loss may win after the non-idempotent branch decision but before begin_transition().
-        std::lock_guard<std::mutex> lost(lost_mutex_);
-        lost_reason_.clear();
     }
 
     int get_bayer_offset_x() const override {
@@ -1188,22 +1182,19 @@ private:
 
     std::unordered_map<ZWOControlType, ZWOControlCaps> control_caps_;
 
-    // Connected, as epoch << 1 | open bit: begin_transition() and publish_open() in set_connected(), mark_lost() when a
-    // device call shows the camera is gone (decision 0009 rule 2a).
-    mutable util::LinkEpoch link_;
+    // Connected (issue #1500), the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),
+    // begin_disconnect() and publish_open() in set_connected(), mark_lost() when a device call shows the camera is
+    // gone (rule 2a; issue #3308). Its own mutex is a leaf (taken under mutex_ or with none held), never taken under
+    // lost_mutex_.
+    mutable util::LostLinkLatch link_;
     // The open this driver holds (open_link_ 0 = none): written by set_connected() under transition_mutex_ only,
     // read by any thread running a device call. Both are set before publish_open() and reset (0, -1) by
     // release_open() before its close.
     std::atomic<int> open_id_{-1};
     std::atomic<std::uint64_t> open_link_{0};
-    // A leaf lock (taken under mutex_ or with none held, takes no other): why a lost link refuses, and the log label.
+    // A leaf lock (taken under mutex_ or with none held, takes no other): the log label.
     mutable std::mutex lost_mutex_;
-    mutable std::string lost_reason_;
     std::string unit_label_{"ZWO camera"};
-    // When the link was lost, on the task clock (decision 0009 rule 3): stamped once by the call that latched the loss,
-    // consumed by the next Connect; a Disconnect keeps it for that Connect (0009 Alternative E). Its own lock is a leaf
-    // (taken under mutex_ or with none held), never taken under lost_mutex_.
-    mutable util::LinkLostStamp link_lost_at_;
     // Under transition_mutex_: the serial every Connect binds once one is known (in memory, not persisted).
     std::string bound_serial_;
     std::string reported_serial_;  // connect path only, under transition_mutex_
@@ -1383,17 +1374,14 @@ private:
         }
     }
 
-    [[noreturn]] void throw_not_connected() const {
-        std::lock_guard<std::mutex> lost(lost_mutex_);
-        throw AlpacaException(lost_reason_.empty() ? "Camera not connected" : lost_reason_, AlpacaError::NotConnected);
-    }
+    [[noreturn]] void throw_not_connected() const { link_.throw_not_connected("Camera not connected"); }
 
     // Runs one device call under the open this driver holds. A call for another id than the open's is a stale
     // snapshot from before a reconnect (or any id after Disconnect): refused without touching the new link. A
     // NotConnected from the call (a removal code; the table already retired the open and closed the dead handle, or
     // refused a link it retired) drops the link at once, per decision 0009 rule 2a and #1656; any other error
-    // surfaces as itself. Takes no driver lock but the leaves lost_mutex_ and the loss stamp's, one after the other, so
-    // it may run with mutex_ held.
+    // surfaces as itself. Takes no driver lock but the leaves lost_mutex_ and the latch's, one after the other, so it
+    // may run with mutex_ held.
     template <typename Fn>
     auto on_link(int camera_id, Fn&& fn) const {
         using Result = decltype(fn());
@@ -1419,22 +1407,18 @@ private:
         }
     }
 
-    void note_loss(util::LinkEpoch::Word captured, const std::exception& e) const {
+    void note_loss(util::LostLinkLatch::Word captured, const std::exception& e) const {
         std::string label;
         {
             std::lock_guard<std::mutex> lost(lost_mutex_);
-            if (!link_.mark_lost(captured)) {
-                return;  // a disconnect, a relink or another call got there first
-            }
-            // Publish with the loss latch, so a lifecycle clear cannot be followed by this old reason.
             label = unit_label_;
-            lost_reason_ = label + " was removed from USB; Connect again when it is back";
         }
-        // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss. After lost_mutex_,
-        // which stays a leaf: a report held past a relink would stamp the new session, only read by its next Connect.
-        link_lost_at_.note(clock_.now());
+        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
+        if (!link_.mark_lost(captured, label + " was removed from USB; Connect again when it is back", clock_.now())) {
+            return;  // a disconnect, a relink or another call got there first
+        }
         // May run with mutex_ held, so cancel only (async_operation.h Rule 7); the next Disconnect, Connect or the
-        // destructor joins the timer. Neither the slot nor the test callback may run under the leaf lost_mutex_.
+        // destructor joins the timer. Neither the slot nor the test callback may run under a leaf lock.
         pulse_slot_.cancel();
         if (test_hooks_.after_loss_cancel) test_hooks_.after_loss_cancel();
         ALPACA_LOG_WARN("ZWO", label + " lost (" + printable(e.what()) + ")");

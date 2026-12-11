@@ -14,7 +14,10 @@
 #include <alpacacore/util/action_name.h>
 #include <alpacacore/util/device_name.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_epoch.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/vendor/touptek/touptek_focuser_driver.h>
 #include <alpacacore/vendor/touptek/touptek_sdk_wrapper.h>
@@ -23,10 +26,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::touptek {
 
@@ -41,25 +47,34 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    // Decision 0009 rule 5: the one fault text, the status cache's latched fault, empty while healthy.
-    std::string get_link_fault() const override { return status_cache_.fault(); }
+    // Decision 0009 rule 5: the one fault text. While lost, the loss reason, kept until the next Connect or
+    // Disconnect; otherwise the status cache's latched fault, empty while healthy.
+    std::string get_link_fault() const override {
+        if (std::string reason = link_.reason(); !reason.empty()) {
+            return reason;
+        }
+        return status_cache_.fault();
+    }
 
     ToupTekFocuserDriver(int device_number, std::optional<int> focuser_index, std::optional<std::string> focuser_id,
-                         ToupTekSDK& sdk)
+                         ToupTekSDK& sdk, util::TaskClock& clock)
         : AsyncConnectable(kLogTag),
           sdk_(sdk),
+          clock_(clock),
           device_number_(device_number),
           focuser_index_(focuser_index),
           focuser_id_(std::move(focuser_id)),
-          status_cache_("ToupTek AAF", kStatusTtl, 3, kLogTag) {}
+          // The TTL and the fault stamp read the injected clock (decision 0005), so a test ages both with advance().
+          status_cache_("ToupTek AAF", kStatusTtl, 3, kLogTag, clock) {}
 
     ~ToupTekFocuserDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
         // first, before members the task touches are destroyed (base contract).
         shutdown_connection();
-        if (connected_.load()) {
+        if (link_.is_open()) {
             try {
-                set_connected(false);
+                // Qualified: virtual dispatch is gone in a destructor anyway; saying so keeps clang-analyzer quiet.
+                ToupTekFocuserDriver::set_connected(false);
             } catch (const std::exception& e) {
                 ALPACA_LOG_WARN(kLogTag,
                                 std::string("Error during AAF destruction: ") + e.what());
@@ -108,9 +123,7 @@ public:
 
     int get_interface_version() const override { return 4; }
 
-    bool get_connected() const override {
-        return connected_.load();
-    }
+    bool get_connected() const override { return util::LostLinkLatch::is_open(link_.load()); }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -122,19 +135,24 @@ public:
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
         // newer pending disconnect by staying down.
-        if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+        if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
-        if (connected && consume_pending_disconnect(connected_.load())) {
+        if (connected && consume_pending_disconnect(link_.is_open())) {
             return;
         }
-        if (connected == connected_.load()) {
+        // A Disconnect of a lost link (Connected already reads false) still runs: it drops the kept loss reason
+        // (decision 0009 rule 5).
+        if (connected == link_.is_open() && (connected || link_.reason().empty())) {
             return;
         }
 
         auto& sdk = sdk_;
 
         if (connected) {
+            // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a read that captured the
+            // old link can no longer drop this one. The relink consumes the loss stamp (rule 3).
+            (void)link_.begin_connect();
             {
                 std::lock_guard<std::mutex> io(io_mutex_);
                 ToupFocuserInfo info = resolve_focuser(sdk);
@@ -160,15 +178,15 @@ public:
             }
             // After the I/O lock is released: the cache lock is taken before it, never inside it.
             status_cache_.reset();
-            connected_.store(true);
+            link_.publish_open();
             return;
         }
 
         // Clear driver state before the SDK close: if the close throws the error still surfaces,
         // but the driver must not stay half-connected.
+        link_.begin_disconnect();  // the loss stamp stays for the next Connect (decision 0009 Alternative E)
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            connected_.store(false);
             max_step_current_.store(0);
         }
         status_cache_.reset();
@@ -279,6 +297,12 @@ public:
         status_cache_.invalidate();
     }
 
+    std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
+        return link_.consume_lost_at();
+    }
+
+    void set_read_gap_hook_for_testing(std::function<void()> hook) { read_gap_hook_ = std::move(hook); }
+
 private:
     // The SetZero action: the current position becomes 0 and nothing moves (AAF SETZERO). The moving check and the
     // write run in one hold of the I/O lock, so no Move or Halt of this driver lands between them.
@@ -302,8 +326,8 @@ private:
     // limit, and move() would clamp its target to 0 before ensure_connected() under the I/O lock refuses it.
     int connected_max_step() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!connected_.load()) {
-            throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
+        if (!link_.is_open()) {
+            throw_closed();
         }
         return max_step_current_.load();
     }
@@ -325,13 +349,39 @@ private:
 
     Status read_status() const {
         ensure_connected();
-        // The refill runs under the cache's own mutex, then the I/O lock (lock order: transition_mutex_, cache
-        // mutex, I/O lock, mutex_), so it takes no driver lock and no caller may hold mutex_ or the I/O lock
-        // around the cache. set_connected(false) closes handle_ under the I/O lock.
-        Status status = status_cache_.get([this] {
+        // The session this read belongs to: a staleness loss below drops only this one, never a link a Connect
+        // opened since.
+        const auto captured = link_.load();
+        Status status;
+        try {
+            status = fetch_status();
+        } catch (const std::exception&) {
+            if (read_gap_hook_) read_gap_hook_();  // test seam: set_read_gap_hook_for_testing(), no lock held
+            // Decision 0009 rule 2(b), issue #3253: a fault that has stood past the staleness bound is a lost link,
+            // found here by the next failed read (the driver has no poll of its own).
+            {
+                std::lock_guard<std::mutex> io(io_mutex_);
+                lose_link_if_fault_stale_locked(captured);
+            }
+            if (!link_.reason().empty()) {
+                throw_closed();  // lost, here or by another caller: NotConnected, not the cache's DriverException
+            }
+            throw;
+        }
+        if (status.closed) {
+            throw_closed();
+        }
+        return status;
+    }
+
+    // One status frame from the cache. The refill runs under the cache's own mutex, then the I/O lock (lock order:
+    // transition_mutex_, cache mutex, I/O lock, mutex_), so it takes no driver lock and no caller may hold mutex_ or
+    // the I/O lock around the cache. set_connected(false) closes handle_ under the I/O lock.
+    Status fetch_status() const {
+        return status_cache_.get([this] {
             std::lock_guard<std::mutex> io(io_mutex_);
             Status fresh;
-            if (!connected_.load()) {
+            if (!link_.is_open()) {
                 // A disconnect that won the I/O lock has closed the handle. Returning (not throwing) keeps it
                 // out of the link-health count; the disconnect's reset() drops this frame.
                 fresh.closed = true;
@@ -352,17 +402,47 @@ private:
             }
             return fresh;
         });
-        if (status.closed) {
-            throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
+    }
+
+    // Decision 0009 rule 2(b), issue #3253 (the ZWO EFW shape): a status fault that has stood for
+    // util::kLinkStalenessBound on the task clock, with no good read since it latched, is a lost link (rule 3):
+    // Connected false, members NotConnected, DeviceState empty, the focuser closed here, the reason kept for
+    // get_link_fault() until the next Connect or Disconnect, one WARN. Caller holds io_mutex_ (no device call is in
+    // flight, and it guards handle_). @p captured is the link word the read loaded before its refill, so a Connect
+    // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
+    void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
+        if (!status_cache_.fault_stale()) {
+            return;
         }
-        return status;
+        const std::string fault = status_cache_.fault();
+        const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
+        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
+        if (!link_.mark_lost(
+                captured,
+                "ToupTek AAF did not answer for " + seconds + " s (" + fault + "); Connect again when it answers",
+                clock_.now())) {
+            return;
+        }
+        ALPACA_LOG_WARN(kLogTag, "ToupTek AAF lost: status fault stood for " + seconds + " s");
+        // The focuser may still be attached (a failed read, not a removal), so close it now: best effort, the loss
+        // stands whatever the close does.
+        if (const HToupcam handle = std::exchange(handle_, nullptr)) {
+            try {
+                sdk_.close_focuser(handle);
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN(kLogTag, std::string("AAF close at a lost link failed: ") + e.what());
+            }
+        }
     }
 
     void ensure_connected() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
+        if (!link_.is_open()) {
+            throw_closed();
         }
     }
+
+    // NotConnected with the kept loss reason (decision 0009 rule 5), else the plain text.
+    [[noreturn]] void throw_closed() const { link_.throw_not_connected("Focuser not connected"); }
 
     // Caller holds io_mutex_ (the enumeration is a device call).
     ToupFocuserInfo resolve_focuser(ToupTekSDK& sdk) {
@@ -395,45 +475,58 @@ private:
 
     // Injected SDK seam (issue #104); see touptek_sdk_wrapper.h.
     ToupTekSDK& sdk_;
+    util::TaskClock& clock_;
     int device_number_;
     std::optional<int> focuser_index_;
     std::optional<std::string> focuser_id_;
 
     // handle_ is guarded by io_mutex_. info_, max_step_limit_ and backlash_max_ are guarded by mutex_.
-    HToupcam handle_{nullptr};
+    mutable HToupcam handle_{nullptr};  // mutable: a staleness loss found by a const getter closes it
     ToupFocuserInfo info_{};
     int max_step_limit_{0};
     std::atomic<int> max_step_current_{0};
     int backlash_max_{0};
 
-    std::atomic<bool> connected_{false};
+    // Connected, the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),
+    // begin_disconnect() and publish_open() in set_connected(), mark_lost() on a fault past the staleness bound.
+    mutable util::LostLinkLatch link_;
     // Lock order: transition_mutex_, then the status cache's mutex, then io_mutex_, then mutex_ (a leaf).
     // transition_mutex_ spans set_connected() only and no getter takes it; io_mutex_ serialises the wire.
     std::mutex transition_mutex_;
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
     mutable util::TtlStatusCache<Status> status_cache_;
+    std::function<void()> read_gap_hook_;  // set by a test before any concurrent call; null in production
 };
 
 std::unique_ptr<FocuserDriver> create_touptek_focuser_by_index(int device_number,
                                                                 int focuser_index) {
     return std::make_unique<ToupTekFocuserDriver>(device_number, focuser_index, std::nullopt,
-                                                  ToupTekSDKWrapper::instance());
+                                                  ToupTekSDKWrapper::instance(), util::default_task_clock());
 }
 
 std::unique_ptr<FocuserDriver> create_touptek_focuser_by_id(int device_number,
                                                              const std::string& focuser_id) {
     return std::make_unique<ToupTekFocuserDriver>(device_number, std::nullopt, focuser_id,
-                                                  ToupTekSDKWrapper::instance());
+                                                  ToupTekSDKWrapper::instance(), util::default_task_clock());
 }
 
-std::unique_ptr<FocuserDriver> create_touptek_focuser_by_index(int device_number, int focuser_index, ToupTekSDK& sdk) {
-    return std::make_unique<ToupTekFocuserDriver>(device_number, focuser_index, std::nullopt, sdk);
+std::unique_ptr<FocuserDriver> create_touptek_focuser_by_index(int device_number, int focuser_index, ToupTekSDK& sdk,
+                                                               util::TaskClock& clock) {
+    return std::make_unique<ToupTekFocuserDriver>(device_number, focuser_index, std::nullopt, sdk, clock);
 }
 
 std::unique_ptr<FocuserDriver> create_touptek_focuser_by_id(int device_number, const std::string& focuser_id,
-                                                            ToupTekSDK& sdk) {
-    return std::make_unique<ToupTekFocuserDriver>(device_number, std::nullopt, focuser_id, sdk);
+                                                            ToupTekSDK& sdk, util::TaskClock& clock) {
+    return std::make_unique<ToupTekFocuserDriver>(device_number, std::nullopt, focuser_id, sdk, clock);
+}
+
+std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FocuserDriver& driver) {
+    return dynamic_cast<ToupTekFocuserDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_read_gap_hook_for_testing(FocuserDriver& driver, std::function<void()> hook) {
+    dynamic_cast<ToupTekFocuserDriver&>(driver).set_read_gap_hook_for_testing(std::move(hook));
 }
 
 } // namespace alpacacore::vendor::touptek
