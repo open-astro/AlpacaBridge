@@ -680,7 +680,7 @@ jobs:
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           CCACHE_MAXSIZE: 2G
           ALPACACORE_ENABLE_ALL_VENDORS: "OFF"
-          CXXFLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
+          CXXFLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all -D_GLIBCXX_ASSERTIONS"
           LDFLAGS: "-fsanitize=address,undefined"
           ASAN_OPTIONS: "abort_on_error=1:detect_leaks=1"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
@@ -1198,6 +1198,20 @@ jobs:
           scripts/build_deb.sh
           ls -l ../alpacabridge_*_arm64.deb
           dpkg-deb --info ../alpacabridge_*_arm64.deb
+
+      - name: Check the hardening flags reached CMake
+        # CMake does not read CPPFLAGS, so debian/rules passes them (issue #3428).
+        run: |
+          set -euo pipefail
+          # The container's default shell is sh, where a bash [[ ]] test would never fail.
+          flags="$(grep '^CMAKE_CXX_FLAGS:' obj-*/CMakeCache.txt)"
+          echo "$flags"
+          for want in -D_FORTIFY_SOURCE= -D_GLIBCXX_ASSERTIONS; do
+            case "$flags" in
+              *"$want"*) ;;
+              *) echo "::error::the .deb was built without $want"; exit 1 ;;
+            esac
+          done
 
       - name: Install the .deb
         # Recommends (NetworkManager, polkit) are not needed to run the checks.

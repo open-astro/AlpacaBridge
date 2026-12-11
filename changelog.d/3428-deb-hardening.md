@@ -1,0 +1,3 @@
+### Changed (Packaging)
+
+- **The `.deb` is built with libstdc++ assertions and glibc fortify** (Packaging, issue #3428): `debian/rules` passes dpkg's `CPPFLAGS` to CMake, which does not read that variable, so `-D_FORTIFY_SOURCE=2` now reaches every AlpacaCore and AlpacaHTTP source, and adds `-D_GLIBCXX_ASSERTIONS`. An out-of-range index or a read of an empty `optional` stops the service with a message, and systemd restarts it, instead of reading or writing past the buffer. The ImageBytes builder drops a clamp that could never change a value, which keeps `imagearray` as fast as before. The `package-deb` CI job fails when either flag is missing, and the sanitizer job runs the tests with the same assertions.
