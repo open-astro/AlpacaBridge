@@ -653,6 +653,19 @@ TEST_CASE("QHY C API wrapper - a guide pulse and a cooler step pass their values
     CHECK(camera.temp_targets == std::vector<double>{-12.5});
 }
 
+// Issue #3527: the removal code from a cooler step reaches the camera driver as NotConnected; a plain failure of the
+// PID step is still not read.
+TEST_CASE("QHY C API wrapper - the removal code on a cooler step is NotConnected", "[qhy][qhy-c-api][issue3527]") {
+    fq::reset();
+    add_camera("QHY5III462C-3", "QHY5III462C");
+    Open open("QHY5III462C-3");
+    fq::qhy().script("ControlQHYCCDTemp", {kDeviceLost, kError});
+    auto [code, message] = failure_of([] { sdk().control_temp("QHY5III462C-3", -10.0); });
+    CHECK(code == AlpacaError::NotConnected);
+    CHECK(message == "ControlQHYCCDTemp failed (code=0xfffffffd)");
+    CHECK_NOTHROW(sdk().control_temp("QHY5III462C-3", -10.0));
+}
+
 // ---- Integrated filter wheel -----------------------------------------------------------------------------------
 
 TEST_CASE("QHY C API wrapper - a wheel order is one ASCII digit and its status reads back as a slot",
