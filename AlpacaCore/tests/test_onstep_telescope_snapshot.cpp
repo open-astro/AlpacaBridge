@@ -4002,7 +4002,7 @@ void base_rate(Rig& rig, const char* us_per_step, const char* steps_per_degree) 
 // only when onstepx_ is set (the last), or get_bare_flag() comparing a '#'-framed reply with its '#' (the fifth).
 TEST_CASE("OnStep home watch - a tangent-arm or sector-gear mount's FindHome ends without AtHome and is not failed",
           "[onstep][telescope][snapshot][limit-stop]") {
-    Rig rig;
+    Rig rig(false);  // the mount's site: a configured one costs two bare-digit acks a connect, and none matters here
     SECTION("OnStep 4.x tangent arm, home as a GOTO") {
         {
             std::lock_guard<std::mutex> lock(rig.mount->mutex);
@@ -4245,7 +4245,7 @@ TEST_CASE(
 // without parking or never ended fails AtPark, a slow park parks".
 TEST_CASE("OnStep park watch - the park and home bound follows a slow mount's base slew rate, never under 20 minutes",
           "[onstep][telescope][snapshot][limit-stop]") {
-    Rig rig;
+    Rig rig(false);  // the mount's site: a configured one costs two bare-digit acks a connect, and none matters here
     SECTION("a 0.25 deg/s base gives 144 minutes") {
         base_rate(rig, "1000.000", "4000");
         connect_rates(rig);

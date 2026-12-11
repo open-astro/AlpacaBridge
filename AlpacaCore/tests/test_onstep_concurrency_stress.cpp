@@ -221,7 +221,11 @@ TEST_CASE("OnStep telescope - destruction mid-operation (MoveAxis re-send or Par
     info.response_timeout_ms = 200;
     mount->ignore_stops = true;  // a Park waits in its body for a mount that never stops
 
-    for (int i = 0; i < 10; ++i) {
+    // One pass per combination of the two choices below (a Park body or only
+    // the re-send live, a disconnect in flight or not). Each pass costs about
+    // 0.6 s of bare-digit acks and blind-command slices; a destructor that
+    // leaves a body unjoined or the link held fails on the pass that reaches it.
+    for (int i = 0; i < 4; ++i) {
         mount->moving = false;
         auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, info);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
