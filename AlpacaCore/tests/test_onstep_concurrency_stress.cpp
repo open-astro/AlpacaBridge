@@ -338,11 +338,13 @@ TEST_CASE("OnStep telescope - Park and FindHome race the getters and a reconnect
             }
         });
     }
-    // Each pass costs about 4.4 s of wire time, nearly all of it the 200 ms
-    // TCP read slice each blind command waits for a stray ack (five stops in
-    // AbortSlew, Park and FindHome alike, two per MoveAxis): 60 passes made
-    // this the slowest case in the suite at 265 s. 20 passes keep every
-    // command racing the readers 20 times and four reconnects.
+    // Each blind command waits one TCP read slice for a stray ack (five stops
+    // in AbortSlew, Park and FindHome alike, two per MoveAxis). At the
+    // production 200 ms slice a pass cost about 4.4 s of wire time, and 60
+    // passes made this the slowest case in the suite at 265 s; this binary's
+    // 50 ms test slice (onstep_read_slice.h) brings a pass to about 0.7 s.
+    // 20 passes keep every command racing the readers 20 times and four
+    // reconnects.
     for (int i = 0; i < 20; ++i) {
         guard([&] { driver->move_axis(i % 2, 1.0); });
         guard([&] { driver->park(); });
