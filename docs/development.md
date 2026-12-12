@@ -208,6 +208,24 @@ The default run takes about a minute and builds nothing: clang-format, the Unico
 
 The build and test gates are reported `[SKIP]` in that run, because CI runs them on every PR and the review bot waits for them before it reviews. `PREFLIGHT_FULL=1 ./scripts/ci_preflight.sh` runs them locally on an arm64 Linux host too: both build+test configurations (vendors OFF and ON), clang-tidy, and the ASan+UBSan pass, which is on by default inside a full run since #588 and runs last, after zizmor; `RUN_SANITIZERS=0` opts out. The opt-in `RUN_TSAN=1` and `RUN_SCAN_BUILD=1` passes build their own trees and run in either mode.
 
+### Replay a nightly mount sequence
+
+The nightly `mount-sequences` job runs 128 ZWO AM seeds even on an unchanged commit.
+PR tests keep the three fixed seeds. If a nightly fails, download the `zwo-am-sequence`
+artifact. Check out the revision in `failure.json` and build with ZWO and tests enabled.
+Run the following command on arm64 from the repository root.
+
+```sh
+python3 scripts/nightly_mount_sequences.py AlpacaCore/build-nightly/tests/alpacacore_tests --replay failure.json
+```
+
+The runner first removes groups of commands, then single commands. It keeps the last
+action and accepts a deletion only if the same check fails with the requested steps.
+This gives a sequence where no single earlier command can be removed. It does not
+search every possible subsequence. A timeout or crash can leave only the seed.
+To run the original sequence, set `ZWO_AM_SEED` to the recorded seed and run
+`alpacacore_tests "[zwo-sequence]"`.
+
 ### Mutation testing with Mull
 
 Line coverage says a line ran; a mutation run says whether a test fails when the line is wrong.
