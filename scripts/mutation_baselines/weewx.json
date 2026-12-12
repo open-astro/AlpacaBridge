@@ -145,22 +145,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 168,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (epoch > 1e12) {",
-    "classification": "skipped-gap",
-    "reason": "epoch exactly 1e12; that path overflows system_clock on libstdc++ before a test can tell"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 246,
-    "mutator": "cxx_le_to_lt",
-    "line": "if (epoch.has_value() && epoch.value() <= std::chrono::duration<double>(fetched.time_since_epoch()).count()) {",
-    "classification": "skipped-gap",
-    "reason": "only an epoch equal to the fetch time to the nanosecond tells < from <=; the fetch time is system_clock::now() read inside the parse, with no seam (#3025). Same edit by hand: all 195 [weewx],[catalog] cases pass (#3259)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
     "at": 277,
     "mutator": "cxx_remove_void_call",
     "line": "shutdown_connection();",
@@ -169,35 +153,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 333,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
-    "classification": "skipped-gap",
-    "reason": "connect/disconnect race; needs a new connect-spawn seam to pin"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 333,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
-    "classification": "skipped-gap",
-    "reason": "connect/disconnect race; needs a new connect-spawn seam to pin"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
     "at": 336,
     "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected && consume_pending_disconnect(connected_.load())) {",
+    "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
     "classification": "skipped-gap",
-    "reason": "connect/disconnect race; needs a new connect-spawn seam to pin"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 454,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (!last_update || entry.second > *last_update) {",
-    "classification": "skipped-gap",
-    "reason": "empty optional read; only a _GLIBCXX_ASSERTIONS build traps it"
+    "reason": "connected_.load() read as true: the only change is that a Disconnect recorded against an in-flight Connect after a feed loss also resets the kept link fault. The original keeps it, against decision 0009 rule 5 (shown by a throwaway case in #3416). A test that kills it would pin that deviation; fixing the driver is a separate change"
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
