@@ -1113,6 +1113,10 @@ TEST_CASE("Bisque protocol wrapper sends the wrapped command and classifies a re
     CHECK(matching_commands.load() == 2);
 }
 
+// Decision 0009 rule 2a: a send that fails because TheSkyX reset the connection (EPIPE, ECONNRESET) is a lost link,
+// not a failed exchange: NotConnected, link_alive() false and the socket released.
+// Falsified by: bisque_protocol_wrapper.cpp fail_link_locked() without setting kLostBit in session_word_ (link_alive()
+// stays true after the failed send).
 TEST_CASE("Bisque protocol wrapper refuses a second connection and reports a failed send", "[bisque][wrapper][unit]") {
     alpacacore::test::FakeMountServer server(answer_theskyx_zero);
     REQUIRE(server.ok());
@@ -1123,9 +1127,13 @@ TEST_CASE("Bisque protocol wrapper refuses a second connection and reports a fai
 
     CHECK_THROWS_WITH(wrapper.connect(endpoint), Catch::Matchers::ContainsSubstring("already connected"));
     REQUIRE(wrapper.send_command("Out = '0#';", 0) == "0");
+    REQUIRE(wrapper.link_alive());
     REQUIRE(server.drop_connections());
     CHECK_THROWS_WITH(wrapper.send_command("Out = '0#';", 0),
                       Catch::Matchers::ContainsSubstring("Failed to send command to TheSkyX"));
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK_FALSE(wrapper.is_connected());
+    require_alpaca_error([&] { (void)wrapper.send_command("Out = '0#';", 0); }, alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("Bisque protocol wrapper refuses an exchange while disconnected", "[bisque][wrapper][unit]") {
@@ -1136,17 +1144,67 @@ TEST_CASE("Bisque protocol wrapper refuses an exchange while disconnected", "[bi
     require_alpaca_error([&] { (void)wrapper.send_command("Out = '0#';", 0); }, alpacacore::AlpacaError::NotConnected);
 }
 
-TEST_CASE("Bisque protocol wrapper reports an orderly close in place of a reply", "[bisque][wrapper][unit]") {
+// Decision 0009 rule 2a (#3474): TheSkyX closing (FIN) or resetting (RST) the connection in place of a reply is a
+// lost link at once: NotConnected (was a DriverException, which the poll counted as one failed tick of three, and a
+// reset was read again), link_alive() false, the socket closed, one ERROR line. The lost session stays held until its
+// owner releases it, so a second device cannot connect under the loss and clear it.
+// Falsified by: bisque_protocol_wrapper.cpp fail_link_locked() without setting kLostBit in session_word_ (link_alive()
+// stays true after the hangup), or fail_link_locked() calling disconnect_locked() (the second connect is taken and
+// clears the verdict), or release_if_lost() comparing the loss bit alone (another session's release frees it).
+TEST_CASE("Bisque protocol wrapper reports an orderly close in place of a reply",
+          "[bisque][wrapper][unit][link-lost]") {
     alpacacore::test::FakeMountServer server(answer_theskyx_zero);
     REQUIRE(server.ok());
     auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    for (const bool reset : {false, true}) {
+        CAPTURE(reset);
+        REQUIRE(wrapper.connect(loopback(server.port())));
+        const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
+        std::atomic<int> lost_lines{0};
+        alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Error, [&](auto, std::string_view message) {
+            if (message.find("TheSkyX link lost") != std::string_view::npos) {
+                ++lost_lines;
+            }
+        });
+
+        REQUIRE(wrapper.send_command("Out = '0#';", 0) == "0");
+        REQUIRE(wrapper.link_alive());
+        server.hang_up_on("/* Java Script */", reset);
+        try {
+            (void)wrapper.send_command("Out = '0#';", 0);
+            FAIL("a hangup must fail the exchange");
+        } catch (const alpacacore::AlpacaException& e) {
+            CHECK(e.error_code() == alpacacore::AlpacaError::NotConnected);
+            CHECK_THAT(std::string(e.what()), Catch::Matchers::ContainsSubstring("TheSkyX connection closed"));
+        }
+        CHECK_FALSE(wrapper.link_alive());
+        CHECK_FALSE(wrapper.is_connected());
+        require_alpaca_error([&] { (void)wrapper.send_command("Out = '0#';", 0); },
+                             alpacacore::AlpacaError::NotConnected);
+        CHECK(lost_lines.load() == 1);  // logged once, not again by the exchange that met the released socket
+    }
+    // A second device's connect is refused under the loss and leaves the verdict standing; release_if_lost() lets
+    // the owner go, the next connect is a fresh session, and a live session is left alone.
     REQUIRE(wrapper.connect(loopback(server.port())));
     const DisconnectBisqueWrapper disconnect_at_exit{wrapper};
-
-    REQUIRE(wrapper.send_command("Out = '0#';", 0) == "0");
     server.hang_up_on("/* Java Script */", false);
-    CHECK_THROWS_WITH(wrapper.send_command("Out = '0#';", 0),
-                      Catch::Matchers::ContainsSubstring("TheSkyX connection closed"));
+    CHECK_THROWS((void)wrapper.send_command("Out = '0#';", 0));
+    REQUIRE_FALSE(wrapper.link_alive());
+    CHECK_THROWS_WITH(wrapper.connect(loopback(server.port())),
+                      Catch::Matchers::ContainsSubstring("already connected"));
+    CHECK_FALSE(wrapper.link_alive());
+    const auto lost = wrapper.session();
+    wrapper.release_if_lost(lost + 1);  // not the held session: left alone
+    CHECK_FALSE(wrapper.link_alive());
+    wrapper.release_if_lost(lost);
+    CHECK(wrapper.link_alive());
+    REQUIRE(wrapper.connect(loopback(server.port())));
+    CHECK(wrapper.session() == lost + 1);
+    CHECK_FALSE(wrapper.link_alive(lost));  // the old session never reads as the new one
+    CHECK(wrapper.link_alive(lost + 1));
+    CHECK(wrapper.send_command("Out = '0#';", 0) == "0");
+    wrapper.release_if_lost(lost + 1);  // a live session is left alone
+    CHECK(wrapper.send_command("Out = '0#';", 0) == "0");
 }
 
 TEST_CASE("Bisque PulseGuide - async status remains readable and negative duration is InvalidValue",
@@ -3325,6 +3383,222 @@ TEST_CASE("Bisque link loss - a connect whose stop fails fails, and the next con
     REQUIRE(since.size() >= 2);
     CHECK(since[0] == "MoveStop");
     CHECK(since[1] == "IsParked");
+}
+
+namespace {
+
+// The status poll's position read: the chunk hang_up_on() matches to hang up under the poll.
+constexpr const char* kGetRaDecChunk = "/* Java Script */var Out;sky6RASCOMTele.GetRaDec();";
+
+}  // namespace
+
+// Decision 0009 rule 2a, the #3474 shape on Bisque: TheSkyX closing (FIN) or resetting (RST) the connection under the
+// status poll counted as one failed tick of three; the poll ran on against the dead socket, latched "Communications
+// compromised" at ERROR three ticks later and polled until the 30 s staleness bound. The loss now ends the poll in the
+// tick that meets it: Connected false at once, the loss stamped at that tick's clock, no fault, the getters and
+// commands NotConnected, DeviceState empty, LinkFault naming the loss, and Connected=true relinks.
+// Falsified by: bisque_telescope_driver.cpp fail_probe_if_link_gone() without link_lost_at_.note() and
+// polled_.lose_link() (the poll stays parked on the clock, no stamp is taken, and three ticks on the fault latches).
+TEST_CASE("Bisque link loss - TheSkyX closing the connection ends the status poll in the tick that meets it",
+          "[bisque][telescope][link-lost][taskclock]") {
+    ClockedBisque rig;
+    for (const bool reset : {false, true}) {
+        CAPTURE(reset);
+        std::atomic<int> faults{0};
+        alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Error, [&](auto, std::string_view message) {
+            if (message.find("Communications compromised") != std::string_view::npos) ++faults;
+        });
+        alpacacore::vendor::bisque::set_status_poll_paused_for_testing(*rig.driver, false);
+        REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
+        rig.server.hang_up_on(kGetRaDecChunk, reset);
+
+        rig.clock.advance(std::chrono::seconds(1));  // one tick: its position read meets the hangup
+        REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        const auto lost_at = rig.clock.now();
+
+        CHECK_FALSE(rig.driver->get_connected());
+        CHECK(alpacacore::test::wait_until([&] { return rig.clock.waiter_count() == 0; }, std::chrono::seconds(1)));
+        for (int i = 0; i < 3; ++i) {  // no poll is left to tick, so no fault latches
+            rig.clock.advance(std::chrono::seconds(1));
+            REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        }
+        CHECK(faults.load() == 0);
+        CHECK(alpacacore::vendor::bisque::consume_link_lost_at_for_testing(*rig.driver) == lost_at);
+        CHECK(rig.driver->get_link_fault() == "TheSkyX link lost");
+        CHECK(rig.driver->get_device_state().empty());
+        require_alpaca_error([&] { (void)rig.driver->get_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
+        require_alpaca_error([&] { rig.driver->set_tracking(true); }, alpacacore::AlpacaError::NotConnected);
+
+        // No autonomous reconnect: Connected=true relinks and the poll serves again.
+        rig.connect();
+        CHECK(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault().empty());
+        CHECK_NOTHROW(rig.driver->get_right_ascension());
+    }
+}
+
+// Decision 0009 rule 2a: a hangup met by a command, not by the poll, reads Connected false at once, before any tick;
+// the next poll cycle stamps the loss at its clock. (The poll thread ending is pinned by the case above.)
+// Falsified by: bisque_protocol_wrapper.cpp fail_link_locked() without setting kLostBit in session_word_ (Connected
+// reads true after the hangup, and the cycle counts one failed poll and stamps nothing).
+TEST_CASE("Bisque link loss - a hangup on a command reads Connected false at once and the next poll cycle stamps it",
+          "[bisque][telescope][link-lost][taskclock]") {
+    ClockedBisque rig;
+    rig.server.hang_up_on("/* Java Script */", false);
+    require_alpaca_error([&] { rig.driver->set_tracking(false); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.driver->get_link_fault() == "TheSkyX link lost");
+    CHECK_FALSE(alpacacore::vendor::bisque::consume_link_lost_at_for_testing(*rig.driver).has_value());
+
+    rig.clock.advance(std::chrono::seconds(2));
+    CHECK_FALSE(poll_now(*rig.driver));
+    CHECK(alpacacore::vendor::bisque::consume_link_lost_at_for_testing(*rig.driver) == rig.clock.now());
+    CHECK_FALSE(rig.driver->get_connected());
+
+    rig.connect();
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.driver->get_link_fault().empty());
+}
+
+// Decision 0009 rules 4 and 5: a hangup met by a command, before any poll tick (the paused poll never runs the on-lost
+// release), leaves the wrapper held for this driver. The client's Disconnect releases it, so another device may
+// connect; a Connect=true with no Disconnect (the relink) releases it before it connects. Either way the Connect
+// relinks rather than meeting "already connected".
+// Falsified by: bisque_telescope_driver.cpp the lost-link Disconnect without release_if_lost() (the wrapper is still
+// held after the Disconnect), or the connect without protocol.release_if_lost() (the relink is refused as a second
+// connection).
+TEST_CASE("Bisque link loss - a command hangup releases the wrapper on the Disconnect and on the relink",
+          "[bisque][telescope][link-lost][connect]") {
+    ClockedBisque rig;
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    rig.server.hang_up_on("/* Java Script */", false);
+    require_alpaca_error([&] { rig.driver->set_tracking(false); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(rig.driver->get_connected());
+    SECTION("the client's Disconnect, then Connect") {
+        rig.driver->set_connected(false);
+        CHECK_FALSE(rig.driver->get_connected());
+        CHECK(wrapper.link_alive());  // released: another device could connect now
+        CHECK_FALSE(wrapper.is_connected());
+    }
+    SECTION("Connect=true on the lost link (the relink)") {
+        CHECK_FALSE(wrapper.link_alive());  // still held for this driver
+    }
+    rig.connect();
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.driver->get_link_fault().empty());
+    CHECK_NOTHROW(rig.driver->get_right_ascension());
+}
+
+// #3474 review: the lost session of one Bisque device stays held until that device releases it. A second device's
+// Connect is refused and does not release it (its release names its own, older session); after the owner's
+// Disconnect the second device connects.
+// Falsified by: bisque_protocol_wrapper.cpp release_if_lost() comparing the loss bit alone (the second device's
+// Connect releases the first device's lost session and connects under it).
+TEST_CASE("Bisque link loss - a second Bisque device cannot take the wrapper under another device's lost session",
+          "[bisque][telescope][link-lost][connect]") {
+    ClockedBisque rig(false);
+    auto& wrapper = alpacacore::vendor::bisque::BisqueProtocolWrapper::instance();
+    alpacacore::test::FakeTaskClock other_clock;
+    auto other = alpacacore::vendor::bisque::create_bisque_telescope(1, loopback(rig.server.port()), other_clock);
+    // The other device once held a session, now gone: its release names that stale id, as a real driver's would.
+    REQUIRE_NOTHROW(other->set_connected(true));
+    REQUIRE_NOTHROW(other->set_connected(false));
+    rig.connect();
+
+    rig.server.hang_up_on("/* Java Script */", false);
+    require_alpaca_error([&] { rig.driver->set_tracking(false); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(wrapper.link_alive());
+
+    CHECK_THROWS(other->set_connected(true));
+    CHECK_FALSE(other->get_connected());
+    CHECK_FALSE(wrapper.link_alive());  // still held for the first device
+    CHECK_FALSE(rig.driver->get_connected());
+
+    rig.driver->set_connected(false);  // the owner releases its lost session
+    REQUIRE_NOTHROW(other->set_connected(true));
+    CHECK(other->get_connected());
+    CHECK_FALSE(rig.driver->get_connected());
+    REQUIRE_NOTHROW(other->set_connected(false));
+}
+
+// #3474 review: a loss a getter latches (a frame no tick refreshed for util::kLinkStalenessBound, no fault latched, the
+// socket open) with no poll cycle after it never runs the on-lost close, so the session still holds the wrapper. The
+// client's Disconnect, or its relink, closes the driver's own session; before, every later Connect met "already
+// connected" until the bridge restarted. (The rig's poll is paused, so no tick refreshes the frame.)
+// Falsified by: bisque_telescope_driver.cpp the lost-link Disconnect and the connect calling release_if_lost() in place
+// of disconnect_session() (no hangup set the loss bit, so the held session stays and the Connect is refused).
+TEST_CASE("Bisque link loss - a loss a getter latched releases the wrapper on the Disconnect and on the relink",
+          "[bisque][telescope][link-lost][connect]") {
+    ClockedBisque rig;
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+    // The getter latches the loss; no poll cycle runs after it.
+    require_alpaca_error([&] { (void)rig.driver->get_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(rig.driver->get_connected());
+    SECTION("the client's Disconnect, then Connect") {
+        rig.driver->set_connected(false);
+        CHECK_FALSE(alpacacore::vendor::bisque::BisqueProtocolWrapper::instance().is_connected());
+    }
+    SECTION("Connect=true on the lost link (the relink)") {}
+    rig.connect();
+    CHECK(rig.driver->get_connected());
+    CHECK_NOTHROW(rig.driver->get_right_ascension());
+}
+
+// #3474 review: a hangup in place of the reply to a MoveAxis start may follow the whole jog script, and a jog has no
+// end of its own. The lost link owes the stop, and the reconnect sends it first.
+// Falsified by: bisque_telescope_driver.cpp move_axis_under_initiator() without relink_move_stop_.note_link_lost(true)
+// after a start that met a hangup (the reconnect sends no MoveStop).
+TEST_CASE("Bisque link loss - a hangup in place of a MoveAxis start's reply leaves the stop to the reconnect",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.server.hang_up_on("/* Java Script */var Out;try {sky6RASCOMTele.DoCommand(9,", true);
+    require_alpaca_error([&] { rig.driver->move_axis(0, 0.5); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.driver->set_connected(false);  // the client's Disconnect of the lost link keeps the stop
+    const auto before = rig.mount.ledger().size();
+    rig.connect();
+    const auto since = ledger_since(rig.mount, before);
+    REQUIRE_FALSE(since.empty());
+    CHECK(since[0] == "MoveStop");
+}
+
+// #3474 review: a hangup in place of the slew's reply may follow the whole SlewToRaDec script, so TheSkyX may be
+// slewing. The slew keeps Slewing (it is not undone as "nothing was sent"), the lost link owes the stop, and the
+// reconnect sends Abort() first.
+// Falsified by: bisque_telescope_driver.cpp send_slew() treating every NotConnected as unsent
+// (undo_failed_slew_locked() clears Slewing, no relink stop is owed and the reconnect sends no Abort()). The hangup
+// count, not the loss bit, decides, so a poll whose on-lost clears the bit before the catch cannot hide the hangup.
+TEST_CASE("Bisque link loss - a hangup in place of the slew's reply leaves the stop to the reconnect",
+          "[bisque][telescope][goto-safety][taskclock][link-lost]") {
+    ClockedBisque rig;
+    rig.server.hang_up_on("/* Java Script */var Out;try {sky6RASCOMTele.Asynchronous = true;", true);
+    require_alpaca_error([&] { rig.driver->slew_to_coordinates_async(5.5, 20.0); },
+                         alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.driver->set_connected(false);  // the client's Disconnect of the lost link keeps the stop
+    const auto before = rig.mount.ledger().size();
+    rig.connect();
+    const auto since = ledger_since(rig.mount, before);
+    REQUIRE_FALSE(since.empty());
+    CHECK(since[0] == "Abort");
+}
+
+// Decision 0009 rule 2a: TheSkyX hanging up on the connect's first status read fails the Connect with NotConnected.
+// The seed swallowed the failure, published a frame with nothing known and completed the connect on a dead socket.
+// Falsified by: bisque_protocol_wrapper.cpp fail_link_locked() without setting kLostBit in session_word_ (the seed
+// publishes an empty frame and the Connect succeeds with Connected true).
+TEST_CASE("Bisque link loss - a hangup on the connect's first status read fails the Connect",
+          "[bisque][telescope][link-lost][connect]") {
+    ClockedBisque rig(false);
+    rig.server.hang_up_on(kGetRaDecChunk, false);
+    require_alpaca_error([&] { rig.driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.driver->get_link_fault().empty());
+    CHECK(alpacacore::vendor::bisque::BisqueProtocolWrapper::instance().link_alive());  // the Connect released it
+
+    rig.connect();  // the next Connect opens the link again
+    CHECK(rig.driver->get_connected());
+    CHECK_NOTHROW(rig.driver->get_right_ascension());
 }
 
 TEST_CASE("Bisque disconnect - a MoveAxis stop that fails is sent by the next connect",

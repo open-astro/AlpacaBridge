@@ -300,7 +300,7 @@ public:
                 AlpacaError::DriverException);
         }
         // Stale: the firmware has had the bound to answer and did not. A move is exempt (the poll does not ask
-        // during one, and a full-range move takes about 40 s), and the bound counts from the end of motion
+        // during one, and a full-range move takes about 80 s), and the bound counts from the end of motion
         // when a move came between, so a long move is not reported as a silent unit the moment it ends.
         if (!frame.moving && clock_.now() - frame.telemetry_idle_since >= util::kLinkStalenessBound) {
             throw AlpacaException(
@@ -398,20 +398,26 @@ private:
     }
 
     // The poll's exchanges, on the poll thread with no driver lock held (the
-    // protocol wrapper serialises them). A dead transport is a failed probe: a
-    // wrapper that saw the link die is no longer connected, so its first call
-    // below throws NotConnected with no wire exchange.
+    // protocol wrapper serialises them). A pulled cable, met by the position or
+    // the telemetry exchange, ends the poll in this tick (decision 0009 rule 2a):
+    // stamped now (first wins), the transport released once by the on-lost
+    // callback, and no fault latched against a port that is gone.
     StateFrame probe() {
-        StateFrame frame;
-        // The position exchange is the poll: its failure is what the fault latch counts.
-        std::int32_t pos = 0;
         try {
-            pos = protocol_.get_position();
+            return sample_frame();
         } catch (...) {
-            // A wrapper that saw the port die is lost now, not at the staleness bound: stamp it (first wins).
-            if (!protocol_.link_alive()) link_lost_at_.note(clock_.now());
+            if (!protocol_.link_alive()) {
+                link_lost_at_.note(clock_.now());
+                state_.lose_link();
+            }
             throw;
         }
+    }
+
+    StateFrame sample_frame() {
+        StateFrame frame;
+        // The position exchange is the poll: its failure is what the fault latch counts.
+        const std::int32_t pos = protocol_.get_position();
         // The motion decision reads the target and last change from the held
         // frame and writes the arrival into the new one. A frame a move()/halt()
         // write overtook is dropped whole by PolledState, so a target set
