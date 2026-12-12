@@ -392,10 +392,9 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   message; the tests use the fake SDK, so the stub is never called. Keep both out of the tree. The
   StellaVita Switch needs `libgpiod` 2 (the weekly job installs it for every row). The binary runs about
   70 s, so pass `--timeout` above that (the trial used 205200 ms); its 1137 mutants took 285 minutes on 6
-  shared workers. As with gphoto and SVBONY, the SDK wrapper's own cases are in a second binary,
-  `alpacacore_touptek_c_api_tests`, which the Mull run of `alpacacore_tests` does not run: the wrapper
-  mutants those cases kill survive in that run, and the baseline lists them as `misreport` (or, for the
-  eleven that no `alpacacore_tests` case kills, `skipped-gap`).
+  shared workers. The weekly job runs `alpacacore_tests`, which exercises the shared wrapper with
+  `FakeApi`. It skips `alpacacore_touptek_c_api_tests`. The baseline lists mutations caught only by
+  that separate binary as `misreport`.
 - Player One has 893 mutants and its binary runs about 52 s, so the trial used `--timeout 156600`
   (156.6 s, 3 times the 52.2 s warm-up); the second run took 200 minutes on 6 shared x86_64 workers. Its camera and
   filter wheel SDKs are arm64 shared libraries, so on x86_64 the trial linked a stub `.so` for each and
