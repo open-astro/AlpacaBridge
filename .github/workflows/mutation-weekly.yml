@@ -663,6 +663,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check the row's memory use
+        if: steps.select.outputs.run == 'true'
+        # workers times memory_max against the runner's memory (#3516): a row over it loses its runner hours in.
+        # Right after checkout, so a bad row fails before the tool setup and the instrumented build.
+        env:
+          ROW: ${{ matrix.vendor }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}
+          WORKERS: ${{ matrix.workers }}
+          MEMORY_MAX: ${{ matrix.memory_max }}
+        run: .github/scripts/mull-memory-check.sh
+
       - name: Install clang 18, Mull and the build dependencies
         if: steps.select.outputs.run == 'true'
         env:
@@ -754,15 +764,6 @@ jobs:
             -DALPACACORE_BUILD_TESTS=ON \
             "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field${stdlib_test_flags}"
           ninja -C AlpacaCore/build-mull "${TEST_TARGET:-alpacacore_tests}"
-
-      - name: Check the row's memory use
-        if: steps.select.outputs.run == 'true'
-        # workers times memory_max against the runner's memory (#3516): a row over it loses its runner hours in.
-        env:
-          ROW: ${{ matrix.vendor }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}
-          WORKERS: ${{ matrix.workers }}
-          MEMORY_MAX: ${{ matrix.memory_max }}
-        run: .github/scripts/mull-memory-check.sh
 
       - name: Run Mull
         if: steps.select.outputs.run == 'true'

@@ -64,6 +64,13 @@ class MullMemoryCheck(unittest.TestCase):
         self.assertNotEqual(check("8", "1G", mem_total_kb=4 * kb).returncode, 0)
         self.assertNotEqual(check("1", "1T").returncode, 0)
 
+    def test_leading_zeros_read_as_decimal_as_systemd_does(self):
+        kb = 1024 * 1024
+        # 010G is 10 GiB to systemd; read as octal it would be 8 GiB and fit the 8 GiB left after the margin.
+        self.assertNotEqual(check("1", "010G", mem_total_kb=10 * kb).returncode, 0)
+        r = check("16", "0768M")  # octal has no 8: bash would abort without an ::error:: line
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_malformed_memory_max_fails_with_an_error(self):
         for bad in ("lots", "3GB", "-1G", "50%", "infinity"):
             with self.subTest(memory_max=bad):

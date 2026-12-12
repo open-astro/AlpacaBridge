@@ -18,6 +18,7 @@ if ! [[ "${workers}" =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::Mull row ${row}: workers '${workers}' is not a positive integer."
   exit 1
 fi
+# infinity and percentages, which systemd also accepts, are refused on purpose: an uncapped row is the hazard.
 if ! [[ "${memory_max}" =~ ^([0-9]+)([KMGT]?)$ ]]; then
   echo "::error::Mull row ${row}: memory_max '${memory_max}' is not bytes or a K, M, G or T size."
   exit 1
@@ -29,7 +30,7 @@ case "${BASH_REMATCH[2]}" in
   T) unit=$((1024 ** 4)) ;;
   *) unit=1 ;;
 esac
-per_run=$((BASH_REMATCH[1] * unit))
+per_run=$((10#${BASH_REMATCH[1]} * unit))  # 10#: a leading zero is decimal to systemd, octal to bash
 
 mem_total_kb="$(awk '/^MemTotal:/ { print $2 }' "${MEMINFO:-/proc/meminfo}")"
 if ! [[ "${mem_total_kb}" =~ ^[0-9]+$ ]]; then
