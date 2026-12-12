@@ -113,6 +113,10 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
+    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        set_connection_spawn_for_testing(std::move(spawn));
+    }
+
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
         // driver for the race this prevents).
@@ -408,6 +412,10 @@ std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver) {
     return dynamic_cast<WandererRotatorDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_connection_spawn_for_testing(RotatorDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<WandererRotatorDriver&>(driver).set_connection_spawn(std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::wandererastro

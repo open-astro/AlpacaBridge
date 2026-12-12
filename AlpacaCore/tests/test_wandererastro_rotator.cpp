@@ -2095,3 +2095,37 @@ TEST_CASE("WandererAstro Rotator Driver - a lost link is stamped once on the tas
     CHECK_FALSE(alpacacore::vendor::wandererastro::consume_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
 }
+
+// Decision 0009 rule 5: after a loss, a Disconnect that meets a held reconnect is recorded against it and still tears
+// down, because the raw connected_ stays true over a lost link; the reconnect then finds it at entry and stays down.
+// Falsified by: wandererastro_rotator_driver.cpp set_connected passing `false` instead of `connected_.load()` to
+// record_disconnect_if_connect_in_flight, so the recorded Disconnect returns before the teardown.
+TEST_CASE("WandererAstro Rotator Driver - a Disconnect recorded against a reconnect ends the kept fault",
+          "[wandererastro][rotator][serial][unit][link-lost]") {
+    alpacacore::test::TempSyncOffsetDir dir;
+    SilentMotorRotator rotator;
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_rotator(0, rotator.slave_path());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    rotator.sever_link();
+    require_alpaca_error([&]() { driver->set_reverse(true); }, alpacacore::AlpacaError::NotConnected);
+    REQUIRE_FALSE(driver->get_connected());
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+
+    alpacacore::vendor::wandererastro::set_connection_spawn_for_testing(*driver, [&held](std::function<void()> body) {
+        return std::thread([&held, body = std::move(body)] {
+            held.block();
+            body();
+        });
+    });
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+}

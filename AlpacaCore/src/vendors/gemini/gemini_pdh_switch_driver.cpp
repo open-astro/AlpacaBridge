@@ -213,6 +213,10 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
+    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        set_connection_spawn_for_testing(std::move(spawn));
+    }
+
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
         const bool live = connected_.load() && protocol_.link_alive();
@@ -676,6 +680,10 @@ std::unique_ptr<SwitchDriver> create_gemini_pdh_switch_by_index(int device_numbe
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {
     return dynamic_cast<GeminiPdhSwitchDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_connection_spawn_for_testing(SwitchDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<GeminiPdhSwitchDriver&>(driver).set_connection_spawn(std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::gemini

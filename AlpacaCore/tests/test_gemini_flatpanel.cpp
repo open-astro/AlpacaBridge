@@ -2575,3 +2575,57 @@ TEST_CASE("Gemini Flat Panel - a lost link is stamped once on the task clock and
     CHECK_FALSE(alpacacore::vendor::gemini::consume_link_lost_at_for_testing(*driver).has_value());
     REQUIRE_NOTHROW(driver->set_connected(false));
 }
+
+namespace {
+
+// Decision 0009 rule 5: after a loss, a Disconnect that meets a held reconnect is recorded against it and still tears
+// down, because the raw connected_ stays true over a lost link; the reconnect then finds it at entry and stays down.
+void require_recorded_disconnect_ends_fault(alpacacore::CoverCalibratorDriver& driver, FakeGeminiFlatPanel& panel) {
+    alpacacore::test::Latch held;
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    panel.unplug();
+    require_alpaca_error([&] { driver.calibrator_on(10); }, kNotConnected);  // the write meets the dead port
+    REQUIRE_FALSE(driver.get_connected());
+    REQUIRE_FALSE(driver.get_link_fault().empty());
+
+    alpacacore::vendor::gemini::set_connection_spawn_for_testing(driver, [&held](std::function<void()> body) {
+        return std::thread([&held, body = std::move(body)] {
+            held.block();
+            body();
+        });
+    });
+    driver.connect();
+    REQUIRE(driver.get_connecting());
+    driver.set_connected(false);
+    CHECK(driver.get_link_fault().empty());
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver.get_connecting(); }));
+    CHECK_FALSE(driver.get_connected());
+    CHECK(driver.get_link_fault().empty());
+}
+
+}  // namespace
+
+// Falsified by: gemini_flatpanel_driver.cpp GeminiFlatPanelDriver::set_connected passing `false` instead of
+// `connected_.load()` to record_disconnect_if_connect_in_flight, so the recorded Disconnect returns before the
+// teardown.
+TEST_CASE("Gemini Flat Panel Lite - a Disconnect recorded against a reconnect ends the kept fault",
+          "[gemini][flatpanel][unit][fake][link-lost]") {
+    FakeGeminiFlatPanel panel;
+    ReplugPort port(panel);
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel(0, port.path.string(), 9600);
+    require_recorded_disconnect_ends_fault(*driver, panel);
+}
+
+// Falsified by: gemini_flatpanel_driver.cpp GeminiFlatPanelV2Driver::set_connected passing `false` instead of
+// `connected_.load()` to record_disconnect_if_connect_in_flight, so the recorded Disconnect returns before the
+// teardown.
+TEST_CASE("Gemini Flat Panel Slots - a Disconnect recorded against a reconnect ends the kept fault",
+          "[gemini][flatpanel][unit][fake][link-lost]") {
+    alpacacore::test::FakeTaskClock clock;  // before the driver, which waits on it
+    FakeGeminiFlatPanel panel;
+    ReplugPort port(panel);
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_pro(0, port.path.string(), 9600, clock);
+    require_recorded_disconnect_ends_fault(*driver, panel);
+}

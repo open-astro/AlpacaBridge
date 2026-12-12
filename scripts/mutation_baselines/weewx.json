@@ -145,7 +145,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 277,
+    "at": 280,
     "mutator": "cxx_remove_void_call",
     "line": "shutdown_connection();",
     "classification": "misreport",
@@ -161,7 +161,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 498,
+    "at": 504,
     "mutator": "cxx_init_const",
     "line": "bool restored = false;",
     "classification": "equivalent",
@@ -169,7 +169,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 511,
+    "at": 521,
     "mutator": "cxx_remove_void_call",
     "line": "poll_op_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
@@ -177,7 +177,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 547,
+    "at": 561,
     "mutator": "cxx_remove_void_call",
     "line": "require_connected();",
     "classification": "equivalent",
@@ -185,7 +185,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 634,
+    "at": 648,
     "mutator": "cxx_init_const",
     "line": "bool restored = false;",
     "classification": "equivalent",
@@ -193,7 +193,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 660,
+    "at": 674,
     "mutator": "cxx_init_const",
     "line": "int failures = 0;",
     "classification": "equivalent",
@@ -201,7 +201,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 730,
+    "at": 750,
     "mutator": "cxx_remove_void_call",
     "line": "weewx->set_poll_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",

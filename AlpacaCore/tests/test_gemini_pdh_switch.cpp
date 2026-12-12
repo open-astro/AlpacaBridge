@@ -2289,3 +2289,36 @@ TEST_CASE("Gemini PDH Switch Driver - a lost link is stamped once on the task cl
     CHECK_FALSE(alpacacore::vendor::gemini::consume_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
 }
+
+// Decision 0009 rule 5: after a loss, a Disconnect that meets a held reconnect is recorded against it and still tears
+// down, because the raw connected_ stays true over a lost link; the reconnect then finds it at entry and stays down.
+// Falsified by: gemini_pdh_switch_driver.cpp set_connected passing `false` instead of `connected_.load()` to
+//   record_disconnect_if_connect_in_flight, so the recorded Disconnect returns before the teardown.
+TEST_CASE("Gemini PDH Switch Driver - A Disconnect recorded against a reconnect ends the kept fault",
+          "[gemini][switch][unit][fake][link-lost]") {
+    FakeTaskClock clock;
+    FakeGeminiPdh hub;
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = alpacacore::vendor::gemini::create_gemini_pdh_switch(0, hub.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    hub.sever_link();
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(1000)));
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+
+    alpacacore::vendor::gemini::set_connection_spawn_for_testing(*driver, [&held](std::function<void()> body) {
+        return std::thread([&held, body = std::move(body)] {
+            held.block();
+            body();
+        });
+    });
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    held.release();
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::milliseconds(5000)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+}

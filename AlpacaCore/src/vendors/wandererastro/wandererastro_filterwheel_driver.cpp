@@ -113,6 +113,10 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
+    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        set_connection_spawn_for_testing(std::move(spawn));
+    }
+
     void set_connected(bool connected) override {
         // Serialize the whole connect/disconnect transition (see the cover
         // driver: without this, concurrent disconnects would join the wrapper's
@@ -356,6 +360,11 @@ std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(int
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {
     return dynamic_cast<WandererFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_connection_spawn_for_testing(FilterWheelDriver& driver,
+                                      std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<WandererFilterWheelDriver&>(driver).set_connection_spawn(std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::wandererastro
