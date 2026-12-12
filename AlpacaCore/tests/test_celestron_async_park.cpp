@@ -1820,6 +1820,8 @@ TEST_CASE(
     CHECK(zero_rate_stops(*rig.st, jog_axis) == stops);
     CHECK(rig.driver->get_slewing());  // the jog still runs
     rig.driver->move_axis(jog_axis, 0.0);
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(jog_direction, 500));
+    CHECK(rig.st->guide_command_count(jog_axis) == 1);
 }
 
 // A stop that fails may leave the GOTO running on either axis: the MoveAxis reports the failure, and Slewing raises it
