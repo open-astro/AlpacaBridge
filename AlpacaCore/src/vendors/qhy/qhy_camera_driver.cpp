@@ -843,7 +843,7 @@ public:
             ensure_connected();
             gain_state_.value = {};  // A throwing write may already have changed hardware.
         }
-        on_link(link_.load(), [&] { sdk_.set_param(id, control::GAIN, static_cast<double>(gain)); });
+        on_link(link_.load(), id, [&] { sdk_.set_param(id, control::GAIN, static_cast<double>(gain)); });
         const auto applied = read_control(id, control::GAIN, "Gain");
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
@@ -901,20 +901,24 @@ public:
         return session_.image_ready();
     }
 
+    // Once the pulse is over, the newest pulse's failure is raised (the ASCOM async FAQ, #3591) until the next
+    // PulseGuide or a Connect or Disconnect; a pulse that lost the link kept NotConnected with the loss reason.
     bool get_is_pulse_guiding() const override {
-        if (!pulse_guiding_.load()) {
-            return false;
-        }
         // Expiry check and clear under ONE mutex_ hold: an unlocked
         // store(false) after the check could overwrite a concurrent
         // pulse_guide's fresh flag/end-time write and falsely report
         // "not guiding" mid-pulse (Player One camera, PR #119 round 4).
         std::lock_guard<std::mutex> lock(mutex_);
-        if (clock_.now() >= pulse_guiding_end_) {
+        if (pulse_guiding_.load()) {
+            if (clock_.now() < pulse_guiding_end_) {
+                return true;
+            }
             pulse_guiding_.store(false);
-            return false;
         }
-        return true;
+        if (pulse_failure_) {
+            throw AlpacaException(pulse_failure_->second, pulse_failure_->first);
+        }
+        return false;
     }
 
     double get_last_exposure_duration() const override {
@@ -981,7 +985,7 @@ public:
             ensure_connected();
             offset_state_.value = {};
         }
-        on_link(link_.load(), [&] { sdk_.set_param(id, control::OFFSET, static_cast<double>(offset)); });
+        on_link(link_.load(), id, [&] { sdk_.set_param(id, control::OFFSET, static_cast<double>(offset)); });
         const auto applied = read_control(id, control::OFFSET, "Offset");
         std::lock_guard<std::mutex> lock(mutex_);
         ensure_connected();
@@ -1272,11 +1276,13 @@ public:
         uint64_t pulse = 0;
         std::chrono::steady_clock::time_point previous_end;
         bool previous_flag = false;
+        std::optional<std::pair<int, std::string>> previous_failure;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ensure_connected();
             previous_end = pulse_guiding_end_;
             previous_flag = pulse_guiding_.load();
+            previous_failure = std::exchange(pulse_failure_, std::nullopt);
             pulse_guiding_end_ = clock_.now() + std::chrono::milliseconds(duration);
             pulse_guiding_.store(true);
             pulse = ++pulse_count_;
@@ -1293,14 +1299,20 @@ public:
         // pulse the client asked for, so it guides once the SDK call lock frees.
         try {
             pulse_slot_.start([this, cam_id, qhy_dir, dur_ms, pulse, link_word](util::OperationContext&) {
+                std::optional<std::pair<int, std::string>> failure;
                 try {
-                    on_link(link_word, [&] { sdk_.guide(cam_id, qhy_dir, dur_ms); });
+                    on_link(link_word, cam_id, [&] { sdk_.guide(cam_id, qhy_dir, dur_ms); });
+                } catch (const AlpacaException& e) {
+                    failure.emplace(e.error_code(), e.what());
                 } catch (const std::exception& e) {
-                    ALPACA_LOG_WARN("QHY", "PulseGuide worker failed: " + std::string(e.what()));
+                    failure.emplace(AlpacaError::DriverException, e.what());
                 } catch (...) {
-                    ALPACA_LOG_WARN("QHY", "PulseGuide worker failed: non-std exception");
+                    failure.emplace(AlpacaError::DriverException, "QHY pulse guide failed: non-std exception");
                 }
-                clear_pulse_flag(pulse);
+                if (failure) {
+                    ALPACA_LOG_WARN("QHY", "PulseGuide worker failed: " + failure->second);
+                }
+                end_pulse(pulse, std::move(failure));
             });
         } catch (...) {
             // Hand the flag and end time back to the newest older pulse, so a
@@ -1310,6 +1322,7 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             if (pulse == pulse_count_) {
                 pulse_guiding_end_ = previous_end;
+                pulse_failure_ = std::move(previous_failure);
                 --pulse_count_;
                 if (!previous_flag) {
                     pulse_guiding_.store(false);
@@ -1386,7 +1399,7 @@ public:
         // the StartExposure's own DriverException; only ExpQHYCCDSingleFrame and GetQHYCCDSingleFrame must share a
         // thread, and both run in the body.
         request.exposure_us = std::max(duration * 1'000'000.0, minimum_us);
-        on_link(link_.load(), [&] {
+        on_link(link_.load(), request.id, [&] {
             sdk_.set_param(request.id, control::EXPOSURE, request.exposure_us);
 
             // Close mechanical shutter for dark/bias frames if the camera supports it
@@ -1537,7 +1550,7 @@ private:
             read_directly = sdk_.start_single_frame(request.id);
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("QHY", "start_single_frame failed: " + std::string(e.what()));
-            const std::string lost = loss_evidence(link_word, request.id, &e);
+            const std::string lost = settled_loss_evidence(c, link_word, request.id, &e);
             throw AlpacaException(lost.empty() ? "The camera could not start the exposure" : lost,
                                   AlpacaError::DriverException);
         }
@@ -1597,18 +1610,25 @@ private:
         // Fetched here (after Exp, like the sample), not before arming: matches the one sequence QHY ships and
         // validates.
         uint32_t mem_length = 0;
+        bool mem_threw = false;
+        std::string mem_lost;
         try {
             mem_length = sdk_.get_mem_length(request.id);
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("QHY", "get_mem_length failed: " + std::string(e.what()));
-            (void)loss_evidence(link_word, request.id, &e);
+            mem_threw = true;
+            mem_lost = settled_loss_evidence(c, link_word, request.id, &e);
         }
         if (mem_length == 0) {
+            if (!mem_threw) {  // a 0 with no throw is the SDK's failed answer too (#3591)
+                mem_lost = settled_loss_evidence(c, link_word, request.id, nullptr);
+            }
             // ExpQHYCCDSingleFrame DID succeed to get here -- the SDK is armed with nothing left to read it back out.
             // Cancel so this failure does not leave an armed-but-abandoned exposure behind (review finding on PR
             // #201). No later exposure can be armed on this handle yet: a start waits for this body to return.
             cancel_sdk_exposure(request.id, "after a get_mem_length failure");
-            throw AlpacaException("The camera reported no frame buffer for the exposure", AlpacaError::DriverException);
+            throw AlpacaException(mem_lost.empty() ? "The camera reported no frame buffer for the exposure" : mem_lost,
+                                  AlpacaError::DriverException);
         }
         std::vector<uint8_t> buffer(mem_length, 0);
 
@@ -1642,14 +1662,15 @@ private:
         } catch (const std::exception& e) {
             frame_error = e.what();
             ALPACA_LOG_WARN("QHY", "get_single_frame failed: " + frame_error);
-            if (const std::string lost = loss_evidence(link_word, request.id, &e); !lost.empty()) {
+            if (const std::string lost = settled_loss_evidence(c, link_word, request.id, &e); !lost.empty()) {
                 frame_error = lost;
             }
         }
         ALPACA_LOG_DEBUG("QHY", "exposure body: get_single_frame returned ok=" + std::string(ok ? "true" : "false"));
         if (!ok) {
             if (frame_error.empty()) {
-                frame_error = loss_evidence(link_word, request.id, nullptr);  // a bare pull fails the read, no code
+                // A bare pull fails the read with no code, maybe before the SDK drops the camera (#3591).
+                frame_error = settled_loss_evidence(c, link_word, request.id, nullptr);
             }
             throw AlpacaException(frame_error.empty() ? "The camera failed to deliver the frame" : frame_error,
                                   AlpacaError::DriverException);
@@ -1876,9 +1897,11 @@ private:
 
     // Pulse guide. The body clears the flag only for its own pulse
     // (pulse_count_, state lock); the getter self-clears from the end time.
+    // pulse_failure_ (state lock) is the newest pulse's failure, raised by IsPulseGuiding.
     mutable std::atomic<bool> pulse_guiding_{false};  // the const getter self-clears it
     std::chrono::steady_clock::time_point pulse_guiding_end_;
     uint64_t pulse_count_{0};
+    std::optional<std::pair<int, std::string>> pulse_failure_;
     std::mutex pulse_initiator_mutex_;  // pulse_guide() callers; before mutex_
 
     // Issue #1736 (decision 0006): one slot per background body; the exposure
@@ -1980,19 +2003,43 @@ private:
         return detail::unlisted_reason(id);
     }
 
-    // One device call: a removal answer from it is a lost link at once, and the caller gets NotConnected with the
-    // reason.
+    // One device call on camera @p id: a failure that is loss evidence (a removal answer, or any failure from a
+    // camera the SDK no longer lists: a bare pull answers only the generic error, #3591) is a lost link at once, and
+    // the caller gets NotConnected with the reason. Any other failure is rethrown as it is.
     template <typename Fn>
-    auto on_link(util::LostLinkLatch::Word captured, Fn&& fn) -> decltype(fn()) {
+    auto on_link(util::LostLinkLatch::Word captured, const std::string& id, Fn&& fn) -> decltype(fn()) {
         try {
             return fn();
         } catch (const std::exception& e) {
-            if (!util::is_link_loss(e)) {
+            if (loss_evidence(captured, id, &e).empty()) {
                 throw;
             }
-            note_loss(captured, e.what());
             link_.throw_not_connected("Camera not connected");
         }
+    }
+
+    // #3591: the SDK can still list a camera for a moment after a bare pull fails a call (on the rig the frame read
+    // failed 35 ms after the kernel dropped the camera, and the one check then found it listed). The exposure body,
+    // which is where a call fails that soon after a pull, asks again every kListRecheckStep for kListRecheckWindow on
+    // the task clock. A stop ends the wait (decision 0020 rule 4): the body's failure is then dropped anyway. Returns
+    // the loss reason, or "" when the camera is still listed at the end.
+    static constexpr std::chrono::nanoseconds kListRecheckStep = std::chrono::milliseconds(250);
+    static constexpr std::chrono::nanoseconds kListRecheckWindow = std::chrono::seconds(1);
+    std::string settled_loss_evidence(util::CaptureControl& c, util::LostLinkLatch::Word captured,
+                                      const std::string& id, const std::exception* e) {
+        if (std::string lost = loss_evidence(captured, id, e); !lost.empty()) {
+            return lost;
+        }
+        const auto until = clock_.now() + kListRecheckWindow;
+        for (auto now = clock_.now(); now < until; now = clock_.now()) {
+            if (!c.wait_for(std::min(kListRecheckStep, until - now))) {
+                return {};
+            }
+            if (std::string lost = loss_evidence(captured, id, nullptr); !lost.empty()) {
+                return lost;
+            }
+        }
+        return {};
     }
 
     void ensure_exposure_range_valid_locked() const {
@@ -2115,6 +2162,10 @@ private:
         // IsPulseGuiding=true for a freshly reconnected client.
         pulse_guiding_.store(false);
         pulse_guiding_end_ = {};
+        pulse_failure_.reset();
+        // The Disconnect does not join the pulse slot: a body of the old session still inside its guide call is no
+        // longer the newest pulse, so it can neither clear a new pulse's flag nor leave its failure here (#3591).
+        ++pulse_count_;
     }
 
     // Caller holds cooler_off_lifecycle_mutex_; the body never accesses the driver.
@@ -2213,12 +2264,13 @@ private:
         temp_slot_.cancel();
     }
 
-    // The newest pulse owns the flag: when it finishes it clears the flag, even
-    // while older pulses still queue on the SDK call lock.
-    void clear_pulse_flag(uint64_t pulse) {
+    // The newest pulse owns the flag and the kept failure: when it finishes it clears the flag and keeps its
+    // result, even while older pulses still queue on the SDK call lock.
+    void end_pulse(uint64_t pulse, std::optional<std::pair<int, std::string>> failure) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (pulse == pulse_count_) {
             pulse_guiding_.store(false);
+            pulse_failure_ = std::move(failure);
         }
     }
 
@@ -2337,7 +2389,10 @@ private:
         try {
             const auto link_word = link_.load();
             telemetry_slot_.start([this, id, stopped, link_word](util::OperationContext& ctx) {
-                bool ask_list_on_unsupported = true;  // once per run of "unsupported" answers, not every second
+                // The first few polls of a run of "unsupported" answers ask the list, not every second: the SDK can
+                // still list a pulled camera for a moment (#3591).
+                constexpr int kUnsupportedListChecks = 3;
+                int list_checks_left = kUnsupportedListChecks;
                 do {
                     {
                         std::lock_guard<std::mutex> lk(mutex_);
@@ -2358,7 +2413,7 @@ private:
                     double temp_c = 0.0;
                     try {
                         if (sdk_.is_control_available(id, control::CURTEMP)) {
-                            ask_list_on_unsupported = true;
+                            list_checks_left = kUnsupportedListChecks;
                             temp_c = sdk_.get_param(id, control::CURTEMP);
                             have_temp = true;
                             if (temp_c == kParamReadError) {  // the SDK's failed-read answer: a pull or a bad read
@@ -2368,7 +2423,8 @@ private:
                             unsupported = true;
                             // The wrapper answers false for a failed query too, so a pulled camera reads as one
                             // without CURTEMP (#3527).
-                            if (std::exchange(ask_list_on_unsupported, false)) {
+                            if (list_checks_left > 0) {
+                                --list_checks_left;
                                 (void)loss_evidence(link_word, id, nullptr);
                             }
                         }
