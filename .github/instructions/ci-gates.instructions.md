@@ -193,9 +193,10 @@ author must do. Read the docstring before changing a gate.
   `test_target` to use a different executable. The final `compare` job fails if any row failed.
   Otherwise it compares the combined shard reports against the driver's baseline by passing
   one `--report` per shard to `scripts/mutation_survivors.py`. A new driver row needs its triaged
-  baseline in the same PR (docs/development.md, "Mutation testing with Mull"). OnStep, Celestron,
-  Sky-Watcher and ZWO have no rows yet: their test binaries run 13 to 20 minutes, too slow for Mull's
-  one-run-per-mutant within a 360-minute job (#3255, #3274). A manual run accepts a `vendors` input. A step right after checkout (`.github/scripts/mull-memory-check.sh`, tested by `scripts/tests/test_mull_memory_check.py`, #3516) fails a row whose `workers` times `memory_max` is over the runner's memory less a margin the script sets.
+  baseline in the same PR. See [Mutation testing with Mull](../../docs/development.md#mutation-testing-with-mull)
+  for coverage and timing limits. A manual run accepts a `vendors` input. A step right after checkout
+  (`.github/scripts/mull-memory-check.sh`, tested by `scripts/tests/test_mull_memory_check.py`, #3516)
+  fails a row whose `workers` times `memory_max` is over the runner's memory less a margin the script sets.
   `scheduled-failure.yml` watches the workflow by name.
 - **Daily APT install check** (`.github/workflows/apt-install-check.yml`, issue #1360): in a
   `debian:trixie` container it runs the install commands cut out of README.md's Installation

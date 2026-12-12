@@ -214,7 +214,7 @@ Line coverage says a line ran; a mutation run says whether a test fails when the
 [Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
 against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
 WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY, ToupTek and Player One followed. It is not a pull request check.
-Bisque, RemoteAlpaca, Gemini, QHY, WandererAstro and ToupTek run in shards, because one job cannot hold them (#3166, #3259).
+Several drivers run in shards because one job cannot hold them (#3166, #3259, #3546).
 
 #### The weekly job
 
@@ -258,18 +258,22 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so it
   shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if
   it nears 360 minutes.
-- OnStep, Celestron, Sky-Watcher and ZWO have no weekly rows and no baseline yet (#3166, #3255, #3274). Mull runs the whole
-  single-vendor test binary once per mutant, and those binaries took 13 to 20 minutes each (803 s OnStep, 935 s
-  Celestron, 1205 s Sky-Watcher on a 12-core x86_64 host with the clang 18 Mull flags; OnStep did 2091 mutants in
-  28.8 h on 20 workers). About 350 mutants per shard on 4 workers need about 19 h, far past the 360-minute hosted
-  job limit, and a job that times out writes no report. Add rows for them only once their binaries are faster or a
-  shard fits the limit.
-  #3274 cut the OnStep-only binary to about 439 s on an arm64 board (a 50 ms TCP read slice in the test binary,
-  faster slow cases, and `CaseWatchdog` so a case a mutant hangs aborts instead of timing out). A full run of its
-  3239 mutants on two arm64 boards at 64 workers each took 210 and 206 minutes with one timeout, about two thirds
-  of ten 330-minute hosted rows at 16 workers by SynScan's board-to-runner ratio. Its rows wait for a baseline:
-  about 1035 survivors are untriaged.
-  A manual run takes a `vendors` input (space-separated vendor names, empty for every row); a row of another
+- OnStep (#3546) uses five rows for the telescope and five for the protocol, accessories and catalog.
+  Each uses 16 workers, 768M per test and a 330-minute job limit. The build enables libstdc++ assertions.
+  These catch invalid indices in the two axis flags and the status string, where an unchecked read could
+  previously succeed by chance. The clean test binary took about 7.5 minutes on arm64 after #3544.
+  The split uses elapsed time for each mutation. A row with a timeout reserves ten clean runs of wall time
+  even if that mutation starts last. The descriptor assignment and poll cancellation mutations hit this
+  deadline on arm64. Check the first hosted run before relying on the board estimates.
+  When two runs disagree, replay the instrumented test binary with the full Elements mutant ID set to
+  `1` in its environment. The generated code can omit a temporary destructor on the same line as the
+  call named in the report. Deleting that call by hand can give a different result (#3418).
+  For example, a tracking update and a switch link check survived in some runs and failed in others.
+  Recheck the failing assertion or crash before pruning an entry with conflicting results.
+- Celestron, Sky-Watcher and ZWO still need faster tests or smaller shards before they can run weekly
+  (#3166, #3255, #3274). The original Celestron and Sky-Watcher trials took 935 and 1205 seconds per
+  test binary. A job that reaches the hosted time limit writes no report.
+- A manual run takes a `vendors` input (space-separated vendor names, empty for every row). A row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
 - The Gemini power hub protocol and flat panel driver shards enable libstdc++ assertions to detect
