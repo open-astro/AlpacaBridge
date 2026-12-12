@@ -92,7 +92,52 @@ std::vector<int> PwmGpioMiscBackend::open(const std::string& device_path, const 
         kernel_indices_.push_back(kKernelIndexDcPortBase + static_cast<int>(line));
     }
     initialized_.assign(lines.size(), false);
-    return {};
+    // Stock pwm_gpio.ko: its GET_LEVEL answers the module's own last-write cache (0 at boot), not the pad, so no
+    // level is read and the engine keeps its "on" cache (class comment).
+    if (abi_ != PwmGpioAbi::Compat) {
+        return {};
+    }
+    std::vector<int> levels = read_levels_compat();
+    if (!levels.empty()) {
+        std::string text;
+        for (std::size_t i = 0; i < levels.size(); ++i) {
+            text += (i == 0 ? "" : ", ") + std::string("kernel index ") + std::to_string(kernel_indices_[i]) +
+                    (levels[i] != 0 ? " on" : " off");
+        }
+        ALPACA_LOG_INFO(kLogCategory, "'" + device_path + "': port levels at open: " + text);
+    }
+    return levels;
+}
+
+// pwm_gpio_compat: PWM_GPIO_ABI_GET_LEVEL reads each pad (gpiod_get_value) and writes nothing, so a connect reports
+// what each port is doing (#3567). Validated read-only on the RK3568 rig on 2026-12-12: every index answered its
+// /sys/kernel/debug/gpio level, the USB-enable lines AlpacaBridge never writes included, so a line needs no
+// SET_MODE first. All or nothing: SoftPwmPorts refuses a vector shorter than its lines, so one failed or
+// out-of-range read returns none, the Connect still succeeds, and the engine keeps each port's last known level, as
+// on stock: "on" before any read or client write, else what the last connection left.
+std::vector<int> PwmGpioMiscBackend::read_levels_compat() {
+    std::vector<int> levels;
+    levels.reserve(kernel_indices_.size());
+    for (const int kernel_index : kernel_indices_) {
+        gpio_level_t level{};
+        level.index = kernel_index;
+        level.level = -1;
+        if (::ioctl(fd_, PWM_GPIO_ABI_GET_LEVEL, &level) != 0) {
+            const int err = errno;
+            ALPACA_LOG_WARN(kLogCategory, "PWM_GPIO_ABI_GET_LEVEL failed on kernel index " +
+                                              std::to_string(kernel_index) + ": " + util::errno_string(err) +
+                                              "; keeping each port's last known level");
+            return {};
+        }
+        if (level.level < 0) {
+            ALPACA_LOG_WARN(kLogCategory, "PWM_GPIO_ABI_GET_LEVEL answered " + std::to_string(level.level) +
+                                              " on kernel index " + std::to_string(kernel_index) +
+                                              "; keeping each port's last known level");
+            return {};
+        }
+        levels.push_back(level.level != 0 ? 1 : 0);
+    }
+    return levels;
 }
 
 bool PwmGpioMiscBackend::write(std::size_t line_index, bool high) {

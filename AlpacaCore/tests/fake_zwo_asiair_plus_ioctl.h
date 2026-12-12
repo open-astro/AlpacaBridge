@@ -22,26 +22,33 @@
 // chosen by ioctl_stub().module (pwm_gpio.h has both numberings):
 // - StubModule::Legacy, ZWO's stock pwm_gpio.ko as the legacy decode sees it: answers PWM_GPIO_SET_MODE,
 //   PWM_GPIO_ENABLE and PWM_GPIO_SET_LEVEL and records each SET_LEVEL. Raw SET_LEVEL polarity is the legacy path's:
-//   0 = ON, 1 = OFF.
+//   0 = ON, 1 = OFF. PWM_GPIO_GET_LEVEL answers stock's last-write cache (the index's last raw SET_LEVEL, 0 before
+//   one), not a pad: what makes GET_LEVEL useless on stock (zwo.instructions.md).
 // - StubModule::Compat, the OpenAstro image's pwm_gpio_compat (corrected numbering, from its disassembly): answers
 //   every 'C' ioctl on the device. PWM_GPIO_ABI_SET_MODE takes index 0..11 and mode 1 or 2, else EINVAL;
-//   PWM_GPIO_ABI_SET_LEVEL takes index 0..11, else EINVAL, and records the level (1 = ON, 0 = OFF); every other
-//   command, the legacy codes among them, is refused with EINVAL and recorded in `refused`.
+//   PWM_GPIO_ABI_SET_LEVEL takes index 0..11, else EINVAL, records the level (1 = ON, 0 = OFF) and drives that
+//   index's pad; PWM_GPIO_ABI_GET_LEVEL takes index 0..11, else EINVAL, and answers the pad (`pad`, `default_pad`
+//   for one never set: 1, the ports on as a board boots them); every other command, the legacy codes among them, is
+//   refused with EINVAL and recorded in `refused`.
 // The backend picks its numbering from the device's sysfs driver link (detect_pwm_gpio_abi), which a StubDeviceFile
 // models with a fake /sys/dev/char tree passed through create_zwo_asiair_plus_switch's sysfs overload. A plain temp
 // file is not a character device, so a compat case opens /dev/null (`char_device`), which any user can open.
 //
 // KNOWN PARITY GAPS (prefer closing a gap):
-// - Legacy: PWM_GPIO_GET_LEVEL and every other ioctl go to the real ioctl() and fail on a plain file (ENOTTY), and the
+// - Legacy: every ioctl but those four goes to the real ioctl() and fails on a plain file (ENOTTY), and the
 //   stub accepts the legacy SET_LEVEL code before SET_MODE and ENABLE. The field-validated stock stream always sends
 //   those two first; what stock does otherwise is unverified under the corrected numbering (pwm_gpio.h). The legacy
 //   cases pin the order instead (set_modes, enables, calls).
-// - Compat, harsher than the module: the real one answers GET_LEVEL, LEVEL_GET (the legacy SET_MODE code),
-//   GET_CONFIG, SET_CONFIG, PWM_ENABLE and PWM_DISABLE (the legacy ENABLE code), and ENOTTY for an unknown 'C' code;
-//   the stub refuses all of them with EINVAL, since the GPIO path must send none. It does not model the module's
-//   PWM, its index 2 input line (SET_LEVEL there is EPERM) or SET_MODE(GPIO) stopping a running PWM.
+// - Compat, harsher than the module: the real one answers LEVEL_GET (the legacy SET_MODE code), GET_CONFIG,
+//   SET_CONFIG, PWM_ENABLE and PWM_DISABLE (the legacy ENABLE code), and ENOTTY for an unknown 'C' code; the stub
+//   refuses all of them with EINVAL, since the GPIO path must send none. It does not model the module's PWM, its
+//   index 2 input line (SET_LEVEL there is EPERM; on the RK3568 rig GET_LEVEL there is EINVAL, the button line being
+//   disabled) or SET_MODE(GPIO) stopping a running PWM. A pad holds whatever a test or a SET_LEVEL put there, so a
+//   test can make GET_LEVEL answer a value the module never would (a negative or a 2).
 // - The compat device is /dev/null, not a 10:55 misc node; the sysfs tree is keyed by its real major:minor.
 
+#include <atomic>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdint>
 #include <map>
@@ -63,12 +70,14 @@ inline constexpr unsigned long kLegacySetMode = 0x40084307UL;   // PWM_GPIO_SET_
 inline constexpr unsigned long kAbiSetMode = 0x40084302UL;      // PWM_GPIO_ABI_SET_MODE
 inline constexpr unsigned long kAbiPwmEnable = 0x40044305UL;    // PWM_GPIO_ABI_PWM_ENABLE
 inline constexpr unsigned long kAbiSetLevel = 0x40084308UL;     // PWM_GPIO_ABI_SET_LEVEL
+inline constexpr unsigned long kGetLevel = 0x80084301UL;        // PWM_GPIO_GET_LEVEL = PWM_GPIO_ABI_GET_LEVEL
 
 // One ioctl the stub answered or refused.
 struct IoctlCall {
     unsigned long request = 0;
     std::int32_t index = -1;  // the argument's first field (every command's is the kernel index)
-    std::int32_t value = 0;   // its second field for a {index, level} or {index, mode} argument, else 0
+    std::int32_t value = 0;   // its second field for a {index, level} or {index, mode} argument (GET_LEVEL: the
+                              // level answered), else 0
     bool refused = false;     // answered -1 (EINVAL)
     bool operator==(const IoctlCall&) const = default;
 };
@@ -81,13 +90,21 @@ struct IoctlStub {
     std::vector<std::int32_t> levels;                 // raw level of each accepted SET_LEVEL, in order
     std::map<std::int32_t, std::int32_t> last_level;  // kernel index -> raw level of its last SET_LEVEL
     int off_writes = 0;                               // logical OFF SET_LEVELs: raw 1 on Legacy, raw 0 on Compat
-    int requests = 0;                                 // every stubbed ioctl, refused ones included
+    int requests = 0;                                 // every stubbed ioctl, refused ones and reads included
     std::vector<std::int32_t> set_modes;              // Legacy: kernel index of each SET_MODE, in order
     std::vector<std::int32_t> enables;                // Legacy: kernel index of each ENABLE, in order
     std::vector<IoctlCall> calls;                     // every stubbed ioctl, in order
     std::vector<unsigned long> refused;               // Compat: the request code of each refused ioctl
-    unsigned long fail_request = 0;                   // a request answered -1 (EIO) with no effect; 0 = none (#2895)
+    std::map<std::int32_t, std::int32_t> pad;         // Compat: kernel index -> its pad, as SET_LEVEL or a test left it
+    std::int32_t default_pad = 1;                     // Compat: the pad of an index `pad` does not name
+    unsigned long fail_request = 0;  // a request answered -1 (fail_errno) with no effect; 0 = none (#2895)
+    int fail_errno = EIO;            // the errno of a failed request
+    std::int32_t fail_index = -1;    // fail_request fails on this kernel index only; -1 = every index
+    std::atomic<std::int64_t> get_level_hold_ms{0};  // a GET_LEVEL of kernel index 4 waits this long (connect_hold)
 };
+
+// The ioctl calls that write: everything in @p calls but GET_LEVEL reads.
+std::vector<IoctlCall> writes_in(const std::vector<IoctlCall>& calls);
 
 IoctlStub& ioctl_stub();
 

@@ -11,11 +11,14 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/power_port_state_store.h>
 #include <alpacacore/vendor/zwo/zwo_asiair_plus_switch_driver.h>
 #include <alpacacore/version.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -26,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -36,8 +40,9 @@
 #include "fake_zwo_asiair_plus_ioctl.h"
 #include "power_port_test_dir.h"
 
-// The backend's PWM_GPIO_SET_MODE, ENABLE and SET_LEVEL writes land in the ioctl stub of fake_zwo_asiair_plus_ioctl.h
-// when the device path is a StubDeviceFile; the default /dev/pwm-gpio-misc still reaches the real ioctl().
+// The backend's PWM_GPIO_SET_MODE, ENABLE and SET_LEVEL writes, and its compat GET_LEVEL reads, land in the ioctl stub
+// of fake_zwo_asiair_plus_ioctl.h when the device path is a StubDeviceFile; the default /dev/pwm-gpio-misc still
+// reaches the real ioctl().
 namespace {
 
 using alpacacore::test::ioctl_stub;
@@ -569,7 +574,7 @@ TEST_CASE("ZWO ASIAIR Plus Switch Driver - every ISwitchV3 member answers while 
         CHECK(driver->get_switch_step(i) == 1.0);
         CHECK(driver->get_state_change_complete(i));
         CHECK(driver->get_switch_name(i) == "Port " + std::to_string(i + 1));
-        // The module cannot read its pads, so the connect keeps the "on" cache (ascom-contract GPIO rules).
+        // The stock module cannot read its pads, so the connect keeps the "on" cache (ascom-contract GPIO rules).
         CHECK(driver->get_switch(i));
     }
     CHECK(driver->get_switch_value(0) == 1.0);
@@ -651,11 +656,13 @@ using alpacacore::test::IoctlCall;
 using alpacacore::test::kAbiPwmEnable;
 using alpacacore::test::kAbiSetLevel;
 using alpacacore::test::kAbiSetMode;
+using alpacacore::test::kGetLevel;
 using alpacacore::test::kLegacyEnable;
 using alpacacore::test::kLegacySetLevel;
 using alpacacore::test::kLegacySetMode;
 using alpacacore::test::StubDeviceOptions;
 using alpacacore::test::StubModule;
+using alpacacore::test::writes_in;
 
 std::unique_ptr<alpacacore::SwitchDriver> make_on(const StubDeviceFile& device,
                                                   alpacacore::vendor::zwo::AsiairPlusSwitchConfig cfg =
@@ -670,7 +677,33 @@ std::vector<IoctlCall> stub_calls() {
     return st.calls;
 }
 
+// What a compat open() sends (#3567): one GET_LEVEL per DC port, kernel indices 4..7, each answering the pad (the
+// stub's default pad is 1, ON).
+std::vector<IoctlCall> compat_open_reads(std::int32_t p4 = 1, std::int32_t p5 = 1, std::int32_t p6 = 1,
+                                         std::int32_t p7 = 1) {
+    return {{kGetLevel, 4, p4, false}, {kGetLevel, 5, p5, false}, {kGetLevel, 6, p6, false}, {kGetLevel, 7, p7, false}};
+}
+
+std::vector<IoctlCall> concat(std::vector<IoctlCall> a, const std::vector<IoctlCall>& b) {
+    a.insert(a.end(), b.begin(), b.end());
+    return a;
+}
+
+void set_pad(std::int32_t kernel_index, std::int32_t level) {
+    auto& st = ioctl_stub();
+    std::lock_guard<std::mutex> lock(st.m);
+    st.pad[kernel_index] = level;
+}
+
+std::int32_t pad_of(std::int32_t kernel_index) {
+    auto& st = ioctl_stub();
+    std::lock_guard<std::mutex> lock(st.m);
+    const auto it = st.pad.find(kernel_index);
+    return it != st.pad.end() ? it->second : st.default_pad;
+}
+
 // The legacy stream for a first ON write to DC port 1 (kernel index 4): SET_MODE(GPIO), ENABLE, SET_LEVEL(raw 0).
+// Stock open() reads nothing, so it is the whole stream.
 const std::vector<IoctlCall> kLegacyFirstOnPort1 = {
     {kLegacySetMode, 4, 1, false},
     {kLegacyEnable, 4, 0, false},
@@ -703,13 +736,13 @@ std::vector<IoctlCall> calls_of_one_write(const StubDeviceOptions& options, int 
 TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: ON sends SET_MODE(GPIO), then SET_LEVEL(1)",
           "[zwo][switch][asiair-plus][unit][compat]") {
     CHECK(calls_of_one_write(compat_device(), 0, true) ==
-          std::vector<IoctlCall>{{kAbiSetMode, 4, 1, false}, {kAbiSetLevel, 4, 1, false}});
+          concat(compat_open_reads(), {{kAbiSetMode, 4, 1, false}, {kAbiSetLevel, 4, 1, false}}));
 }
 
 TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: OFF sends SET_LEVEL(0)",
           "[zwo][switch][asiair-plus][unit][compat]") {
     CHECK(calls_of_one_write(compat_device(), 1, false) ==
-          std::vector<IoctlCall>{{kAbiSetMode, 5, 1, false}, {kAbiSetLevel, 5, 0, false}});
+          concat(compat_open_reads(), {{kAbiSetMode, 5, 1, false}, {kAbiSetLevel, 5, 0, false}}));
 }
 
 TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: no PWM ENABLE or other command reaches the module",
@@ -731,7 +764,7 @@ TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: no PWM ENABLE or oth
     REQUIRE_FALSE(calls.empty());
     for (const auto& call : calls) {
         CHECK(call.request != kAbiPwmEnable);
-        CHECK((call.request == kAbiSetMode || call.request == kAbiSetLevel));
+        CHECK((call.request == kAbiSetMode || call.request == kAbiSetLevel || call.request == kGetLevel));
         CHECK_FALSE(call.refused);
     }
 }
@@ -747,30 +780,38 @@ TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: SET_MODE once per li
     driver->set_switch(0, false);
     driver->set_switch(2, true);
     driver->set_connected(false);
-    CHECK(stub_calls() == std::vector<IoctlCall>{
-                              {kAbiSetMode, 4, 1, false},
-                              {kAbiSetLevel, 4, 0, false},
-                              {kAbiSetLevel, 4, 1, false},
-                              {kAbiSetLevel, 4, 0, false},
-                              {kAbiSetMode, 6, 1, false},
-                              {kAbiSetLevel, 6, 1, false},
-                          });
-    // A new open() starts over: the module is told the mode again before the line's next level.
+    CHECK(stub_calls() == concat(compat_open_reads(), {
+                                                          {kAbiSetMode, 4, 1, false},
+                                                          {kAbiSetLevel, 4, 0, false},
+                                                          {kAbiSetLevel, 4, 1, false},
+                                                          {kAbiSetLevel, 4, 0, false},
+                                                          {kAbiSetMode, 6, 1, false},
+                                                          {kAbiSetLevel, 6, 1, false},
+                                                      }));
+    // A new open() starts over: it reads the levels the writes left, and the module is told the mode again before the
+    // line's next level.
     {
         auto& st = ioctl_stub();
         std::lock_guard<std::mutex> lock(st.m);
         st.calls.clear();
     }
     driver->set_connected(true);
+    CHECK_FALSE(driver->get_switch(0));  // read back off, as the last write left it
     driver->set_switch(0, true);
     driver->set_connected(false);
-    CHECK(stub_calls() == std::vector<IoctlCall>{{kAbiSetMode, 4, 1, false}, {kAbiSetLevel, 4, 1, false}});
+    CHECK(stub_calls() ==
+          concat(compat_open_reads(0, 1, 1, 1), {{kAbiSetMode, 4, 1, false}, {kAbiSetLevel, 4, 1, false}}));
 }
 
-// Decision 0021 rule 1 and the RK3568 open() rule (zwo.instructions.md): a connect touches no kernel-side state.
-TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: connect and disconnect write nothing",
+// Decision 0021 rule 1 and the RK3568 open() rule (zwo.instructions.md): a connect reads each port (#3567) and
+// writes nothing. A PWM port the read armed is settled at close at the level it holds, so no pad changes either way.
+// Falsified by: pwm_gpio_misc_backend.cpp open() returning no levels on Compat (ports 2 and 4 read on), or
+// read_levels_compat() writing a level (a SET_LEVEL among the connect's calls).
+TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: connect reads each port's pad, and no pad changes",
           "[zwo][switch][asiair-plus][unit][compat][power-on]") {
     StubDeviceFile device(compat_device());
+    set_pad(5, 0);
+    set_pad(7, 0);
     auto cfg = alpacacore::vendor::zwo::default_asiair_plus_rk3568_config();
     cfg.ports[3].pwm_enabled = true;
     auto driver = make_on(device, cfg);
@@ -778,21 +819,143 @@ TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: connect and disconne
     REQUIRE(driver->get_connected());
     CHECK(device.open_fds() == 1);
     auto& st = ioctl_stub();
-    int requests = 0;
+    std::vector<IoctlCall> at_connect;
     {
         // Bounded wait for a write that must not come (a PWM worker's first pass is immediate).
         std::unique_lock<std::mutex> lock(st.m);
-        st.cv.wait_for(lock, std::chrono::milliseconds(300), [&] { return st.requests > 0; });
-        requests = st.requests;
+        st.cv.wait_for(lock, std::chrono::milliseconds(300), [&] { return !writes_in(st.calls).empty(); });
+        at_connect = st.calls;
     }
-    for (int i = 0; i < 4; ++i) {
-        CHECK(driver->get_switch(i));  // the "on" cache: nothing was read either
-    }
+    CHECK(at_connect == compat_open_reads(1, 0, 1, 0));
+    CHECK(driver->get_switch(0));
+    CHECK_FALSE(driver->get_switch(1));
+    CHECK(driver->get_switch(2));
+    CHECK_FALSE(driver->get_switch(3));
+    CHECK(driver->get_switch_value(3) == 0.0);  // a PWM port reads its steady duty
     driver->set_connected(false);
     CHECK(device.open_fds() == 0);
-    CHECK(requests == 0);
-    std::lock_guard<std::mutex> lock(st.m);
-    CHECK(st.requests == 0);
+    CHECK(pad_of(4) == 1);
+    CHECK(pad_of(5) == 0);
+    CHECK(pad_of(6) == 1);
+    CHECK(pad_of(7) == 0);
+    // Only the armed PWM port is settled, at the level it read: its first write since the open.
+    CHECK(writes_in(stub_calls()) == std::vector<IoctlCall>{{kAbiSetMode, 7, 1, false}, {kAbiSetLevel, 7, 0, false}});
+}
+
+// #3567, the rig's case: a port turned off, then a service restart (a new driver on the same device). Before the fix
+// the new driver read every port on while port 2 was off.
+// Falsified by: pwm_gpio_misc_backend.cpp open() returning no levels on Compat (port 2 reads on after the restart).
+TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: a port turned off reads off after a restart",
+          "[zwo][switch][asiair-plus][unit][compat][power-on]") {
+    alpacacore::test::TempPowerPortDir dir;
+    StubDeviceFile device(compat_device());
+    {
+        auto driver = make_on(device);
+        driver->set_connected(true);
+        driver->set_switch(1, false);
+        driver->set_connected(false);
+    }
+    auto restarted = make_on(device);
+    restarted->set_connected(true);
+    CHECK(restarted->get_switch(0));
+    CHECK_FALSE(restarted->get_switch(1));
+    CHECK(restarted->get_switch(2));
+    CHECK(restarted->get_switch(3));
+    restarted->set_connected(false);
+}
+
+// A level the module will not give keeps the old behaviour, the "on" cache, and the Connect: SoftPwmPorts refuses a
+// shorter vector, so the read is all or nothing.
+// Falsified by: pwm_gpio_misc_backend.cpp read_levels_compat() skipping a failed read in place of returning none (the
+// Connect fails on the short vector), or throwing on it (the Connect fails).
+TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: a failed level read keeps the on cache and the Connect",
+          "[zwo][switch][asiair-plus][unit][compat][power-on]") {
+    StubDeviceFile device(compat_device());
+    set_pad(5, 0);
+    {
+        auto& st = ioctl_stub();
+        std::lock_guard<std::mutex> lock(st.m);
+        st.fail_request = kGetLevel;
+        st.fail_index = 6;
+        st.fail_errno = EIO;
+    }
+    std::atomic<int> warnings{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.find("PWM_GPIO_ABI_GET_LEVEL failed on kernel index 6") != std::string_view::npos) {
+            ++warnings;
+        }
+    });
+    auto driver = make_on(device);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    for (int i = 0; i < 4; ++i) {
+        CHECK(driver->get_switch(i));  // port 2 too: no level was taken
+    }
+    CHECK(warnings.load() == 1);
+    CHECK(writes_in(stub_calls()).empty());
+    driver->set_connected(false);
+}
+
+// A connect whose read fails after one that read: the 30 % close kept for a reconnect is reported at the level close
+// settled (100), not as a duty no worker drives, and nothing is written.
+// Falsified by: soft_pwm_ports.cpp open() without the partial-duty collapse on an unread line (the port reports 30).
+TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: a failed read after a kept duty reports the settled level",
+          "[zwo][switch][asiair-plus][unit][compat][power-on]") {
+    alpacacore::test::TempPowerPortDir dir;
+    StubDeviceFile device(compat_device());
+    auto cfg = alpacacore::vendor::zwo::default_asiair_plus_rk3568_config();
+    cfg.ports[3].pwm_enabled = true;
+    auto driver = make_on(device, cfg);
+    driver->set_connected(true);
+    driver->set_switch_value(3, 30.0);
+    driver->set_connected(false);
+    REQUIRE(pad_of(7) == 1);  // duty 30 settles ON
+    auto& st = ioctl_stub();
+    {
+        std::lock_guard<std::mutex> lock(st.m);
+        st.fail_request = kGetLevel;
+        st.fail_index = 5;
+        st.calls.clear();
+    }
+    driver->set_connected(true);
+    CHECK(driver->get_switch_value(3) == 100.0);
+    {
+        // Bounded wait for a write that must not come: the port is unarmed.
+        std::unique_lock<std::mutex> lock(st.m);
+        CHECK_FALSE(st.cv.wait_for(lock, std::chrono::milliseconds(300), [&] { return !writes_in(st.calls).empty(); }));
+    }
+    driver->set_connected(false);
+    CHECK(writes_in(stub_calls()).empty());
+}
+
+// Decision 0021: a cache whose steady level matches the line is kept, so a reconnect resumes a PWM duty, as on the
+// libgpiod boards. Close settled the 50 % port ON; the reconnect reads 1 and keeps 50.
+// Falsified by: pwm_gpio_misc_backend.cpp open() returning no levels on Compat (the reconnect reports the 100 close
+// wrote into the cache and sends no edge).
+TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: a reconnect keeps a partial duty and resumes it",
+          "[zwo][switch][asiair-plus][unit][compat]") {
+    alpacacore::test::TempPowerPortDir dir;
+    StubDeviceFile device(compat_device());
+    auto cfg = alpacacore::vendor::zwo::default_asiair_plus_rk3568_config();
+    cfg.ports[3].pwm_enabled = true;
+    auto driver = make_on(device, cfg);
+    driver->set_connected(true);
+    driver->set_switch_value(3, 50.0);
+    driver->set_connected(false);
+    CHECK(pad_of(7) == 1);  // duty 50 settles ON
+    auto& st = ioctl_stub();
+    int off_before = 0;
+    {
+        std::lock_guard<std::mutex> lock(st.m);
+        off_before = st.off_writes;
+    }
+    driver->set_connected(true);
+    CHECK(driver->get_switch_value(3) == 50.0);
+    {
+        std::unique_lock<std::mutex> lock(st.m);
+        CHECK(st.cv.wait_for(lock, std::chrono::seconds(5), [&] { return st.off_writes > off_before; }));
+    }
+    driver->set_connected(false);
 }
 
 TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: soft-PWM edges are SET_LEVEL only and close settles ON",
@@ -812,7 +975,7 @@ TEST_CASE("ZWO ASIAIR Plus Switch Driver - pwm_gpio_compat: soft-PWM edges are S
             st.cv.wait_for(lock, std::chrono::seconds(5), [&] { return st.off_writes >= 2 && st.levels.size() >= 4; }));
     }
     driver->set_connected(false);
-    const auto calls = stub_calls();
+    const auto calls = writes_in(stub_calls());
     REQUIRE(calls.size() >= 5);
     CHECK(calls.front() == IoctlCall{kAbiSetMode, 7, 1, false});
     for (std::size_t i = 1; i < calls.size(); ++i) {
@@ -905,6 +1068,35 @@ TEST_CASE("ZWO ASIAIR Plus pwm_gpio backend - a refused SET_MODE, ENABLE or SET_
     CHECK_FALSE(write_with_failing(legacy, alpacacore::test::kLegacySetLevel));
     CHECK_FALSE(write_with_failing(alpacacore::test::compat_device(), alpacacore::test::kAbiSetMode));
     CHECK_FALSE(write_with_failing(alpacacore::test::compat_device(), alpacacore::test::kAbiSetLevel));
+}
+
+// #3567: what open() reports. pwm_gpio_compat's GET_LEVEL reads the pad, so open() answers one 0/1 level per line in
+// the order given; a value the module should never give (negative) is treated as a failed read; stock's GET_LEVEL is
+// its last-write cache (0 at boot), so on stock open() reads nothing at all.
+// Falsified by: pwm_gpio_misc_backend.cpp read_levels_compat() pushing level.level unnormalised (2 is returned), or
+// without the negative check (the -5 pad reads as on and four levels are returned), or open() reading on Legacy too
+// (stock's cache answers four zeros).
+TEST_CASE("ZWO ASIAIR Plus pwm_gpio backend - open() reports compat pads as 0 or 1, and nothing on stock",
+          "[zwo][switch][asiair-plus][unit][compat]") {
+    {
+        StubDeviceFile dev(alpacacore::test::compat_device());
+        set_pad(5, 0);
+        set_pad(6, 2);
+        alpacacore::vendor::zwo::PwmGpioMiscBackend backend(dev.sysfs_root());
+        CHECK(backend.open(dev.path, {0, 1, 2, 3}) == std::vector<int>{1, 0, 1, 1});
+        CHECK(writes_in(stub_calls()).empty());
+        backend.close();
+        set_pad(6, -5);
+        CHECK(backend.open(dev.path, {0, 1, 2, 3}).empty());
+        backend.close();
+        CHECK(backend.open(dev.path, {3, 1}) == std::vector<int>{1, 0});  // in the order given
+    }
+    {
+        StubDeviceFile dev;  // stock pwm_gpio.ko
+        alpacacore::vendor::zwo::PwmGpioMiscBackend backend(dev.sysfs_root());
+        CHECK(backend.open(dev.path, {0, 1, 2, 3}).empty());
+        CHECK(stub_calls().empty());
+    }
 }
 
 TEST_CASE("ZWO ASIAIR Plus pwm_gpio backend - an unknown line, a closed backend and a missing device",

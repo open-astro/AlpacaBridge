@@ -66,9 +66,13 @@ PwmGpioAbi detect_pwm_gpio_abi(int fd, const std::string& sysfs_dev_char_root, s
 //   module's own PWM mode is broken (SET_MODE(PWM) drops the pad), so every port, PWM-configured or not, is
 //   driven as GPIO.
 //
-// - Compat (pwm_gpio_compat). The first write to a line since open() sends PWM_GPIO_ABI_SET_MODE(GPIO), which only
-//   records the mode; every write sends PWM_GPIO_ABI_SET_LEVEL, level 1 = ON, 0 = OFF. No PWM_ENABLE is ever sent
-//   (it starts the module's own soft-PWM). open() is read-only here too.
+// - Compat (pwm_gpio_compat). open() reads each line with PWM_GPIO_ABI_GET_LEVEL, which on this module reads the
+//   pad, and reports the levels (1 = ON), so the engine follows what each port is doing; a read is the only ioctl
+//   open() sends, and it writes nothing. One failed read reports no levels, and the engine keeps each port's last known
+//   level, as on stock. The first
+//   write to a line since open() sends PWM_GPIO_ABI_SET_MODE(GPIO), which only records the mode; every write sends
+//   PWM_GPIO_ABI_SET_LEVEL, level 1 = ON, 0 = OFF. No PWM_ENABLE is ever sent (it starts the module's own
+//   soft-PWM).
 class PwmGpioMiscBackend final : public util::GpioLineBackend {
 public:
     // @p sysfs_dev_char_root is where open() looks the device's driver up (kSysfsDevChar; a test points it at a
@@ -89,6 +93,7 @@ public:
 private:
     bool write_legacy(std::size_t line_index, bool high);
     bool write_compat(std::size_t line_index, bool high);
+    std::vector<int> read_levels_compat();  // one 0/1 level per opened line, or none when a read fails
 
     std::string sysfs_dev_char_root_;
     PwmGpioAbi abi_ = PwmGpioAbi::Legacy;  // chosen at open()

@@ -31,8 +31,9 @@ class GpioLineBackend {
 public:
     // Claims @p lines as outputs on @p device_path and changes none of them (decision 0021).
     // Returns the level each line holds now, 0 or 1, in the order given; a backend that
-    // cannot read its lines (the RK3568's GET_LEVEL reports the module's cache, not the
-    // pad) returns an empty vector, and the engine keeps its cached "on". Throws
+    // cannot read its lines (the RK3568 on ZWO's stock pwm_gpio.ko, whose GET_LEVEL reports
+    // the module's cache, not the pad) returns an empty vector, and the engine keeps its
+    // cached "on". Throws
     // AlpacaException (NotConnected when the device cannot be had) and holds nothing then.
     virtual std::vector<int> open(const std::string& device_path, const std::vector<unsigned int>& lines) = 0;
 

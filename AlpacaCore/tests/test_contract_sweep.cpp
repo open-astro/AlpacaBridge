@@ -2301,7 +2301,8 @@ Tier2Host tier2_host_zwo_switch_asiair() {
 }
 
 // The ASIAIR Plus (RK3568) over the ioctl stub playing pwm_gpio_compat (fake_zwo_asiair_plus_ioctl.h); a device that
-// does not exist fails the connect.
+// does not exist fails the connect. A compat open() reads each port with GET_LEVEL (#3567), and the stub holds the
+// first read, so Connecting is observable.
 Tier2Host tier2_host_zwo_switch_asiair_plus() {
     Tier2Host h{"zwo_switch_asiair_plus",
                 "zwo",
@@ -2310,14 +2311,12 @@ Tier2Host tier2_host_zwo_switch_asiair_plus() {
                 DeviceType::Switch,
                 "zwo_switch_asiair_plus",
                 {},
-                false,
+                true,
                 {},
                 ""};
-    h.connecting_unobservable =
-        "PwmGpioMiscBackend::open() (pwm_gpio_misc_backend.cpp) only opens the device and reads its sysfs driver link; "
-        "it sends no ioctl, so the stub of fake_zwo_asiair_plus_ioctl.h has no connect call to hold";
-    h.connectable = [](bool) {
+    h.connectable = [](bool hold) {
         auto device = std::make_shared<alpacacore::test::StubDeviceFile>(alpacacore::test::compat_device());
+        alpacacore::test::ioctl_stub().get_level_hold_ms.store(hold ? kHold.count() : 0);
         return host_over(device, [](const alpacacore::test::StubDeviceFile& f) -> std::unique_ptr<AlpacaDriver> {
             auto config = alpacacore::vendor::zwo::default_asiair_plus_rk3568_config();
             config.device_path = f.path;

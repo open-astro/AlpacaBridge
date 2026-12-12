@@ -119,10 +119,15 @@ bool is_legacy_request(unsigned long request) {
     return request == kLegacySetLevel || request == kLegacySetMode || request == kLegacyEnable;
 }
 
-// The stock module as the legacy decode sees it: every one of its three commands is accepted.
-int legacy_ioctl_locked(IoctlStub& st, unsigned long request, const std::int32_t* arg) {
+// The stock module as the legacy decode sees it: every one of its three commands is accepted, and GET_LEVEL answers
+// its last-write cache (0 before a write), whatever the pad.
+int legacy_ioctl_locked(IoctlStub& st, unsigned long request, std::int32_t* arg) {
     IoctlCall call{request, arg[0], 0, false};
-    if (request == kLegacySetMode) {
+    if (request == kGetLevel) {
+        const auto it = st.last_level.find(arg[0]);
+        arg[1] = it != st.last_level.end() ? it->second : 0;
+        call.value = arg[1];
+    } else if (request == kLegacySetMode) {
         st.set_modes.push_back(arg[0]);  // work_mode_t {index, mode}
         call.value = arg[1];
     } else if (request == kLegacyEnable) {
@@ -140,8 +145,9 @@ int legacy_ioctl_locked(IoctlStub& st, unsigned long request, const std::int32_t
     return 0;
 }
 
-// pwm_gpio_compat (pg_ioctl in its disassembly): SET_MODE and SET_LEVEL only; see the header for what is refused.
-int compat_ioctl_locked(IoctlStub& st, unsigned long request, const std::int32_t* arg) {
+// pwm_gpio_compat (pg_ioctl in its disassembly): SET_MODE, SET_LEVEL and GET_LEVEL only; see the header for what is
+// refused.
+int compat_ioctl_locked(IoctlStub& st, unsigned long request, std::int32_t* arg) {
     constexpr std::int32_t kLines = 12;  // the airplus-gpios node's 12 lines
     IoctlCall call{request, arg != nullptr ? arg[0] : -1, 0, false};
     bool ok = false;
@@ -154,9 +160,17 @@ int compat_ioctl_locked(IoctlStub& st, unsigned long request, const std::int32_t
         if (ok) {
             st.levels.push_back(arg[1]);
             st.last_level[arg[0]] = arg[1];
+            st.pad[arg[0]] = arg[1];
             if (arg[1] == 0) {
                 ++st.off_writes;
             }
+        }
+    } else if (request == kGetLevel && arg != nullptr) {
+        ok = arg[0] >= 0 && arg[0] < kLines;
+        if (ok) {
+            const auto it = st.pad.find(arg[0]);
+            arg[1] = it != st.pad.end() ? it->second : st.default_pad;
+            call.value = arg[1];
         }
     }
     call.refused = !ok;
@@ -177,6 +191,16 @@ std::string mkdtemp_or_empty(const char* pattern) {
 }
 
 }  // namespace
+
+std::vector<IoctlCall> writes_in(const std::vector<IoctlCall>& calls) {
+    std::vector<IoctlCall> writes;
+    for (const auto& call : calls) {
+        if (call.request != kGetLevel) {
+            writes.push_back(call);
+        }
+    }
+    return writes;
+}
 
 StubDeviceOptions compat_device() {
     StubDeviceOptions options;
@@ -267,9 +291,14 @@ StubDeviceFile::StubDeviceFile(const StubDeviceOptions& options) : char_device_(
     stub.enables.clear();
     stub.calls.clear();
     stub.refused.clear();
+    stub.pad.clear();
+    stub.default_pad = 1;
     stub.off_writes = 0;
     stub.requests = 0;
     stub.fail_request = 0;
+    stub.fail_errno = EIO;
+    stub.fail_index = -1;
+    stub.get_level_hold_ms.store(0);
 }
 
 StubDeviceFile::~StubDeviceFile() {
@@ -279,7 +308,9 @@ StubDeviceFile::~StubDeviceFile() {
         st.path.clear();
         st.module = StubModule::Legacy;
         st.fail_request = 0;
+        st.fail_index = -1;
     }
+    st.get_level_hold_ms.store(0);
     if (!char_device_) {
         ::unlink(path);
     }
@@ -503,11 +534,17 @@ int ioctl(int fd, unsigned long request, ...) {
     va_end(ap);
     if (alpacacore::test::is_pwm_gpio_request(request) && alpacacore::test::fd_is_stub(fd)) {
         auto& st = alpacacore::test::ioctl_stub();
+        auto* words = static_cast<std::int32_t*>(arg);
+        if (request == alpacacore::test::kGetLevel && words != nullptr && words[0] == 4) {
+            // The connect's first read: a contract-sweep host holds it to show Connecting (before the mutex, so a
+            // held read blocks nobody else).
+            alpacacore::test::connect_hold(std::chrono::milliseconds(st.get_level_hold_ms.load()));
+        }
         std::lock_guard<std::mutex> lock(st.m);
-        const auto* words = static_cast<const std::int32_t*>(arg);
-        if (st.fail_request != 0 && request == st.fail_request) {  // a module that fails this command (#2895)
-            ++st.requests;
-            errno = EIO;
+        if (st.fail_request != 0 && request == st.fail_request &&
+            (st.fail_index < 0 || (words != nullptr && words[0] == st.fail_index))) {
+            ++st.requests;  // a module that fails this command (#2895), on one index or every one
+            errno = st.fail_errno;
             return -1;
         }
         if (st.module == alpacacore::test::StubModule::Compat) {
@@ -516,7 +553,7 @@ int ioctl(int fd, unsigned long request, ...) {
             st.cv.notify_all();
             return rc;
         }
-        if (alpacacore::test::is_legacy_request(request)) {
+        if (alpacacore::test::is_legacy_request(request) || request == alpacacore::test::kGetLevel) {
             ++st.requests;
             const int rc = alpacacore::test::legacy_ioctl_locked(st, request, words);
             st.cv.notify_all();
