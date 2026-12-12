@@ -1,0 +1,52 @@
+name: Server leak test
+
+on:
+  schedule:
+    - cron: "37 8 * * 3"  # Wednesday UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: server-leak
+  cancel-in-progress: false
+
+jobs:
+  soak:
+    name: One hour of Alpaca traffic on fake devices
+    if: github.repository == 'open-astro/AlpacaBridge'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the HTTP server with the in-process WeeWX fake
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+            libsystemd-dev libcurl4-openssl-dev nlohmann-json3-dev zlib1g-dev
+          cmake -S AlpacaHTTP -B AlpacaHTTP/build -DCMAKE_BUILD_TYPE=Release \
+            -DALPACAHTTP_BUILD_TESTS=ON -DALPACACORE_ENABLE_ALL_VENDORS=OFF \
+            -DALPACACORE_ENABLE_WEEWX=ON
+          cmake --build AlpacaHTTP/build --target fake_conformu_server --parallel "$(nproc)"
+
+      # Sample after all three clients disconnect every 10 seconds. Ignore the
+      # first 10 minutes. Compare the five remaining 10-minute medians. Fail if
+      # a metric rises by at least 1 MiB RSS, 1 thread or 1 descriptor in at
+      # least 3 of the 4 transitions AND gains at least 3 such units overall.
+      - name: Check sustained resource growth
+        timeout-minutes: 70
+        run: python3 scripts/server_leak.py AlpacaHTTP/build/fake_conformu_server AlpacaHTTP/build/resources.csv
+
+      - name: Save samples even if the check failed
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: server-resources
+          path: AlpacaHTTP/build/resources.csv
+          if-no-files-found: error
