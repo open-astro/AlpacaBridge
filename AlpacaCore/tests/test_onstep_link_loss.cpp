@@ -1229,6 +1229,49 @@ TEST_CASE("OnStep link loss - a lost link during the failed reads is not latched
     CHECK(driver->get_link_fault().find("not answering") == std::string::npos);
 }
 
+// #3474 (decision 0009 rule 2a): the stops a poll tick sends itself, at the 120 s GOTO bound, swallow the
+// NotConnected of an adapter they find gone (send_stops_locked() only logs it). The tick still reports the loss to
+// the poll in that cycle, whether its :GU# read showed the GOTO running or failed as a silent mount's does (#2406:
+// the bound is enforced then too), so the poll ends there instead of counting a good reply or a failed poll.
+// Falsified by: onstep_telescope_driver.cpp lose_link_if_gone_locked() without polled_.lose_link() (both sections:
+// the stops' loss is never latched in PolledState, status_poll_link_lost_for_testing() reads false).
+TEST_CASE("OnStep link loss - a GOTO bound stop that finds the adapter gone loses the link in that tick",
+          "[onstep][serial][connected][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;  // the GOTO's bound and the frame's age run on it (decision 0005)
+    FakeOnStepSerialMount mount;
+    mount.set_reply(":GU#", "NpEo190#");  // tracking, idle: the slew goes out
+    PortLink link(mount.slave_path());
+    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, quick_serial_info(link), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    pause_poll(*driver);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(2.0, 20.0));
+    mount.set_reply(":GU#", "pEo190#");  // tracking, the GOTO running: it never ends
+    // Fresh frames inside the 120 s bound: a frame no tick refreshes for 30 s is a lost link on its own (#2495).
+    for (int i = 0; i < 4; ++i) {
+        clock.advance(std::chrono::seconds(29));
+        (void)clock.wait_for_woken_settled(std::chrono::seconds(5));
+        REQUIRE(tick(*driver, false));
+    }
+    REQUIRE_FALSE(mount.received_any_stop());
+    REQUIRE_FALSE(alpacacore::vendor::onstep::status_poll_link_lost_for_testing(*driver));
+
+    mount.sever_on(":Q#");  // the bound's first stop finds the adapter gone
+    SECTION("the tick reads the GOTO still running") {}
+    SECTION("the tick's :GU# read fails as a silent mount's does") {
+        mount.set_reply(":GU#", "");  // no reply: a failed read, not a lost link
+    }
+    clock.advance(std::chrono::seconds(5));  // 121 s: past the bound
+    (void)clock.wait_for_woken_settled(std::chrono::seconds(5));
+    CHECK_FALSE(tick(*driver, false));
+    CHECK(mount.received(":Q#"));
+    CHECK(alpacacore::vendor::onstep::status_poll_link_lost_for_testing(*driver));
+    require_alpaca_error([&] { (void)driver->get_right_ascension(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().find("not answering") == std::string::npos);
+    driver->set_connected(false);
+}
+
 // #1414: the wrapper records a loss only for a link it still holds.
 TEST_CASE("OnStep link loss - declaring a lost link while disconnected records nothing",
           "[onstep][serial][connected]") {

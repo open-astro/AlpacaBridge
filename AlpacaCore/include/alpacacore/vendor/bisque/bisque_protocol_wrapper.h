@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <string>
@@ -46,6 +47,25 @@ public:
     /// Closes the TCP link; a no-op when none is open. Never throws: it takes the link lock and closes the socket.
     void disconnect() noexcept;
     bool is_connected() const;
+    /// Closes the link only while `session` is the one held; a session another device opened since is left alone.
+    void disconnect_session(std::uint64_t session) noexcept;
+    /// False once TheSkyX closed or reset the connection during an exchange (decision 0009 rule 2a): the wrapper
+    /// logged it, closed the socket and threw NotConnected; every later exchange is NotConnected. Cleared by a
+    /// successful connect(), disconnect(), disconnect_session() and release_if_lost(). Lock-free, so a getter may read
+    /// it.
+    bool link_alive() const noexcept;
+    /// True while `session` is the latest session opened and no hangup lost it (it stays true after that session's own
+    /// release, until the next connect()). A driver asks for its own session, so another device's connect never reads
+    /// as its relink; it checks its own connected state beside it.
+    bool link_alive(std::uint64_t session) const noexcept;
+    /// The id of the last session connect() opened (0 before the first). Lock-free.
+    std::uint64_t session() const noexcept;
+    /// How many hangups the wrapper has met; never reset. A caller compares it before and after an exchange to tell a
+    /// hangup that ended the exchange (TheSkyX may have run the command) from a refusal before the send.
+    std::uint64_t hangup_count() const noexcept;
+    /// Releases `session` when a hangup lost it; a live session, another device's, or none is left alone. The lost
+    /// session stays held until then, so connect() refuses a second device under it.
+    void release_if_lost(std::uint64_t session) noexcept;
     /// Why the last connect() returned false (the host, the port and the reason); empty when it gave none.
     std::string last_connect_error() const;
 

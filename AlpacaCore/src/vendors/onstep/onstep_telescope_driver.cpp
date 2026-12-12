@@ -2679,6 +2679,9 @@ public:
     // False once the poll body is cancelled (a disconnect has taken it), while it may still be sampling.
     bool status_poll_running_for_testing() const { return poll_started_.load() && !poll_cancelled_.load(); }
 
+    // PolledState's own loss latch, which Connected (link_alive()) cannot tell from the wrapper's.
+    bool status_poll_link_lost_for_testing() const { return polled_.link_lost(); }
+
     void set_status_poll_after_sample_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
         status_poll_after_sample_hook_ = std::move(hook);
@@ -4967,8 +4970,9 @@ private:
     // (decision 0016); the frame is published under mutex_ alone through PolledState::publish(), so a client write
     // between the sample and the publish drops it (decision 0010 point 4), and the status note and the rate-offset
     // model take only a frame whose publish took. The tick ends at its first failed exchange, which it throws; a lost
-    // link is reported to the module first (PolledState::lose_link(), decision 0009 rule 2a). It returns with nothing
-    // done when the connection is gone or `stopped()` (a cancel, decision 0006 rule 6).
+    // link, one its own stops found included (lose_link_if_gone_locked()), is reported to the module first
+    // (PolledState::lose_link(), decision 0009 rule 2a). It returns with nothing done when the connection is gone or
+    // `stopped()` (a cancel, decision 0006 rule 6).
     template <typename Stopped>
     void poll_tick(const Stopped& stopped, int tick) {
         // A stop a GOTO bound or a far miss sent here is checked (#2698).
@@ -4997,6 +5001,7 @@ private:
                     polled_.lose_link();
                 } else {
                     check_goto_bound_unread_locked();  // #2406: a failed :GU# still enforces the GOTO's bound
+                    (void)lose_link_if_gone_locked();  // ... and its stops may find the link gone
                 }
                 throw;
             }
@@ -5014,6 +5019,9 @@ private:
                     polled_.lose_link();
                     throw;
                 }
+            }
+            if (lose_link_if_gone_locked()) {
+                throw AlpacaException("OnStep link lost", AlpacaError::NotConnected);  // no frame past the loss
             }
             if (stopped()) {
                 return;  // cancelled: no rate reads
@@ -5051,6 +5059,19 @@ private:
             note_status_measured_locked(frame.status);
             adopt_offset_model_frame_locked(frame);
         }
+    }
+
+    // The stops a tick sends itself (a GOTO past its bound or a far miss, stop_goto_locked()) swallow the NotConnected
+    // of a link they find gone: send_stops_locked() only logs each failure. So after them the tick asks the link
+    // (no I/O) and reports a loss to the module at once (PolledState::lose_link(), decision 0009 rule 2a): the tick
+    // still counts as a failed probe, but the poll ends after it instead of publishing a frame or finding the loss a
+    // period later. True when the link is gone.
+    bool lose_link_if_gone_locked() {
+        if (link_alive()) {
+            return false;
+        }
+        polled_.lose_link();
+        return true;
     }
 
     // The regular tick, the pulse-end tick and the synchronous slew's end read all publish under mutex_, the ticks
@@ -6076,6 +6097,11 @@ bool poll_status_tick_for_testing(TelescopeDriver& driver, int tick) {
 bool status_poll_running_for_testing(const TelescopeDriver& driver) {
     const auto* onstep = dynamic_cast<const OnStepTelescopeDriver*>(&driver);
     return onstep != nullptr && onstep->status_poll_running_for_testing();
+}
+
+bool status_poll_link_lost_for_testing(const TelescopeDriver& driver) {
+    const auto* onstep = dynamic_cast<const OnStepTelescopeDriver*>(&driver);
+    return onstep != nullptr && onstep->status_poll_link_lost_for_testing();
 }
 
 void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {

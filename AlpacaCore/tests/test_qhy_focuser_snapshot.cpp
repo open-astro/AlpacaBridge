@@ -22,6 +22,7 @@
 #include <alpacacore/vendor/qhy/qhy_focuser_driver.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -538,17 +539,29 @@ TEST_CASE("QHY Q-Focuser Snapshot - a lost link while applying connect settings 
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
 }
 
-TEST_CASE("QHY Q-Focuser Snapshot - telemetry link loss counts as a failed state poll",
-          "[qhy][focuser][snapshot][unit][fake]") {
+// Decision 0009 rule 2a: a lost telemetry write is not a telemetry miss (the position poll would go on) but a
+// pulled cable, and it ends the poll in that tick like a lost position exchange does.
+// Falsified by: qhy_focuser_driver.cpp probe() without state_.lose_link() (the poll stays parked on the clock and,
+// three ticks on, latches "no valid reply to the state poll").
+TEST_CASE("QHY Q-Focuser Snapshot - telemetry link loss ends the poll in that tick and latches no fault",
+          "[qhy][focuser][snapshot][unit][fake][link-lost]") {
     QhyRig rig;
     REQUIRE(rig.connect());
+    std::atomic<int> faults{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Error, [&](auto, std::string_view message) {
+        if (message.find("Communications compromised") != std::string_view::npos) ++faults;
+    });
     const QhyWriteLoss loss(QhyWriteLoss::fail_telemetry);
 
-    tick(rig.clock(), 1s, kBound);  // Position answers, but the telemetry write loses the link.
+    rig.settle_tick(1s);  // Position answers, but the telemetry write loses the link.
     CHECK_FALSE(rig.driver().get_connected());
-    REQUIRE(rig.driver().get_link_fault().empty());
-    rig.tick(2);
-    CHECK(rig.driver().get_link_fault().find("no valid reply to the state poll") == 0);
+    CHECK(rig.poll_ended());
+
+    for (int i = 0; i < 3; ++i) rig.settle_tick(kTick);  // one cycle each: three failed polls would latch
+    CHECK(faults.load() == 0);
+    CHECK(rig.driver().get_link_fault() == "no answer to the state poll");
+    require_alpaca_error([&] { (void)rig.driver().get_position(); },
+                         static_cast<int>(alpacacore::AlpacaError::NotConnected));
 }
 
 // #2042: on the one-behind firmware a command whose idx repeats the last reply's gets that stale reply first,
@@ -843,8 +856,48 @@ TEST_CASE("QHY Q-Focuser Snapshot - the first failed position poll stamps a lost
     REQUIRE(rig.driver().get_connected());
     const QhyWriteLoss loss(QhyWriteLoss::fail_position);
 
-    rig.tick();
+    rig.settle_tick(kTick);
 
     CHECK_FALSE(rig.driver().get_connected());
     CHECK(alpacacore::vendor::qhy::consume_link_lost_at_for_testing(rig.driver()) == rig.clock().now());
+}
+
+// Decision 0009 rule 2a, seen on the rig (#3474, ASIAIR Plus, 7.0.0-beta.2): a pulled cable logged the wrapper's
+// "link lost (port released)", then the poll went on against the released port and three ticks later logged
+// "Communications compromised" at ERROR, polling until the 30 s staleness bound. The loss ends the poll in the tick
+// that finds it: one release, no fault, Connected false and NotConnected throughout, and Connected=true relinks.
+// Falsified by: qhy_focuser_driver.cpp probe() without state_.lose_link() (the poll stays parked on the clock, the
+// on-lost release has not run, and the fault latches three ticks on).
+TEST_CASE("QHY Q-Focuser Snapshot - a pulled port ends the poll in that tick with one release and no fault",
+          "[qhy][focuser][snapshot][unit][fake][link-lost]") {
+    QhyRig rig;
+    REQUIRE(rig.connect());
+    std::atomic<int> faults{0};
+    std::atomic<int> released{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
+        if (message.find("Communications compromised") != std::string_view::npos) ++faults;
+        if (message.find("(port released)") != std::string_view::npos) ++released;
+    });
+    {
+        const QhyWriteLoss loss(QhyWriteLoss::fail_position);
+        rig.settle_tick(kTick);
+    }
+
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK(rig.poll_ended());
+    for (int i = 0; i < 3; ++i) rig.settle_tick(kTick);  // one cycle each: three failed polls would latch
+    CHECK(faults.load() == 0);
+    CHECK(released.load() == 1);
+    CHECK(rig.driver().get_link_fault() == "no answer to the state poll");
+    CHECK(rig.driver().get_device_state().empty());
+    require_alpaca_error([&] { (void)rig.driver().get_position(); },
+                         static_cast<int>(alpacacore::AlpacaError::NotConnected));
+    require_alpaca_error([&] { rig.driver().move(1200); }, static_cast<int>(alpacacore::AlpacaError::NotConnected));
+
+    // No autonomous reconnect: Connected=true relinks on the same port and polls again.
+    rig.fake().set_position(1500);
+    REQUIRE(rig.connect());
+    CHECK(rig.driver().get_connected());
+    CHECK(rig.driver().get_position() == 1500);
+    CHECK(rig.driver().get_link_fault().empty());
 }

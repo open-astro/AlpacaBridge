@@ -119,6 +119,9 @@ bool poll_status_now_for_testing(TelescopeDriver& driver, bool full = true);
 bool poll_status_tick_for_testing(TelescopeDriver& driver, int tick);
 /// False once the poll body is cancelled (a disconnect has taken it), even while it is still sampling.
 bool status_poll_running_for_testing(const TelescopeDriver& driver);
+/// True once the status poll's own loss latch is set (PolledState::link_lost()): a loss the poll reported, not one
+/// only the protocol wrapper recorded, which Connected reads the same.
+bool status_poll_link_lost_for_testing(const TelescopeDriver& driver);
 /// Runs between a tick's sample and its publish, with no driver lock held, so a case can land a client write
 /// there. Pass an empty function to clear it.
 void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
