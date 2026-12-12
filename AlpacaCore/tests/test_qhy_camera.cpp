@@ -5543,21 +5543,34 @@ TEST_CASE("QHY Camera Driver - a guide call that throws, std or not, ends IsPuls
     CHECK_THROWS_WITH(driver->get_is_pulse_guiding(), Catch::Matchers::ContainsSubstring("injected failure in guide"));
     CHECK(driver->get_connected());  // the camera is still listed: no loss
 
-    // No body is inside the fake now; the hook replaces the std failure with a non-std one.
+    // No body is inside the fake now; the hook throws a plain std::exception, which is not an AlpacaException.
+    fake.throw_from.erase("guide");
     fake.before_call = [](const std::string& fn) {
-        if (fn == "guide") throw 7;
+        if (fn == "guide") throw std::runtime_error("plain std failure in guide");
     };
     driver->pulse_guide(1, 10);
     CHECK(wait_until([&] { return pulse_error() == AlpacaError::DriverException; }));
     CHECK(fake.call_count("guide") == 2);
-    CHECK_THROWS_WITH(driver->get_is_pulse_guiding(), Catch::Matchers::ContainsSubstring("non-std exception"));
+    CHECK_THROWS_WITH(driver->get_is_pulse_guiding(), Catch::Matchers::ContainsSubstring("plain std failure in guide"));
+    CHECK(driver->get_connected());
+
+    // Then a non-std one.
+    fake.before_call = [](const std::string& fn) {
+        if (fn == "guide") throw 7;
+    };
+    driver->pulse_guide(0, 10);
+    CHECK(wait_until([&] {
+        std::string message;
+        return error_code_of([&] { (void)driver->get_is_pulse_guiding(); }, &message) == AlpacaError::DriverException &&
+               message.find("non-std exception") != std::string::npos;
+    }));
+    CHECK(fake.call_count("guide") == 3);
 
     // A pulse that succeeds replaces the kept failure.
     fake.before_call = nullptr;
-    fake.throw_from.erase("guide");
     driver->pulse_guide(2, 10);
     CHECK(wait_until([&] { return pulse_error() == 0 && !driver->get_is_pulse_guiding(); }));
-    CHECK(fake.call_count("guide") == 3);
+    CHECK(fake.call_count("guide") == 4);
     disconnect_stepping(clock, *driver);
 }
 
@@ -6849,6 +6862,25 @@ struct FrameFailureRig {
     }
 };
 }  // namespace
+
+// GetQHYCCDMemLength answers 0 for a failure without throwing; that answer asks the list too, and goes on asking.
+TEST_CASE("QHY Camera Driver - a buffer size of 0 on a listed camera finds the pull on a later check (#3591)",
+          "[qhy][camera][unit][link][issue3591][taskclock]") {
+    FrameFailureRig rig;
+    TeardownGuard teardown{rig.clock, rig.driver};
+    rig.fake.mem_length_override = 0u;
+    REQUIRE(rig.start_and_reach_recheck());
+    CHECK(rig.driver->get_connected());
+
+    rig.fake.set_pulled(true);
+    rig.clock.advance(milliseconds(250));
+    REQUIRE(wait_until([&] { return !rig.driver->get_connected(); }, std::chrono::seconds(5)));
+    CHECK(rig.driver->get_link_fault().find("no longer listed") != std::string::npos);
+    CHECK(error_code_of([&] { (void)rig.driver->get_image_ready(); }) == AlpacaError::NotConnected);
+    CHECK(rig.fake.call_count("is_camera_listed") == rig.scans_before + 2);
+    CHECK(rig.fake.call_count("get_single_frame") == 0);
+    rig.fake.set_pulled(false);
+}
 
 // The rig's pull during an exposure: the frame read failed 35 ms after the kernel dropped the camera, the one list
 // check found it still listed, and the exposure failed with "The camera failed to deliver the frame".
