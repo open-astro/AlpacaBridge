@@ -32,7 +32,8 @@ std::vector<Info> scan_ports(const catalog::AttachedDeviceRoots& roots, const ch
         return info;
     };
     std::vector<Info> ports;
-    for (auto& match : util::scan_serial_ports<Info>(roots, {owner, tokens, matches, owner, identify})) {
+    for (auto& match :
+         util::scan_serial_ports<Info>(roots, {owner, tokens, matches, owner, identify, "WandererAstro"})) {
         auto& port = ports.emplace_back(std::move(match.info).value_or(Info{}));
         port.port_path = std::move(match.path);
         port.device_id = std::move(match.by_id_name);
