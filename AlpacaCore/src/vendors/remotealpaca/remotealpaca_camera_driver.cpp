@@ -303,7 +303,10 @@ public:
         return static_cast<CameraState>(state);
     }
     bool get_image_ready() const override { return from_frame(&Frame::image_ready); }
-    double get_percent_completed() const override { return from_frame(&Frame::percent_completed); }
+    // Refused outside Exposing (the frame's or the upstream's InvalidOperation): asked too early (#3570).
+    double get_percent_completed() const override {
+        return asked_too_early_if_refused([this] { return from_frame(&Frame::percent_completed); });
+    }
     double get_ccd_temperature() const override { return from_frame(&Frame::ccd_temperature); }
     double get_cooler_power() const override { return from_frame(&Frame::cooler_power); }
     double get_heat_sink_temperature() const override { return from_frame(&Frame::heat_sink_temperature); }

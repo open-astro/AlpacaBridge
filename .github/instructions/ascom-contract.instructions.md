@@ -304,7 +304,8 @@ value checks, whose text names the value.
   exposing-only policy lives once, in `CameraDriver::get_percent_completed_checked()`;
   the GET route and the DeviceState builder both call it, never the virtual `get_percent_completed()` (the raw
   driver value, 0..100). It reads `CameraState` and the raw value first, so a link fault or `NotConnected` still
-  surfaces before the `InvalidOperation` (ADR 0006, 0009). DeviceState therefore omits `PercentCompleted` while the
+  surfaces before the `InvalidOperation` (ADR 0006, 0009). That `InvalidOperation` is the contract's answer, thrown with
+  `AlpacaException::asked_too_early()`, so the router logs it at DEBUG (#3570). DeviceState therefore omits `PercentCompleted` while the
   camera is not Exposing, on purpose, and carries it as an integer while Exposing. A new camera driver adds
   nothing for this; it only keeps `get_percent_completed()` honest while Exposing.
 - **`CoolerOn` (get and set) and `CoolerPower` raise `PropertyNotImplemented` on a camera without a cooler**

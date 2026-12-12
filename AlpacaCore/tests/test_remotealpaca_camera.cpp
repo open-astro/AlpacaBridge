@@ -356,6 +356,22 @@ TEST_CASE("Remote Alpaca Camera Driver - ImageArray and LastExposure before any 
     CHECK(c.get_link_fault().empty());
 }
 
+TEST_CASE("Remote Alpaca Camera Driver - PercentCompleted on an idle camera is asked too early",
+          "[remotealpaca][camera][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& c = *rig.driver;
+    // The ICameraV4 refusal outside Exposing is the contract's answer, so the router logs it at DEBUG (#3570).
+    try {
+        (void)c.get_percent_completed_checked();
+        FAIL("PercentCompleted while idle must throw");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == AlpacaError::InvalidOperation);
+        CHECK(e.is_asked_too_early());
+    }
+    CHECK(c.get_connected());
+}
+
 TEST_CASE("Remote Alpaca Camera Driver - an upstream that answers ImageArray in JSON is refused, its error passes",
           "[remotealpaca][camera][unit]") {
     Rig rig;
