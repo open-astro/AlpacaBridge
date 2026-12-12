@@ -356,6 +356,10 @@ jobs:
           - skywatcher_udp_reply
           - ioptron_reply
           - zwo_mount_reply
+          - jackery_message
+          - celestron_frame
+          - weewx_reply
+          - openweather_reply
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
