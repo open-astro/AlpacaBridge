@@ -24,6 +24,7 @@
 #                  [stress-guard] (the harness's own self-tests, issue #322)
 #   format         clang-format check, PR changed lines only
 #   clang-tidy     clang-tidy static analysis, PR changed lines only
+#   thread-safety  compile the ZWO EFW driver with Clang lock checks
 #   package-deb    build the .deb in debian:trixie, install it, run
 #                  scripts/check_bundled_gphoto.sh (bundled libgphoto2 loader path)
 #   static-checks  the text, script and JavaScript gates, one step each: the
@@ -597,6 +598,33 @@ jobs:
 
       - name: Require full per-file line coverage
         run: python3 -I scripts/coverage_ratchet.py --pr coverage/combined-raw.json --require-full
+
+  thread-safety:
+    name: Clang thread safety (ZWO EFW, arm64)
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    timeout-minutes: 10
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git clang g++ cmake ninja-build pkg-config \
+            libusb-1.0-0-dev libudev-dev libgpiod-dev nlohmann-json3-dev
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the filter wheel only
+        # AlpacaCore sets -Werror. The beta checks include lock ordering.
+        run: |
+          cmake -G Ninja -S AlpacaCore -B AlpacaCore/build-lock \
+            -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS="-Wthread-safety -Wthread-safety-beta" \
+            -DALPACACORE_BUILD_TESTS=OFF -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_ZWO=ON
+          cmake --build AlpacaCore/build-lock --target \
+            src/vendors/zwo/CMakeFiles/alpacacore_zwo.dir/zwo_filterwheel_driver.cpp.o
 
   fuzz-request-replay:
     name: Replay fuzz corpora (arm64)
