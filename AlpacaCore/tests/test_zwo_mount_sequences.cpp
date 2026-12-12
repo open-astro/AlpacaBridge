@@ -13,8 +13,10 @@
 #include <alpacacore/util/motion_guards.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <iterator>
 #include <random>
@@ -64,9 +66,63 @@ Step next_step(const State& s, bool failed_stop, std::mt19937& random) {
     return idle[random() % std::size(idle)];
 }
 
+enum class Fault { Lost, Late, Cut, Repeated, Drop };
+
+void inject_fault(Fault fault, FakeZwoMount& mount, FakeTaskClock& clock, alpacacore::TelescopeDriver& driver) {
+    if (fault == Fault::Drop) {
+        REQUIRE(mount.drop_link());
+        clock.advance(250ms);  // The poll exits on loss, so tick() cannot wait for another waiter.
+        REQUIRE(clock.wait_for_woken_settled(kBound));
+        REQUIRE_FALSE(driver.get_connected());
+        REQUIRE_FALSE(driver.get_link_fault().empty());
+        require_alpaca_error([&] { (void)driver.get_slewing(); }, error::NotConnected);
+        // A reconnect during motion starts both the poll and the stop verifier.
+        const int stops = mount.count(":Q");
+        REQUIRE(connect_and_park(driver, clock, kBound));
+        if (mount.count(":Q") > stops) {
+            REQUIRE(clock.wait_for_waiters(2, kBound));
+            for (int n = 0; n < 3; ++n) tick(clock, 250ms, kBound);
+        }
+        REQUIRE_FALSE(moving(mount.motion()->state()));
+    } else {
+        const int ra = mount.count(":GR");
+        const int dec = mount.count(":GD");
+        const auto reply = mount.respond_to(":GR");
+        if (fault == Fault::Lost) mount.go_silent(":GR", 1);
+        if (fault == Fault::Late) mount.delay_next(":GR", 1200ms);
+        if (fault == Fault::Cut) mount.override_wire_reply(":GR", reply.substr(0, 3), 1);
+        if (fault == Fault::Repeated) mount.override_wire_reply(":GR", reply + reply, 1);
+        tick(clock, 250ms, kBound);
+        REQUIRE(mount.count(":GR") > ra);
+        if (fault == Fault::Late) REQUIRE(mount.wait_for_delayed_reply(kBound));
+        if (fault == Fault::Repeated) {
+            REQUIRE(mount.count(":GD") > dec);
+            // A second RA frame must not become the declination (rounded to wire seconds).
+            REQUIRE(std::abs(driver.get_declination() - mount.motion()->state().dec_degrees) < 1.0 / 3600);
+        } else {
+            REQUIRE(mount.count(":GD") == dec);
+        }
+        if (slewing(mount.motion()->state())) REQUIRE(driver.get_slewing());
+    }
+    // The next exchange must get its own answer, even with stale bytes on the wire.
+    REQUIRE(driver.command_string(":GVP", false) == "AM5");
+    // The poll reaches park status only after accepting a complete position.
+    const int polls = mount.count(":Gps");
+    tick(clock, 250ms, kBound);
+    REQUIRE(mount.count(":Gps") > polls);
+    REQUIRE(driver.get_link_fault().empty());
+}
+
 void run_sequence(unsigned seed) {
     INFO("ZWO_AM_SEED=" << seed);
     std::mt19937 random(seed);
+    // Draw faults separately so scheduling them consumes no command draws.
+    auto schedule = random;
+    Fault faults[] = {Fault::Lost, Fault::Late, Fault::Cut, Fault::Repeated, Fault::Drop};
+    std::shuffle(std::begin(faults), std::end(faults), schedule);
+    std::size_t injected = 0;
+    auto fault_step = [&] { return 1 + 3 * injected + schedule() % 3; };
+    auto next_fault = fault_step();
     FakeTaskClock clock;
     auto config = FakeZwoMount::conformu_motion_config();
     config.clock = [&] {
@@ -81,19 +137,21 @@ void run_sequence(unsigned seed) {
     info.type = zwo::ConnectionType::Network;
     info.host = "127.0.0.1";
     info.tcp_port = mount.port();
+    info.response_timeout_ms = 800;  // Above the 600 ms late-reply fence, below the delayed reply.
     auto driver = zwo::create_zwo_telescope_with_site(0, info, config.latitude_degrees, config.longitude_degrees, 42.0,
                                                       false, clock);
     REQUIRE(connect_and_park(*driver, clock, kBound));
 
     bool failed_stop = false;
     std::string history;
-    for (int i = 0; i < 18; ++i) {
+    for (std::size_t i = 0; i < 18; ++i) {
         const auto before = model.state();
         const Step step = next_step(before, failed_stop, random);
         const int axis = before.axis_moving[0] ? 0 : before.axis_moving[1] ? 1 : static_cast<int>(random() % 2);
         const int direction = (axis == 0 ? 2 : 0) + static_cast<int>(random() % 2);
-        constexpr const char* names[] = {"GoTo",   "MoveAxis",  "PulseGuide",          "Park",
-                                         "Unpark", "AbortSlew", "AbortSlew (ignored)", "Reconnect"};
+        constexpr const char* names[] = {
+            "GoTo",     "MoveAxis", "PulseGuide", "Park", "Unpark", "AbortSlew", "AbortSlew (ignored, lost status)",
+            "Reconnect"};
         history += "\n" + std::to_string(i + 1) + " " + names[static_cast<int>(step)];
         if (step == Step::Jog) history += " axis=" + std::to_string(axis);
         if (step == Step::Pulse) history += " direction=" + std::to_string(direction);
@@ -145,14 +203,17 @@ void run_sequence(unsigned seed) {
             case Step::IgnoreStop:
             case Step::Abort: {
                 failed_stop = step == Step::IgnoreStop;
-                mount.ignore_stops(failed_stop ? 3 : 0);
+                mount.ignore_stops(failed_stop ? alpacacore::util::kStopResendRounds : 0);
+                // The poll and verifier both ask for status on the first tick, in either order.
+                if (failed_stop) mount.go_silent(":GU", 2);
                 const auto other_waiters = clock.waiter_threads();
                 driver->abort_slew();
                 // The wire stop is blind. Check before time advances so a pulse cannot simply expire.
                 if (!failed_stop) REQUIRE(wait_until([&] { return !moving(model.state()); }, kBound));
                 REQUIRE(clock.wait_for_waiter_other_than(other_waiters, kBound));
                 // A successful stop takes two still samples 500 ms apart. A failure takes three one-second rounds.
-                for (int n = 0; n < (failed_stop ? 12 : 3); ++n) tick(clock, 250ms, kBound);
+                const auto budget = failed_stop ? alpacacore::util::kStopVerifyBudget : 750ms;
+                for (auto elapsed = 0ms; elapsed < budget; elapsed += 250ms) tick(clock, 250ms, kBound);
                 break;
             }
             case Step::Reconnect:
@@ -164,6 +225,19 @@ void run_sequence(unsigned seed) {
 
         // Let the model move and the telemetry poll run between commands.
         tick(clock, 250ms, kBound);
+        // A pulse pauses polling. Let its abort or a failed stop's retry run before the next fault.
+        if (injected < std::size(faults) && i >= next_fault && !failed_stop && !model.pulse_active()) {
+            const auto fault = faults[injected++];
+            constexpr const char* labels[] = {"lost", "late", "cut", "repeated", "drop"};
+            const auto label = labels[static_cast<int>(fault)];
+            history += " fault=" + std::string(label);
+            INFO("fault=" << label);
+            const bool reported = driver->get_slewing();  // A drop must not hide a failed retry.
+            if (slewing(model.state())) REQUIRE(reported);
+            inject_fault(fault, mount, clock, *driver);
+            next_fault = fault_step();
+        }
+        REQUIRE(clock.now().time_since_epoch() <= 3min);
         const auto after = model.state();
         if (step == Step::Abort) REQUIRE_FALSE(moving(after));
         if (before.parked && step != Step::Unpark) REQUIRE(after.parked);
@@ -182,6 +256,7 @@ void run_sequence(unsigned seed) {
             if (slewing(after)) REQUIRE(reported);
         }
     }
+    REQUIRE(injected == std::size(faults));
 }
 }  // namespace
 
