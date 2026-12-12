@@ -546,6 +546,108 @@ jobs:
             test_target: alpacacore_iguider_v4l2_tests
             mutant_timeout_ms: 30000
             minutes: 30
+          # OnStep (#3546). The measured split reserves ten clean runs of wall time in each row with
+          # a timeout (telescope-5 and controller-3). Library assertions check array and string indices.
+          - vendor: onstep
+            shard: telescope-1
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_telescope_driver.cpp:1-1193"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: telescope-2
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_telescope_driver.cpp:1194-2728"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: telescope-3
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_telescope_driver.cpp:2729-3937"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: telescope-4
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_telescope_driver.cpp:3938-5170"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: telescope-5
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_telescope_driver.cpp:5171-999999"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: controller-1
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_protocol_wrapper.cpp:1-691"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: controller-2
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_protocol_wrapper.cpp:692-1422"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: controller-3
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_protocol_wrapper.cpp:1423-1844"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: controller-4
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_protocol_wrapper.cpp:1845-999999 onstep_catalog.cpp onstep_schema.cpp onstep_focuser_driver.cpp onstep_rotator_driver.cpp:1-103 onstep_fields.h"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: controller-5
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_rotator_driver.cpp:104-999999 onstep_switch_driver.cpp"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
           # SynScan (#3274): 2286 mutants; its binary runs about 385 s, so 16 workers with a 768M cap per test run
           # (16 x 3G starved the 16 GB runner, which lost contact). Fork run at 16 workers: wire 394 mutants in
           # 238 minutes; six driver shards of about 315 in 230 to 291 minutes. Nine driver shards of about 210,

@@ -295,6 +295,8 @@ TEST_CASE("FakeZwoMount - override rules for different prefixes stack and go_sil
     CHECK(rig.client.ask(":GR#") == "12:00:00#");
     CHECK(rig.mount.count(":GD") == 1);
     CHECK(rig.client.ask(":GD#") == "+45*00:00#");  // one shot, spent
+    rig.mount.override_wire_reply(":GR", "12:", 1);
+    CHECK(rig.mount.respond_to(":GR") == "12:");
     rig.mount.override_reply(":GU", "", 0);         // a count of 0 removes the rule
     CHECK(rig.client.ask(":GU#") == "NG#");
 }

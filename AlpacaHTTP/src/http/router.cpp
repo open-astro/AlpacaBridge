@@ -380,8 +380,8 @@ bool is_lowercase_ascii(const std::string& value) {
 // The verb masks below mirror the GET/PUT branches of each dispatch_*_method,
 // not AlpacaDeviceAPI_v1.yaml. They include this repo's extensions: PUT on
 // filter wheel names/focusoffsets and rotator targetposition (GET-only in the
-// spec), and switch cancelasync (no path in the spec; kept only so it answers
-// NotImplemented instead of "Unknown method", #576). Narrowing a mask to
+// spec), and GET on switch cancelasync (PUT-only in the spec; the GET cancels
+// nothing and answers NotImplemented, #576). Narrowing a mask to
 // match the spec would turn a call that works today into a 400.
 enum : std::uint8_t {
     kVerbGet = 1,
