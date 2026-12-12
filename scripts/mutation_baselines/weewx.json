@@ -145,7 +145,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 277,
+    "at": 280,
     "mutator": "cxx_remove_void_call",
     "line": "shutdown_connection();",
     "classification": "misreport",
@@ -156,12 +156,12 @@
     "at": 336,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {",
-    "classification": "skipped-gap",
-    "reason": "connected_.load() read as true: the only change is that a Disconnect recorded against an in-flight Connect after a feed loss also resets the kept link fault. The original keeps it, against decision 0009 rule 5 (shown by a throwaway case in #3416). A test that kills it would pin that deviation; fixing the driver is a separate change"
+    "classification": "equivalent",
+    "reason": "connected_.load() read as true: with Connected false the Disconnect falls through to the teardown instead of returning, but the teardown's stop_polling() and store(false) have nothing to do, and both paths reset the kept link fault (decision 0009 rule 5). Applied by hand, every case passes"
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 498,
+    "at": 504,
     "mutator": "cxx_init_const",
     "line": "bool restored = false;",
     "classification": "equivalent",
@@ -169,7 +169,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 511,
+    "at": 521,
     "mutator": "cxx_remove_void_call",
     "line": "poll_op_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
@@ -177,7 +177,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 547,
+    "at": 561,
     "mutator": "cxx_remove_void_call",
     "line": "require_connected();",
     "classification": "equivalent",
@@ -185,7 +185,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 634,
+    "at": 648,
     "mutator": "cxx_init_const",
     "line": "bool restored = false;",
     "classification": "equivalent",
@@ -193,7 +193,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 660,
+    "at": 674,
     "mutator": "cxx_init_const",
     "line": "int failures = 0;",
     "classification": "equivalent",
@@ -201,7 +201,7 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 730,
+    "at": 750,
     "mutator": "cxx_remove_void_call",
     "line": "weewx->set_poll_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",

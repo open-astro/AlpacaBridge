@@ -24,6 +24,7 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_driver.h>
 
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -423,4 +424,37 @@ TEMPLATE_TEST_CASE("WandererAstro stream link - EBADF on the device's fd loses t
     CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, milliseconds(2000)));
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK(driver->get_link_fault().empty());  // decision 0009 rule 5: a Disconnect clears the reason
+}
+
+// Decision 0009 rule 5: after a loss, a Disconnect that meets a held reconnect is recorded against it and still tears
+// down, because the raw connected_ stays true over a lost link; the reconnect then finds it at entry and stays down.
+// Falsified by: each driver's set_connected passing `false` instead of `connected_.load()` to
+// record_disconnect_if_connect_in_flight, so the recorded Disconnect returns before the teardown.
+TEMPLATE_TEST_CASE("WandererAstro stream link - a Disconnect recorded against a reconnect ends the kept fault",
+                   "[wandererastro][unit][fake][link-lost]", CoverLink, WheelLink, BoxLink) {
+    FakeTaskClock clock;  // outlives the driver
+    FakeSerialStreamer fake(TestType::kFrame, milliseconds(300));
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = TestType::make(fake.slave_path(), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    fake.sever_link();
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+
+    alpacacore::vendor::wandererastro::set_connection_spawn_for_testing(*driver, [&held](std::function<void()> body) {
+        return std::thread([&held, body = std::move(body)] {
+            held.block();
+            body();
+        });
+    });
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    held.release();
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, milliseconds(5000)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
 }

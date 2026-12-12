@@ -334,6 +334,8 @@ public:
         // dropped without the record; a connect must honor a newer pending
         // disconnect by staying down.
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            link_health_.reset();  // rule 5: a recorded Disconnect ends the kept fault text too
             return;
         }
         if (connected && consume_pending_disconnect(connected_.load())) {

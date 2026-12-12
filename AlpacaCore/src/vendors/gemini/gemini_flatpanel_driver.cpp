@@ -143,6 +143,10 @@ public:
         return protocol_.consume_link_lost_at();
     }
 
+    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        set_connection_spawn_for_testing(std::move(spawn));
+    }
+
     void set_connected(bool connected) override {
         std::lock_guard<std::mutex> transition(transition_mutex_);
         const bool live = connected_.load() && protocol_.link_alive();
@@ -568,6 +572,10 @@ public:
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return protocol_.consume_link_lost_at();
+    }
+
+    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        set_connection_spawn_for_testing(std::move(spawn));
     }
 
     void set_connected(bool connected) override {
@@ -1338,6 +1346,12 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel_pro(int device_nu
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver) {
     if (auto* lite = dynamic_cast<GeminiFlatPanelDriver*>(&driver)) return lite->consume_link_lost_at_for_testing();
     return dynamic_cast<GeminiFlatPanelV2Driver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
+                                      std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* lite = dynamic_cast<GeminiFlatPanelDriver*>(&driver)) return lite->set_connection_spawn(std::move(spawn));
+    dynamic_cast<GeminiFlatPanelV2Driver&>(driver).set_connection_spawn(std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::gemini

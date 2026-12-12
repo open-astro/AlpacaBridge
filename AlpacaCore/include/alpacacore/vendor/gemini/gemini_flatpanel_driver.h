@@ -140,4 +140,10 @@ std::unique_ptr<CoverCalibratorDriver> create_gemini_flatpanel(int device_number
 /// come from the Gemini flat panel factories (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver);
 
+/// Test seam: the thread the connection task runs on (AsyncConnectable::set_connection_spawn_for_testing). A spawn
+/// that holds the task before it runs lets a case queue a Disconnect against a Connect still in flight. Set it before
+/// the first connect or disconnect. `driver` must come from the factories above (std::bad_cast otherwise).
+void set_connection_spawn_for_testing(CoverCalibratorDriver& driver,
+                                      std::function<std::thread(std::function<void()>)> spawn);
+
 }  // namespace alpacacore::vendor::gemini
