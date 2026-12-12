@@ -401,6 +401,7 @@ TEST_CASE("OnStep wrapper - link_alive races connect and disconnect during an ad
     // disconnect ever left the wrapper connected, is counted as a failure.
     alpacacore::test::StressCallGuard guard;
     std::atomic<bool> stop{false};
+    alpacacore::test::Latch first_swap;
     std::thread checker;
     std::thread swapper;
     // Joins both workers on every way out, so a throw between the two thread
@@ -409,13 +410,19 @@ TEST_CASE("OnStep wrapper - link_alive races connect and disconnect during an ad
         std::atomic<bool>& stop;
         std::thread& a;
         std::thread& b;
+        alpacacore::test::Latch& first_swap;
         ~JoinBoth() {
             stop.store(true);
+            first_swap.release();
             if (a.joinable()) a.join();
             if (b.joinable()) b.join();
         }
-    } join_both{stop, checker, swapper};
+    } join_both{stop, checker, swapper, first_swap};
 
+    // Under load all 2000 cycles can miss the swap. Open A before the
+    // swapper starts and leave B in place until the checker records the loss.
+    bool connected = false;
+    guard([&] { connected = protocol.connect(info); });
     checker = std::thread([&]() {
         while (!stop.load()) {
             guard([&] { static_cast<void>(protocol.link_alive()); });
@@ -430,23 +437,29 @@ TEST_CASE("OnStep wrapper - link_alive races connect and disconnect during an ad
             if (step % 3 != 2) {  // every third step leaves the path missing for a while
                 std::filesystem::create_symlink((step % 2 == 0 ? second : first).slave_path(), link, ec);
             }
+            if (step == 0) first_swap.block();
             ++step;
+            // Pace real filesystem changes while connect and disconnect race them.
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
 
-    // Counted so the case fails if the storm stops reaching the paths it is
-    // for: connects that open a link, and losses recorded while one is up.
+    bool lost = false;
+    std::error_code swap_error;
+    const bool swapped =
+        first_swap.wait_entered() && std::filesystem::equivalent(link, second.slave_path(), swap_error);
+    guard([&] { lost = alpacacore::test::wait_until([&] { return !protocol.link_lost_reason().empty(); }); });
+    guard([&] { protocol.disconnect(); });
+
+    // Let the first reconnect open B before the swapper can remove it.
     int connects = 0;
-    int losses = 0;
     for (int i = 0; i < 2000; ++i) {
         guard([&] {
             if (protocol.connect(info)) ++connects;
         });
+        if (i == 0) first_swap.release();
         guard([&] { static_cast<void>(protocol.link_alive()); });
-        guard([&] {
-            if (!protocol.link_lost_reason().empty()) ++losses;
-        });
+        guard([&] { static_cast<void>(protocol.link_lost_reason()); });
         guard([&] { protocol.disconnect(); });
     }
     stop.store(true);
@@ -460,9 +473,10 @@ TEST_CASE("OnStep wrapper - link_alive races connect and disconnect during an ad
     INFO(guard.report());
     CHECK(guard.unexpected_count() == 0);
     CHECK(guard.total_calls() > 0);
-    INFO("connects " << connects << ", losses " << losses);
+    CHECK(connected);
+    CHECK(swapped);
+    CHECK(lost);
     CHECK(connects > 0);
-    CHECK(losses > 0);
 }
 
 // The OnStepX focuser (#2223) on the controller's shared link, over the scripted controller of onstep_controller.h:

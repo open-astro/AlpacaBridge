@@ -5697,7 +5697,7 @@ private:
 
     // Decision 0022: Slewing reads true while it is active, kSlewForceGrace from the :MS#. Under mutex_.
     mutable util::HoldWindow slew_hold_;
-    mutable bool manual_axis_slewing_[2] = {false, false};
+    mutable std::array<bool, 2> manual_axis_slewing_{};
     // The running MoveAxis per axis, for the re-send (#1378). Under mutex_.
     int manual_axis_dir_[2] = {0, 0};
     double manual_axis_rate_[2] = {0.0, 0.0};
@@ -5771,7 +5771,7 @@ private:
 
     // Per axis (0 East/West, 1 North/South): a pulse is pending, and its hold window for the pulse's duration
     // (decision 0022). IsPulseGuiding is true while either axis's pulse runs or is not yet measured. Under mutex_.
-    mutable bool pulse_guiding_active_[2] = {false, false};
+    mutable std::array<bool, 2> pulse_guiding_active_{};
     mutable std::array<util::HoldWindow, 2> pulse_hold_;
     // Numbers each sample (PolledFrame::sample_seq); under mutex_, taken with the operation lock held.
     mutable std::uint64_t sample_seq_ = 0;
