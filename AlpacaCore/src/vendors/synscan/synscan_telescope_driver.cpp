@@ -1413,7 +1413,7 @@ public:
             if (!verified) {
                 return;
             }
-            stop_error = *verified;
+            stop_error = verified.value();
         }
         parking_ = false;
         last_slew_error_ = message;
@@ -2059,7 +2059,7 @@ public:
                 if (stop_error.empty()) {
                     // Verified, resent while unverified, as AbortSlew's (#2412).
                     const auto verified = stop_verification_locked(lock, owns, [&] { (void)send_stop(); }, nullptr);
-                    stop_error = verified ? *verified : "the stop was not verified";
+                    stop_error = verified.value_or("the stop was not verified");
                 }
                 if (stop_error.empty()) {
                     set_slewing_locked(false);
@@ -3480,7 +3480,7 @@ private:
             if (!verified) {
                 return;  // a newer operation took the mount meanwhile: it owns the state
             }
-            stop_error = *verified;
+            stop_error = verified.value();
         }
         last_slew_error_ = message;
         if (stop_error.empty()) {
@@ -3527,7 +3527,7 @@ private:
             if (!verified) {
                 return;
             }
-            stop_error = *verified;
+            stop_error = verified.value();
         }
         if (stop_error.empty()) {
             set_slewing_locked(false);
@@ -3547,6 +3547,9 @@ private:
     }
 
 public:
+    friend void cancel_motion_for_testing(TelescopeDriver& driver);
+    friend void cancel_slew_slot_for_testing(TelescopeDriver& driver);
+
     void set_slew_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         slew_.set_spawn_for_testing(std::move(spawn));
     }
@@ -4483,7 +4486,7 @@ private:
                                       const std::function<bool()>& lost = {}, bool ignore_force = false,
                                       bool* answered = nullptr) const {
         for (int axis = 0; axis < 2; ++axis) {
-            if (manual_axis_slewing_[static_cast<std::size_t>(axis)] && ignore_jog_axis != axis) {
+            if (manual_axis_slewing_.at(static_cast<std::size_t>(axis)) && ignore_jog_axis != axis) {
                 return true;
             }
         }
@@ -5512,7 +5515,7 @@ private:
     // Where the mount pointed when the last GOTO was sent (record_goto_origin_locked); under mutex_.
     std::optional<std::pair<double, double>> goto_origin_;
     mutable util::TaskClock::clock::time_point position_override_until_;
-    mutable bool manual_axis_slewing_[2] = {false, false};
+    mutable std::array<bool, 2> manual_axis_slewing_{};
     // Bumped by every MoveAxis on the axis: the cap's stop touches the axis flags after its send only while this is
     // the move it stopped (decision 0016 rule 6), so a renewal that lands during that exchange keeps its own flags.
     std::uint64_t manual_axis_move_id_[2] = {0, 0};
@@ -5678,6 +5681,16 @@ std::unique_ptr<TelescopeDriver> create_synscan_telescope_with_site(
     return std::make_unique<SynScanTelescopeDriver>(device_number, connection_info, version, site_latitude_deg,
                                                     site_longitude_deg, site_elevation_m, sync_time_on_connect,
                                                     alignment, util::ConnectionResolver<ConnectionInfo>{}, clock);
+}
+
+void cancel_motion_for_testing(TelescopeDriver& driver) {
+    auto& mount = dynamic_cast<SynScanTelescopeDriver&>(driver);
+    std::lock_guard<std::mutex> lock(mount.mutex_);
+    mount.cancel_motion_locked(util::MotionOwner::kBothAxes);
+}
+
+void cancel_slew_slot_for_testing(TelescopeDriver& driver) {
+    dynamic_cast<SynScanTelescopeDriver&>(driver).slew_.cancel();
 }
 
 void set_slew_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {

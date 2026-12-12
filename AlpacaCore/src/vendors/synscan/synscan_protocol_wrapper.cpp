@@ -910,17 +910,16 @@ private:
     // util::read_until_socket on the TCP fd. The wait is poll()-bounded, so the
     // old 10 ms pacing sleep is gone.
     util::ReadResult read_reply(const util::ReadSpec& spec, std::chrono::steady_clock::time_point deadline) {
-        if (connection_type_ == ConnectionType::Serial) {
-            return util::read_until(link_, spec, deadline);
+        const bool serial = connection_type_ == ConnectionType::Serial;
+        auto result =
+            serial ? util::read_until(link_, spec, deadline) : util::read_until_socket(socket_fd_, spec, deadline);
+        // Decision 0009 rule 2a: a lost port or a TCP close is a link loss, even while draining a binary terminator.
+        if (result.outcome == util::ReadOutcome::LinkDead) {
+            const auto reason = std::string("SynScan ") + (serial ? "serial" : "network") +
+                                " link lost (hangup): " + util::errno_string(result.err);
+            fail_link_locked(reason);
         }
-        return util::read_until_socket(socket_fd_, spec, deadline);
-    }
-
-    // A hangup on a read (decision 0009 rule 2a): the port is gone over serial, the peer closed or reset the stream
-    // over TCP (EOF reads as ECONNRESET). Either way the link is lost at once.
-    [[noreturn]] void throw_link_lost(int err) {
-        fail_link_locked(std::string("SynScan ") + (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
-                         " link lost (hangup): " + util::errno_string(err));
+        return result;
     }
 
     // A failed write that says the link is gone (`err` the write's errno) loses it at once: over serial the
@@ -998,7 +997,6 @@ private:
             // read slice of the last (or of the timeout) is still payload.
             spec.late_byte_grace = read_slice();
             const auto r = read_reply(spec, deadline);
-            if (r.outcome == util::ReadOutcome::LinkDead) throw_link_lost(r.err);
             if (r.outcome == util::ReadOutcome::Cancelled) throw_interrupted();
             if (r.outcome != util::ReadOutcome::Length) {
                 if (!require_hash_terminator) return r.bytes;
@@ -1021,8 +1019,6 @@ private:
         spec.late_byte_grace = read_slice();
         const auto r = read_reply(spec, deadline);
         switch (r.outcome) {
-            case util::ReadOutcome::LinkDead:
-                throw_link_lost(r.err);
             case util::ReadOutcome::Overflow:
                 throw AlpacaException("SynScan response too long");
             case util::ReadOutcome::Cancelled:
@@ -1043,8 +1039,7 @@ private:
         spec.length = 1;
         spec.skip.clear();
         spec.cancel = &interrupt_;  // a cancelled drain leaves the payload valid, like a missing '#'
-        const auto r = read_reply(spec, deadline);
-        if (r.outcome == util::ReadOutcome::LinkDead) throw_link_lost(r.err);
+        (void)read_reply(spec, deadline);
     }
 
     void configure_network_timeouts() {

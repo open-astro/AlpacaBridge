@@ -227,14 +227,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
-    "at": 515,
-    "mutator": "cxx_le_to_lt",
-    "line": "if (remaining.count() <= 0) {",
-    "classification": "skipped-gap",
-    "reason": "echo_test()'s read-past deadline is std::chrono::steady_clock with no seam (decision 0005 rule 6 keeps wire deadlines off the task clock). '< 0' differs only when the remaining time truncates to exactly 0 ms: the mutant then makes one more read_response(true, 0, 0), whose deadline is already now, so it returns only a token that landed inside that sub-millisecond window and otherwise times out and breaks as the original does. No test can place a reply in that window deterministically."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
     "at": 576,
     "mutator": "cxx_remove_void_call",
     "line": "send_command_blind(\"M\");",
@@ -358,14 +350,6 @@
       25,
       "= -2;"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
-    "at": 922,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(std::string(\"SynScan \") + (connection_type_ == ConnectionType::Serial ? \"serial\" : \"network\") +",
-    "classification": "skipped-gap",
-    "reason": "synscan_protocol_wrapper.cpp:921-923: throw_link_lost() is [[noreturn]] and the mutant removes its only statement (fail_link_locked), so control falls off the end of a [[noreturn]] function: undefined behaviour before any assertion can see a difference (the two named cases die with SIGABRT). Not equivalent, only UB-dependent; no clean kill. Patch chk-922 adds __builtin_unreachable() to build at all."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
@@ -702,14 +686,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1233,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (!superseded()) {",
-    "classification": "skipped-gap",
-    "reason": "superseded() -> 0 in the park abandon hook: it only matters when a second Park starts before the first body's abandon runs. Unpark and AbortSlew hold initiator_mutex_ across a wire stop ordered behind the first body's ticket (synscan_telescope_driver.cpp:2005-2030) and SlewToCoordinates/MoveAxis are refused while parking, so a newer Park can only begin after the old exchange ended and its abandon is about to run: a race with no test seam. Tried: Unpark then Park with the GOTO held (RED-RUN exit=0 'b05: 1233'), SlewToCoordinatesAsync then Park ('not allowed while parking')."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 1234,
     "mutator": "cxx_assign_const",
     "line": "parking_ = false;",
@@ -809,21 +785,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1353,
-    "mutator": "cxx_assign_const",
-    "line": "guide_position_valid_ = prev_guide_valid;",
-    "classification": "skipped-gap",
-    "reason": "Needs a slew end that drops the estimate while its override is live, then a refused non-displacing Park start. Case written (pulse, keypad slew read via the PulseGuide gate, end read with the Dec rate write failing, refused Park, Dec must read the frame): clean it passes, but under the mutant Park blocks (RED-RUN exit=124 \"b07: 1p\" and exit=143 \"b07: 1p3\", killed by hand after 15 min), and with a stepped clock it survives (exit=0 \"b07: 1p2\": a displaced refusal ends in stop_after_refused_start_locked, which clears the override). A hang is not a valid kill; case dropped.",
-    "identity": [
-      1,
-      39,
-      0,
-      40,
-      "= true;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 1382,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected_ || ctx.stop_reason() != util::StopReason::None) {",
@@ -850,21 +811,6 @@
       0,
       64,
       "((void)(connected_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1389,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!verified) {",
-    "classification": "skipped-gap",
-    "reason": "synscan_telescope_driver.cpp:1385-1388: forcing `verified` truthy dereferences a disengaged std::optional<std::string> (UB) before any state differs. Probe run with the mutant (patches/b20-3-probe.diff): PROBE3 has=0 printed in the takeover sections, but execution never reached the end of fail_park_locked (the garbage copy unwinds the park body), so the only visible effect (parking_ = false, last_slew_error_ = message) is never observable. No assertion can separate it without relying on the UB.",
-    "identity": [
-      1,
-      18,
-      0,
-      26,
-      "((void)(verified), true)"
     ]
   },
   {
@@ -958,14 +904,6 @@
     "line": "if (connected_ && restore_mode > 0) {",
     "classification": "equivalent",
     "reason": "Pulse and slew bodies are cancelled and joined by set_connected(false) (main :429-:436, cancel_async_tasks()) before teardown_session() clears connected_, so connected_ is always true while a body runs. The mutated catch runs with connected_ already true, so the mutant is the same as the original."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 1713,
-    "mutator": "cxx_gt_to_ge",
-    "line": "if (axis == 0 && connected_ && restore_mode > 0) {",
-    "classification": "skipped-gap",
-    "reason": "Needs an RA pulse end with the cached tracking mode 0 where only the reference publish differs. Tried a sawtooth landing, handset tracking set to 0, an RA pulse and a keypad-slew L blip to clear the estimate: the clean run already read 12-28 arcsec off at phases 0.96/0.04 (fake motor/estimate model), so no baseline-green case; dropped. Plain RA pulse with tracking off (mutant publishes an accurate estimate) survives (RED-RUN exit=0 b08: 6try)."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -1448,36 +1386,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2372,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "const auto owns = [&] { return !claim_lost_locked(verify_claim) && connected_ && !slot_stopped(&ctx); };",
-    "classification": "skipped-gap",
-    "reason": "Every command that claims or cancels the verify's axes also claims the slew slot in the same mutex_ hold (Park :1204/:1225, slews :1785/:1827, Unpark :2033, MoveAxis :2091, AbortSlew :2228; the refused-start stop :3545 follows a slot claim), so slot_stopped(&ctx) already decides. The one window is set_connected(false): cancel_motion_locked() at :461, mutex_ released, then cancel_async_tasks() stops the slot; a resend reaching its turn in between sends one more stop and restore on the wire the disconnect has already interrupted. No seam holds the disconnect between those two points, so no deterministic test.",
-    "identity": [
-      1,
-      41,
-      0,
-      72,
-      "((void)(verify_claim), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2372,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "const auto owns = [&] { return !claim_lost_locked(verify_claim) && connected_ && !slot_stopped(&ctx); };",
-    "classification": "skipped-gap",
-    "reason": "Every slot claim comes with a motion claim or cancel in the same mutex_ hold, and set_connected(false) cancels the motion (:461) before it stops the slot, so claim_lost_locked() already decides. The one window is the destructor (:339): cancel_async_tasks() stops the slot with no cancel_motion_locked() and connected_ still true, and a resend reaching its turn then sends one more stop and restore on the interrupted wire. The slot's cancel is not observable before the destructor joins the body, so no deterministic test.",
-    "identity": [
-      1,
-      91,
-      0,
-      109,
-      "((void)(&ctx), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 2381,
     "mutator": "cxx_assign_const",
     "line": "timezone_offset_minutes_ = info.timezone_offset_minutes;",
@@ -1598,21 +1506,6 @@
     "line": "timezone_offset_valid_ = false;",
     "classification": "equivalent",
     "reason": "timezone_offset_valid_ is write-only (assigned :1118, :2378, :2596; never read)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 2608,
-    "mutator": "cxx_remove_void_call",
-    "line": "set_slewing_locked(false);",
-    "classification": "skipped-gap",
-    "reason": "set_slewing_locked(false) in clear_session_state_locked (main :2604). A case that leaves slewing_cached_ true (async GOTO then disconnect, a handset-side GOTO that made the pulse gate read slewing, a link-lost relink) and then reconnects survives the mutant (RED-RUN exit=0 b10: 15, 15v2, 15v4, 15v5): the stale flag is not observable through PulseGuide or AbortSlew after the connect, probably because a handset read during the connect or the pulse gate (pulse_blocked_fresh) overwrites it first (unverified). A blocking-slew variant hung in its clean run and was dropped.",
-    "identity": [
-      7,
-      9,
-      0,
-      34,
-      "(void)(false)"
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -2030,21 +1923,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3455,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!verified) {",
-    "classification": "skipped-gap",
-    "reason": "synscan_telescope_driver.cpp:3451 (main): forced `verified` dereferences the nullopt of a disconnect-ended verifier; test_synscan_slot.cpp:139 aborts at the dereference. UB-dependent; no clean kill.",
-    "identity": [
-      3,
-      18,
-      0,
-      26,
-      "((void)(verified), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 3470,
     "mutator": "cxx_remove_void_call",
     "line": "slew_hold_.clear();",
@@ -2427,8 +2305,8 @@
     "at": 4129,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (held && held->value.slewing == slewing) {",
-    "classification": "skipped-gap",
-    "reason": "Differs only for an empty frame, where the mutant dereferences an empty optional (undefined behaviour), so no test can pin it without relying on UB. driver.cpp:4128 (note_slewing_read_locked): `held` is the call replaced by non-zero; `if (42 && held->value.slewing == slewing)` differs from `if (held && ...)` only when polled_.read() is empty (before the first publish or after reset()), where the mutant dereferences an empty optional. With a held frame both forms are identical, so the triage test idea (frame says not slewing, handset says slewing) takes the changed-value branch in both: the L re-read writes the flag through set_slewing_locked() either way, and get_slewing() reads true. With an empty frame both forms end in slewing_cached_ = slewing (polled_.write() on an empty snapshot applies nothing, include/alpacacore/util/state_snapshot.h:83-99; it only bumps the write epoch), and no control-path read runs while the frame is empty (it is only empty between reset() at connect/disconnect and the first publish, with no slew loop alive). No case can tell them apart without relying on UB."
+    "classification": "equivalent",
+    "reason": "The empty snapshot is unreachable in note_slewing_read_locked. Connect publishes a frame before setting connected_. A stale frame is still present. Disconnect serialises with initiators, cancels motion and joins the workers before resetting the frame. A blocking slew checks its claim after the exchange. With a frame, forcing the presence test true changes nothing (#3515)."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -2515,14 +2393,6 @@
     "line": "if (reading && reading->value.tracking_mode >= 0) {",
     "classification": "equivalent",
     "reason": "Unreachable: `reading &&` forced true in seed_tracking_mode_from_frame_locked: same as :4451, only the empty-frame case differs, and polled_.reset() cannot run while an initiator is inside refresh_tracking_mode_locked (disconnect waits on initiator_mutex_, :441)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4487,
-    "mutator": "cxx_lt_to_le",
-    "line": "for (int axis = 0; axis < 2; ++axis) {",
-    "classification": "skipped-gap",
-    "reason": "`axis <= 2` reads manual_axis_slewing_[2] (:4488), past `bool manual_axis_slewing_[2]` (:5475): an out-of-bounds read of the padding byte before the 8-aligned `std::uint64_t manual_axis_move_id_[2]`. No member stores there, so its value is whatever the allocator left in the driver's heap block; it reads 0 in every run seen and the mutant then behaves as the original. A test would have to groom the allocator to plant a non-zero byte there, so none was written; ASan does not flag an intra-object read."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -2714,14 +2584,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4737,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "lock, false, std::nullopt, [&] { return lost_ownership_locked(claim, ctx); }, true);",
-    "classification": "skipped-gap",
-    "reason": "the `lost` callback of the L poll only stops a superseded body from applying its stale reply (note_slewing_read_locked). Every owner that can supersede a blocking slew either orders its own finalising write behind the held read on the wire (AbortSlew, MoveAxis, Unpark, a newer blocking slew) or masks the frame through refining_claim_ / parking_ / the start hold (SlewToCoordinatesAsync, Park). Tried: held L at the end of the start grace, takeover by a MoveAxis(1, 0) stop, then 9 s of virtual time to the end of the hold: the clean driver already reads Slewing false, so a stale reply leaves nothing to see (probe case dropped, no RED claim). No UB involved."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 4771,
     "mutator": "cxx_remove_void_call",
     "line": "set_slewing_locked(false);",
@@ -2866,21 +2728,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4988,
-    "mutator": "cxx_remove_void_call",
-    "line": "drop_poll_in_flight_locked();",
-    "classification": "skipped-gap",
-    "reason": "drop_poll_in_flight_locked() (:4987) is followed three statements later by set_slewing_locked(true) (:4991), whose polled_.write() bumps the same write_epoch_ (state_snapshot.h:97-104) and drops the same in-flight tick. The mutant differs only if a status tick publishes inside those three statements (mutex_ held, no seam): a race window, not provably equivalent, not testable.",
-    "identity": [
-      8,
-      13,
-      0,
-      41,
-      ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 4989,
     "mutator": "cxx_assign_const",
     "line": "guide_position_valid_ = false;",
@@ -2939,21 +2786,6 @@
     "line": "while (host_clock_gate_.owed()) {",
     "classification": "equivalent",
     "reason": "drain_pending_resync() loop condition 'host_clock_gate_.owed()' forced true. Every pass then runs try_lock (returns if not owned) and 'if (!host_clock_gate_.take_owed()) return;'. take_owed() is owed_.exchange(false) (host_clock_write_gate.h:80), so when nothing is owed it returns false and the function returns, exactly as the guarded loop would have; when owed it starts the re-sync and the next pass exits the same way. Only an extra transition_mutex_ try_lock/unlock occurs, not observable."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5061,
-    "mutator": "cxx_remove_void_call",
-    "line": "check_connected();",
-    "classification": "skipped-gap",
-    "reason": "check_connected() at the landing round top (:5061). Since the previous check (the end of nudge_axis_locked :4039, wait_for_slew_complete's, or the hunt's before each read, :3836/:3853) mutex_ has been held with no exchange of this body's own, so connected_ or link_lost() can only change by another thread (the status poll's exchange, or a DestinationSideOfPier `w` read) meeting a reset in that window of a few instructions; there is no seam to land it there. The old :4924 entry, moved.",
-    "identity": [
-      61,
-      13,
-      0,
-      30,
-      ""
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
