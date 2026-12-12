@@ -329,7 +329,7 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
   otherwise carried over). Two to seven calls a poll; five on a cooled camera with no heat-sink sensor, idle. A stale
   frame is served; a latched fault refuses it with `DriverException`. `DeviceState`'s `TimeStamp` is the frame's age
   (the camera base's `device_state_age()`). The upstream's `InvalidOperation` on `ImageArray` and `LastExposure*` is
-  flagged asked too early (#1167, #2182).
+  flagged asked too early (#1167, #2182), and so is `PercentCompleted`'s refusal outside Exposing (#3570).
 - **StartExposure** follows the camera argument order: the duration (`util::check_exposure_duration`), the connection,
   `ExposureMin`/`ExposureMax` as the Connect read them (`util::exposure_microseconds`: below the minimum runs at it).
   The frame against the sensor and an exposure already running are the upstream's to judge (its `InvalidValue` or
