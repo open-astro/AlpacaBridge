@@ -242,9 +242,15 @@ public:
     // Reads published_connected_: raised only at the end of a connect, dropped when the session ends or
     // the link is declared lost, so it takes no lock set_connected() holds and stays false while
     // Connecting is true (#910). The blocking-driver list lives in async_connectable.h.
-    bool get_connected() const override { return published_connected_.load() && !polled_.link_lost(); }
+    bool get_connected() const override { return published_connected_.load() && !link_lost(); }
 
-    std::string get_link_fault() const override { return polled_.fault(); }
+    // Decision 0009 rule 5: the latched fault text, kept after a loss. A hangup loses the link with no fault latched
+    // first, so a session the loss ended names the loss until the client's Connect or Disconnect.
+    std::string get_link_fault() const override {
+        auto fault = polled_.fault();
+        if (!fault.empty()) return fault;
+        return published_connected_.load() && link_lost() ? "TheSkyX link lost" : std::string();
+    }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -255,7 +261,7 @@ public:
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
         // newer pending disconnect by staying down.
-        const bool effectively_connected = connected_ && !polled_.link_lost();
+        const bool effectively_connected = connected_ && !link_lost();
         if (!connected && record_disconnect_if_connect_in_flight(effectively_connected)) {
             return;
         }
@@ -288,6 +294,10 @@ public:
                 motion_op_.cancel_all_and_join();
                 abort_verify_.cancel_all_and_join();  // #2966
                 slew_stop_.cancel_all_and_join();     // #2699
+                // The lost session may still hold the wrapper: a hangup no tick met, or a loss a getter latched
+                // (staleness) with the poll stopped before its on_lost ran. Close it, so another device may connect;
+                // a session another device opened since is left alone.
+                BisqueProtocolWrapper::instance().disconnect_session(wrapper_session_.load());
             }
             return;
         }
@@ -320,6 +330,7 @@ public:
             // wrapper's per-link lock, and no getter waits behind the wire (decision 0016).
             lock.unlock();
             (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
+            protocol.disconnect_session(wrapper_session_.load());  // this driver's own old session, no other
             if (!protocol.connect(connection_info_, connect_cancel())) {
                 if (const std::string cancelled = connect_cancel_message("Bisque mount"); !cancelled.empty()) {
                     throw AlpacaException(cancelled);
@@ -329,17 +340,18 @@ public:
                                                       : "Failed to connect to TheSkyX at " + connection_info_.host +
                                                             ":" + std::to_string(connection_info_.tcp_port));
             }
+            wrapper_session_.store(protocol.session());  // the session this driver opened and owns
             // A handshake that throws (timeout, send failure, closed socket) must
             // release the shared wrapper too, or every later connect is refused.
             bool handshake_ok = false;
             try {
                 handshake_ok = protocol.handshake();
             } catch (...) {
-                protocol.disconnect();
+                protocol.disconnect_session(wrapper_session_.load());
                 throw;
             }
             if (!handshake_ok) {
-                protocol.disconnect();
+                protocol.disconnect_session(wrapper_session_.load());
                 throw AlpacaException("TheSkyX handshake failed — is the mount connected in TheSkyX?");
             }
             const bool relink_abort_sent = send_relink_stop_if_pending(lock);
@@ -379,7 +391,14 @@ public:
             if (!started) {
                 reset_snapshot_state_locked();
                 lock.unlock();
-                protocol.disconnect();
+                // Decision 0009 rule 2a: TheSkyX closed or reset the connection during the seed, or during the
+                // IsParked query the connect swallows; the wrapper released the socket.
+                const bool link_gone = !protocol.link_alive(wrapper_session_.load());
+                protocol.disconnect_session(wrapper_session_.load());
+                if (link_gone) {
+                    throw AlpacaException("TheSkyX closed the connection during the connect",
+                                          AlpacaError::NotConnected);
+                }
                 throw AlpacaException("Bisque status poll did not start", AlpacaError::DriverException);
             }
             connected_ = true;
@@ -429,7 +448,7 @@ public:
             }
             // State is cleared first; the close then takes the wrapper's lock with mutex_ free, so an exchange in
             // flight finishes before the socket closes and no getter waits for it.
-            protocol.disconnect();
+            protocol.disconnect_session(wrapper_session_.load());
             polled_.stop_and_join();
             pulse_guide_op_.cancel_all_and_join();
             move_axis_cap_.join();
@@ -864,6 +883,8 @@ public:
             try {
                 protocol.park();
             } catch (...) {
+                // A hangup in place of the reply may follow the Park script. The driver does not stop a park it cannot
+                // watch: parked is the safe end state, and the reconnect reads IsParked (#3474 review).
                 end_parking(claim);
                 throw;
             }
@@ -1232,7 +1253,18 @@ public:
             direction = rate > 0 ? 0 : 1; // North or South
         }
 
-        protocol.start_open_loop_motion(direction, speed_index);
+        // A hangup in place of the reply may follow the whole jog script, and a jog has no end of its own: the lost
+        // link owes the stop, which the next connect sends first (#3474, as send_slew() keeps a slew's).
+        const std::uint64_t hangups_before = protocol.hangup_count();
+        try {
+            protocol.start_open_loop_motion(direction, speed_index);
+        } catch (...) {
+            if (protocol.hangup_count() != hangups_before) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                relink_move_stop_.note_link_lost(true);
+            }
+            throw;
+        }
         std::lock_guard<std::mutex> lock(mutex_);
         manual_axis_slewing_[axis] = true;
         // Each nonzero MoveAxis renews the cap: the old body sends no stop from here on (decision 0006 rules 3 and
@@ -1375,7 +1407,7 @@ public:
     // is lost.
     bool poll_status_now_for_testing() {
         polled_.poll_now_for_testing();
-        return !polled_.link_lost();
+        return !link_lost();
     }
 
     void set_slew_complete_hook_for_testing(std::function<void()> hook) {
@@ -1434,8 +1466,15 @@ public:
     }
 
 private:
+    // Decision 0009: lost when the poll latched it (a fault past the staleness bound, or the probe's lose_link()), or
+    // at once on positive evidence: the wrapper saw TheSkyX close or reset the connection and released the socket.
+    // Lock-free.
+    bool link_lost() const {
+        return polled_.link_lost() || !BisqueProtocolWrapper::instance().link_alive(wrapper_session_.load());
+    }
+
     void check_connected() const {
-        if (!connected_ || polled_.link_lost()) {
+        if (!connected_ || link_lost()) {
             throw AlpacaException("Not connected to TheSkyX", AlpacaError::NotConnected);
         }
     }
@@ -1788,11 +1827,14 @@ private:
         try {
             frame = sample_frame(held ? held->value : PolledFrame{});
         } catch (const std::exception&) {
+            fail_probe_if_link_gone();
             if (!seeding_.load()) {
                 throw;
             }
             // The seed publishes a frame with nothing known even when TheSkyX does not answer the position.
         }
+        // The slew-complete read and the optional reads swallow their own failures, so a hangup there returns here.
+        fail_probe_if_link_gone();
         const util::MountPosition landing_at{frame.ra_hours, frame.dec_degrees};  // before the frame moves
         std::lock_guard<std::mutex> lock(mutex_);
         // A disconnect resets the snapshot under mutex_, so its token rejects this session's in-flight sample.
@@ -1815,6 +1857,21 @@ private:
             }
         }
         return std::nullopt;
+    }
+
+    // Decision 0009 rule 2a: the wrapper saw TheSkyX close or reset the connection, in this tick or in an exchange
+    // since the last one, and released the socket. The loss is stamped now (first wins) and latched, so the poll ends
+    // after this tick and its on_lost() runs once; the frame is not published. During the connect's seed it only fails
+    // the probe, so start() fails the Connect rather than publish a frame with nothing known.
+    void fail_probe_if_link_gone() {
+        if (BisqueProtocolWrapper::instance().link_alive(wrapper_session_.load())) {
+            return;
+        }
+        if (!seeding_.load()) {
+            link_lost_at_.note(clock_.now());
+            polled_.lose_link();
+        }
+        throw AlpacaException("TheSkyX link lost during the status poll", AlpacaError::NotConnected);
     }
 
     // #2410 (#2396 AB-7): an async slew is over only once the landing gate sees the mount still after TheSkyX's
@@ -2106,7 +2163,7 @@ private:
                 protocol.stop_open_loop_motion();
             }
         } catch (const std::exception& e) {
-            protocol.disconnect();
+            protocol.disconnect_session(wrapper_session_.load());
             throw AlpacaException(
                 std::string("The mount was moving when the link to TheSkyX was lost, and the stop sent on connect "
                             "failed: ") +
@@ -2268,16 +2325,25 @@ private:
     // not start and is thrown as it is. No reply, or a send that failed, is not "not slewing": TheSkyX may have
     // taken the command, so the driver stops the mount and the slew fails (#2410).
     // `start` is the arm begin_slew_locked() made: a slew that did not start puts it back (undo_failed_slew_locked()).
+    // A NotConnected is "nothing was sent" only when no hangup came during the call (the link was gone before it): a
+    // hangup during it may follow the whole script, so TheSkyX may be slewing, and the slew keeps Slewing so the next
+    // connect sends the stop (#3474). The count never resets, so the poll's on-lost release cannot hide the hangup.
     void send_slew(std::unique_lock<std::mutex>& lock, const SlewStart& start, double ra, double dec, const char* who) {
+        auto& protocol = BisqueProtocolWrapper::instance();
+        const std::uint64_t hangups_before = protocol.hangup_count();
         try {
-            BisqueProtocolWrapper::instance().slew_to_ra_dec(ra, dec);
+            protocol.slew_to_ra_dec(ra, dec);
         } catch (const AlpacaException& e) {
-            if (is_theskyx_refusal(e) || e.error_code() == AlpacaError::NotConnected) {
+            const bool unsent =
+                e.error_code() == AlpacaError::NotConnected && protocol.hangup_count() == hangups_before;
+            if (is_theskyx_refusal(e) || unsent) {
                 lock.lock();
                 undo_failed_slew_locked(start);  // nothing was sent, or TheSkyX refused it
                 throw;
             }
-            fail_unconfirmed_slew(lock, who, e.what());
+            fail_unconfirmed_slew(
+                lock, who, e.what(),
+                e.error_code() == AlpacaError::NotConnected ? AlpacaError::NotConnected : AlpacaError::DriverException);
         } catch (const std::exception& e) {
             fail_unconfirmed_slew(lock, who, e.what());
         }
@@ -2285,14 +2351,15 @@ private:
 
     // #2699: the slew stop is due at once; it runs on its own slot when the caller's SlewStopStarter ends, and Slewing
     // stays true (from begin_slew_locked(): TheSkyX may be slewing) until it verifies.
-    [[noreturn]] void fail_unconfirmed_slew(std::unique_lock<std::mutex>& lock, const char* who,
-                                            const std::string& why) {
+    // `code`: NotConnected when the hangup ended the exchange (the stop is then the next connect's, decision 0009).
+    [[noreturn]] void fail_unconfirmed_slew(std::unique_lock<std::mutex>& lock, const char* who, const std::string& why,
+                                            int code = AlpacaError::DriverException) {
         lock.lock();
         const std::string unconfirmed = std::string(who) + ": TheSkyX did not confirm the slew (" + why + ")";
         arm_slew_stop_locked(std::chrono::nanoseconds::zero(), unconfirmed);
         ALPACA_LOG_WARN("Bisque", unconfirmed + "; the driver stops the mount");
         drop_poll_in_flight_locked();
-        throw AlpacaException(unconfirmed, AlpacaError::DriverException);
+        throw AlpacaException(unconfirmed, code);
     }
 
     // The synchronous wait's 120 s deadline. Called with `lock` (mutex_) held; arms the slew stop due at once (it runs
@@ -2336,7 +2403,7 @@ private:
     // True while the slew stop of `window` still owns the slew: Slewing set, the window not re-armed, the link up and
     // the body not cancelled or superseded. Under mutex_.
     bool slew_stop_owns_locked(const util::HoldWindow& window, const util::OperationContext& ctx) const {
-        return slewing_cached_ && !polled_.link_lost() && slew_stop_window_.until() == window.until() &&
+        return slewing_cached_ && !link_lost() && slew_stop_window_.until() == window.until() &&
                ctx.stop_reason() == util::StopReason::None;
     }
 
@@ -2348,7 +2415,7 @@ private:
         uint64_t session = 0;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (slew_stop_started_ || !connected_ || polled_.link_lost() || !slewing_cached_ ||
+            if (slew_stop_started_ || !connected_ || link_lost() || !slewing_cached_ ||
                 slew_stop_window_.until() == util::HoldWindow::mono::min() || slew_stop_window_.active(clock_.now())) {
                 return;
             }
@@ -2711,7 +2778,7 @@ private:
                                     const util::OperationContext& ctx, util::MoveAxisCap::Outcome outcome,
                                     const std::string& text) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (polled_.link_lost() || !move_axis_cap_owns_locked(axis, ctx)) {
+        if (link_lost() || !move_axis_cap_owns_locked(axis, ctx)) {
             return;  // a newer command, a stop, AbortSlew or a disconnect owns the axis
         }
         motion_error_ = text;
@@ -2804,6 +2871,9 @@ private:
     int slew_poll_error_code_ = AlpacaError::DriverException;
     std::atomic<int> slew_waiters_{0};  // SlewToCoordinates waits polling by themselves; atomic: a wait that throws
                                         // leaves its guard without mutex_
+    // The wrapper session this driver's last connect opened: its verdicts and releases name it, so another Bisque
+    // device's session is never read as this one's or released by it (#3474).
+    std::atomic<std::uint64_t> wrapper_session_{0};
     std::atomic<bool> seeding_{false};  // the connect's first probe: it publishes a frame even when TheSkyX is silent
     std::mutex test_hook_mutex_;                // leaf; never held while the hook runs
     std::function<void()> slew_complete_hook_;  // guarded by test_hook_mutex_
@@ -2910,7 +2980,7 @@ private:
         [this] { return probe(); },
         [this] {
             link_lost_at_.note(clock_.now());  // once per loss, on the task clock (decision 0009 rule 3)
-            BisqueProtocolWrapper::instance().disconnect();
+            BisqueProtocolWrapper::instance().disconnect_session(wrapper_session_.load());
         }};
 };
 

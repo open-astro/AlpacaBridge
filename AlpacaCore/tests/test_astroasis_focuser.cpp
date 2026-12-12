@@ -72,6 +72,11 @@ struct AstroasisRig : alpacacore::test::PolledRig<AstroasisFake, alpacacore::Foc
           }) {}
 };
 
+int closes(AstroasisRig& rig) {
+    std::lock_guard<std::mutex> lock(rig.fake().state->mutex);
+    return rig.fake().state->closes;
+}
+
 }  // namespace
 
 // Falsified by: astroasis_focuser_driver.cpp:read_status() getter reads the device again (a poll-less cache refill).
@@ -337,39 +342,43 @@ TEST_CASE("Astroasis Focuser Driver - failed polls are not served once the link 
     CHECK(rig.driver().get_link_fault().empty());
 }
 
-// Falsified by: astroasis_protocol_wrapper.cpp send_command() drop the link_lost_ latch on a failed hid write;
-// astroasis_focuser_driver.cpp probe() drop the !link_alive() release;
-// astroasis_focuser_driver.cpp get_link_fault() move the HID transport check after state_.fault().
+// Decision 0009 rule 2a (#3474): a removed hidraw node ends the poll in the tick that finds it. The on-lost callback
+// releases the transport once; later advances run no poll, so no "Communications compromised" fault is latched or
+// logged against the gone node, and the link fault keeps the transport text.
+// Falsified by: astroasis_protocol_wrapper.cpp send_command() drop the link_lost_ latch on a failed hid write
+// (Connected stays true after the failed poll).
+// Falsified by: astroasis_focuser_driver.cpp probe() without state_.lose_link() in the get_status() catch (the poll
+// stays parked after the loss and the transport is not released in that tick; the next poll's entry check ends it).
 TEST_CASE("Astroasis Focuser Driver - a removed transport drops Connected at once, not after the staleness bound",
-          "[astroasis][focuser][snapshot][unit]") {
+          "[astroasis][focuser][snapshot][unit][link-lost]") {
     AstroasisRig rig;
     const auto& state = rig.fake().state;
-    (void)rig.connect();
-    REQUIRE(rig.driver().get_connected());
+    REQUIRE(rig.connect());
+    std::atomic<int> faults{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Error, [&](auto, std::string_view message) {
+        if (message.find("Communications compromised") != std::string_view::npos) ++faults;
+    });
 
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         state->removed = true;
     }
     // One failed poll, far short of the 3-failure fault latch and the 30 s bound.
-    rig.tick();
+    rig.settle_tick(kTick);
     CHECK_FALSE(rig.driver().get_connected());
+    CHECK(rig.poll_ended());
+    CHECK(closes(rig) == 1);
     CHECK(rig.driver().get_link_fault() == "HID transport error");
     require_alpaca_error([&] { (void)rig.driver().get_position(); }, alpacacore::AlpacaError::NotConnected);
 
-    // The next poll releases the transport instead of writing to the removed node again.
-    rig.tick();
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        CHECK(state->closes >= 1);
-    }
-    // Further failed polls latch the poll fault, which must not replace the transport text (decision 0009, point 5).
-    rig.tick();
-    rig.tick();
-    rig.tick();
+    // Three more periods would latch the poll fault if the poll still ran (decision 0009, point 5).
+    for (int i = 0; i < 3; ++i) rig.settle_tick(kTick);
+    CHECK(faults.load() == 0);
+    CHECK(closes(rig) == 1);
     CHECK(rig.driver().get_link_fault() == "HID transport error");
 
-    // Connected=true over the dead link reconnects instead of taking the idempotency return.
+    // Connected=true over the dead link reconnects instead of taking the idempotency return; the teardown closes
+    // nothing twice.
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         state->removed = false;
@@ -377,6 +386,7 @@ TEST_CASE("Astroasis Focuser Driver - a removed transport drops Connected at onc
     rig.driver().set_connected(true);
     CHECK(rig.driver().get_connected());
     CHECK(rig.driver().get_position() == 1234);
+    CHECK(closes(rig) == 1);
 }
 
 // Falsified by: polled_state.h:206 latch_lost() (note_failure() calls it, :253) drop the
@@ -703,19 +713,23 @@ TEST_CASE("Astroasis Focuser Driver - a getter after a successful connect never 
 }
 
 // Falsified by: astroasis_protocol_wrapper.cpp:send_command() drop the link_lost_ latch on a failed hid read.
+// Falsified by: astroasis_focuser_driver.cpp probe() without state_.lose_link() in the get_status() catch (the poll
+// stays parked on the clock and the transport is not released).
 TEST_CASE("Astroasis Focuser Driver - a failed HID read drops Connected at once while writes succeed",
-          "[astroasis][focuser][snapshot][unit]") {
+          "[astroasis][focuser][snapshot][unit][link-lost]") {
     AstroasisRig rig;
     const auto& state = rig.fake().state;
-    (void)rig.connect();
+    REQUIRE(rig.connect());
     REQUIRE(rig.driver().get_connected());
 
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         state->read_fails = true;
     }
-    rig.tick();
+    rig.settle_tick(kTick);  // the read error is the loss: the poll ends in this tick
     CHECK_FALSE(rig.driver().get_connected());
+    CHECK(rig.poll_ended());
+    CHECK(closes(rig) == 1);
     require_alpaca_error([&] { (void)rig.driver().get_position(); }, alpacacore::AlpacaError::NotConnected);
 }
 
@@ -1242,24 +1256,37 @@ TEST_CASE("Astroasis Focuser Driver - a reconnect after a failed write closes th
     CHECK(state->closes == 1);
 }
 
-// Falsified by: astroasis_focuser_driver.cpp:190 delete the state_.reset() in teardown_locked() (also :298 the
-// connected_ check reads true).
+// A removed node ends the poll in the tick that finds it (decision 0009 rule 2a), so the poll fault is latched by
+// timeouts first: then the node goes, and the transport text names the loss over the earlier fault.
+// Falsified by: astroasis_focuser_driver.cpp:201 delete the state_.reset() in teardown_locked() (also :309 the
+// connected_ check reads true; also get_link_fault() move the HID transport check after state_.fault(), the
+// latched poll fault replaces the transport text).
 TEST_CASE("Astroasis Focuser Driver - Disconnect clears the link fault", "[astroasis][focuser][snapshot][unit]") {
     AstroasisRig rig;
     const auto& state = rig.fake().state;
     REQUIRE(rig.connect());
     {
         std::lock_guard<std::mutex> lock(state->mutex);
+        state->dead = true;
+    }
+    rig.tick(3);  // the 3-failure poll fault latch; the link stays alive
+    REQUIRE(rig.driver().get_link_fault().find("no valid reply to the state poll") == 0);
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->dead = false;
         state->removed = true;
     }
-    rig.tick(4);  // the HID error, then the 3-failure poll fault latch
-    REQUIRE_FALSE(rig.driver().get_link_fault().empty());
+    rig.settle_tick(kTick);  // the HID error ends the poll
+    REQUIRE(rig.poll_ended());
+    CHECK(rig.driver().get_link_fault() == "HID transport error");
     rig.driver().set_connected(false);
     CHECK(rig.driver().get_link_fault().empty());
 }
 
-// Falsified by: astroasis_focuser_driver.cpp:250 delete ensure_connected() in halt() (the stop goes to the device
-// over a lost link, and a closed driver answers with the wrapper's text).
+// A loss a Move latched leaves the handle open until the next poll (up to one period), so Halt must refuse on the
+// driver's own link check, not on the wrapper's closed handle.
+// Falsified by: astroasis_focuser_driver.cpp:261 delete ensure_connected() in halt() (a closed driver answers with the
+// wrapper's text), or reduce it to the connected_ check (the stop goes to a node whose loss a Move latched).
 TEST_CASE("Astroasis Focuser Driver - Halt on a closed driver or a lost link is NotConnected and sends nothing",
           "[astroasis][focuser][unit]") {
     AstroasisRig rig;
@@ -1272,7 +1299,9 @@ TEST_CASE("Astroasis Focuser Driver - Halt on a closed driver or a lost link is 
         std::lock_guard<std::mutex> lock(state->mutex);
         state->removed = true;
     }
-    rig.tick();  // the failed poll write latches the lost link; the handle stays open until the next poll
+    // The failed write latches the lost link; no poll has run, so the handle is still open.
+    CHECK_THROWS(rig.driver().move(2000));
+    REQUIRE_FALSE(rig.driver().get_connected());
     int halts_before = 0;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
@@ -1467,11 +1496,16 @@ TEST_CASE("Astroasis protocol wrapper - a reply of exactly the expected length i
     require_alpaca_error([&] { (void)wrapper->get_status(); }, alpacacore::AlpacaError::DriverException);
 }
 
-// Falsified by: astroasis_focuser_driver.cpp:345 and :354 delete the link_lost_at_.note(clock_.now()) calls (no stamp
-// at the loss; the on_lost note at :65 covers the silence loss and no case here reaches it);
+// A HID error ends the poll in the tick that finds it (decision 0009 rule 2a): the probe stamps the loss and the
+// on-lost callback, run in that same tick, keeps the first stamp; later advances run no poll and stamp nothing.
+// Falsified by: astroasis_focuser_driver.cpp:358 delete the link_lost_at_.note(clock_.now()) in probe()'s catch
+// together with the on-lost note at :65 (no stamp at the loss; each alone covers it, as both run in the tick of the
+// loss);
 // astroasis_focuser_driver.cpp:145 delete the link_lost_at_.consume() call (the relink keeps the stamp).
+// Falsified by: astroasis_focuser_driver.cpp probe() without state_.lose_link() in the get_status() catch (the poll
+// stays parked on the clock after the loss).
 TEST_CASE("Astroasis Focuser Driver - a lost link is stamped once on the task clock and the next Connect clears it",
-          "[astroasis][focuser][snapshot][unit]") {
+          "[astroasis][focuser][snapshot][unit][link-lost]") {
     using alpacacore::vendor::astroasis::consume_link_lost_at_for_testing;
     AstroasisRig rig;
     const auto& state = rig.fake().state;
@@ -1483,11 +1517,12 @@ TEST_CASE("Astroasis Focuser Driver - a lost link is stamped once on the task cl
         std::lock_guard<std::mutex> lock(state->mutex);
         state->removed = true;
     }
-    rig.tick();  // the first poll that meets the removed node
+    rig.settle_tick(kTick);  // the first poll that meets the removed node, and the last
     REQUIRE_FALSE(rig.driver().get_connected());
+    CHECK(rig.poll_ended());
     const auto lost_at = rig.clock().now();
-    rig.tick();  // a second failed poll while lost
-    rig.tick();
+    rig.settle_tick(kTick);  // no poll runs while lost
+    rig.settle_tick(kTick);
     CHECK(consume_link_lost_at_for_testing(rig.driver()) == lost_at);
 
     // A loss that stands unconsumed is cleared by the relink's Connect.
@@ -1501,7 +1536,7 @@ TEST_CASE("Astroasis Focuser Driver - a lost link is stamped once on the task cl
         std::lock_guard<std::mutex> lock(state->mutex);
         state->removed = true;
     }
-    rig.tick();
+    rig.settle_tick(kTick);
     REQUIRE_FALSE(rig.driver().get_connected());
     {
         std::lock_guard<std::mutex> lock(state->mutex);
@@ -1512,7 +1547,7 @@ TEST_CASE("Astroasis Focuser Driver - a lost link is stamped once on the task cl
     CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());
 }
 
-// Falsified by: astroasis_focuser_driver.cpp:354 test link_alive() in the catch of probe() as always false (a poll
+// Falsified by: astroasis_focuser_driver.cpp:357 test link_alive() in the catch of probe() as always false (a poll
 // that failed with the link alive stamps a loss that has not happened, the case finds the stamp at the first tick);
 // astroasis_focuser_driver.cpp:65 delete the link_lost_at_.note(clock_.now()) call in the on_lost callback (the loss
 // by silence is never stamped).
@@ -1543,10 +1578,15 @@ TEST_CASE("Astroasis Focuser Driver - a loss by silence is stamped when the boun
     CHECK(consume_link_lost_at_for_testing(rig.driver()) == lost_at);
 }
 
-// Falsified by: astroasis_focuser_driver.cpp:345 delete the link_lost_at_.note(clock_.now()) call in probe() (a loss
-// that a Move's failed write latched is never stamped: the poll that finds it does not run an exchange).
+// The next poll finds the wrapper's latch, writes nothing to the dead node and ends the poll (decision 0009 rule 2a);
+// the on-lost callback releases the transport in that tick.
+// Falsified by: astroasis_focuser_driver.cpp:348 delete the link_lost_at_.note(clock_.now()) in probe()'s entry check
+// together with the on-lost note at :65 (a loss that a Move's failed write latched is never stamped: the poll that
+// finds it does not run an exchange).
+// Falsified by: astroasis_focuser_driver.cpp probe() without state_.lose_link() in the entry check (the poll stays
+// parked on the clock and the transport is never released).
 TEST_CASE("Astroasis Focuser Driver - a loss latched by a failed Move is stamped by the next poll",
-          "[astroasis][focuser][snapshot][unit]") {
+          "[astroasis][focuser][snapshot][unit][link-lost]") {
     using alpacacore::vendor::astroasis::consume_link_lost_at_for_testing;
     AstroasisRig rig;
     const auto& state = rig.fake().state;
@@ -1560,8 +1600,10 @@ TEST_CASE("Astroasis Focuser Driver - a loss latched by a failed Move is stamped
     CHECK_THROWS_AS(rig.driver().move(2000), alpacacore::AlpacaException);    // the write fails and latches the loss
     CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());  // no poll has seen it yet
 
-    rig.tick();
+    rig.settle_tick(kTick);
     const auto lost_at = rig.clock().now();
     REQUIRE_FALSE(rig.driver().get_connected());
+    CHECK(rig.poll_ended());
+    CHECK(closes(rig) == 1);
     CHECK(consume_link_lost_at_for_testing(rig.driver()) == lost_at);
 }
