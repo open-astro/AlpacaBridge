@@ -6876,6 +6876,8 @@ TEST_CASE("iOptron goto-safety - PulseGuide on the jogging axis is refused and t
         CHECK(driver->get_slewing());
 
         driver->move_axis(leg.axis, 0.0);
+        REQUIRE_NOTHROW(driver->pulse_guide(leg.direction, 1000));
+        CHECK(mount.count(":Z") == pulses + 2);
         driver->set_connected(false);
     }
 }

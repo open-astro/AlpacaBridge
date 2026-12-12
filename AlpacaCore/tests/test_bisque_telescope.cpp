@@ -4566,7 +4566,11 @@ TEST_CASE("Bisque motion owner - PulseGuide on the axis a MoveAxis is driving is
     CHECK(rig.mount.move_stops.load() == 0);
     CHECK(rig.driver->get_slewing());
 
+    // A stop on the jogging axis ends the refusal.
     REQUIRE_NOTHROW(rig.driver->move_axis(axis, 0.0));
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(own, 100));
+    CHECK(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(4)) == 0);
+    CHECK(rig.mount.guide_commands.load() == 2);
 }
 
 // ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
