@@ -841,22 +841,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/svbony/svbony_catalog.cpp",
-    "at": 28,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "return vendor::svbony::create_svbony_camera(device_number, static_cast<int>(config.get(kSvbonyCameraIndex)));",
-    "classification": "skipped-gap",
-    "reason": "the cameraIndex the factory passes: no binary links the catalog over a fake SDK yet (needs a new seam)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/svbony/svbony_catalog.cpp",
-    "at": 28,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "return vendor::svbony::create_svbony_camera(device_number, static_cast<int>(config.get(kSvbonyCameraIndex)));",
-    "classification": "skipped-gap",
-    "reason": "the cameraIndex the factory passes: no binary links the catalog over a fake SDK yet (needs a new seam)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/svbony/svbony_catalog.cpp",
     "at": 30,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add(std::move(factory));",

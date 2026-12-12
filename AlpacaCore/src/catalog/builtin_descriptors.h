@@ -36,6 +36,9 @@ class ToupTekSDK;
 namespace alpacacore::vendor::playerone {
 class PlayerOneSDK;
 }
+namespace alpacacore::vendor::svbony {
+class SVBSDK;
+}
 
 namespace alpacacore::catalog {
 
@@ -60,6 +63,9 @@ void register_remotealpaca_schema(DeviceCatalog& catalog);
 void register_remotealpaca_factory(DeviceCatalog& catalog);
 void register_svbony_schema(DeviceCatalog& catalog);
 void register_svbony_factory(DeviceCatalog& catalog);
+// The SVBONY camera factory over `sdk`. register_svbony_factory() passes the process-wide SDK; a test passes a fake
+// (defined in svbony_catalog.cpp, so only with ALPACACORE_ENABLE_SVBONY).
+void register_svbony_camera_factory(DeviceCatalog& catalog, vendor::svbony::SVBSDK& sdk);
 void register_svbony_power_factory(DeviceCatalog& catalog);
 void register_gphoto_schema(DeviceCatalog& catalog);
 void register_gphoto_factory(DeviceCatalog& catalog);
