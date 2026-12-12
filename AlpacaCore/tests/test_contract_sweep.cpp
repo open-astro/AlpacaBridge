@@ -321,6 +321,7 @@ std::vector<Probe> invalid_value_probes(AlpacaDriver& d, DeviceType type) {
         case DeviceType::Switch: {
             auto& s = dynamic_cast<alpacacore::SwitchDriver&>(d);
             p.push_back({"get_switch_name(-1)", [&] { (void)s.get_switch_name(-1); }});
+            p.push_back({"cancel_async(-1)", [&] { s.cancel_async(-1); }});
             break;
         }
         case DeviceType::FilterWheel: {
@@ -1044,6 +1045,7 @@ std::vector<Probe> not_implemented_probes(AlpacaDriver& d, const ContractEntry& 
                 p.push_back({"set_async" + at, [&s, id] { s.set_async(id, false); }});
                 p.push_back({"set_switch_value" + at, [&s, id] { s.set_switch_value(id, 0.0); }});
                 p.push_back({"set_async_value" + at, [&s, id] { s.set_async_value(id, 0.0); }});
+                p.push_back({"cancel_async" + at, [&s, id] { s.cancel_async(id); }});
             }
             break;
         }
