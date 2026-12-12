@@ -1096,8 +1096,8 @@ TEST_CASE("OnStep Focuser Driver - a lost link is stamped once on the task clock
 
 // Decision 0009 rule 3: a loss the poll declares (no frame for util::kLinkStalenessBound) is stamped when the poll
 // finds it, not when a client next reads Connected, and a read of Connected after it does not move the stamp. Falsified
-// by: onstep_focuser_driver.cpp lose_shared_link() delete the link_lost_at_.note(clock_.now()) call (no stamp at the
-// poll's loss).
+// by: removing the link_lost_at_.note(clock_.now()) call in lose_shared_link() in the OnStep focuser, rotator or
+// switch driver (no stamp at the poll's loss).
 TEST_CASE("OnStep accessories - a stale poll reports the loss on the shared link and stamps it once",
           "[onstep][focuser][rotator][switch][unit][link]") {
     alpacacore::test::TempSyncOffsetDir dir;
