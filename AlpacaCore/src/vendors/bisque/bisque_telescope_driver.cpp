@@ -952,6 +952,7 @@ public:
         // bumps again after the retiring call.
         lock.unlock();
         try {
+            run_motion_start_hook();
             pulse_guide_op_.start(
                 [this, request, ra_arcsec, dec_arcsec, guide_timeout_ms](util::OperationContext& ctx) {
                     {
@@ -1378,6 +1379,8 @@ public:
         return !polled_.link_lost();
     }
 
+    void probe_before_publish_for_testing(const std::function<void()>& hook) { probe(hook); }
+
     void set_slew_complete_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(test_hook_mutex_);
         slew_complete_hook_ = std::move(hook);
@@ -1749,7 +1752,7 @@ private:
     // mutex_, so a getter never waits behind a slow link; the result is published under mutex_ in the same hold that
     // applies the slew outcome, and the probe returns nullopt so the module publishes nothing over it. A throw is a
     // failed tick (the module's fault latch and loss verdict).
-    std::optional<PolledFrame> probe() {
+    std::optional<PolledFrame> probe(const std::function<void()>& before_publish = {}) {
         // #2410, #2699: a slew stop whose window has passed starts first, every tick, whether or not a client polls;
         // not during the connect's seed.
         if (!seeding_.load()) {
@@ -1793,6 +1796,7 @@ private:
             }
             // The seed publishes a frame with nothing known even when TheSkyX does not answer the position.
         }
+        if (before_publish) before_publish();
         const util::MountPosition landing_at{frame.ra_hours, frame.dec_degrees};  // before the frame moves
         std::lock_guard<std::mutex> lock(mutex_);
         // A disconnect resets the snapshot under mutex_, so its token rejects this session's in-flight sample.
@@ -2427,15 +2431,19 @@ private:
         if (motion_owner_.stop_reason(claim) == util::StopReason::None) parking_ = false;
     }
 
-    // Starts a Park or FindHome body on motion_op_. Call without mutex_ held (AsyncOperation rule 10). A refused start
-    // runs `undo` under mutex_ and rethrows, so the command's flag does not stay set with no body to clear it.
-    void start_motion_body(std::function<void(util::OperationContext&)> body, const std::function<void()>& undo) {
+    void run_motion_start_hook() {
         std::function<void()> hook;
         {
             std::lock_guard<std::mutex> lock(test_hook_mutex_);
             hook = motion_start_hook_;
         }
         if (hook) hook();
+    }
+
+    // Starts a Park or FindHome body on motion_op_. Call without mutex_ held (AsyncOperation rule 10). A refused start
+    // runs `undo` under mutex_ and rethrows, so the command's flag does not stay set with no body to clear it.
+    void start_motion_body(std::function<void(util::OperationContext&)> body, const std::function<void()>& undo) {
+        run_motion_start_hook();
         try {
             motion_op_.start(std::move(body));
         } catch (...) {
@@ -2936,6 +2944,10 @@ void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
 bool poll_status_now_for_testing(TelescopeDriver& driver) {
     auto* bisque = dynamic_cast<BisqueTelescopeDriver*>(&driver);
     return bisque != nullptr && bisque->poll_status_now_for_testing();
+}
+
+void probe_before_publish_for_testing(TelescopeDriver& driver, const std::function<void()>& hook) {
+    dynamic_cast<BisqueTelescopeDriver&>(driver).probe_before_publish_for_testing(hook);
 }
 
 void set_slew_complete_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {

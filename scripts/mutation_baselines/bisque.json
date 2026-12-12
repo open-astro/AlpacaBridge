@@ -20,8 +20,8 @@
     "at": 52,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add(std::move(factory));",
-    "classification": "skipped-gap",
-    "reason": "The text edit does not build under -Werror, so it was not tried by hand. The factory's own cases ('Bisque catalog applies configured optics') call create(), which a removed add() would break; the survivor is probably the by-value std::function destructor artifact. Not proven (#2959)."
+    "classification": "misreport",
+    "reason": "Removing catalog.add by hand makes 'Bisque catalog applies configured optics and elevation' fail at catalog.create. Mull reports the removal as surviving with that same case (#3414)."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
@@ -54,14 +54,6 @@
     "line": "const auto parsed = std::from_chars(value.data(), value.data() + value.size(), millis);",
     "classification": "equivalent",
     "reason": "With end=data()+42, digit scanning still stops at the string's NUL. Overlong digit strings overflow either way, and line 193 compares against the real size()."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
-    "at": 194,
-    "mutator": "cxx_lt_to_le",
-    "line": "millis < duration_cast<milliseconds>(clock::duration::min()).count() ||",
-    "classification": "skipped-gap",
-    "reason": "Differs only for a UTC value of exactly the smallest system_clock millisecond count; no case sends that boundary value."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
@@ -196,8 +188,8 @@
     "at": 382,
     "mutator": "cxx_assign_const",
     "line": "socket_fd_ = -1;",
-    "classification": "skipped-gap",
-    "reason": "The same edit by hand (socket_fd_ = 42 after close) passes all 458 Bisque cases: no case observes the stale descriptor a later disconnect would close (#2959)."
+    "classification": "equivalent",
+    "reason": "Mull replaces -1 with -2. Both are negative, so disconnect_locked skips close on the next call. A successful connect replaces the descriptor before any I/O (#3414)."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
@@ -270,14 +262,6 @@
     "line": "for (int i = 1; i < kNumSlewSpeeds; ++i) {",
     "classification": "misreport",
     "reason": "The only change is an out-of-bounds read of kSlewSpeeds[9]. Every non-zero MoveAxis test (e.g. 'Bisque MoveAxis - 1e-9 is a move and a smaller rate is a stop (#2582)') already executes it. It survives only because the UB is invisible; a -fsanitize=bounds build would kill it with existing tests. No functional test can: exact-preset rates have diff 0."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 156,
-    "mutator": "cxx_lt_to_le",
-    "line": "if (diff < best_diff) {",
-    "classification": "skipped-gap",
-    "reason": "The same edit by hand passes all 458 Bisque cases: it differs only when two presets are exactly as far from the rate, which no case builds (#2959)."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -561,14 +545,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 825,
-    "mutator": "cxx_remove_void_call",
-    "line": "leave_home_locked();",
-    "classification": "skipped-gap",
-    "reason": "The same edit by hand passes all 458 Bisque cases: no case checks that SlewToCoordinates ends a home state through leave_home_locked() rather than through the later flag writes (#2959)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 832,
     "mutator": "cxx_remove_void_call",
     "line": "start_motion_body([this, claim](util::OperationContext& ctx) { run_home_poll(ctx, claim); },",
@@ -582,14 +558,6 @@
     "line": "start_motion_body([this, claim](util::OperationContext& ctx) { run_park_poll(ctx, claim); },",
     "classification": "misreport",
     "reason": "A real removal fails 'Bisque Park - returns at once and Slewing reads true until AtPark (#2809)'. Same std::function-temporary artifact. 869:72 timed out (killed)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 995,
-    "mutator": "cxx_assign_const",
-    "line": "if (retired && current) pulse_guiding_ = false;",
-    "classification": "skipped-gap",
-    "reason": "The text edit does not build under -Werror, so it was not tried by hand. The retire path of the pulse body is covered by 'a guide retired during its position read leaves the new guide pulse guiding', which kills the neighbouring checks; this store is not proven (#2959)."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -713,14 +681,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1508,
-    "mutator": "cxx_remove_void_call",
-    "line": "check_link_locked();",
-    "classification": "skipped-gap",
-    "reason": "The same edit by hand passes all 458 Bisque cases: the callers of served_frame_locked() run their own connection check first (#2959)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 1544,
     "mutator": "cxx_remove_void_call",
     "line": "slew_poll_error_.clear();",
@@ -790,14 +750,6 @@
     "line": "return sample_frame(previous ? previous->value : PolledFrame{});",
     "classification": "equivalent",
     "reason": "measure_frame runs only on a connected, seeded driver. The empty case needs a disconnect race."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1716,
-    "mutator": "cxx_remove_void_call",
-    "line": "drop_poll_in_flight_locked();  // a poll that sampled before this read must not replace it",
-    "classification": "skipped-gap",
-    "reason": "Survives every Bisque case by hand: a kill needs a status poll whose token predates a control-path publish while its own publish lands after it, which no fake hook can order without a driver test seam (#2959)."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -897,14 +849,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2107,
-    "mutator": "cxx_remove_void_call",
-    "line": "relink_abort_.stop_sent();",
-    "classification": "skipped-gap",
-    "reason": "The same edit by hand passes all 458 Bisque cases: no case checks the relink Abort's stop_sent() bookkeeping (#2959)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 2118,
     "mutator": "cxx_lt_to_le",
     "line": "for (int axis = 0; axis < 2; ++axis) {",
@@ -926,14 +870,6 @@
     "line": "++abort_verify_epoch_;",
     "classification": "equivalent",
     "reason": "The epoch is equality-only."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2145,
-    "mutator": "cxx_remove_void_call",
-    "line": "abort_verify_.cancel();",
-    "classification": "skipped-gap",
-    "reason": "The same edit by hand passes all 458 Bisque cases: no case checks that ending an abort verification cancels the verify slot (#2959)."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
