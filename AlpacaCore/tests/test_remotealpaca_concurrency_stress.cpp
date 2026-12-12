@@ -177,6 +177,7 @@ void operate_switch(alpacacore::test::StressCallGuard& guard, AlpacaDriver& d) {
     guard([&] { s.set_switch_value(1, 50.0); });
     guard([&] { s.set_async_value(1, 60.0); });
     guard([&] { s.set_async(1, false); });
+    guard([&] { s.cancel_async(1); });
     guard([&] { s.set_switch_name(1, "Heater"); });
 }
 
@@ -729,8 +730,10 @@ TEST_CASE("Remote Alpaca switch - concurrent connect/disconnect/operate stress",
 
     // NotConnected while a racing disconnect has the driver down. InvalidOperation: a command started while a
     // Disconnect joins the command slot is refused ("try again", issue #1713).
+    // OperationCancelled: StateChangeComplete after the operate callback's CancelAsync, until its next async write.
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+                                            alpacacore::AlpacaError::InvalidOperation,
+                                            alpacacore::AlpacaError::OperationCancelled};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_switch(guard, d); },
         [&upstream] { return upstream.calls("setswitch") > 0; });
@@ -783,8 +786,10 @@ TEST_CASE("Remote Alpaca switch - refused-connection losses race connects, disco
     auto driver = make_switch(http);
 
     // A refused write is NotConnected (the loss is its answer); InvalidOperation as above.
+    // OperationCancelled: StateChangeComplete after the operate callback's CancelAsync, until its next async write.
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected,
-                                            alpacacore::AlpacaError::InvalidOperation};
+                                            alpacacore::AlpacaError::InvalidOperation,
+                                            alpacacore::AlpacaError::OperationCancelled};
     storm_until(
         *driver, [&guard](AlpacaDriver& d) { operate_switch(guard, d); },
         [&upstream] { return upstream.calls("setswitchvalue") > 0; });

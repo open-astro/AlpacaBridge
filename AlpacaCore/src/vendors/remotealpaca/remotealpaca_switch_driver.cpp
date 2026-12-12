@@ -327,6 +327,20 @@ public:
         });
     }
 
+    // ISwitchV3 CancelAsync, forwarded: the upstream runs the change, so only it can stop it, and its refusal passes
+    // through unchanged. Forwarded even while the link is faulted: like a Halt, a stop is refused only for a lost link
+    // (NotConnected). Written through: StateChangeComplete raises OperationCancelled for an asynchronous switch until
+    // the next SetAsync or SetAsyncValue, and the poll then serves the upstream's answer. MethodNotImplemented for an
+    // upstream older than ISwitchV3, which has no CancelAsync.
+    void cancel_async(int id) override {
+        const Info i = cancellable_info(id);
+        proxy_.run_command([this, id, i](util::OperationContext& ctx) {
+            if (command_hook_) command_hook_();
+            proxy_.client().put("cancelasync", id_param(id));
+            cancelled_through(ctx, id, i);
+        });
+    }
+
     // Forwarded; an upstream whose names are fixed refuses it with its own error, unchanged. Written through: the name
     // the Connect read is replaced on success.
     void set_switch_name(int id, const std::string& name) override {
@@ -415,14 +429,29 @@ private:
                                           number_text(*i.max.value) + ")",
                                       AlpacaError::InvalidValue);
             }
-            if (async && !limits_.async_members) {
-                throw AlpacaException(
-                    "The upstream Switch is older than ISwitchV3 and has no asynchronous switch control",
-                    AlpacaError::MethodNotImplemented);
-            }
+            if (async) refuse_without_async_members_locked();
             (void)state.served();
             return i;
         });
+    }
+
+    // The order CancelAsync refuses in: the id, Connected, the id against MaxSwitch, an upstream older than ISwitchV3.
+    // No fault check (cancel_async()). Returns the switch's Info.
+    Info cancellable_info(int id) const {
+        check_static_id(id);
+        return proxy_.with_connected([this, id](const Proxy::State&) {
+            check_id_locked(id);
+            refuse_without_async_members_locked();
+            return limits_.switches[static_cast<std::size_t>(id)];
+        });
+    }
+
+    // Under the state lock: an upstream older than ISwitchV3 has no asynchronous members (decision 0023).
+    void refuse_without_async_members_locked() const {
+        if (!limits_.async_members) {
+            throw AlpacaException("The upstream Switch is older than ISwitchV3 and has no asynchronous switch control",
+                                  AlpacaError::MethodNotImplemented);
+        }
     }
 
     // Write-through (decision 0010 rule 2): the next read sees the command before the next poll. A superseded body
@@ -443,6 +472,20 @@ private:
         if (!i.polls_complete()) return;
         write_through(ctx,
                       [id](Frame& frame) { frame.edit(id, [](SwitchReading& r) { r.complete = {false, 0, {}}; }); });
+    }
+
+    // A cancel the upstream took (ISwitchV3 CancelAsync): StateChangeComplete raises OperationCancelled until the next
+    // asynchronous write, here until a poll measures the upstream's own answer. A switch the poll does not measure it
+    // for (CanAsync false) writes nothing: nothing of its could be running.
+    void cancelled_through(util::OperationContext& ctx, int id, const Info& i) {
+        if (!i.polls_complete()) return;
+        write_through(ctx, [id](Frame& frame) {
+            frame.edit(id, [id](SwitchReading& r) {
+                r.complete = {
+                    std::nullopt, AlpacaError::OperationCancelled,
+                    "Switch " + std::to_string(id) + ": the asynchronous change was cancelled by CancelAsync"};
+            });
+        });
     }
 
     // One measurement of the upstream, with no driver lock held while it calls (decision 0016 rule 1): per switch
