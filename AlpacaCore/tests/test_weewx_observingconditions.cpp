@@ -427,9 +427,10 @@ TEST_CASE("WeeWX ObservingConditions Driver - stale observation time is reported
 TEST_CASE("WeeWX ObservingConditions Driver - a future observation time falls back to the fetch time", "[weewx]") {
     // Issue #3025: a station clock a few seconds ahead, one far ahead, and an epoch between 9.3e9 and 1e12 s (past
     // the int64 nanosecond range of system_clock, below the 1e12 milliseconds rescale) all give a small age, never a
-    // negative one.
+    // negative one. An epoch of exactly 1e12 is still seconds, not milliseconds (#3416): rescaled, it would read as
+    // September 2001.
     const long long now = static_cast<long long>(std::time(nullptr));
-    for (const long long epoch : {now + 5, now + 3'000'000'000LL, 500'000'000'000LL}) {
+    for (const long long epoch : {now + 5, now + 3'000'000'000LL, 500'000'000'000LL, 1'000'000'000'000LL}) {
         FakeWeeWxFeed feed;
         feed.set_body(R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"dateTime":{"value":)" +
                       std::to_string(epoch) + "}}}}");
@@ -1423,4 +1424,95 @@ TEST_CASE(
     fake.fail_next(0);
     connect_parked(*driver, clock);
     CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());  // the Connect consumed it
+}
+
+// #3416: an observation time equal to the bridge's clock at the fetch is not ahead of it, so it is the stamp (cut to
+// whole seconds), not the fetch time.
+TEST_CASE("WeeWX current parsing - an observation time equal to the fetch time is kept", "[weewx]") {
+    using std::chrono::system_clock;
+    const auto fetched = system_clock::time_point(std::chrono::milliseconds(1'800'000'000'500LL));
+    const auto stamp = alpacacore::vendor::weewx::parse_weewx_timestamp_for_testing(
+        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"dateTime":{"value":1800000000.5}}}})", fetched);
+    CHECK(stamp == system_clock::time_point(std::chrono::seconds(1'800'000'000LL)));
+}
+
+// #3416: the empty name answers the newest sensor time wherever that sensor sits in the map, so each sensor in turn
+// is the only one a Refresh updates.
+TEST_CASE("WeeWX ObservingConditions Driver - TimeSinceLastUpdate empty name finds the newest sensor anywhere",
+          "[weewx]") {
+    const std::vector<std::string> sensors{"outTemp",   "outHumidity", "dewpoint", "wind_speed",
+                                           "barometer", "sqm",         "sqmTemp"};
+    auto feed_of = [](const std::vector<std::string>& keys, long long at) {
+        std::string current;
+        for (const auto& key : keys) current += "\"" + key + R"(":{"value":30.0},)";
+        return R"({"lcd_datasheet":{"current":{)" + current + R"("dateTime":{"value":)" + std::to_string(at) + "}}}}";
+    };
+    for (const auto& newest : sensors) {
+        const std::string old_feed = feed_of(sensors, now_s() - 1000);
+        const std::string new_feed = feed_of({newest}, now_s() - 10);
+        std::atomic<bool> refreshed{false};
+        alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+        alpacacore::test::FakeHttpClient fake{[&] { return refreshed.load() ? new_feed : old_feed; }};
+        auto driver = make_fake_driver(fake, clock);
+        connect_parked(*driver, clock);
+        refreshed.store(true);
+        driver->refresh();
+        const double any = driver->get_time_since_last_update("");
+        INFO("newest=" << newest << " any=" << any);
+        CHECK(any >= 9.0);
+        CHECK(any < 60.0);
+        driver->set_connected(false);
+    }
+}
+
+namespace {
+
+// Holds every connection task on `held` until the case releases it, so a Disconnect lands while the Connect is queued.
+std::function<std::thread(std::function<void()>)> held_spawn(alpacacore::test::Latch& held) {
+    return [&held](std::function<void()> body) {
+        return std::thread([&held, body = std::move(body)] {
+            held.block();
+            body();
+        });
+    };
+}
+
+}  // namespace
+
+// #3416: a Disconnect while an async Connect's task has not started records itself against the connect and returns;
+// the connect task then finds it at entry and stays down without fetching (the base's obligations 4 and 5).
+TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect before the async Connect task runs keeps it down",
+          "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = make_fake_driver(fake, clock);
+    alpacacore::vendor::weewx::set_connection_spawn_for_testing(*driver, held_spawn(held));
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(driver->get_connecting());
+    CHECK(fake.calls() == 0);
+}
+
+// #3416: a Disconnect of a connected driver while a no-op Connect's task is held tears down at once (it is recorded
+// too, so the held connect cannot undo it).
+TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect during a held no-op Connect disconnects at once",
+          "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = make_fake_driver(fake, clock);
+    alpacacore::vendor::weewx::set_connection_spawn_for_testing(*driver, held_spawn(held));
+    connect_parked(*driver, clock);
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    CHECK_FALSE(driver->get_connected());
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
 }
