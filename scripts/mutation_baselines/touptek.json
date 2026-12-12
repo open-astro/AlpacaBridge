@@ -881,27 +881,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 724,
-    "mutator": "cxx_init_const",
-    "line": "int focuser_index = 0;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): focusers[0].index==0"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
     "at": 725,
     "mutator": "cxx_lt_to_le",
     "line": "for (unsigned i = 0; i < count; ++i) {",
     "classification": "equivalent",
     "reason": "arr is zero-initialised, so arr[count] has a null model and is skipped; only count==MAX would read out of bounds"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 732,
-    "mutator": "cxx_assign_const",
-    "line": "info.index = focuser_index++;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): focusers[0].index==0"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -945,27 +929,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 781,
-    "mutator": "cxx_init_const",
-    "line": "int wheel_index = 0;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): wheels[0].index==0"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
     "at": 782,
     "mutator": "cxx_lt_to_le",
     "line": "for (unsigned i = 0; i < count; ++i) {",
     "classification": "equivalent",
     "reason": "arr is zero-initialised, so arr[count] has a null model and is skipped"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 789,
-    "mutator": "cxx_assign_const",
-    "line": "info.index = wheel_index++;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): wheels[0].index==0"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -1054,22 +1022,6 @@
     "line": "check(Api::get_Option(handle, Api::OPTION_FILTERWHEEL_POSITION, &value), \"get_Option(FILTERWHEEL_POSITION)\");",
     "classification": "misreport",
     "reason": "filter_wheel_slot_home_and_position (C-API, not run): -1, then 3 for 0x0103"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 842,
-    "mutator": "cxx_lt_to_ge",
-    "line": "if (value < 0) {",
-    "classification": "misreport",
-    "reason": "filter_wheel_slot_home_and_position (C-API, not run): 0x0103 must read 3"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 845,
-    "mutator": "cxx_and_to_or",
-    "line": "return value & 0xff;",
-    "classification": "misreport",
-    "reason": "filter_wheel_slot_home_and_position (C-API, not run): 0x0103 must read 3"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
