@@ -252,6 +252,8 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   itself runs with no limit. A row with more than the runner's 4 workers (`workers`) lowers `memory_max` so that
   workers times the cap stays under 16 GB: SynScan's 16 workers at 3 GB each starved the runner, which lost contact
   after 4.6 h; at 768M each its runaway mutants were killed alone at about 784 MB (#3274).
+  The job now fails in seconds, before Mull starts, when a row's workers times `memory_max` is over the runner's
+  memory less a 2 GiB margin, naming the row and both values (`.github/scripts/mull-memory-check.sh`, #3516).
 - Split by where the slow mutants are, not by mutant count: a mutant that hangs holds a worker for Mull's
   timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so it
   shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if

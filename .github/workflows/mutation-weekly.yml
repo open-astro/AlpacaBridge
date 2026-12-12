@@ -20,7 +20,7 @@
 # the baseline's run time), `minutes` the job bound, the optional `workers`
 # how many mutants run at once (default: `nproc`, 4 on this runner) and the
 # optional `memory_max` each test run's memory cap (default 3G; workers times
-# the cap stays under the runner's 16 GB). A driver whose run does not fit one 360-minute job
+# the cap stays under the runner's 16 GB, which the "Check the row's memory use" step enforces). A driver whose run does not fit one 360-minute job
 # (#3166) has several rows with the same `vendor`, each with a distinct `shard` value and
 # `ranges`: space-separated `<file>:<first>-<last>` (or a bare `<file>`) under
 # vendors/<vendor>/, written to a Mull `mutationRanges` file. The ranges of a
@@ -754,6 +754,15 @@ jobs:
             -DALPACACORE_BUILD_TESTS=ON \
             "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field${stdlib_test_flags}"
           ninja -C AlpacaCore/build-mull "${TEST_TARGET:-alpacacore_tests}"
+
+      - name: Check the row's memory use
+        if: steps.select.outputs.run == 'true'
+        # workers times memory_max against the runner's memory (#3516): a row over it loses its runner hours in.
+        env:
+          ROW: ${{ matrix.vendor }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}
+          WORKERS: ${{ matrix.workers }}
+          MEMORY_MAX: ${{ matrix.memory_max }}
+        run: .github/scripts/mull-memory-check.sh
 
       - name: Run Mull
         if: steps.select.outputs.run == 'true'
