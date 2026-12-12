@@ -956,7 +956,7 @@ namespace {
 std::atomic<unsigned long> drained_rdev{0};
 
 bool record_drained_tty(int fd, int& pending) {
-    struct stat st{};
+    struct stat st {};
     if (::fstat(fd, &st) == 0) drained_rdev.store(static_cast<unsigned long>(st.st_rdev));
     pending = 0;
     return true;
@@ -996,7 +996,7 @@ TEST_CASE("iOptron wrapper - a serial disconnect drains its own port and discard
     alpacacore::util::tty_outq_probe_for_testing().store(&record_drained_tty);
     wrapper.disconnect();
     alpacacore::util::tty_outq_probe_for_testing().store(nullptr);
-    struct stat slave{};
+    struct stat slave {};
     REQUIRE(::stat(pty.slave_path().c_str(), &slave) == 0);
     CHECK(drained_rdev.load() == static_cast<unsigned long>(slave.st_rdev));
     CHECK(unread_bytes(pty.keepalive_fd()) == 0);
