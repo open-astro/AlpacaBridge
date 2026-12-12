@@ -182,6 +182,11 @@ author must do. Read the docstring before changing a gate.
   whether a run passes), nightly on `main` at 04:47 UTC, and on dispatch. Keep that list in step with the
   `fake_conformu_server` sources and the run script's imports. Its reports are fake evidence, filed under a `Fake*`
   path with a `FAKE REPORT:` first line. `scheduled-failure.yml` watches it by workflow name.
+- **Weekly server leak test** (`.github/workflows/server-leak.yml`, issue #3551):
+  `scripts/server_leak.py` drives the fake server over HTTP. The job documents the
+  growth thresholds and uploads the time series even on failure. Keep the same
+  point in each connect and disconnect cycle for every sample so active workers
+  do not look like leaked threads. `scheduled-failure.yml` watches it by name.
 - **Weekly link check** (`.github/workflows/link-check.yml`, issue #1362): lychee over the Markdown
   files, relative links offline and then `http(s)` links, Mondays and on dispatch only; a host it
   cannot check goes in `.lycheeignore` with a reason line. `scheduled-failure.yml` watches it by
