@@ -1857,8 +1857,10 @@ TEST_CASE("QHY Camera Driver - pending cancelled and timed out frames cannot pub
     SECTION("download failure preserves the pair") {
         fake.frame_ok = false;
         gate.release = true;
-        REQUIRE(wait_until(
-            [&] { return error_code_of([&] { (void)driver->get_image_ready(); }) == AlpacaError::DriverException; }));
+        // The body asks the camera list again for a second on this clock before it fails (#3591).
+        REQUIRE(clock.drain_until(
+            [&] { return error_code_of([&] { (void)driver->get_image_ready(); }) == AlpacaError::DriverException; },
+            milliseconds(250), seconds(5)));
     }
     SECTION("a new success replaces both values") {
         gate.release = true;
@@ -5522,8 +5524,10 @@ TEST_CASE("QHY Camera Driver - PulseGuide refuses a camera with no guide port, a
     driver->set_connected(false);
 }
 
-TEST_CASE("QHY Camera Driver - a guide call that throws, std or not, still ends IsPulseGuiding",
-          "[qhy][camera][unit]") {
+// #3591: a failed guide call ends IsPulseGuiding with its failure (the ASCOM async FAQ), not with false: the next
+// PulseGuide clears it, and a Disconnect does too.
+TEST_CASE("QHY Camera Driver - a guide call that throws, std or not, ends IsPulseGuiding with its failure",
+          "[qhy][camera][unit][issue3591]") {
     FakeTaskClock clock;  // the pulse does not end on time: only the body clears it
     auto fake = make_fake();
     fake.throw_from.insert("guide");
@@ -5531,20 +5535,30 @@ TEST_CASE("QHY Camera Driver - a guide call that throws, std or not, still ends 
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
     TeardownGuard teardown{clock, driver};
     driver->set_connected(true);
+    const auto pulse_error = [&] { return error_code_of([&] { (void)driver->get_is_pulse_guiding(); }); };
 
     driver->pulse_guide(0, 10);
-    CHECK(wait_until([&] { return !driver->get_is_pulse_guiding(); }));
+    CHECK(wait_until([&] { return pulse_error() == AlpacaError::DriverException; }));
     REQUIRE(fake.call_count("guide") == 1);
+    CHECK_THROWS_WITH(driver->get_is_pulse_guiding(), Catch::Matchers::ContainsSubstring("injected failure in guide"));
+    CHECK(driver->get_connected());  // the camera is still listed: no loss
 
     // No body is inside the fake now; the hook replaces the std failure with a non-std one.
     fake.before_call = [](const std::string& fn) {
         if (fn == "guide") throw 7;
     };
     driver->pulse_guide(1, 10);
-    CHECK(wait_until([&] { return !driver->get_is_pulse_guiding(); }));
+    CHECK(wait_until([&] { return pulse_error() == AlpacaError::DriverException; }));
     CHECK(fake.call_count("guide") == 2);
-    disconnect_stepping(clock, *driver);
+    CHECK_THROWS_WITH(driver->get_is_pulse_guiding(), Catch::Matchers::ContainsSubstring("non-std exception"));
+
+    // A pulse that succeeds replaces the kept failure.
     fake.before_call = nullptr;
+    fake.throw_from.erase("guide");
+    driver->pulse_guide(2, 10);
+    CHECK(wait_until([&] { return pulse_error() == 0 && !driver->get_is_pulse_guiding(); }));
+    CHECK(fake.call_count("guide") == 3);
+    disconnect_stepping(clock, *driver);
 }
 
 TEST_CASE("QHY Camera Driver - a refused pulse thread with nothing older guiding puts IsPulseGuiding back down",
@@ -6715,5 +6729,209 @@ TEST_CASE(
         fake.clear_fail_from();
         fake.remove_now("");
         CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+    }
+}
+
+// --- Decision 0009: a bare pull answers only the generic error, so any failed call asks the list (issue #3591) -------
+
+// On the rig a pulled QHY5III585M answered every call with the generic QHYCCD_ERROR: a Gain or Offset write or a
+// StartExposure failed with a DriverException and Connected stayed true.
+TEST_CASE("QHY Camera Driver - a bare pull answers a Gain, Offset or StartExposure write with the loss (#3591)",
+          "[qhy][camera][unit][link][issue3591]") {
+    const std::string member = GENERATE(as<std::string>{}, "Gain", "Offset", "StartExposure");
+    INFO(member);
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    const auto write = [&] {
+        if (member == "Gain") {
+            driver->set_gain(5);
+        } else if (member == "Offset") {
+            driver->set_offset(5);
+        } else {
+            driver->start_exposure(0.05, true);
+        }
+    };
+    fake.set_pulled(true);  // every write answers the generic error, and the range query "not available"
+    const std::string reason = not_connected_text(write);
+    CHECK(reason.find("no longer listed") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault() == reason);
+    CHECK(driver->get_device_state().empty());
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+
+    fake.set_pulled(false);
+    driver->set_connected(true);  // the next Connect relinks
+    CHECK(driver->get_connected());
+    CHECK_NOTHROW(driver->set_gain(5));
+    driver->set_connected(false);
+}
+
+// PulseGuide used to log the failed guide call and report success, so a guider never learnt the camera was gone.
+TEST_CASE("QHY Camera Driver - a bare pull fails a guide pulse with the loss, until the next Connect (#3591)",
+          "[qhy][camera][unit][link][issue3591][taskclock]") {
+    FakeTaskClock clock;  // the pulse does not end on time: only its body ends it, with the kept failure
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
+    driver->set_connected(true);
+    fake.set_pulled(true);
+    driver->pulse_guide(0, 10);  // the initiator returns before the guide call runs
+    std::string text;
+    REQUIRE(wait_until(
+        [&] {
+            return error_code_of([&] { (void)driver->get_is_pulse_guiding(); }, &text) == AlpacaError::NotConnected;
+        },
+        std::chrono::seconds(5)));
+    CHECK(text.find("no longer listed") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault() == text);
+
+    fake.set_pulled(false);
+    driver->set_connected(true);
+    CHECK_FALSE(driver->get_is_pulse_guiding());  // the Connect cleared the kept failure
+    disconnect_stepping(clock, *driver);
+}
+
+// A Disconnect does not join the pulse slot, so a guide call of the old session can fail after the next Connect: its
+// failure must not be raised on the new session (review finding on #3591).
+TEST_CASE("QHY Camera Driver - a guide call that fails after a reconnect keeps its failure off the new session (#3591)",
+          "[qhy][camera][unit][issue3591][taskclock]") {
+    FakeTaskClock clock;
+    auto fake = make_fake();
+    SdkGate gate;  // holds the old session's guide call until the camera has reconnected
+    gate.arm(fake, "guide");
+    // The fake itself, not LockedQHYSDK: the held guide call must not block the Disconnect's close.
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", fake, clock);
+    TeardownGuard teardown{clock, driver, &gate};
+    driver->set_connected(true);
+    fake.fail_from("guide");
+    driver->pulse_guide(0, 10);
+    REQUIRE(wait_until([&] { return gate.entered.load(); }, std::chrono::seconds(5)));
+    disconnect_stepping(clock, *driver);
+    driver->set_connected(true);
+    const int scans = fake.call_count("is_camera_listed");
+    gate.release = true;  // the old guide call now fails, on a camera that is still listed
+    REQUIRE(wait_until([&] { return fake.call_count("is_camera_listed") > scans; }, std::chrono::seconds(5)));
+    CHECK_FALSE(wait_until([&] { return error_code_of([&] { (void)driver->get_is_pulse_guiding(); }) != 0; },
+                           std::chrono::milliseconds(200)));
+    CHECK(driver->get_connected());
+    fake.clear_fail_from();
+    disconnect_stepping(clock, *driver);
+}
+
+namespace {
+// A camera on the task clock whose frame read fails with no code (a bare pull's answer) while the SDK still lists
+// it: the body's first list check finds it listed and waits for the next one.
+struct FrameFailureRig {
+    FakeTaskClock clock;
+    FakeQHYSDK fake = make_fake();
+    LockedQHYSDK sdk{fake};
+    std::unique_ptr<alpacacore::CameraDriver> driver;
+    int scans_before = 0;
+
+    FrameFailureRig() {
+        fake.read_directly = true;  // no settle wait
+        fake.frame_ok = false;
+        driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+        driver->set_connected(true);
+        scans_before = fake.call_count("is_camera_listed");
+    }
+
+    // Starts the exposure and returns once the body's first list check found the camera and it waits on the clock.
+    bool start_and_reach_recheck() {
+        driver->start_exposure(0.05, true);
+        return wait_until([&] { return fake.call_count("is_camera_listed") == scans_before + 1; },
+                          std::chrono::seconds(5)) &&
+               clock.wait_for_waiters(1, std::chrono::seconds(5));
+    }
+};
+}  // namespace
+
+// The rig's pull during an exposure: the frame read failed 35 ms after the kernel dropped the camera, the one list
+// check found it still listed, and the exposure failed with "The camera failed to deliver the frame".
+TEST_CASE("QHY Camera Driver - a frame read the camera list still holds finds the pull on a later check (#3591)",
+          "[qhy][camera][unit][link][issue3591][taskclock]") {
+    FrameFailureRig rig;
+    TeardownGuard teardown{rig.clock, rig.driver};
+    REQUIRE(rig.start_and_reach_recheck());
+    CHECK(rig.driver->get_connected());
+
+    rig.fake.set_pulled(true);  // the SDK drops the camera from its list
+    rig.clock.advance(milliseconds(250));
+    REQUIRE(wait_until([&] { return !rig.driver->get_connected(); }, std::chrono::seconds(5)));
+    CHECK(rig.driver->get_link_fault().find("no longer listed") != std::string::npos);
+    CHECK(error_code_of([&] { (void)rig.driver->get_image_ready(); }) == AlpacaError::NotConnected);
+    CHECK(rig.fake.call_count("is_camera_listed") == rig.scans_before + 2);
+    rig.fake.set_pulled(false);
+    CHECK(disconnect_stepping(rig.clock, *rig.driver) < seconds(2));
+}
+
+TEST_CASE("QHY Camera Driver - a frame read that fails on a listed camera fails after the re-check window (#3591)",
+          "[qhy][camera][unit][link][issue3591][taskclock]") {
+    FrameFailureRig rig;
+    TeardownGuard teardown{rig.clock, rig.driver};
+    REQUIRE(rig.start_and_reach_recheck());
+    REQUIRE(rig.clock.drain_until(
+        [&] { return error_code_of([&] { (void)rig.driver->get_image_ready(); }) == AlpacaError::DriverException; },
+        milliseconds(250), seconds(5)));
+    std::string text;
+    (void)error_code_of([&] { (void)rig.driver->get_image_ready(); }, &text);
+    CHECK(text == "The camera failed to deliver the frame");
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.fake.call_count("is_camera_listed") == rig.scans_before + 5);  // at once, then every 250 ms for 1 s
+    CHECK(disconnect_stepping(rig.clock, *rig.driver) < seconds(2));
+}
+
+TEST_CASE("QHY Camera Driver - an AbortExposure during the list re-check ends it at once (#3591)",
+          "[qhy][camera][unit][link][issue3591][taskclock]") {
+    FrameFailureRig rig;
+    TeardownGuard teardown{rig.clock, rig.driver};
+    REQUIRE(rig.start_and_reach_recheck());
+    rig.driver->abort_exposure();
+    // No advance: the stop wakes the body's wait, and it asks the list no more.
+    REQUIRE(wait_until([&] { return rig.clock.waiter_count() == 0; }, std::chrono::seconds(5)));
+    CHECK(rig.driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.fake.call_count("is_camera_listed") == rig.scans_before + 1);
+    CHECK(disconnect_stepping(rig.clock, *rig.driver) < seconds(2));
+}
+
+// The telemetry poll asked the list once per run of "unsupported" CURTEMP answers: a pull whose one check landed
+// while the SDK still listed the camera was never asked about again.
+TEST_CASE("QHY Camera Driver - the telemetry poll asks the list on the first three unsupported answers (#3591)",
+          "[qhy][camera][unit][link][issue3591][taskclock]") {
+    for (const bool pulled_later : {true, false}) {
+        INFO((pulled_later ? "the list drops the camera after the first check" : "the camera stays listed"));
+        auto fake = FakeQHYSDK::with_one_cooled_camera();
+        std::atomic<int> scans{0};
+        fake.before_call = [&](const std::string& fn) {
+            // On the poll thread, the only one asking the list: the second check finds the camera gone.
+            if (fn == "is_camera_listed" && ++scans == 2 && pulled_later) fake.cameras.clear();
+        };
+        FakeTaskClock clock;
+        LockedQHYSDK sdk(fake);
+        auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+        TeardownGuard teardown{clock, driver};
+        driver->set_connected(true);
+        REQUIRE(clock.wait_for_waiters(2, seconds(2)));  // both workers wait out their 1 s step: none is in the fake
+        fake.controls_available.erase(alpacacore::vendor::qhy::control::CURTEMP);  // the poll's answer: unsupported
+        if (pulled_later) {
+            REQUIRE(clock.drain_until([&] { return !driver->get_connected(); }, seconds(1), seconds(5)));
+            CHECK(driver->get_link_fault().find("no longer listed") != std::string::npos);
+            CHECK(scans.load() == 2);
+        } else {
+            // Six polls: the first three ask the list, the rest do not (no USB scan every second).
+            for (int poll = 0; poll < 6; ++poll) {
+                clock.advance(seconds(1));
+                REQUIRE(clock.wait_for_woken_settled(std::chrono::milliseconds(2000)));
+            }
+            CHECK(driver->get_connected());
+            CHECK(scans.load() == 3);
+        }
+        CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+        fake.before_call = nullptr;  // no worker is left inside the fake
     }
 }
