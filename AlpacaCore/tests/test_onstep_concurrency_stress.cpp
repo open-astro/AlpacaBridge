@@ -401,7 +401,6 @@ TEST_CASE("OnStep wrapper - link_alive races connect and disconnect during an ad
     // disconnect ever left the wrapper connected, is counted as a failure.
     alpacacore::test::StressCallGuard guard;
     std::atomic<bool> stop{false};
-    alpacacore::test::Latch first_swap;
     std::thread checker;
     std::thread swapper;
     // Joins both workers on every way out, so a throw between the two thread
@@ -410,73 +409,60 @@ TEST_CASE("OnStep wrapper - link_alive races connect and disconnect during an ad
         std::atomic<bool>& stop;
         std::thread& a;
         std::thread& b;
-        alpacacore::test::Latch& first_swap;
+        const std::filesystem::path& link;
         ~JoinBoth() {
             stop.store(true);
-            first_swap.release();
             if (a.joinable()) a.join();
             if (b.joinable()) b.join();
+            std::error_code ec;
+            std::filesystem::remove(link, ec);
         }
-    } join_both{stop, checker, swapper, first_swap};
+    } join_both{stop, checker, swapper, link};
 
-    // Under load all 2000 cycles can miss the swap. Open A before the
-    // swapper starts and leave B in place until the checker records the loss.
-    bool connected = false;
-    guard([&] { connected = protocol.connect(info); });
+    // Under load every racing connect can miss the swap. Replace A with B before the checker
+    // starts, so it observes a different adapter rather than the gap between remove and create.
+    REQUIRE(protocol.connect(info));
+    std::filesystem::remove(link);
+    std::filesystem::create_symlink(second.slave_path(), link);
     checker = std::thread([&]() {
         while (!stop.load()) {
             guard([&] { static_cast<void>(protocol.link_alive()); });
             guard([&] { static_cast<void>(protocol.link_lost_reason()); });
         }
     });
+    REQUIRE(alpacacore::test::wait_until([&] { return !protocol.link_lost_reason().empty(); }));
+    protocol.disconnect();
+    REQUIRE(protocol.connect(info));  // start the storm with a live link to B
+
     swapper = std::thread([&]() {
-        int step = 0;
+        int step = 1;  // back to A
         while (!stop.load()) {
             std::error_code ec;
             std::filesystem::remove(link, ec);
             if (step % 3 != 2) {  // every third step leaves the path missing for a while
                 std::filesystem::create_symlink((step % 2 == 0 ? second : first).slave_path(), link, ec);
             }
-            if (step == 0) first_swap.block();
             ++step;
             // Pace real filesystem changes while connect and disconnect race them.
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
 
-    bool lost = false;
-    std::error_code swap_error;
-    const bool swapped =
-        first_swap.wait_entered() && std::filesystem::equivalent(link, second.slave_path(), swap_error);
-    guard([&] { lost = alpacacore::test::wait_until([&] { return !protocol.link_lost_reason().empty(); }); });
-    guard([&] { protocol.disconnect(); });
-
-    // Let the first reconnect open B before the swapper can remove it.
-    int connects = 0;
     for (int i = 0; i < 2000; ++i) {
-        guard([&] {
-            if (protocol.connect(info)) ++connects;
-        });
-        if (i == 0) first_swap.release();
         guard([&] { static_cast<void>(protocol.link_alive()); });
         guard([&] { static_cast<void>(protocol.link_lost_reason()); });
         guard([&] { protocol.disconnect(); });
+        guard([&] { static_cast<void>(protocol.connect(info)); });
     }
     stop.store(true);
     checker.join();
     swapper.join();
 
     protocol.disconnect();
-    std::error_code ec;
-    std::filesystem::remove(link, ec);
 
     INFO(guard.report());
     CHECK(guard.unexpected_count() == 0);
     CHECK(guard.total_calls() > 0);
-    CHECK(connected);
-    CHECK(swapped);
-    CHECK(lost);
-    CHECK(connects > 0);
 }
 
 // The OnStepX focuser (#2223) on the controller's shared link, over the scripted controller of onstep_controller.h:
