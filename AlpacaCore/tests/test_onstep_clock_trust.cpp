@@ -189,6 +189,17 @@ bool near_host_now(std::chrono::system_clock::time_point utc) {
 
 }  // namespace
 
+TEST_CASE("OnStep host clock - a client UTCDate write sends UTC time and date with zero offset", "[onstep][clock]") {
+    using namespace std::chrono;
+    Rig rig(false);
+    rig.connect();
+    // The getter serves the requested UTC even if the mount received different fields.
+    rig.driver->set_utc_date(sys_days{year{2026} / March / day{4}} + hours{5} + minutes{6} + seconds{7});
+    CHECK(rig.mount->count(":SL05:06:07#") == 1);
+    CHECK(rig.mount->count(":SC03/04/26#") == 1);
+    CHECK(rig.mount->count(":SG+0#") == 1);
+}
+
 TEST_CASE("OnStep host clock - an untrusted connect sends no time write and keeps the site writes", "[onstep][clock]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
     OnStepLog log;

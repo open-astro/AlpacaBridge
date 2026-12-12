@@ -130,6 +130,13 @@ TEST_CASE("OnStep Rotator Driver - a mechanical angle maps into the firmware's t
     // A travel of more than a turn holds two angles: the nearer one is taken.
     CHECK(rotator_angle_within_travel(10.0, 340.0, 0.0, 400.0) == std::optional<double>(370.0));
     CHECK(rotator_angle_within_travel(10.0, 20.0, 0.0, 400.0) == std::optional<double>(10.0));
+    // More than two full turns. The nearest turn need not be an endpoint.
+    CHECK(rotator_angle_within_travel(350.0, -300.0, -1440.0, 1440.0) == -370.0);
+    CHECK(rotator_angle_within_travel(15.0, 15.0, 15.0, 15.0) == 15.0);
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    CHECK_FALSE(rotator_angle_within_travel(0.0, nan, 0.0, 180.0));
+    CHECK_FALSE(rotator_angle_within_travel(0.0, 0.0, nan, 180.0));
+    CHECK_FALSE(rotator_angle_within_travel(0.0, 0.0, 0.0, nan));
     // Outside a travel of less than a turn: no angle.
     CHECK_FALSE(rotator_angle_within_travel(200.0, 90.0, 0.0, 180.0).has_value());
     CHECK_FALSE(rotator_angle_within_travel(std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0, 180.0).has_value());
@@ -288,6 +295,8 @@ TEST_CASE("OnStep Rotator Driver - State machine", "[onstep][rotator][unit]") {
     CHECK_FALSE(driver->get_is_moving());
     CHECK(driver->get_mechanical_position() == Catch::Approx(30.0));
 
+    driver->move_mechanical(30.0);  // already there
+    CHECK_FALSE(driver->get_is_moving());
     driver->move_mechanical(150.0);
     REQUIRE(driver->get_is_moving());
     driver->halt();
@@ -383,6 +392,8 @@ TEST_CASE("OnStep Rotator Driver - Sync persists the offset across a reconnect",
     rebuilt->assign_unique_id(guid);
     rebuilt->set_connected(true);
     CHECK(rebuilt->get_position() == Catch::Approx(10.0));
+    rebuilt->move_mechanical(40.0);
+    CHECK(rebuilt->get_target_position() == Catch::Approx(10.0));
     rebuilt->set_connected(false);
 }
 
@@ -470,9 +481,19 @@ TEST_CASE("OnStep Rotator Driver - Connect refuses OnStep 4.x and a controller w
             controller.state->version = "4.24s";
         }
         auto driver = controller.rotator();
-        CHECK(connect_error(*driver).find("requires OnStepX firmware") != std::string::npos);
+        const auto message = connect_error(*driver);
+        CHECK(message.find("requires OnStepX firmware") != std::string::npos);
+        CHECK(message.find("version 4.24s") != std::string::npos);
         CHECK_FALSE(driver->get_connected());
         CHECK(controller.state->count(":r") == 0);  // nothing sent to a firmware the driver has not checked
+    }
+    SECTION("zero travel") {
+        {
+            std::lock_guard<std::mutex> lock(controller.state->mutex);
+            controller.state->rotator_max = controller.state->rotator_min;
+        }
+        auto driver = controller.rotator();
+        CHECK(connect_error(*driver).find("travel") != std::string::npos);
     }
     SECTION("the firmware reports no rotator (N)") {
         {
@@ -832,6 +853,8 @@ TEST_CASE("OnStep Rotator Driver - a poll that loses the link drops Connected, o
     CHECK(controller.state->count(":rT#") == polls_before);
     CHECK_FALSE(driver->get_connected());
     driver->set_connected(false);
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+    CHECK(driver->get_link_fault().empty());
 }
 
 TEST_CASE("OnStep Rotator Driver - Halt and Sync racing a Disconnect answer NotConnected", "[onstep][rotator][unit]") {
