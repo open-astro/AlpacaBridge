@@ -1516,3 +1516,31 @@ TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect during a held no-op C
     REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
     CHECK_FALSE(driver->get_connected());
 }
+
+// Decision 0009 rule 5: after a loss, a Disconnect recorded against a held reconnect (Connected already false, so it
+// returns without a teardown) still ends the kept fault text; the reconnect then finds it at entry and stays down.
+TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect recorded against a reconnect ends the kept fault",
+          "[weewx]") {
+    alpacacore::test::FakeTaskClock clock;  // first: it and the fake client outlive the driver
+    alpacacore::test::FakeHttpClient fake{canned_feed};
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = make_fake_driver(fake, clock);
+    connect_parked(*driver, clock);
+    fake.fail_next(1000);
+    lose_feed(clock);
+    REQUIRE_FALSE(driver->get_connected());
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+
+    fake.fail_next(0);
+    const auto calls = fake.calls();
+    alpacacore::vendor::weewx::set_connection_spawn_for_testing(*driver, held_spawn(held));
+    driver->connect();
+    REQUIRE(driver->get_connecting());
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(fake.calls() == calls);
+}
