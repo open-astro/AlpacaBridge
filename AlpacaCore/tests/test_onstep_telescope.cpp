@@ -3118,13 +3118,13 @@ TEST_CASE(
 
 // #2503 (maintainer decision of 2026-11-22, the #2467 rule): a PulseGuide on the axis a non-zero MoveAxis drives is
 // refused with InvalidOperation. Nothing is sent and the jog runs on. A pulse on the other axis is accepted and leaves
-// the jog running, and once the jog is stopped a pulse on its axis is accepted again.
+// the jog running. Both a zero rate and AbortSlew free the jogging axis for a pulse.
 TEST_CASE("OnStep Telescope Driver - PulseGuide on the axis a MoveAxis drives is refused and the jog runs on (#2503)",
-          "[onstep][telescope][unit][goto-safety]") {
+          "[onstep][telescope][unit][goto-safety][motion-owner]") {
     namespace AlpacaError = alpacacore::AlpacaError;
-    using alpacacore::test::error_code_of;
     const int axis = GENERATE(0, 1);
-    CAPTURE(axis);
+    const bool abort = GENERATE(false, true);
+    CAPTURE(axis, abort);
     const int direction = axis == 0 ? 2 : 0;        // East on RA, North on Dec
     const int other_direction = axis == 0 ? 0 : 2;  // North on Dec, East on RA
     const std::string guide = axis == 0 ? ":Mge" : ":Mgn";
@@ -3141,22 +3141,28 @@ TEST_CASE("OnStep Telescope Driver - PulseGuide on the axis a MoveAxis drives is
     start_move(*driver, *mount, axis, 1.0);
     const auto stops = mount->count(":Q");
 
-    CHECK(error_code_of([&] { driver->pulse_guide(direction, 1000); }) == AlpacaError::InvalidOperation);
-    CHECK(mount->count(":Mg") == 0);
-    CHECK_FALSE(driver->get_is_pulse_guiding());
-    CHECK(mount->count(":Q") == stops);  // nothing stopped the jog
-    CHECK(jogging());
-    CHECK(driver->get_slewing());
-
-    CHECK(error_code_of([&] { driver->pulse_guide(other_direction, 1000); }) == 0);  // the other axis is not refused
-    CHECK(mount->count(other_guide) == 1);
-    CHECK(mount->count(guide) == 0);
+    SECTION("same axis") {
+        const auto message = alpacacore::test::alpaca_error_message([&] { driver->pulse_guide(direction, 1000); },
+                                                                    AlpacaError::InvalidOperation);
+        CHECK(message == "PulseGuide is not allowed on an axis MoveAxis is moving");
+        CHECK(mount->count(":Mg") == 0);
+        CHECK_FALSE(driver->get_is_pulse_guiding());
+    }
+    SECTION("other axis") {
+        CHECK_NOTHROW(driver->pulse_guide(other_direction, 1000));
+        CHECK(mount->count(other_guide) == 1);
+        CHECK(mount->count(guide) == 0);
+    }
     CHECK(mount->count(":Q") == stops);
     CHECK(jogging());
     CHECK(driver->get_slewing());
 
-    driver->move_axis(axis, 0.0);
-    CHECK(error_code_of([&] { driver->pulse_guide(direction, 1000); }) == 0);  // the refusal ended with the jog
+    if (abort) {
+        driver->abort_slew();
+    } else {
+        driver->move_axis(axis, 0.0);
+    }
+    REQUIRE_NOTHROW(driver->pulse_guide(direction, 1000));
     CHECK(mount->count(guide) == 1);
     driver->set_connected(false);
 }

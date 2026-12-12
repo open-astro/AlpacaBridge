@@ -25,7 +25,9 @@
 // already running. A command owns only the axes it moves (CONTEXT.md, "Cancelled vs superseded"):
 //
 //   - a slew, Park or FindHome (MotionCommand::Slew) claims both axes and supersedes everything on them;
-//   - a PulseGuide supersedes a pulse on its own axis. A MoveAxis there refuses it (#2503).
+//   - a PulseGuide supersedes a pulse on its own axis and leaves the other axis alone. A pending or running
+//     MoveAxis on the pulse axis blocks the pulse with InvalidOperation before any claim (#2503, #3305).
+//     Drivers whose pulses take no claim use check_pulse_axis() for the same refusal;
 //   - a PulseGuide while a slew, park or home runs is refused with InvalidOperation and claims nothing;
 //   - a non-zero MoveAxis claims its own axis: it supersedes a pulse there, keeps one on the other axis, and
 //     supersedes a slew, park or home, which own both axes;
@@ -35,6 +37,9 @@
 // stop bumps the axis's cancel count. A body asks stop_reason() with its claim: Superseded once any of its axes has a
 // newer claim, otherwise Cancelled once a stop reached one of its axes, otherwise None. Superseded wins (decision
 // 0006 rule 6) and both reasons are sticky, because both counts only grow.
+//
+// A driver that cannot tell whether a stop succeeded keeps the jog until the wire outcome is known.
+// An internal AxisUpdate orders single-axis writes without declaring manual motion.
 //
 // The owner runs no body and keeps no thread: a driver still runs its bodies in util::AsyncOperation slots and
 // cancels or joins them as decision 0006 says. claim(), cancel() and finished() are called under the driver mutex_,

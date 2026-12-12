@@ -380,7 +380,9 @@ command channel. Nothing scans the network; the host is typed in.
   it (a GOTO with no GOTO; a park with no GOTO and no `I`; a home with no GOTO, no `h` and no `g`, so an OnStep 4.x
   switch home, which shows only `g`, holds it), or until an `AbortSlew` whose stops went out, a disconnect or a
   relink. A command the mount never took (refused, a no-op, given up before it was sent) gives its claim up at once.
-  While it is held a `PulseGuide` is refused by its own claim (the #2504 text), after the jog check. A `MoveAxis`
+  The pulse claim checks the jog first (#3305) and then the slew, Park or FindHome claim (#2504).
+  `JogStart` confirms the move after the rate goes out. A failed stop leaves the jog recorded until a stop goes
+  out or the controller reports the end. The cap cancels the jog only on a successful stop. A `MoveAxis`
   during a GOTO supersedes the claim, and the frame's GOTO letter still refuses the pulse. The re-send and
   `park_home_` slots keep their own generations (decision 0006). Tests: `[motion-owner]` in
   `test_onstep_telescope.cpp`, and the #2503 and #2504 cases.

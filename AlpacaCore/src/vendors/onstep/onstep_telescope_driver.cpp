@@ -2011,15 +2011,8 @@ public:
         util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
         refuse_pulse_during_slew_locked();        // #2504: after the parked and fault checks, before anything is sent
         const int axis = direction >= 2 ? 0 : 1;  // East/West is axis 0, North/South axis 1
-        // #2503 (the #2467 rule): a pulse on the axis a non-zero MoveAxis drives would run into the jog, so it is
-        // refused and the jog runs on. The other axis is not checked. MoveAxis sets the flag under the operation lock
-        // this call holds, so no jog lands between the check and the send.
-        if (manual_axis_slewing_[axis]) {
-            throw AlpacaException("PulseGuide is not allowed on an axis MoveAxis is moving",
-                                  AlpacaError::InvalidOperation);
-        }
-        // #2522: the pulse claims its axis, after the jog check (motion_owner.h). The owner refuses it while the
-        // driver's own slew, Park or FindHome holds its claim, with the #2504 text; nothing has been sent.
+        // The owner refuses the pulse during a jog on this axis or a slew, Park or FindHome (#2503, #2522).
+        // The operation lock keeps a new jog out through the send.
         (void)motion_owner_.claim(util::MotionCommand::PulseGuide, axis);
         // Hardware pulse guide: the mount times the pulse internally
         // (:Mgn####/:Mgs####/:Mge####/:Mgw####), so unlike a software-timed
@@ -2220,8 +2213,9 @@ public:
         util::check_move_axis_state(kCommandLimits, /*stop=*/!moving, GateChecks{*this, "MoveAxis"});
         // #2522: a move claims its axis, which supersedes a slew, Park or FindHome (they own both); a stop cancels
         // its axis. Either ends a Park or FindHome still to be sent (#1430).
+        util::MotionOwner::JogStart jog;
         if (moving) {
-            (void)claim_motion_locked(util::MotionCommand::AxisUpdate, axis);
+            jog.watch(motion_owner_, claim_motion_locked(util::MotionCommand::MoveAxis, axis));
         } else {
             cancel_motion_locked(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         }
@@ -2243,6 +2237,7 @@ public:
             if (manual_axis_slewing_[axis] || pulse_guiding_active_[axis]) {
                 drop_offset_model_locked();
             }
+            motion_owner_.set_jogging(axis, false);
             move_axis_cap_.cancel(axis);  // the stop went out: nothing is left for the cap to stop
             // :Qe#/:Qw# and :Qn#/:Qs# end every guide on that axis, a pulse
             // guide included (OnStepX Guide.command.cpp stopAxis1/stopAxis2).
@@ -2260,6 +2255,7 @@ public:
             const int dir = rate > 0.0 ? positive_dir : negative_dir;
             run_move_axis_send_hook();
             protocol.move_axis_start(dir, std::abs(rate));
+            jog.confirm();
             // This axis's cap sends no stop from here on (decision 0006 rules 3 and 6; #2651): its stop runs under
             // the operation lock this call holds and checks its stop reason there. A move command that threw never
             // gets here, and leaves the cap that was running.
@@ -2393,6 +2389,7 @@ public:
         }
         std::string stop_error = stop_axis_locked(axis);
         if (stop_error.empty()) {
+            motion_owner_.cancel_jog(axis);
             manual_axis_slewing_[axis] = false;
             move_axis_cap_.cancel(axis);
         }
@@ -2842,10 +2839,11 @@ private:
     }
 
     void clear_manual_motion_locked() const {
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
-        manual_axis_resend_[0] = false;
-        manual_axis_resend_[1] = false;
+        for (int axis = 0; axis < 2; ++axis) {
+            motion_owner_.set_jogging(axis, false);
+            manual_axis_slewing_[axis] = false;
+            manual_axis_resend_[axis] = false;
+        }
         move_axis_resend_.cancel();
         move_axis_cap_.cancel_all();
     }
@@ -3092,6 +3090,7 @@ private:
             return;
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
+        motion_owner_.cancel_jog(axis);
         manual_axis_slewing_[axis] = false;
         ALPACA_LOG_INFO("OnStep", bound_error_);
         if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
@@ -3502,13 +3501,16 @@ private:
     // driver started (#1430, #2296). Each call ends the Park or FindHome: a slew, Park or FindHome owns both axes, so
     // any claim or stop reaches it. cancel() never blocks, so mutex_ may be held (rule 10).
     util::MotionClaim claim_motion_locked(util::MotionCommand command, int axis = 0) {
-        const util::MotionClaim claim = motion_owner_.claim(command, axis);
+        // A refused slew leaves any jog running. Clear it with the manual flags once the mount takes over.
+        const util::MotionClaim claim = command == util::MotionCommand::Slew ? motion_owner_.claim_slew_keep_jogs()
+                                                                             : motion_owner_.claim(command, axis);
         end_park_or_home_locked();
         return claim;
     }
 
     void cancel_motion_locked(std::uint8_t axes) {
-        motion_owner_.cancel(axes);
+        // A failed stop and an Unpark leave the jog running. Clear it only once the stop goes out.
+        motion_owner_.cancel_keep_jogs(axes);
         end_park_or_home_locked();
     }
 
