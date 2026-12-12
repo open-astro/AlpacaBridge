@@ -20,7 +20,7 @@
 # the baseline's run time), `minutes` the job bound, the optional `workers`
 # how many mutants run at once (default: `nproc`, 4 on this runner) and the
 # optional `memory_max` each test run's memory cap (default 3G; workers times
-# the cap stays under the runner's 16 GB). A driver whose run does not fit one 360-minute job
+# the cap stays under the runner's 16 GB, which the "Check the row's memory use" step enforces). A driver whose run does not fit one 360-minute job
 # (#3166) has several rows with the same `vendor`, each with a distinct `shard` value and
 # `ranges`: space-separated `<file>:<first>-<last>` (or a bare `<file>`) under
 # vendors/<vendor>/, written to a Mull `mutationRanges` file. The ranges of a
@@ -662,6 +662,16 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check the row's memory use
+        if: steps.select.outputs.run == 'true'
+        # workers times memory_max against the runner's memory (#3516): a row over it loses its runner hours in.
+        # Right after checkout, so a bad row fails before the tool setup and the instrumented build.
+        env:
+          ROW: ${{ matrix.vendor }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}
+          WORKERS: ${{ matrix.workers }}
+          MEMORY_MAX: ${{ matrix.memory_max }}
+        run: .github/scripts/mull-memory-check.sh
 
       - name: Install clang 18, Mull and the build dependencies
         if: steps.select.outputs.run == 'true'
