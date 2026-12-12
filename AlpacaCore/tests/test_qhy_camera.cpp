@@ -1683,6 +1683,28 @@ void cooler_on_stepping(FakeTaskClock& clock, alpacacore::CameraDriver& driver) 
     if (error) std::rethrow_exception(error);
 }
 
+// start_exposure on a helper thread while virtual time steps. A body publishes its frame and clears its in-SDK flag
+// before the session counts it finished, so a start right after ImageReady or that flag can still find the session
+// busy and wait for it on the fake clock; a start on the test thread would wait with nobody stepping it (the
+// coverage-job hang, run 48936822282). The call's exception is rethrown here.
+void start_stepping(FakeTaskClock& clock, alpacacore::CameraDriver& driver, double duration, bool light = true) {
+    std::atomic<bool> done{false};
+    std::exception_ptr error;
+    std::thread t([&] {
+        try {
+            driver.start_exposure(duration, light);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        done = true;
+    });
+    {
+        JoinPumped joiner{clock, t};
+        step_until(clock, [&] { return done.load(); });
+    }
+    if (error) std::rethrow_exception(error);
+}
+
 // Disconnects a driver with a wedged worker: steps virtual time until the
 // reap logs `reaped`, then releases the gate (the wedged SDK call holds the
 // SDK lock, so the rest of the disconnect cannot finish before that) and steps
@@ -1827,7 +1849,7 @@ TEST_CASE("QHY Camera Driver - pending cancelled and timed out frames cannot pub
         }
     };
     gate.armed = true;
-    driver->start_exposure(2.0, true);
+    start_stepping(clock, *driver, 2.0);
     REQUIRE(wait_until([&] { return gate.entered.load(); }));
     unchanged();
     CHECK_FALSE(driver->get_image_ready());
@@ -3124,7 +3146,7 @@ TEST_CASE("QHY Camera Driver - a failed exposure setup answers DriverException a
     }
     const int arms = fake.call_count("start_single_frame");
     fake.throw_from.insert(failing_call);
-    CHECK(error_code_of([&] { driver->start_exposure(1.0, false); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { start_stepping(clock, *driver, 1.0, false); }) == AlpacaError::DriverException);
     fake.throw_from.clear();
     CHECK(fake.call_count("start_single_frame") == arms);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
@@ -3136,7 +3158,7 @@ TEST_CASE("QHY Camera Driver - a failed exposure setup answers DriverException a
     } else {
         alpacacore::test::require_last_exposure_unset(*driver);
     }
-    driver->start_exposure(1.0, true);
+    start_stepping(clock, *driver, 1.0);
     REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
     CHECK(driver->get_last_exposure_duration() == 1.0);
 }
@@ -3171,7 +3193,7 @@ TEST_CASE("QHY Camera Driver - an unpolled deadline rejects a late successful fr
         previous_start = driver->get_last_exposure_start_time();
     }
     gate.armed = true;
-    driver->start_exposure(2.0, true);
+    start_stepping(clock, *driver, 2.0);
     REQUIRE(wait_until([&] { return gate.entered.load(); }));
     clock.advance(seconds(63));  // exposure + default 60s margin, with no watchdog getter
     gate.release = true;
@@ -3898,7 +3920,7 @@ TEST_CASE("QHY Camera Driver - StartExposure is refused while a cancelled body s
     CHECK(fake.call_count("set_param") == writes);  // no setup write queued behind the held call
     gate.release = true;
     REQUIRE(wait_until([&] { return !sdk.running->load(); }));
-    driver->start_exposure(0.05, true);
+    start_stepping(clock, *driver, 0.05);
     CHECK(wait_until([&] {
         try {
             return driver->get_image_ready();
