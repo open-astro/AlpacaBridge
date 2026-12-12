@@ -478,6 +478,8 @@ TEST_CASE("OnStep snapshot - getters and DeviceState make no mount exchange at 1
     Rig rig;
     rig.connect();
     REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));  // the poll is parked: the connect's reads are over
+    CHECK(rig.driver->get_declination() == Approx(45.0));
+    CHECK(rig.driver->get_azimuth() == Approx(180.0));
     // Past 2 s: a getter that still had a time-to-live would ask the mount from here on. The tick
     // this wakes runs to its end before the count is taken.
     rig.clock.advance(seconds(3));
@@ -1733,6 +1735,28 @@ TEST_CASE("OnStep pier side - DestinationSideOfPier models the firmware's choice
         place(rig, 6.0, kHomeStatus);
         CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, -kThirdOfAnHour), 30.0) == 1);
     }
+    SECTION("Best stays on either side 50 minutes into its 60 minute allowance") {
+        set_pier(rig, "B");
+        connect_paused(rig);
+        place(rig, -0.5, kWestStatus);
+        CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, 50.0 / 60.0), 30.0) == 1);
+        place(rig, 0.5, kEastStatus);
+        CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, -50.0 / 60.0), 30.0) == 0);
+    }
+    SECTION("Auto starts from West beyond six hours of current hour angle") {
+        set_pier(rig, "A");
+        connect_paused(rig);
+        place(rig, 7.0, kEastStatus);
+        CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, kThirdOfAnHour), 30.0) == 1);
+    }
+    SECTION("Best at latitude zero uses the northern west axis") {
+        set_pier(rig, "B");
+        connect_paused(rig);
+        rig.driver->set_site_latitude(0.0);
+        place(rig, 7.0, kEastStatus);
+        // From axes (105, 30), East needs 105 degrees on axis 1. West at (180, 120) needs at most 90.
+        CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, 0.0), 60.0) == 1);
+    }
     SECTION("Best on West past the west limit takes East") {
         set_pier(rig, "B");
         connect_paused(rig);
@@ -2078,6 +2102,34 @@ void connect_rates(Rig& rig, const char* version = "10.23a") {
 }
 
 }  // namespace
+
+TEST_CASE("OnStepX rates - a reconnect without status waits for fresh rate selections", "[onstep][telescope][rates]") {
+    Rig rig(false);
+    rig.mount->set_status(kCompensatedStatus);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gx90 = "1.00";
+    }
+    connect_rates(rig);
+    REQUIRE(rig.driver->get_guide_rate().ra == exact(15.0410686 / 3600.0));
+    rig.driver->set_connected(false);
+
+    rig.mount->silent_status = true;
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gx90.clear();
+    }
+    connect_rates(rig);
+    CHECK(error_code_of([&] { (void)rig.driver->get_tracking_rate(); }) == alpacacore::AlpacaError::DriverException);
+    CHECK(rig.driver->get_guide_rate().ra == exact(0.5 * 15.0411 / 3600.0));
+
+    rig.mount->silent_status = false;
+    rig.mount->clear_log();
+    show(rig, kCompensatedStatus);
+    CHECK(rig.driver->get_tracking_rate() == 0);
+    CHECK(rig.mount->count(":GX90#") == 1);
+    CHECK(rig.mount->count(":GXTR#") == 1);
+}
 
 // Falsified by: parse_status() ignoring the '(' 'O' 'k' letters (every frame would read driveSidereal).
 TEST_CASE("OnStepX rates - TrackingRate follows the :GU# rate letter", "[onstep][telescope][rates]") {
@@ -2557,6 +2609,9 @@ TEST_CASE("OnStep guide rate - GuideRate follows :GX90# and re-reads when the :G
     rate = rig.driver->get_guide_rate();
     CHECK(rate.ra == exact(2.0 * sidereal));
     CHECK(rate.dec == exact(2.0 * sidereal));
+    show(rig, "NpEW080#");  // zero is also a rate selection, and it stays selected
+    show(rig, "NpEW080#");
+    CHECK(rig.mount->count(":GX90#") == 2);
     rig.mount->clear_log();
     CHECK(rig.driver->get_guide_rate().ra == exact(2.0 * sidereal));
     CHECK(rig.mount->count(":") == 0);  // a getter asks the mount nothing
@@ -4595,6 +4650,15 @@ TEST_CASE("OnStepX rates - a poll rate read that fails keeps the rate state", "[
     }
     CHECK(logged.info() == 1);
     CHECK(rig.driver->get_connected());
+}
+
+TEST_CASE("OnStep Telescope Driver - disconnect clears the firmware reported to device discovery",
+          "[onstep][telescope][unit]") {
+    Rig rig(false);
+    connect_paused(rig);
+    REQUIRE(rig.driver->get_device_firmware() == "OnStep 10.23a");
+    rig.driver->set_connected(false);
+    CHECK_FALSE(rig.driver->get_device_firmware().has_value());
 }
 
 // The connect's other steps that may fail: an identity read with no reply leaves the firmware unknown and goes on, a
