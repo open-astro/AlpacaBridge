@@ -13,6 +13,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_read.h>
 #include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/bisque/bisque_protocol_wrapper.h>
 #include <errno.h>
@@ -20,6 +21,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstddef>
@@ -68,7 +70,9 @@ public:
         if (connected_) {
             // The protocol wrapper is a per-vendor singleton: a second device
             // connecting through it would silently steal/tear down the first
-            // device's connection. Refuse instead.
+            // device's connection. Refuse instead. A session a hangup lost stays
+            // held until its driver releases it (release_if_lost()), so another
+            // device cannot take the wrapper, and clear the loss, under it.
             throw AlpacaException(
                 "Only one Bisque/TheSkyX mount per bridge: the shared Bisque "
                 "protocol wrapper is already connected");
@@ -90,6 +94,7 @@ public:
 
         configure_timeouts();
         connected_ = true;
+        session_word_.store(((session_word_.load() >> 1) + 1) << 1);  // a new session, not lost
         ALPACA_LOG_INFO("Bisque", "Connected to TheSkyX at " + info.host +
                         ":" + std::to_string(info.tcp_port));
         return true;
@@ -98,11 +103,39 @@ public:
     void disconnect() noexcept {
         std::lock_guard<std::mutex> lock(mutex_);
         disconnect_locked();
+        // An explicit Disconnect forgets the verdict (decision 0009 rule 5).
+        session_word_.store(session_word_.load() & ~kLostBit);
+    }
+
+    // Closes `session` only: a session another device opened since is left alone.
+    void disconnect_session(std::uint64_t session) noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::uint64_t word = session_word_.load();
+        if ((word >> 1) == session) {
+            disconnect_locked();
+            session_word_.store(word & ~kLostBit);
+        }
+    }
+
+    bool link_alive() const noexcept { return (session_word_.load() & kLostBit) == 0; }
+    bool link_alive(std::uint64_t session) const noexcept { return session_word_.load() == (session << 1); }
+    std::uint64_t session() const noexcept { return session_word_.load() >> 1; }
+    std::uint64_t hangup_count() const noexcept { return hangups_.load(); }
+
+    // Releases `session` when a hangup lost it; a live session, another device's, or none is left alone. While the
+    // loss stands the wrapper stays held (connect() refuses), so only its owner releases it.
+    void release_if_lost(std::uint64_t session) noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::uint64_t word = session_word_.load();
+        if (word == ((session << 1) | kLostBit)) {
+            disconnect_locked();
+            session_word_.store(word & ~kLostBit);
+        }
     }
 
     bool is_connected() const {
         std::lock_guard<std::mutex> lock(mutex_);
-        return connected_;
+        return connected_ && link_alive();
     }
 
     std::string last_connect_error() const {
@@ -389,6 +422,9 @@ private:
             throw AlpacaException("Not connected to TheSkyX",
                                   AlpacaError::NotConnected);
         }
+        if (!link_alive()) {
+            throw AlpacaException("TheSkyX link lost; reconnect to resume", AlpacaError::NotConnected);
+        }
     }
 
     void configure_timeouts() {
@@ -405,7 +441,11 @@ private:
         // terminator is never dropped; MSG_NOSIGNAL keeps a dropped peer from
         // delivering SIGPIPE and killing the server.
         if (!util::send_all(socket_fd_, data.c_str(), data.length(), MSG_NOSIGNAL)) {
-            throw AlpacaException("Failed to send command to TheSkyX");
+            // A send that says the connection is gone (EPIPE, ECONNRESET, ENOTCONN, EBADF, ENOTSOCK) is a lost link;
+            // a send timeout is a failed exchange for the poll's fault latch.
+            const int err = errno;
+            fail_exchange_locked("Failed to send command to TheSkyX: " + util::errno_string(err),
+                                 util::socket_hangup_errno(err));
         }
     }
 
@@ -450,10 +490,36 @@ private:
                 }
                 response += ch;
             } else if (bytes_received == 0) {
-                throw AlpacaException("TheSkyX connection closed");
+                fail_exchange_locked("TheSkyX connection closed", true);
+            } else if (const int err = errno; util::socket_hangup_errno(err)) {
+                fail_exchange_locked("TheSkyX connection closed: " + util::errno_string(err), true);
             }
-            // bytes_received < 0: EAGAIN/EWOULDBLOCK from socket timeout, loop and retry.
+            // Otherwise (EAGAIN/EWOULDBLOCK when the SO_RCVTIMEO slice ended with no byte, EINTR, or another error)
+            // read again until the deadline: only a hangup ends the exchange early.
         }
+    }
+
+    // Fails the exchange. Decision 0009 rule 2a: when TheSkyX closed or reset the connection (`hangup`: EOF, or
+    // ECONNRESET, EPIPE and the other util::socket_hangup_errno() values), the link is lost now, not at the poll's
+    // staleness bound: logs once (every later exchange fails in check_connected_locked()), closes the socket, latches
+    // the session's loss bit for the driver (its Connected getter and its poll) and fails with NotConnected. The
+    // session stays held (connected_ true) until the driver's disconnect_session() or release_if_lost(), so a second
+    // Bisque device cannot connect under the loss and clear it. Anything else (a send timeout) is a failed exchange,
+    // a DriverException the poll's fault latch counts. Caller holds mutex_ inside an exchange; the driver calls the
+    // wrapper with its own locks free, so no driver lock is taken under this one.
+    [[noreturn]] void fail_exchange_locked(const std::string& reason, bool hangup) {
+        if (hangup) {
+            ALPACA_LOG_ERROR("Bisque", "TheSkyX link lost on " + connection_info_.host + ":" +
+                                           std::to_string(connection_info_.tcp_port) + ": " + reason +
+                                           " (socket closed; reconnect to resume)");
+            session_word_.store(session_word_.load() | kLostBit);
+            hangups_.fetch_add(1);
+            if (socket_fd_ >= 0) {
+                close(socket_fd_);
+                socket_fd_ = -1;
+            }
+        }
+        throw AlpacaException(reason, hangup ? AlpacaError::NotConnected : AlpacaError::DriverException);
     }
 
     std::string strip_error_prefix(const std::string& response) {
@@ -491,6 +557,12 @@ private:
     bool connected_ = false;
     ConnectionInfo connection_info_;
     std::string last_connect_error_;  // under mutex_
+    // The session id (bits 1 and up, one more per successful connect()) and its loss bit (bit 0, set by
+    // fail_exchange_locked() on a hangup, cleared by disconnect(), disconnect_session() and release_if_lost()) in one
+    // word, so a reader never pairs one session's id with another's loss. Written under mutex_, read lock-free.
+    static constexpr std::uint64_t kLostBit = 1;
+    std::atomic<std::uint64_t> session_word_{0};
+    std::atomic<std::uint64_t> hangups_{0};  // hangups fail_exchange_locked() met, never reset: did one end a call?
 };
 
 bool is_theskyx_refusal(const std::exception& e) { return dynamic_cast<const TheSkyXRefusal*>(&e) != nullptr; }
@@ -510,6 +582,12 @@ bool BisqueProtocolWrapper::connect(const ConnectionInfo& info, const std::atomi
 std::string BisqueProtocolWrapper::last_connect_error() const { return pimpl_->last_connect_error(); }
 void BisqueProtocolWrapper::disconnect() noexcept { pimpl_->disconnect(); }
 bool BisqueProtocolWrapper::is_connected() const { return pimpl_->is_connected(); }
+bool BisqueProtocolWrapper::link_alive() const noexcept { return pimpl_->link_alive(); }
+bool BisqueProtocolWrapper::link_alive(std::uint64_t session) const noexcept { return pimpl_->link_alive(session); }
+std::uint64_t BisqueProtocolWrapper::session() const noexcept { return pimpl_->session(); }
+std::uint64_t BisqueProtocolWrapper::hangup_count() const noexcept { return pimpl_->hangup_count(); }
+void BisqueProtocolWrapper::release_if_lost(std::uint64_t session) noexcept { pimpl_->release_if_lost(session); }
+void BisqueProtocolWrapper::disconnect_session(std::uint64_t session) noexcept { pimpl_->disconnect_session(session); }
 bool BisqueProtocolWrapper::handshake() { return pimpl_->handshake(); }
 Position BisqueProtocolWrapper::get_ra_dec() { return pimpl_->get_ra_dec(); }
 AltAz BisqueProtocolWrapper::get_alt_az() { return pimpl_->get_alt_az(); }

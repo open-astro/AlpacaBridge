@@ -400,6 +400,18 @@ public:
         for (int i = 0; i < n; ++i) alpacacore::test::tick(clock_, timing_.period, timing_.bound);
     }
 
+    // Advances the clock by `step`, then waits until the woken poll body settles. Unlike tick() it does not require
+    // the poll to park again: a lost link ends it (PolledState::lose_link(), decision 0009 rule 2a).
+    void settle_tick(std::chrono::nanoseconds step) {
+        clock_.advance(step);
+        REQUIRE(clock_.wait_for_woken_settled(timing_.bound));
+    }
+
+    // True once the poll body has ended (no waiter left on the clock), within a second of real time.
+    bool poll_ended() {
+        return wait_until([this] { return clock_.waiter_count() == 0; }, std::chrono::seconds(1));
+    }
+
     // The pause seam: a paused poll skips its cycles but keeps waiting on the clock.
     void pause(bool on) {
         if (!pause_) FAIL("PolledRig: no pause seam");
