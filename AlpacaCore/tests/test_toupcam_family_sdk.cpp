@@ -86,7 +86,7 @@ struct FakeApi {
     ALPACACORE_TOUPCAM_FAMILY_CONSTANTS(FAKE_CONSTANT)
 #undef FAKE_CONSTANT
 
-    // Calls no case observes answer S_OK.
+    // These calls return S_OK without writing any outputs.
 #define FAKE_NOOP(name)        \
     template <class... Args>   \
     static int name(Args...) { \
@@ -234,9 +234,22 @@ void check_enumerate_cameras_skips_accessories() {
     CHECK(cameras[0].supports_pulse_guide);
     CHECK(cameras[1].index == 1);
     CHECK(cameras[1].id == "id-cam-b");
-    // The accessory enumerations still see their own device.
     CHECK(sdk.enumerate_filter_wheels().size() == 1);
     CHECK(sdk.enumerate_focusers().size() == 1);
+
+    // Put each accessory type first so skipping SDK entry zero loses a device.
+    Api::camera_model.flag = Api::FLAG_FILTERWHEEL;
+    const auto wheels = sdk.enumerate_filter_wheels();
+    Api::camera_model.flag = Api::FLAG_AUTOFOCUSER;
+    const auto focusers = sdk.enumerate_focusers();
+    Api::reset();
+
+    REQUIRE(wheels.size() == 3);
+    CHECK(wheels[0].index == 0);
+    CHECK(wheels[1].index == 1);
+    REQUIRE(focusers.size() == 3);
+    CHECK(focusers[0].index == 0);
+    CHECK(focusers[1].index == 1);
 }
 
 template <class Brand>
@@ -386,9 +399,37 @@ void check_option_accessors_use_their_own_option() {
     CHECK(sdk.get_heat(h) == 13);
     CHECK(sdk.get_fan(h) == 14);
 
+    CHECK(sdk.get_filter_wheel_position(h) == 0);  // slot zero is stationary
     sdk.set_filter_wheel_position(h, 0x1104);
     CHECK(Api::last_put_option == Api::OPTION_FILTERWHEEL_POSITION);
     CHECK(Api::last_put_option_value == 0x04);  // the low byte only: the direction bit stays 0
+}
+
+template <class Brand>
+void check_frame_output_defaults() {
+    using Api = FakeApi<Brand>;
+    Api::reset();
+    ToupcamFamilySDK<Api> wrapper;
+    ToupTekSDK& sdk = wrapper;
+    const HToupcam h = Api::handle(0);
+
+    int width = 640;
+    int height = 480;
+    sdk.get_size(h, width, height);
+    CHECK(width == 0);
+    CHECK(height == 0);
+
+    width = 320;
+    height = 240;
+    sdk.get_final_size(h, width, height);
+    CHECK(width == 0);
+    CHECK(height == 0);
+
+    unsigned four_cc = 1;
+    unsigned bits = 16;
+    sdk.get_raw_format(h, four_cc, bits);
+    CHECK(four_cc == 0);
+    CHECK(bits == 0);
 }
 
 template <class Brand>
@@ -432,6 +473,12 @@ TEST_CASE("ToupcamFamilySDK - heat, fan and filter wheel position reads and writ
           "[touptek][altair][toupcam_family][unit]") {
     SECTION("Toupcam") { check_option_accessors_use_their_own_option<ToupcamBrand>(); }
     SECTION("Altaircam") { check_option_accessors_use_their_own_option<AltairBrand>(); }
+}
+
+TEST_CASE("ToupcamFamilySDK - size and raw format outputs default to zero when the SDK leaves them untouched",
+          "[touptek][altair][toupcam_family][unit]") {
+    SECTION("Toupcam") { check_frame_output_defaults<ToupcamBrand>(); }
+    SECTION("Altaircam") { check_frame_output_defaults<AltairBrand>(); }
 }
 
 // Falsified by: toupcam_family_sdk.h:689 treating S_OK from get_PixelSize as a refusal (`< 0` to `<= 0`), and :714

@@ -393,54 +393,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 451,
-    "mutator": "cxx_assign_const",
-    "line": "width = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 452,
-    "mutator": "cxx_assign_const",
-    "line": "height = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 458,
-    "mutator": "cxx_assign_const",
-    "line": "width = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 459,
-    "mutator": "cxx_assign_const",
-    "line": "height = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 467,
-    "mutator": "cxx_assign_const",
-    "line": "four_cc = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 468,
-    "mutator": "cxx_assign_const",
-    "line": "bits_per_pixel = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
     "at": 476,
     "mutator": "cxx_init_const",
     "line": "short t = 0;",
@@ -938,14 +890,6 @@
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
     "at": 725,
-    "mutator": "cxx_init_const",
-    "line": "for (unsigned i = 0; i < count; ++i) {",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 725,
     "mutator": "cxx_lt_to_le",
     "line": "for (unsigned i = 0; i < count; ++i) {",
     "classification": "equivalent",
@@ -958,14 +902,6 @@
     "line": "info.index = focuser_index++;",
     "classification": "misreport",
     "reason": "enumeration_converts_every_field (C-API, not run): focusers[0].index==0"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 732,
-    "mutator": "cxx_post_inc_to_post_dec",
-    "line": "info.index = focuser_index++;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -1018,14 +954,6 @@
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
     "at": 782,
-    "mutator": "cxx_init_const",
-    "line": "for (unsigned i = 0; i < count; ++i) {",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 782,
     "mutator": "cxx_lt_to_le",
     "line": "for (unsigned i = 0; i < count; ++i) {",
     "classification": "equivalent",
@@ -1038,14 +966,6 @@
     "line": "info.index = wheel_index++;",
     "classification": "misreport",
     "reason": "enumeration_converts_every_field (C-API, not run): wheels[0].index==0"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 789,
-    "mutator": "cxx_post_inc_to_post_dec",
-    "line": "info.index = wheel_index++;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -1142,14 +1062,6 @@
     "line": "if (value < 0) {",
     "classification": "misreport",
     "reason": "filter_wheel_slot_home_and_position (C-API, not run): 0x0103 must read 3"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 842,
-    "mutator": "cxx_lt_to_le",
-    "line": "if (value < 0) {",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
