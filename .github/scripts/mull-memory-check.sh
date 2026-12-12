@@ -43,4 +43,4 @@ if [ "${need}" -gt "${available}" ]; then
   echo "::error::Mull row ${row}: ${workers} workers at memory_max ${memory_max} can use ${need} bytes, over the ${available} this runner has after a 2 GiB margin for Mull. Lower workers or memory_max."
   exit 1
 fi
-echo "Mull row ${row}: ${workers} workers at ${memory_max} need ${need} of ${available} bytes."
+echo "Mull row ${row}: ${workers} workers at ${memory_max} need ${need} of ${available} bytes (MemTotal ${mem_total_kb} kB)."

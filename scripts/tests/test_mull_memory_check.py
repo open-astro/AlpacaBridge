@@ -56,12 +56,13 @@ class MullMemoryCheck(unittest.TestCase):
         self.assertEqual(check("", "3G", nproc=4).returncode, 0)
         self.assertNotEqual(check("", "3G", nproc=16).returncode, 0)
 
-    def test_size_suffixes_K_M_G_and_plain_bytes(self):
+    def test_size_suffixes_K_M_G_T_and_plain_bytes(self):
         kb = 1024 * 1024  # 1 GiB of MemTotal in kB, plus margin room below
         self.assertEqual(check("2", "524288K", mem_total_kb=4 * kb).returncode, 0)
         self.assertEqual(check("2", "1024M", mem_total_kb=4 * kb).returncode, 0)
         self.assertEqual(check("2", "1073741824", mem_total_kb=4 * kb).returncode, 0)
         self.assertNotEqual(check("8", "1G", mem_total_kb=4 * kb).returncode, 0)
+        self.assertNotEqual(check("1", "1T").returncode, 0)
 
     def test_malformed_memory_max_fails_with_an_error(self):
         for bad in ("lots", "3GB", "-1G", "50%", "infinity"):
