@@ -20,7 +20,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CHECK = REPO_ROOT / ".github" / "scripts" / "mull-memory-check.sh"
-# MemTotal of the hosted ubuntu-24.04-arm runner (16 GB), in kB as /proc/meminfo writes it.
+# Estimated MemTotal of the hosted ubuntu-24.04-arm runner (16 GB less ~400 MiB for the kernel; not measured), in kB as /proc/meminfo writes it.
 RUNNER_KB = 16 * 1024 * 1024 - 400 * 1024
 
 
