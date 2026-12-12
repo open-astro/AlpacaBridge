@@ -272,6 +272,14 @@ TEST_CASE("Bisque catalog refuses an out-of-range configured elevation", "[bisqu
                          alpacacore::AlpacaError::InvalidValue);
 }
 
+TEST_CASE("Bisque UTCDate - the first whole millisecond on the system clock is valid", "[bisque][wrapper][utcdate]") {
+    using namespace std::chrono;
+    const auto first = duration_cast<milliseconds>(system_clock::duration::min());
+    ClockedBisque rig;
+    rig.mount.utc_millis = first.count();
+    CHECK(alpacacore::vendor::bisque::BisqueProtocolWrapper::instance().get_utc_date().time_since_epoch() == first);
+}
+
 TEST_CASE("Bisque UTCDate - disconnected reads and writes are refused", "[bisque][telescope][utcdate]") {
     alpacacore::test::FakeBisqueMount mount;
     alpacacore::test::FakeTaskClock clock;
@@ -279,7 +287,8 @@ TEST_CASE("Bisque UTCDate - disconnected reads and writes are refused", "[bisque
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::bisque::create_bisque_telescope(0, loopback(server.port()), clock);
     const auto utc = std::chrono::system_clock::time_point(std::chrono::seconds(946684800));
-    require_alpaca_error([&] { (void)driver->get_utc_date(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(alpacacore::test::alpaca_error_message([&] { (void)driver->get_utc_date(); },
+                                                 alpacacore::AlpacaError::NotConnected) == "Not connected to TheSkyX");
     require_alpaca_error([&] { driver->set_utc_date(utc); }, alpacacore::AlpacaError::NotConnected);
     CHECK(mount.transactions == 0);
 }
@@ -1379,6 +1388,17 @@ void home(ClockedBisque& rig) {
 }
 }  // namespace
 
+TEST_CASE("Bisque AtHome - a second FindHome clears the previous result before its body starts",
+          "[bisque][telescope][findhome]") {
+    ClockedBisque rig;
+    home(rig);
+    bool at_start = true;
+    alpacacore::vendor::bisque::set_motion_start_hook_for_testing(*rig.driver,
+                                                                  [&] { at_start = rig.driver->get_at_home(); });
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    CHECK_FALSE(at_start);
+}
+
 TEST_CASE("Bisque AtHome - SlewToCoordinatesAsync and SlewToTargetAsync clear it (#2461)",
           "[bisque][telescope][findhome]") {
     ClockedBisque rig;
@@ -1491,6 +1511,13 @@ TEST_CASE("Bisque Telescope Driver - MoveAxis sends the index of the nearest ope
         std::lock_guard<std::mutex> lock(starts_mutex);
         REQUIRE(starts.size() == static_cast<std::size_t>(index + 1));
         CHECK(starts.back() == "2|" + std::to_string(index));
+    }
+    // Exactly halfway between 1x and 2x sidereal, keep the lower preset.
+    REQUIRE_NOTHROW(rig.driver->move_axis(0, 1.5 * (15.0411 / 3600.0)));
+    {
+        std::lock_guard<std::mutex> lock(starts_mutex);
+        REQUIRE(starts.size() == 10);
+        CHECK(starts.back() == "2|0");
     }
     REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
 }
@@ -3070,6 +3097,17 @@ TEST_CASE("Bisque AbortSlew - a stop whose IsSlewComplete reads complete while t
     rig.mount.drift_ra_step_hours = 0.0;
 }
 
+TEST_CASE("Bisque AbortSlew - a new slew wakes the old stop check without a clock tick",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    ClockedBisque rig;
+    rig.mount.slew_polls_needed = 100000;
+    rig.driver->slew_to_coordinates_async(5.5, 20.0);
+    rig.abort();
+    REQUIRE(rig.clock.waiter_count() == 1);
+    rig.driver->slew_to_coordinates_async(6.0, 21.0);
+    CHECK(alpacacore::test::wait_until([&] { return rig.clock.waiter_count() == 0; }, std::chrono::seconds(2)));
+}
+
 // #2966 (the #2698 OnStep review): a second AbortSlew lands while the first stop check waits to read. Its own check
 // must run: the first body, cancelled by it, must not cancel the second body (AsyncOperation::cancel() reaches the
 // slot's current body).
@@ -3418,6 +3456,13 @@ TEST_CASE("Bisque link loss - a slew the lost link left running gets Abort() fir
     REQUIRE(since.size() >= 2);
     CHECK(since[0] == "Abort");  // a slew only: no DoCommand(10)
     CHECK(since[1] == "IsParked");
+
+    rig.settle_slew_stop();
+    REQUIRE_FALSE(rig.driver->get_slewing());
+    const int stops = rig.mount.abort_commands.load();
+    rig.driver->set_connected(false);
+    rig.connect();
+    CHECK(rig.mount.abort_commands.load() == stops);
 }
 
 // #3348: an Abort() TheSkyX acknowledges but the mount ignores. The reconnect's stop gets AbortSlew's stop check, and
@@ -5626,6 +5671,44 @@ bool pulse_guiding_cleared(alpacacore::TelescopeDriver& driver) {
 }
 
 }  // namespace
+
+TEST_CASE("Bisque PulseGuide - requests that start in reverse order leave no guide running",
+          "[bisque][telescope][pulseguiding]") {
+    HeldSpawn hold;
+    ClockedBisque rig;
+    struct Release {
+        HeldSpawn& hold;
+        ~Release() { hold.release(); }
+    } release{hold};
+    using namespace alpacacore::vendor::bisque;
+    set_pulse_guide_spawn_for_testing(*rig.driver, hold.factory());
+    // Retire request one before it starts. Request two then owns the flag, but its body is superseded by one.
+    set_motion_start_hook_for_testing(*rig.driver, [&] {
+        set_motion_start_hook_for_testing(*rig.driver, {});
+        rig.driver->abort_slew();
+        rig.settle_slew_stop();
+        rig.driver->pulse_guide(1, 100);
+    });
+    rig.driver->pulse_guide(0, 100);
+    REQUIRE(rig.driver->get_is_pulse_guiding());
+    hold.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return hold.returned.load() == 2; }));
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.mount.guide_commands.load() == 0);
+}
+
+TEST_CASE("Bisque PulseGuide - an older poll cannot overwrite the measured guide position",
+          "[bisque][telescope][pulseguiding]") {
+    ClockedBisque rig;
+    rig.mount.ra_hours = 4.0;
+    alpacacore::vendor::bisque::probe_before_publish_for_testing(*rig.driver, [&] {
+        rig.mount.ra_hours = 6.0;
+        rig.driver->pulse_guide(0, 100);
+        REQUIRE(pulse_guiding_cleared(*rig.driver));
+        REQUIRE(rig.driver->get_right_ascension() == 6.0);
+    });
+    CHECK(rig.driver->get_right_ascension() == 6.0);
+}
 
 TEST_CASE("Bisque PulseGuide - a guide AbortSlew retires before its body runs sends no DirectGuide",
           "[bisque][telescope][pulseguiding]") {
