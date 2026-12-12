@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/alpaca_defs.h>
+#include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/util/camera_frame_request.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
@@ -35,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include "../src/catalog/builtin_descriptors.h"
 #include "camera_percent_cooler_checks.h"
 #include "camera_pulse_guide_checks.h"
 #include "catch2_compat.h"
@@ -2800,6 +2803,34 @@ TEST_CASE("SVBONY Camera Driver - a camera index equal to the camera count is In
     auto camera = alpacacore::vendor::svbony::create_svbony_camera(0, 1, sdk);
     require_alpaca_error([&] { camera->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
     CHECK(sdk.call_count("open_camera") == 0);
+}
+
+// The catalog factory hands the entry's cameraIndex to the driver. The fake lists one camera, so index 0 connects (a
+// constant 42 in place of the index would be refused as out of range) and index 1 is refused as out of range (a
+// constant 0 in place of the index would connect).
+//
+// Falsified by: svbony_catalog.cpp:28 `config.get(kSvbonyCameraIndex)` replaced with a constant 42 or 0 (Mull
+// cxx_replace_scalar_call_nz and _zr).
+TEST_CASE("SVBONY Camera Driver - the catalog factory passes the configured cameraIndex",
+          "[svbony][camera][unit][fake-sdk]") {
+    alpacacore::test::FakeSVBSDK sdk;
+    alpacacore::catalog::DeviceCatalog catalog;
+    alpacacore::catalog::register_svbony_schema(catalog);
+    alpacacore::catalog::register_svbony_camera_factory(catalog, sdk);
+    const alpacacore::catalog::DeviceKey key{"svbony", alpacacore::DeviceType::Camera};
+
+    alpacacore::catalog::DeviceConfig first;
+    first.set("cameraIndex", std::int64_t{0});
+    auto camera = catalog.create(key, first, 0);
+    camera->set_connected(true);
+    CHECK(camera->get_connected());
+    camera->set_connected(false);
+
+    alpacacore::catalog::DeviceConfig past_the_end;
+    past_the_end.set("cameraIndex", std::int64_t{1});
+    auto refused = catalog.create(key, past_the_end, 0);
+    require_alpaca_error([&] { refused->set_connected(true); }, alpacacore::AlpacaError::InvalidValue);
+    CHECK(sdk.call_count("open_camera") == 1);
 }
 
 // Falsified by: svbony_camera_driver.cpp:1698 `opened_.load()` in the first refresh guard replaced with false (a Name
