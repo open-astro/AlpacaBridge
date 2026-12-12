@@ -54,6 +54,10 @@ The seed inputs are in `corpus/<name>/` beside them.
 | `fuzz_skywatcher_udp_reply` | Sky-Watcher motor controller replies |
 | `fuzz_ioptron_reply` | iOptron mount replies |
 | `fuzz_zwo_mount_reply` | ZWO mount replies |
+| `fuzz_jackery_message` | Jackery Explorer Bluetooth LE adverts and notifications |
+| `fuzz_celestron_frame` | Celestron AUX frames and NexStar handset replies |
+| `fuzz_weewx_reply` | WeeWX JSON feed |
+| `fuzz_openweather_reply` | OpenWeather current-weather replies |
 
 On Linux arm64, use Clang with its libFuzzer and sanitizer runtimes installed.
 Build the targets and replay the checked-in inputs of one from the repository root.

@@ -315,6 +315,14 @@ if(ALPACAHTTP_BUILD_FUZZERS)
     add_vendor_fuzzer(fuzz_skywatcher_udp_reply skywatcher/skywatcher_protocol_wrapper.cpp)
     add_vendor_fuzzer(fuzz_ioptron_reply ioptron/ioptron_protocol_wrapper.cpp)
     add_vendor_fuzzer(fuzz_zwo_mount_reply zwo/zwo_mount_protocol_wrapper.cpp)
+    add_vendor_fuzzer(fuzz_jackery_message jackery/jackery_protocol.cpp)
+    add_vendor_fuzzer(fuzz_celestron_frame celestron/celestron_cgx_protocol.cpp)
+    # The weather parsers live in their driver files, which build the curl client and report the version.
+    foreach(weather weewx openweather)
+        add_vendor_fuzzer(fuzz_${weather}_reply ${weather}/${weather}_observingconditions_driver.cpp)
+        target_link_libraries(fuzz_${weather}_reply PRIVATE alpacacore_http_client)
+        target_compile_definitions(fuzz_${weather}_reply PRIVATE ALPACACORE_VERSION="${ALPACABRIDGE_VERSION}")
+    endforeach()
 endif()
 
 
