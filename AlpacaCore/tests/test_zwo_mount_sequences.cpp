@@ -18,13 +18,17 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <iterator>
 #include <optional>
 #include <random>
+#include <semaphore>
 #include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -175,8 +179,15 @@ void run_sequence(unsigned seed) {
     info.host = "127.0.0.1";
     info.tcp_port = mount.port();
     info.response_timeout_ms = 800;  // Above the 600 ms late-reply fence, below the delayed reply.
+    std::binary_semaphore goto_returned{0};
     auto driver = zwo::create_zwo_telescope_with_site(0, info, config.latitude_degrees, config.longitude_degrees, 42.0,
                                                       false, clock);
+    zwo::set_goto_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&goto_returned, body = std::move(body)] {
+            body();
+            goto_returned.release();
+        });
+    });
     REQUIRE(connect_and_park(*driver, clock, kBound));
 
     const char* steps = std::getenv("ZWO_AM_STEPS");
@@ -217,7 +228,10 @@ void run_sequence(unsigned seed) {
             case Step::GoTo:
                 // Always above the horizon at the model site and far enough away to observe motion.
                 driver->slew_to_coordinates_async(model.lst_hours(), before.dec_degrees < -60 ? -50 : -75);
-                REQUIRE(wait_until([&] { return model.slewing(); }, kBound));
+                // The model moves before the :MS reply reaches the driver. Wait for dispatch to resume polling
+                // before advancing the clock or injecting a fault into the next poll.
+                REQUIRE(goto_returned.try_acquire_for(kBound));
+                REQUIRE(model.slewing());
                 REQUIRE(driver->get_slewing());
                 break;
             case Step::Jog:
