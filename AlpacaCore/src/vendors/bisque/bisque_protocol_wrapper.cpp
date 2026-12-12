@@ -444,10 +444,8 @@ private:
             // A send that says the connection is gone (EPIPE, ECONNRESET, ENOTCONN, EBADF, ENOTSOCK) is a lost link;
             // a send timeout is a failed exchange for the poll's fault latch.
             const int err = errno;
-            if (util::socket_hangup_errno(err)) {
-                fail_link_locked("Failed to send command to TheSkyX: " + util::errno_string(err));
-            }
-            throw AlpacaException("Failed to send command to TheSkyX: " + util::errno_string(err));
+            fail_exchange_locked("Failed to send command to TheSkyX: " + util::errno_string(err),
+                                 util::socket_hangup_errno(err));
         }
     }
 
@@ -492,37 +490,36 @@ private:
                 }
                 response += ch;
             } else if (bytes_received == 0) {
-                fail_link_locked("TheSkyX connection closed");
-            } else {
-                const int err = errno;
-                if (err == EAGAIN || err == EWOULDBLOCK || err == EINTR) {
-                    continue;  // the SO_RCVTIMEO slice ended with no byte, or a signal: read again
-                }
-                if (util::socket_hangup_errno(err)) {
-                    fail_link_locked("TheSkyX connection closed: " + util::errno_string(err));
-                }
-                throw AlpacaException("Failed to read the reply from TheSkyX: " + util::errno_string(err));
+                fail_exchange_locked("TheSkyX connection closed", true);
+            } else if (const int err = errno; util::socket_hangup_errno(err)) {
+                fail_exchange_locked("TheSkyX connection closed: " + util::errno_string(err), true);
             }
+            // Otherwise (EAGAIN/EWOULDBLOCK when the SO_RCVTIMEO slice ended with no byte, EINTR, or another error)
+            // read again until the deadline: only a hangup ends the exchange early.
         }
     }
 
-    // Decision 0009 rule 2a: TheSkyX closed or reset the connection (EOF, ECONNRESET, EPIPE), so the link is lost
-    // now, not at the poll's staleness bound. Logs once (every later exchange fails in check_connected_locked()),
-    // closes the socket, latches the session's loss bit for the driver (its Connected getter and its poll) and fails
-    // with NotConnected. The session stays held (connected_ true) until the driver's disconnect() or release_if_lost(),
-    // so a second Bisque device cannot connect under the loss and clear it. Caller holds mutex_ inside an exchange; the
-    // driver calls the wrapper with its own locks free, so no driver lock is taken under this one.
-    [[noreturn]] void fail_link_locked(const std::string& reason) {
-        ALPACA_LOG_ERROR("Bisque", "TheSkyX link lost on " + connection_info_.host + ":" +
-                                       std::to_string(connection_info_.tcp_port) + ": " + reason +
-                                       " (socket closed; reconnect to resume)");
-        session_word_.store(session_word_.load() | kLostBit);
-        hangups_.fetch_add(1);
-        if (socket_fd_ >= 0) {
-            close(socket_fd_);
-            socket_fd_ = -1;
+    // Fails the exchange. Decision 0009 rule 2a: when TheSkyX closed or reset the connection (`hangup`: EOF, or
+    // ECONNRESET, EPIPE and the other util::socket_hangup_errno() values), the link is lost now, not at the poll's
+    // staleness bound: logs once (every later exchange fails in check_connected_locked()), closes the socket, latches
+    // the session's loss bit for the driver (its Connected getter and its poll) and fails with NotConnected. The
+    // session stays held (connected_ true) until the driver's disconnect_session() or release_if_lost(), so a second
+    // Bisque device cannot connect under the loss and clear it. Anything else (a send timeout) is a failed exchange,
+    // a DriverException the poll's fault latch counts. Caller holds mutex_ inside an exchange; the driver calls the
+    // wrapper with its own locks free, so no driver lock is taken under this one.
+    [[noreturn]] void fail_exchange_locked(const std::string& reason, bool hangup) {
+        if (hangup) {
+            ALPACA_LOG_ERROR("Bisque", "TheSkyX link lost on " + connection_info_.host + ":" +
+                                           std::to_string(connection_info_.tcp_port) + ": " + reason +
+                                           " (socket closed; reconnect to resume)");
+            session_word_.store(session_word_.load() | kLostBit);
+            hangups_.fetch_add(1);
+            if (socket_fd_ >= 0) {
+                close(socket_fd_);
+                socket_fd_ = -1;
+            }
         }
-        throw AlpacaException(reason, AlpacaError::NotConnected);
+        throw AlpacaException(reason, hangup ? AlpacaError::NotConnected : AlpacaError::DriverException);
     }
 
     std::string strip_error_prefix(const std::string& response) {
@@ -561,11 +558,11 @@ private:
     ConnectionInfo connection_info_;
     std::string last_connect_error_;  // under mutex_
     // The session id (bits 1 and up, one more per successful connect()) and its loss bit (bit 0, set by
-    // fail_link_locked(), cleared by disconnect() and release_if_lost()) in one word, so a reader never pairs one
-    // session's id with another's loss. Written under mutex_, read lock-free.
+    // fail_exchange_locked() on a hangup, cleared by disconnect(), disconnect_session() and release_if_lost()) in one
+    // word, so a reader never pairs one session's id with another's loss. Written under mutex_, read lock-free.
     static constexpr std::uint64_t kLostBit = 1;
     std::atomic<std::uint64_t> session_word_{0};
-    std::atomic<std::uint64_t> hangups_{0};  // fail_link_locked() calls, never reset: did a hangup end a call?
+    std::atomic<std::uint64_t> hangups_{0};  // hangups fail_exchange_locked() met, never reset: did one end a call?
 };
 
 bool is_theskyx_refusal(const std::exception& e) { return dynamic_cast<const TheSkyXRefusal*>(&e) != nullptr; }

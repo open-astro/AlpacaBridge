@@ -1115,8 +1115,8 @@ TEST_CASE("Bisque protocol wrapper sends the wrapped command and classifies a re
 
 // Decision 0009 rule 2a: a send that fails because TheSkyX reset the connection (EPIPE, ECONNRESET) is a lost link,
 // not a failed exchange: NotConnected, link_alive() false and the socket released.
-// Falsified by: bisque_protocol_wrapper.cpp fail_link_locked() without setting kLostBit in session_word_ (link_alive()
-// stays true after the failed send).
+// Falsified by: bisque_protocol_wrapper.cpp fail_exchange_locked() without setting kLostBit in session_word_
+// (link_alive() stays true after the failed send).
 TEST_CASE("Bisque protocol wrapper refuses a second connection and reports a failed send", "[bisque][wrapper][unit]") {
     alpacacore::test::FakeMountServer server(answer_theskyx_zero);
     REQUIRE(server.ok());
@@ -1148,9 +1148,10 @@ TEST_CASE("Bisque protocol wrapper refuses an exchange while disconnected", "[bi
 // lost link at once: NotConnected (was a DriverException, which the poll counted as one failed tick of three, and a
 // reset was read again), link_alive() false, the socket closed, one ERROR line. The lost session stays held until its
 // owner releases it, so a second device cannot connect under the loss and clear it.
-// Falsified by: bisque_protocol_wrapper.cpp fail_link_locked() without setting kLostBit in session_word_ (link_alive()
-// stays true after the hangup), or fail_link_locked() calling disconnect_locked() (the second connect is taken and
-// clears the verdict), or release_if_lost() comparing the loss bit alone (another session's release frees it).
+// Falsified by: bisque_protocol_wrapper.cpp fail_exchange_locked() without setting kLostBit in session_word_
+// (link_alive() stays true after the hangup), or fail_exchange_locked() calling disconnect_locked() (the second connect
+// is taken and clears the verdict), or release_if_lost() comparing the loss bit alone (another session's release frees
+// it).
 TEST_CASE("Bisque protocol wrapper reports an orderly close in place of a reply",
           "[bisque][wrapper][unit][link-lost]") {
     alpacacore::test::FakeMountServer server(answer_theskyx_zero);
@@ -3439,7 +3440,7 @@ TEST_CASE("Bisque link loss - TheSkyX closing the connection ends the status pol
 
 // Decision 0009 rule 2a: a hangup met by a command, not by the poll, reads Connected false at once, before any tick;
 // the next poll cycle stamps the loss at its clock. (The poll thread ending is pinned by the case above.)
-// Falsified by: bisque_protocol_wrapper.cpp fail_link_locked() without setting kLostBit in session_word_ (Connected
+// Falsified by: bisque_protocol_wrapper.cpp fail_exchange_locked() without setting kLostBit in session_word_ (Connected
 // reads true after the hangup, and the cycle counts one failed poll and stamps nothing).
 TEST_CASE("Bisque link loss - a hangup on a command reads Connected false at once and the next poll cycle stamps it",
           "[bisque][telescope][link-lost][taskclock]") {
@@ -3585,7 +3586,7 @@ TEST_CASE("Bisque link loss - a hangup in place of the slew's reply leaves the s
 
 // Decision 0009 rule 2a: TheSkyX hanging up on the connect's first status read fails the Connect with NotConnected.
 // The seed swallowed the failure, published a frame with nothing known and completed the connect on a dead socket.
-// Falsified by: bisque_protocol_wrapper.cpp fail_link_locked() without setting kLostBit in session_word_ (the seed
+// Falsified by: bisque_protocol_wrapper.cpp fail_exchange_locked() without setting kLostBit in session_word_ (the seed
 // publishes an empty frame and the Connect succeeds with Connected true).
 TEST_CASE("Bisque link loss - a hangup on the connect's first status read fails the Connect",
           "[bisque][telescope][link-lost][connect]") {
