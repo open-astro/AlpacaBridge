@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <functional>
 #include <future>
 #include <memory>
@@ -30,6 +31,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -140,6 +142,8 @@ TEST_CASE("SynScan slot - a refused park start stops the mount when it replaced 
 
 TEST_CASE("SynScan slot - disconnect during a refused start's verified stop preserves the start error",
           "[synscan][telescope][async][slot]") {
+    const bool park = GENERATE(false, true);
+    CAPTURE(park);
     Rig rig;
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
@@ -147,11 +151,17 @@ TEST_CASE("SynScan slot - disconnect during a refused start's verified stop pres
     std::atomic<bool> closing{false};
     alpacacore::vendor::synscan::set_closing_hook_for_testing(*rig.driver, [&] { closing = true; });
     std::atomic<bool> refusal_done{false};
-    int refusal_code = 0;
-    std::string refusal_message;
+    std::exception_ptr failure;
     std::jthread refusal([&] {
-        refusal_code = alpacacore::test::error_code_of([&] { rig.driver->slew_to_coordinates_async(6.5, 25.0); },
-                                                       &refusal_message);
+        try {
+            if (park) {
+                rig.driver->park();
+            } else {
+                rig.driver->slew_to_coordinates_async(6.5, 25.0);
+            }
+        } catch (...) {
+            failure = std::current_exception();
+        }
         refusal_done = true;
     });
     const bool in_verifier = rig.clock.wait_for_waiter_thread(refusal.get_id(), 5s);
@@ -166,8 +176,10 @@ TEST_CASE("SynScan slot - disconnect during a refused start's verified stop pres
     CHECK(closing_during_stop);
     CHECK(completed);
     CHECK(cancels == 1);
-    CHECK(refusal_code == alpacacore::AlpacaError::DriverException);
-    CHECK(refusal_message.find("start") != std::string::npos);
+    REQUIRE(failure);
+    const auto message = alpacacore::test::alpaca_error_message([&] { std::rethrow_exception(failure); },
+                                                                alpacacore::AlpacaError::DriverException);
+    CHECK(message.find("start") != std::string::npos);
     CHECK_FALSE(rig.driver->get_connected());
 }
 
@@ -362,9 +374,57 @@ TEST_CASE("SynScan slot - an async goto overtaken before its wire turn sends no 
     CHECK(rig.st->command_count('M') == 1);
 }
 
+TEST_CASE("SynScan slot - a late Park body cannot release the next Park's motion gate",
+          "[synscan][telescope][async][slot]") {
+    alpacacore::test::Latch dispatch;
+    bool first = true;
+    std::atomic<bool> returned{false};
+    Rig rig;
+    auto& driver = *rig.driver;
+    // Hold the first Park before it takes a wire turn. Unpark and the second Park can finish their claims.
+    alpacacore::vendor::synscan::set_slew_spawn_for_testing(driver, [&](std::function<void()> body) {
+        if (!std::exchange(first, false)) return std::thread(std::move(body));
+        return std::thread([&, body = std::move(body)] {
+            dispatch.block();
+            body();
+            returned = true;
+        });
+    });
+    driver.park();
+    REQUIRE(dispatch.wait_entered());
+    alpacacore::test::call_stepping(rig.clock, [&] { driver.unpark(); });
+    driver.park();
+    REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
+    dispatch.release();
+    REQUIRE(wait_until([&] { return returned.load(); }, 5s));
+    require_alpaca_error([&] { driver.move_axis(1, 0.5); }, alpacacore::AlpacaError::InvalidWhileParked);
+}
+
+TEST_CASE("SynScan slot - Unpark ends a failed Park's stop verification without a worker error",
+          "[synscan][telescope][async][slot][send-fault]") {
+    using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
+    std::atomic<bool> returned{false};
+    SendFault fault(EHOSTUNREACH, [](const std::string& command) { return command.starts_with('r'); });
+    Rig rig;
+    auto& driver = *rig.driver;
+    alpacacore::vendor::synscan::set_slew_body_exit_hook_for_testing(driver, [&] { returned = true; });
+    REQUIRE(rig.clock.wait_for_waiters(1, 5s));  // status poll
+    const auto waiters = rig.clock.waiter_threads();
+    fault.arm();
+    driver.park();
+    REQUIRE(wait_until([&] { return rig.st->command_count('M') == 1; }, 5s));
+    REQUIRE(fault.failed() == 1);
+    REQUIRE(rig.clock.wait_for_waiter_other_than(waiters, 5s));
+    alpacacore::test::call_stepping(rig.clock, [&] { driver.unpark(); });
+    CHECK_FALSE(driver.get_at_park());
+    CHECK_FALSE(driver.get_slewing());
+    driver.set_connected(false);  // join the Park body before checking its normal return
+    CHECK(returned.load());
+}
+
 // A keypad slew's end drops the pulse estimate (the getters serve the mount again) while its override still runs. A
-// refused goto start that replaced nothing must put that state back, not revive the estimate.
-TEST_CASE("SynScan slot - a refused goto start does not revive a pulse estimate a keypad slew ended",
+// refused start that replaced nothing must put that state back, not revive the estimate.
+TEST_CASE("SynScan slot - a refused goto or Park start does not revive a pulse estimate a keypad slew ended",
           "[synscan][telescope][async][slot]") {
     using SendFault = alpacacore::test::SendFaultGuard<alpacacore::vendor::synscan::SynScanProtocolWrapper>;
     Rig rig;
@@ -402,7 +462,12 @@ TEST_CASE("SynScan slot - a refused goto start does not revive a pulse estimate 
     REQUIRE_FALSE(driver.get_is_pulse_guiding());
 
     refuse_slot_threads(driver);
-    require_alpaca_error([&] { driver.slew_to_coordinates_async(5.5, 20.0); },
-                         alpacacore::AlpacaError::DriverException);
+    SECTION("goto") {
+        require_alpaca_error([&] { driver.slew_to_coordinates_async(5.5, 20.0); },
+                             alpacacore::AlpacaError::DriverException);
+    }
+    SECTION("Park") {
+        require_alpaca_error([&] { driver.park(); }, alpacacore::AlpacaError::DriverException);
+    }
     CHECK(driver.get_declination() == mount_dec);
 }

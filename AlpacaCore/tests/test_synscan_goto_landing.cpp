@@ -4276,3 +4276,52 @@ TEST_CASE("SynScan GOTO landing - a blocking slew overtaken during its final pos
     REQUIRE(alpacacore::test::wait_until([&] { return rig.done.load(); }, std::chrono::seconds(5)));
     CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra_before));
 }
+
+TEST_CASE("SynScan GOTO landing - a correction drops a poll held across the previous nudge",
+          "[synscan][telescope][goto-landing][landing]") {
+    namespace sc = alpacacore::vendor::synscan;
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts = 0;
+    st->dec_offset_script[0] = 150;  // 11.6 arcsec, inside a timed Dec correction's reach
+    st->dec_scripted = true;
+    st->ignore_nudges = true;  // force a second correction
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    sc::set_status_poll_paused_for_testing(*driver, true);
+
+    alpacacore::test::Latch sampled;
+    std::thread tick;
+    ScopedJoin join{tick, [&] { sampled.release(); }};
+    bool held = false;
+    std::optional<double> before, after;
+    sc::set_status_poll_after_sample_hook_for_testing(*driver, [&] { sampled.block(); });
+    sc::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (!st->goto_count.load()) return;
+        if (!before) {
+            before = driver->get_declination();
+            // The first correction has taken its turn. Give just this poll a distinguishable Dec.
+            st->dec_raw.fetch_add(100);
+            tick = std::thread([&] { sc::poll_status_now_for_testing(*driver); });
+            held = sampled.wait_entered();
+            st->dec_raw.fetch_sub(100);
+        } else if (tick.joinable()) {
+            // The second hunt outwaited its bound. Its correction must fence out the earlier poll.
+            sampled.release();
+            tick.join();
+            after = driver->get_declination();
+        }
+    });
+    run_virtual_on_own_thread(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); });
+    sc::set_wire_turn_wait_hook_for_testing(*driver, nullptr);
+    sc::set_status_poll_after_sample_hook_for_testing(*driver, nullptr);
+    REQUIRE(held);
+    REQUIRE(st->nudge_starts.load() >= 2);
+    REQUIRE(after.has_value());
+    CHECK(*after == *before);
+    driver->set_connected(false);
+}

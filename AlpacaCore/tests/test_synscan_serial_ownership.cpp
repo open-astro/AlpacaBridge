@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -50,6 +51,7 @@
 #include "fake_usb_serial_tree.h"
 #include "mount_serial_ownership_cases.h"
 #include "pty_responder.h"
+#include "send_fault_guard.h"
 
 namespace {
 
@@ -300,6 +302,37 @@ TEST_CASE("SynScan wrapper - a reply of exactly the read cap with no terminator 
     } catch (const alpacacore::AlpacaException& e) {
         CHECK(std::string(e.what()) == "SynScan response too long");
     }
+}
+
+TEST_CASE("SynScan wrapper - an expired echo read retries before taking another queued token",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    auto info = handset.info();
+    info.response_timeout_ms = 0;
+    WrapperSession session(info);
+    // Queue the mismatch and the matching byte together before the echo. A zero-time read can still take queued
+    // bytes, but the budget for reading past the mismatch is already spent. Fail the retry to tell the two apart.
+    handset.set_answer([](const std::string& command) { return command == "V" ? "042A00#X#B#" : ""; });
+    REQUIRE(wrapper.send_command("V", true, 1000) == "042A00");
+    int attempts = 0;
+    alpacacore::test::SendFaultGuard<SynScanProtocolWrapper> retry(
+        EHOSTUNREACH, [&](const std::string& command) { return command == "KB" && ++attempts == 2; });
+    retry.arm();
+    CHECK_FALSE(wrapper.echo_test());
+    CHECK(retry.failed() == 1);
+}
+
+TEST_CASE("SynScan wrapper - a peer closing during a binary reply releases the link and records the hangup",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    WrapperSession session(handset.info());
+    handset.server.hang_up_on("h", false);
+    alpacacore::test::require_alpaca_error([&] { (void)wrapper.get_time(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK(wrapper.link_fault().find("network link lost (hangup)") != std::string::npos);
 }
 
 TEST_CASE("SynScan wrapper - a binary reply is drained by one byte whatever it is", "[synscan][wrapper][unit]") {

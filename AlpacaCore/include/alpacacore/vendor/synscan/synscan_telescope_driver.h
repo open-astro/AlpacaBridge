@@ -81,6 +81,10 @@ void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std:
 /// held, so a case that holds the wire in one exchange can tell a second sender is queued behind it. An empty
 /// function removes it.
 void set_wire_turn_wait_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Isolate the two cancellations a queued AbortSlew resend can see. Disconnect cancels the axes before it
+/// stops the slot. Destruction stops the slot first. Use only with a SynScan driver at the wire-turn hook.
+void cancel_motion_for_testing(TelescopeDriver& driver);
+void cancel_slew_slot_for_testing(TelescopeDriver& driver);
 /// Runs `hook` when a Disconnect or the destructor has decided whether to raise the wrapper interrupt, with no driver
 /// lock held, so a case can hold the teardown there and check whose exchanges it cuts (#2070). An empty function
 /// removes it.
