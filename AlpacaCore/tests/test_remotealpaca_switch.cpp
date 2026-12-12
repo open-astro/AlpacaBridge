@@ -398,6 +398,101 @@ TEST_CASE("Remote Alpaca Switch Driver - an ISwitchV2 upstream has no asynchrono
     CHECK_FALSE(rig.upstream.upstream_connected());
 }
 
+// ISwitchV3 CancelAsync: the upstream runs the change, so the driver forwards the cancel, and StateChangeComplete
+// raises OperationCancelled (0x40E) from then until the next asynchronous write.
+TEST_CASE("Remote Alpaca Switch Driver - CancelAsync is forwarded and StateChangeComplete reads it cancelled",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& s = *rig.driver;
+    s.set_async_value(1, 80.0);
+    CHECK_FALSE(s.get_state_change_complete(1));
+    s.cancel_async(1);
+    CHECK(rig.upstream.calls("cancelasync") == 1);
+    // Written through: cancelled at once, before the next poll.
+    CHECK(alpaca_error_message([&] { (void)s.get_state_change_complete(1); }, AlpacaError::OperationCancelled) ==
+          "Switch 1: the asynchronous change was cancelled by CancelAsync");
+    // The poll then serves the upstream's own answer, unchanged with its host; the change stopped where it was.
+    rig.upstream.finish_async();
+    rig.poll();
+    CHECK(alpaca_error_message([&] { (void)s.get_state_change_complete(1); }, AlpacaError::OperationCancelled) ==
+          kPrefix + "Switch 1's asynchronous change was cancelled");
+    CHECK(s.get_switch_value(1) == 40.0);
+    // DeviceState omits the id whose member raises (all three of its members, SwitchDriver::get_device_state()), and
+    // keeps the others.
+    const auto state = s.get_device_state();
+    REQUIRE(state.size() == 7);
+    CHECK(state[3].name == "GetSwitch2");
+    CHECK(state[6].name == "TimeStamp");
+    // The next asynchronous write starts afresh.
+    s.set_async_value(1, 60.0);
+    CHECK_FALSE(s.get_state_change_complete(1));
+    rig.upstream.finish_async();
+    rig.poll();
+    CHECK(s.get_state_change_complete(1));
+    CHECK(s.get_switch_value(1) == 60.0);
+    // A switch that is not asynchronous: forwarded (the upstream judges it), and nothing is written through.
+    s.cancel_async(0);
+    CHECK(rig.upstream.calls("cancelasync") == 2);
+    CHECK(s.get_state_change_complete(0));
+    // The upstream's refusal passes through unchanged with its host.
+    rig.upstream.set_put_error("cancelasync", 0x500, "The heater controller did not answer");
+    CHECK(alpaca_error_message([&] { s.cancel_async(1); }, AlpacaError::DriverException) ==
+          kPrefix + "The heater controller did not answer");
+    CHECK(s.get_state_change_complete(1));
+}
+
+TEST_CASE("Remote Alpaca Switch Driver - CancelAsync refuses in the write order and sends nothing",
+          "[remotealpaca][switch][unit]") {
+    SECTION("a negative id before the connection, then NotConnected") {
+        Rig rig;
+        require_alpaca_error([&] { rig.driver->cancel_async(-1); }, AlpacaError::InvalidValue);
+        require_alpaca_error([&] { rig.driver->cancel_async(0); }, AlpacaError::NotConnected);
+        CHECK(rig.http.calls() == 0);
+    }
+    SECTION("connected: an id at or past MaxSwitch") {
+        Rig rig;
+        rig.connect();
+        require_alpaca_error([&] { rig.driver->cancel_async(3); }, AlpacaError::InvalidValue);
+        CHECK(rig.upstream.calls("cancelasync") == 0);
+    }
+    SECTION("an ISwitchV2 upstream has no CancelAsync") {
+        Rig rig;
+        rig.upstream.set("interfaceversion", "2");
+        rig.connect();
+        require_alpaca_error([&] { rig.driver->cancel_async(1); }, AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { rig.driver->cancel_async(3); }, AlpacaError::InvalidValue);
+        CHECK(rig.upstream.calls("cancelasync") == 0);
+        CHECK(rig.driver->get_state_change_complete(1));
+    }
+    SECTION("a refused connection is a lost link at once") {
+        Rig rig;
+        rig.connect();
+        rig.http.refuse_next(1);
+        require_alpaca_error([&] { rig.driver->cancel_async(1); }, AlpacaError::NotConnected);
+        CHECK_FALSE(rig.driver->get_connected());
+        require_alpaca_error([&] { rig.driver->cancel_async(1); }, AlpacaError::NotConnected);
+    }
+}
+
+// Like a Halt, the cancel is a stop: refused only for a lost link, so a faulted link still forwards it.
+TEST_CASE("Remote Alpaca Switch Driver - CancelAsync is forwarded while the link is faulted",
+          "[remotealpaca][switch][unit]") {
+    Rig rig;
+    rig.connect();
+    auto& s = *rig.driver;
+    s.set_async_value(1, 80.0);
+    rig.fault();
+    require_alpaca_error([&] { s.set_async_value(1, 10.0); }, AlpacaError::DriverException);
+    s.cancel_async(1);
+    CHECK(rig.upstream.calls("cancelasync") == 1);
+    // The next good poll clears the fault and serves the upstream's cancelled answer.
+    rig.poll();
+    CHECK(s.get_link_fault().empty());
+    require_alpaca_error([&] { (void)s.get_state_change_complete(1); }, AlpacaError::OperationCancelled);
+    CHECK(s.get_switch_value(1) == 40.0);
+}
+
 TEST_CASE("Remote Alpaca Switch Driver - Connect and Disconnect are forwarded to an ISwitchV3 upstream",
           "[remotealpaca][switch][unit]") {
     Rig rig;
