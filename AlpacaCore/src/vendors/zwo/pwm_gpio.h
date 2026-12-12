@@ -212,6 +212,7 @@ static_assert(PWM_GPIO_SET_MODE == 0x40084307u, "legacy decode value, kept for s
 static_assert(PWM_GPIO_ABI_SET_MODE == 0x40084302u, "corrected numbering, rk-flashtool pwm_gpio.h");
 static_assert(PWM_GPIO_ABI_PWM_ENABLE == 0x40044305u, "corrected numbering, rk-flashtool pwm_gpio.h");
 static_assert(PWM_GPIO_ABI_SET_LEVEL == 0x40084308u, "corrected numbering, rk-flashtool pwm_gpio.h");
+static_assert(PWM_GPIO_ABI_GET_LEVEL == 0x80084301u, "corrected numbering, rk-flashtool pwm_gpio.h");
 
 /*
  * Usage examples (pseudocode, corrected numbering):

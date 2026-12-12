@@ -504,6 +504,32 @@ TEST_CASE("SoftPwmPorts - open claims each line at its level and changes none, a
     rig.ports.close();
 }
 
+// #3567: a backend can read at one open and not the next (the ASIAIR Plus on pwm_gpio_compat when a GET_LEVEL fails).
+// A close that could read keeps a partial duty for the reconnect after settling the line high; an open that then
+// cannot read leaves the port unarmed, so the cache must report the steady level, not a duty nothing drives.
+// Falsified by: soft_pwm_ports.cpp open() without the partial-duty collapse on an unread line (the port reports 40
+// while the line is steady high).
+TEST_CASE("SoftPwmPorts - an open that cannot read after one that could reports a kept duty at its steady level",
+          "[util][soft-pwm][unit][power-on]") {
+    Rig rig(board(100, {{"Port 1", 12u, true, false}, {"Port 2", 13u, true, true}, {"Port 3", 26u, true, true}}));
+    rig.backend.set_level(2, 0);
+    rig.ports.open();
+    const auto base = rig.clock.wait_count();
+    rig.ports.set_value(1, 40);
+    wait_for_waits(rig, base + 1);
+    rig.ports.close();
+    REQUIRE_FALSE(rig.backend.writes_to(1).empty());
+    CHECK(rig.backend.writes_to(1).back().high);
+    const auto writes = rig.backend.write_count();
+    rig.backend.set_unreadable();
+    rig.ports.open();
+    CHECK(rig.ports.get_value(1) == 100);  // the line close left high, not the 40 % nothing drives
+    CHECK(rig.ports.get_value(2) == 0);    // a steady 0 % stays as the last read left it
+    CHECK(rig.ports.get_value(0) == 1);
+    rig.ports.close();
+    CHECK(rig.backend.write_count() == writes);  // unarmed: neither driven nor settled
+}
+
 // close() must not release the backend while a boolean write is in flight: the I/O lock is held from the open check
 // to the end of the write (a write through a released request is refused by the libgpiod stub chip, and is a
 // use-after-close on a real one). The case holds one write inside the backend with the fake's before_write hook.

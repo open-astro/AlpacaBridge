@@ -101,6 +101,11 @@ void SoftPwmPorts::open() {
                 s.opened_level = levels[s.line_index];
                 s.value = reconcile_cached_value(s.value, s.opened_level, config_.ports[i].pwm ? 100 : 1);
                 s.armed = true;
+            } else if (s.claimed && config_.ports[i].pwm && s.value > 0 && s.value < 100) {
+                // Unread, the port stays unarmed and no worker drives a duty. A partial duty in the cache is one a
+                // close that could read kept for a reconnect, after settling the line high (#3567: a compat
+                // ASIAIR Plus read whose next read fails), so report the steady level the line holds.
+                s.value = 100;
             }
         }
         open_.store(true, std::memory_order_release);
