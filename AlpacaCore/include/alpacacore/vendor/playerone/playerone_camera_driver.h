@@ -47,4 +47,10 @@ void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread
 /// Test seam (issue #3254): reads and clears the loss stamp (decision 0009 rule 3) of a driver from the factories.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver);
 
+/// Test seam (issue #3571): runs `before_stop` and `after_stop` on a disconnect just before and just after its SDK
+/// exposure stop, on the disconnecting thread with `mutex_` not held but the transition lock held, so a hook must not
+/// connect or disconnect. Set before the disconnect.
+void set_disconnect_stop_gaps_for_testing(CameraDriver& driver, std::function<void()> before_stop,
+                                          std::function<void()> after_stop);
+
 }  // namespace alpacacore::vendor::playerone
