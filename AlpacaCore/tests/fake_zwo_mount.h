@@ -155,13 +155,20 @@ public:
     /// whatever the mount's state, e.g. "e4" to ":SMMC" for a mount still settling. One rule per prefix: a second
     /// call for the same prefix replaces it, and a count of 0 removes it. Rules for different prefixes stack.
     void override_reply(std::string prefix, std::string reply, int times = -1) {
-        set_rule(std::move(prefix), std::move(reply), times, false);
+        override_wire_reply(std::move(prefix), reply + "#", times);
     }
 
     /// The next @p times commands that start with @p prefix are received and counted but get no reply, as when the
     /// mount stops answering (a negative count: every one; 0 removes the rule). Shares the rule slot of
     /// override_reply() for the same prefix.
-    void go_silent(std::string prefix, int times = -1) { set_rule(std::move(prefix), {}, times, true); }
+    void go_silent(std::string prefix, int times = -1) { override_wire_reply(std::move(prefix), {}, times); }
+
+    /// Exact wire bytes, including any terminators, for incomplete or repeated frames.
+    void override_wire_reply(std::string prefix, std::string reply, int times) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        std::erase_if(rules_, [&](const Rule& rule) { return rule.prefix == prefix; });
+        if (times != 0) rules_.push_back({std::move(prefix), std::move(reply), times});
+    }
 
     /// The reply to the next command that starts with @p prefix (and every later one until release()) blocks in
     /// the mount, so a test holds a transaction in flight. Transport latency in real time.
@@ -522,22 +529,15 @@ private:
         }
     }
 
-    void set_rule(std::string prefix, std::string reply, int times, bool silent) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        std::erase_if(rules_, [&](const Rule& rule) { return rule.prefix == prefix; });
-        if (times != 0) rules_.push_back({std::move(prefix), std::move(reply), times, silent});
-    }
-
     // One reply per command the wrapper reads a reply to; blind and unknown commands get none (header comment).
     std::string answer(const std::string& command) {
         std::lock_guard<std::mutex> lock(mutex_);
         auto starts = [&](const char* prefix) { return command.rfind(prefix, 0) == 0; };
         for (auto rule = rules_.begin(); rule != rules_.end(); ++rule) {
             if (!starts(rule->prefix.c_str())) continue;
-            const bool silent = rule->silent;
-            std::string reply = rule->reply + "#";
+            std::string reply = rule->reply;
             if (rule->times > 0 && --rule->times == 0) rules_.erase(rule);
-            return silent ? std::string{} : reply;
+            return reply;
         }
         if (command == ":GVP") return identity_ + "#";
         if (command == ":GMA") return "012345ABCDEF#";
@@ -894,7 +894,6 @@ private:
     struct Rule {
         std::string prefix, reply;
         int times;
-        bool silent;
     };
     std::vector<Rule> rules_;
     bool moving_ = false;
