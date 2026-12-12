@@ -122,6 +122,8 @@ std::vector<int> PwmGpioMiscBackend::read_levels_compat() {
         gpio_level_t level{};
         level.index = kernel_index;
         level.level = -1;
+        // pwm_gpio_compat answers GET_LEVEL with gpiod_get_value(), which does not block, so holding the engine's
+        // I/O lock across the reads costs no more than a write ioctl does.
         if (::ioctl(fd_, PWM_GPIO_ABI_GET_LEVEL, &level) != 0) {
             const int err = errno;
             ALPACA_LOG_WARN(kLogCategory, "PWM_GPIO_ABI_GET_LEVEL failed on kernel index " +

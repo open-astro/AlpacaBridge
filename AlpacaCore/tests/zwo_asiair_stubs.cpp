@@ -537,7 +537,9 @@ int ioctl(int fd, unsigned long request, ...) {
         auto* words = static_cast<std::int32_t*>(arg);
         if (request == alpacacore::test::kGetLevel && words != nullptr && words[0] == 4) {
             // The connect's first read: a contract-sweep host holds it to show Connecting (before the mutex, so a
-            // held read blocks nobody else).
+            // held read blocks nobody else). Kernel index 4 is port 0 of the fixed RK3568 table, the first line
+            // open() reads; a table that left port 0 out would need this index changed, or the sweep's
+            // Connecting check would pass no hold.
             alpacacore::test::connect_hold(std::chrono::milliseconds(st.get_level_hold_ms.load()));
         }
         std::lock_guard<std::mutex> lock(st.m);
