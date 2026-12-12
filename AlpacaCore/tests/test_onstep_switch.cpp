@@ -200,6 +200,17 @@ TEST_CASE("OnStep Switch Driver - Device specifics once connected", "[onstep][sw
 // slots.empty() refusal (Connect succeeds with MaxSwitch 0).
 TEST_CASE("OnStep Switch Driver - features a Switch cannot serve are left out", "[onstep][switch][unit]") {
     Controller controller;
+    SECTION("an unnamed slot uses the firmware slot number") {
+        {
+            std::lock_guard<std::mutex> lock(controller.state->mutex);
+            controller.state->features.erase(1);
+            controller.state->features.at(2).name.clear();
+        }
+        auto driver = controller.aux_switch();
+        driver->set_connected(true);
+        CHECK(driver->get_switch_name(0) == "Feature 2");
+        driver->set_connected(false);
+    }
     SECTION("an unknown purpose is left out") {
         {
             std::lock_guard<std::mutex> lock(controller.state->mutex);
@@ -260,7 +271,10 @@ TEST_CASE("OnStep Switch Driver - a value outside the range is InvalidValue with
     require_alpaca_error([&] { driver->set_switch_value(0, 2.0); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { driver->set_switch_value(1, -1.0); }, AlpacaError::InvalidValue);
     require_alpaca_error([&] { driver->set_switch_value(2, 256.0); }, AlpacaError::InvalidValue);
-    require_alpaca_error([&] { driver->set_switch_value(3, 0.0); }, AlpacaError::InvalidValue);
+    const auto [error, message] =
+        alpacacore::test::onstep_controller::thrown_by([&] { driver->set_switch_value(3, 0.0); });
+    CHECK(error == AlpacaError::InvalidValue);
+    CHECK(message.find("MaxSwitch is 3") != std::string::npos);
     require_alpaca_error([&] { (void)driver->get_switch(3); }, AlpacaError::InvalidValue);
     CHECK(count_writes(controller) == 0);
     // Async control and renaming are not supported, after the id and connection checks.
@@ -328,7 +342,9 @@ TEST_CASE("OnStep Switch Driver - Connect refuses OnStep 4.x", "[onstep][switch]
         controller.state->version = "4.24s";
     }
     auto driver = controller.aux_switch();
-    CHECK(connect_error(*driver).find("requires OnStepX firmware") != std::string::npos);
+    const auto message = connect_error(*driver);
+    CHECK(message.find("requires OnStepX firmware") != std::string::npos);
+    CHECK(message.find("version 4.24s") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
     CHECK(controller.state->count(":GXY") == 0);  // nothing sent to a firmware the driver has not checked
     CHECK(onstep::detail::registered_link_for_testing(controller.info()) == nullptr);
@@ -644,6 +660,8 @@ TEST_CASE("OnStep Switch Driver - a poll that loses the link drops Connected, on
     CHECK(controller.state->count(":GXX1#") == polls_before);
     CHECK_FALSE(driver->get_connected());
     driver->set_connected(false);
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+    CHECK(driver->get_link_fault().empty());
 }
 
 // A Disconnect and a Connect to a controller whose features changed, landed between a member's slot lookup and its

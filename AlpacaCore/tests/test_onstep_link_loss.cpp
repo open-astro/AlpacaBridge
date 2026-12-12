@@ -52,6 +52,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -1474,22 +1475,28 @@ TEST_CASE("OnStep link loss - Park fails when the mount goes silent after its :h
 TEST_CASE("OnStep link loss - AbortSlew reports a link lost at its tracking restore", "[onstep][serial][connected]") {
     alpacacore::test::FakeTaskClock clock;  // not moved: the status poll never ticks
     FakeOnStepSerialMount mount;
+    mount.hash_acks(true);                // no idle-gap wait on the target writes
     mount.set_reply(":GU#", "NpEo190#");  // tracking, idle: the slew goes out and owes a restore
-    PortLink link(mount.slave_path());
-    auto driver = alpacacore::vendor::onstep::create_onstep_telescope(0, quick_serial_info(link), clock);
+    auto link = std::make_shared<PortLink>(mount.slave_path());
+    // This mount always answers. The short silence timeout can expire while the fake is recording the loss
+    // below, making AbortSlew give up the status read before it ever attempts the restore.
+    std::shared_ptr<alpacacore::TelescopeDriver> driver =
+        alpacacore::vendor::onstep::create_onstep_telescope(0, serial_info(*link), clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(2.0, 20.0));
     mount.set_reply(":GU#", "nNpEo190#");  // the GOTO ended with tracking off: the abort restores it
-    // The adapter goes after AbortSlew's :GU# read, before the restore (:ST60.164275#) is sent: the link
+    // The adapter goes during AbortSlew's :GU# read, before the OnStepX restore (:Te#): the link
     // check another caller makes meanwhile (a Connected read) records the loss, so the restore's write finds it.
-    mount.run_once_on(":GU#", [&link, &driver] {
-        link.remove();
+    // Keep both alive if a timeout unwinds the test before the fake runs the callback.
+    mount.run_once_on(":GU#", [link, driver] {
+        link->remove();
         (void)driver->get_connected();
     });
     require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(mount.received(":Q#"));                  // the stops went out first
-    CHECK_FALSE(mount.received(":ST60.164275#"));  // the restore found the link gone
+    CHECK_FALSE(mount.received(":Te#"));           // the restore found the link gone
+    CHECK_FALSE(mount.received(":ST60.164275#"));  // no legacy restore either
 }
 
 // #1895: the connect's first reads take each failure as a silent mount's, so a link lost during them used to
@@ -1877,7 +1884,7 @@ TEST_CASE("OnStep network - the reconnect after a hangup stops motion whatever t
 // a row latch it; it is not a lost link), and its rest is discarded before the next command, so the next good reply
 // clears the fault.
 // Falsified by: onstep_protocol_wrapper.cpp kMaxReplyLen at 65536 (a 2000-byte unterminated reply waits out the 3 s
-// response timeout on every tick)
+// response timeout on the first tick)
 TEST_CASE("OnStep network - a reply that overruns the length bound fails at once and counts toward the link fault",
           "[onstep][network][connected]") {
     NetworkOnStep mount;
@@ -1889,9 +1896,11 @@ TEST_CASE("OnStep network - a reply that overruns the length bound fails at once
 
     mount.set_status(std::string(2000, 'x'));  // no '#'
     const auto start = std::chrono::steady_clock::now();
-    for (int i = 0; i < 3; ++i) {
-        (void)tick(*driver);
-    }
+    (void)tick(*driver);
+    // The terminator counts toward the 1024-byte limit. These two failures must latch the fault.
+    mount.set_status(std::string(1024, 'x') + "#");
+    (void)tick(*driver);
+    (void)tick(*driver);
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
     const std::string fault = driver->get_link_fault();
     INFO("fault: " << fault);
@@ -2141,16 +2150,55 @@ TEST_CASE("OnStep protocol wrapper - a step count or decimal that does not fit i
     OnStepProtocolWrapper wrapper;
     REQUIRE(wrapper.connect(fake.info()));
     DisconnectOnExit disconnect{wrapper};
-    fake.answer(":F1g#", "1234567890#");  // ten digits: a reading
+    fake.answer(":GXE9#", "-000009#");  // six digits, excluding the sign
+    CHECK(wrapper.get_meridian_limit_minutes(true) == -9);
+    fake.answer(":F1g#", "+1234567890#");  // ten digits, excluding the sign
+    CHECK(wrapper.focuser_position(1) == 1234567890L);
+    fake.answer(":F1g#", "-#");
+    CHECK_FALSE(wrapper.focuser_position(1).has_value());
+    fake.answer(":F1g#", "1234567890#");  // ten unsigned digits also fit
     CHECK(wrapper.focuser_position(1) == 1234567890L);
     fake.answer(":F1g#", "-12345678901#");  // eleven
     CHECK_FALSE(wrapper.focuser_position(1).has_value());
     fake.answer(":F1g#", "12a4#");
     CHECK_FALSE(wrapper.focuser_position(1).has_value());
+    fake.answer(":F1t#", "+1.5#");
+    CHECK(wrapper.focuser_temperature(1) == 1.5);
+    fake.answer(":F1t#", ".#");
+    CHECK_FALSE(wrapper.focuser_temperature(1).has_value());
     fake.answer(":F1u#", "0.00000000000000000000001#");  // 25 characters
     CHECK_FALSE(wrapper.focuser_microns_per_step(1).has_value());
     fake.answer(":F1u#", "0.0000000000000000000001#");  // 24
     CHECK(wrapper.focuser_microns_per_step(1).has_value());
+}
+
+TEST_CASE("OnStep protocol wrapper - accessory status preserves the rate digit and derotation flags",
+          "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info()));
+    DisconnectOnExit disconnect{wrapper};
+
+    for (int rate : {0, 9}) {
+        CAPTURE(rate);
+        fake.answer(":F6T#", "S" + std::to_string(rate) + "#");
+        const auto focus = wrapper.focuser_status(6);
+        REQUIRE(focus);
+        CHECK(focus->goto_rate == rate);
+        fake.answer(":rT#", "S" + std::to_string(rate) + "#");
+        const auto rotation = wrapper.rotator_status();
+        REQUIRE(rotation);
+        CHECK(rotation->goto_rate == rate);
+        CHECK_FALSE(rotation->derotation_reversed);
+    }
+    for (bool derotating : {false, true}) {
+        fake.answer(":rT#", derotating ? "SDR3#" : "SR3#");
+        const auto rotation = wrapper.rotator_status();
+        REQUIRE(rotation);
+        CHECK(rotation->derotating == derotating);
+        CHECK(rotation->derotation_reversed);
+    }
 }
 
 TEST_CASE("OnStep protocol wrapper - an argument outside a command's table is refused before anything is sent",
@@ -2218,6 +2266,56 @@ TEST_CASE("OnStep protocol wrapper - a set command the mount rejects throws", "[
     }
 }
 
+TEST_CASE("OnStep protocol wrapper - an invalid coordinate field raises DriverException",
+          "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info()));
+    DisconnectOnExit disconnect{wrapper};
+    // WireFake answers 0# for each other field. Corrupt one field at a time.
+    const auto check_field = [&](const std::string& command, auto read_pair) {
+        CAPTURE(command);
+        fake.answer(command, "invalid#");
+        require_alpaca_error([&] { (void)(wrapper.*read_pair)(); }, alpacacore::AlpacaError::DriverException);
+        fake.answer(command, "0#");
+    };
+    check_field(":GRa#", &OnStepProtocolWrapper::get_position);
+    check_field(":GDe#", &OnStepProtocolWrapper::get_position);
+    check_field(":GA#", &OnStepProtocolWrapper::get_alt_az);
+    check_field(":GZ#", &OnStepProtocolWrapper::get_alt_az);
+    check_field(":Gh#", &OnStepProtocolWrapper::get_altitude_limits);
+    check_field(":Go#", &OnStepProtocolWrapper::get_altitude_limits);
+    check_field(":Gt#", &OnStepProtocolWrapper::get_site_info);
+    check_field(":Gg#", &OnStepProtocolWrapper::get_site_info);
+}
+
+TEST_CASE("OnStep protocol wrapper - get_time accepts midnight and both ends of the two-digit year range",
+          "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info()));
+    DisconnectOnExit disconnect{wrapper};
+
+    fake.answer(":GL#", "00:00:00#");
+    fake.answer(":GC#", "12/31/99#");
+    fake.answer(":GG#", "+00:00#");
+    const auto midnight = wrapper.get_time();
+    CHECK(midnight.hour == 0);
+    CHECK(midnight.minute == 0);
+    CHECK(midnight.year == 99);
+    fake.answer(":GC#", "01/01/00#");
+    CHECK(wrapper.get_time().year == 0);
+    fake.answer(":GG#", "invalid#");
+    require_alpaca_error([&] { (void)wrapper.get_time(); }, alpacacore::AlpacaError::DriverException);
+    fake.answer(":GG#", "+00:00#");
+    for (const auto* time : {"24:00:00#", "invalid#"}) {
+        fake.answer(":GL#", time);
+        require_alpaca_error([&] { (void)wrapper.get_time(); }, alpacacore::AlpacaError::DriverException);
+    }
+}
+
 // :SG# takes whole hours, or :30 or :45 past (Command.ino's integer parser): a fraction rounds into one of the three.
 TEST_CASE("OnStep protocol wrapper - set_time sends the UTC offset as whole hours, :30 or :45",
           "[onstep][network][wrapper]") {
@@ -2232,8 +2330,8 @@ TEST_CASE("OnStep protocol wrapper - set_time sends the UTC offset as whole hour
     time.year = 2026;
     time.month = 11;
     time.day = 29;
-    for (const auto& [offset, command] :
-         std::vector<std::pair<double, std::string>>{{5.75, ":SG+5:45#"}, {-3.5, ":SG-3:30#"}, {2.2, ":SG+2#"}}) {
+    for (const auto& [offset, command] : std::vector<std::pair<double, std::string>>{
+             {5.75, ":SG+5:45#"}, {-3.5, ":SG-3:30#"}, {2.2, ":SG+2#"}, {0.4, ":SG+0:30#"}, {0.7, ":SG+0:45#"}}) {
         CAPTURE(offset);
         fake.answer(command, "1");
         time.utc_offset_hours = offset;
@@ -2255,6 +2353,14 @@ TEST_CASE("OnStep protocol wrapper - replies the wrapper does not take as an ans
     CHECK_FALSE(wrapper.get_base_slew_degrees_per_second().has_value());
     fake.answer(":GXE4#", "10000#");
     CHECK(wrapper.get_base_slew_degrees_per_second() == Catch::Approx(1.0));
+    fake.answer(":GX93#", "0.0#");
+    CHECK_FALSE(wrapper.get_base_slew_degrees_per_second().has_value());
+    fake.answer(":GX90#", "0.0#");
+    CHECK_FALSE(wrapper.get_pulse_guide_rate().has_value());
+    fake.answer(":F1u#", "0.0#");
+    CHECK_FALSE(wrapper.focuser_microns_per_step(1).has_value());
+    fake.answer(":rD#", "0.0#");
+    CHECK_FALSE(wrapper.rotator_degrees_per_step().has_value());
     // Temperature compensation: a bare 1 or 0, nothing else.
     fake.answer(":F1c#", "1");
     CHECK(wrapper.focuser_temp_comp(1) == true);
@@ -2265,17 +2371,51 @@ TEST_CASE("OnStep protocol wrapper - replies the wrapper does not take as an ans
     CHECK_FALSE(wrapper.rotator_status().has_value());
     fake.answer(":rG#", "+1*#");
     CHECK_FALSE(wrapper.rotator_angle().has_value());
+    fake.answer(":rG#", "+045:30#");
+    CHECK_FALSE(wrapper.rotator_angle().has_value());
     fake.answer(":rG#", "+**:*#");
     CHECK_FALSE(wrapper.rotator_angle().has_value());
     // The auxiliary features: a bitmap with a character that is not 0 or 1, a slot with no purpose.
+    fake.answer(":GXY0#", "100000001#");
+    CHECK_FALSE(wrapper.aux_feature_slots().has_value());
+    fake.answer(":GXY0#", "#");
+    CHECK_FALSE(wrapper.aux_feature_slots().has_value());
     fake.answer(":GXY0#", "0120#");
     CHECK_FALSE(wrapper.aux_feature_slots().has_value());
     fake.answer(":GXY1#", "Camera#");
     CHECK_FALSE(wrapper.aux_feature(1).has_value());
     fake.answer(":GXY1#", "Camera,100#");
     CHECK_FALSE(wrapper.aux_feature(1).has_value());
+    for (int purpose : {0, 99}) {
+        fake.answer(":GXY8#", "Other," + std::to_string(purpose) + "#");
+        const auto feature = wrapper.aux_feature(8);
+        REQUIRE(feature);
+        CHECK(feature->purpose == purpose);
+    }
     fake.answer(":GXY1#", "Camera,1#");
     CHECK(wrapper.aux_feature(1).has_value());
+}
+
+TEST_CASE("OnStep protocol wrapper - a replacement network link forgets the failed and lost serial endpoints",
+          "[onstep][network][serial][wrapper]") {
+    FakeOnStepSerialMount mount;
+    PortLink link(mount.slave_path());
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    DisconnectOnExit disconnect{wrapper};
+    auto info = serial_info(link);
+    info.port_path.clear();
+    CHECK_FALSE(wrapper.connect(info));
+    CHECK(wrapper.last_connect_error() == "no serial port path is configured");
+    REQUIRE(wrapper.connect(serial_info(link)));
+    CHECK(wrapper.last_connect_error().empty());
+    link.remove();
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK_FALSE(wrapper.is_connected());  // the idle port closes on the first check
+    REQUIRE(wrapper.connect(fake.info()));
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.link_lost_reason().empty());
 }
 
 TEST_CASE("OnStep protocol wrapper - a second connect of a connected link is refused", "[onstep][network][wrapper]") {
@@ -2377,11 +2517,16 @@ TEST_CASE("OnStep protocol wrapper - a device joining the open link at another b
     LogCapture warns;
     const auto first = OnStepProtocolWrapper::acquire(serial_info(link));
     REQUIRE(first);
+    FakeOnStepSerialMount sibling;
+    PortLink other(sibling.slave_path());
+    const auto second = OnStepProtocolWrapper::acquire(serial_info(other));
+    REQUIRE(second);
     ConnectionInfo faster = serial_info(link);
+    faster.port_path = mount.slave_path();  // the node and its alias still share one link
     faster.baud_rate = 19200;
     const auto joined = OnStepProtocolWrapper::acquire(faster);
     CHECK(joined == first);
-    CHECK(warns.saw("Joining the open link on " + link.path.string() + " at its 9600 baud, not the 19200"));
+    CHECK(warns.saw("Joining the open link on " + faster.port_path + " at its 9600 baud, not the 19200"));
 }
 
 // A serial write that times out on a pty nobody reads is a failed command; if the adapter's node went meanwhile, the
@@ -2435,6 +2580,7 @@ TEST_CASE("OnStep link loss - a second loss report keeps the first one's reason 
     info.response_timeout_ms = 50;
     REQUIRE(wrapper.connect(info));
     DisconnectOnExit disconnect{wrapper};
+    clock.advance(std::chrono::seconds(1));  // distinguish the exchange from connect's last-alive stamp
     const auto first_stamp = clock.now();
     // The read ends on silence with mutex_ held. The node goes, and another thread's link_alive() records the loss
     // before the exchange's own node check reports it again.
@@ -2449,6 +2595,10 @@ TEST_CASE("OnStep link loss - a second loss report keeps the first one's reason 
     CHECK(t.code == alpacacore::AlpacaError::NotConnected);
     CHECK(t.message.find("the adapter was removed") != std::string::npos);
     CHECK(wrapper.link_lost_reason().find("re-enumerated") != std::string::npos);  // link_alive()'s, not the exchange's
+    alpacacore::test::FakeTaskClock other_clock;
+    wrapper.release_task_clock(other_clock);  // a bystander cannot clear this link's stamps
+    CHECK(wrapper.consume_last_alive_before_loss() == first_stamp);
+    CHECK_FALSE(wrapper.consume_last_alive_before_loss().has_value());
     CHECK(wrapper.consume_link_lost_at() == first_stamp);
     CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
 }
@@ -2566,8 +2716,9 @@ TEST_CASE("OnStep auto-detect - the scan probes each candidate once and lists th
           "[onstep][serial][autodetect]") {
     ScanTree tree;
     FakeOnStepSerialMount onstep_by_id;
+    FakeOnStepSerialMount unrelated;
     FakeOnStepSerialMount lx200;
-    lx200.set_reply(":GVP#", "LX200#");  // answers, but not as an OnStep
+    lx200.set_reply(":GVP#", "On\rStep#");  // dropping the embedded CR would invent an OnStep identity
     alpacacore::test::PtyPair held_by_other_pty("OnStep #2885 held by another device");
     FakeOnStepSerialMount held_by_sibling;
     FakeOnStepSerialMount onstep_raw;
@@ -2592,14 +2743,16 @@ TEST_CASE("OnStep auto-detect - the scan probes each candidate once and lists th
     tree.by_id("usb-Arduino__www.arduino.cc__Mega-if00", held_by_sibling.slave_path());
     tree.by_id("usb-Prolific_PL2303-if00-port0", tree.missing());  // unplugged after the listing
     tree.by_id("usb-1a86_CH340_not_a_tty-if00", "/dev/null");      // opens, but is no serial port
-    tree.by_id("usb-Garmin_GPS_18x-if00", "/dev/null");            // not a candidate name
-    tree.dev("ttyUSB0", onstep_by_id.slave_path());                // the by-id pass probed it
+    // A real tty that would answer if the name filter let a probe through.
+    tree.by_id("usb-Garmin_GPS_18x-if00", unrelated.slave_path());
+    tree.dev("ttyUSB0", onstep_by_id.slave_path());  // the by-id pass probed it
     tree.usb_descriptor(onstep_by_id.slave_path(), "1a86", "USB Serial");
     tree.dev("ttyACM0", onstep_raw.slave_path());
     tree.usb_descriptor(onstep_raw.slave_path(), "1a86", "USB Serial");
     tree.dev("ttyUSB1", no_descriptor_pty.slave_path());  // no USB descriptor: never opened
     tree.dev("ttyUSB9", tree.missing());
-    tree.dev("console", onstep_raw.slave_path());  // not a ttyUSB or ttyACM name
+    tree.dev("console", unrelated.slave_path());  // not a ttyUSB or ttyACM name
+    tree.usb_descriptor(unrelated.slave_path(), "1a86", "USB Serial");
 
     const auto ports = alpacacore::vendor::onstep::enumerate_onstep_ports();
     CHECK(ports.size() == 3);
@@ -2608,8 +2761,8 @@ TEST_CASE("OnStep auto-detect - the scan probes each candidate once and lists th
     REQUIRE_FALSE(ports.empty());
     CHECK(ports.back().port_path == onstep_raw.slave_path());
     CHECK(ports.back().version_string == "10.23a");
-    CHECK(lx200.received(":GVP#"));
-    CHECK_FALSE(lx200.received(":GVN#"));
+    CHECK(unrelated.commands().empty());
+    CHECK(lx200.commands() == std::vector<std::string>{":GVP#", ":GVP#"});  // one retry, no version query
     CHECK(onstep_by_id.commands().size() == 2);  // :GVP# and :GVN#, once: the raw pass skipped the node
     CHECK(held_by_sibling.commands().empty());
 }
