@@ -654,6 +654,53 @@ TEST_CASE("Player One Camera Driver - Abort stop race reports readout as invalid
     driver->set_connected(false);
 }
 
+// Issue #3571: an exposure that starts after a Disconnect began but before its SDK stop has its download broken by
+// that stop. The failure is the driver's own doing: it is dropped, never raised by ImageReady.
+TEST_CASE("Player One Camera Driver - A disconnect drops the download its stop breaks for a just-started exposure",
+          "[playerone][camera][unit]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(true);
+    sdk.set_hold_image_data(true, /*ignore_timeout=*/true);  // released only by the stop
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+
+    std::atomic<bool> dropped{false};
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("stale exposure failed") != std::string_view::npos &&
+                                               message.find("after POAStopExposure") != std::string_view::npos) {
+                                               dropped = true;
+                                           }
+                                       });
+    bool download_started = false;
+    std::string kept_failure;
+    alpacacore::vendor::playerone::set_disconnect_stop_gaps_for_testing(
+        *driver,
+        [&] {
+            driver->start_exposure(0.001, true);
+            download_started = wait_until([&] { return sdk.image_data_started(); });
+        },
+        [&] {
+            static_cast<void>(wait_until([&] {
+                if (dropped) return true;
+                try {
+                    static_cast<void>(driver->get_image_ready());
+                    return false;
+                } catch (const std::exception& e) {
+                    kept_failure = e.what();
+                    return true;
+                }
+            }));
+        });
+
+    driver->set_connected(false);
+    INFO("kept failure: " << kept_failure);
+    CHECK(download_started);
+    CHECK(kept_failure.empty());
+    CHECK(dropped);
+    CHECK_FALSE(driver->get_connected());
+}
+
 TEST_CASE("Player One Camera Driver - Aligns, pads, crops and bins requested ROI", "[playerone][camera][unit]") {
     alpacacore::test::FakePlayerOneSDK sdk;
     auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);

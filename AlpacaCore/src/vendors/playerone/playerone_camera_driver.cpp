@@ -251,9 +251,10 @@ public:
             // connection check before this disconnect raises NotConnected and runs no body. A failed stop
             // leaves the exposure running: fail() keeps the error for ImageReady, nothing is joined and the
             // camera stays connected.
-            // A body failure the SDK stop causes is dropped, not kept (#1745).
-            session_.set_stopping(true);
+            // A body failure the SDK stop causes is dropped, not kept (#1745): stop_sdk_exposure() marks it.
+            if (disconnect_stop_gaps_for_testing_.first) disconnect_stop_gaps_for_testing_.first();
             exposure_stop_error = stop_sdk_exposure();
+            if (disconnect_stop_gaps_for_testing_.second) disconnect_stop_gaps_for_testing_.second();
             if (!exposure_stop_error.empty()) {
                 session_.fail(exposure_stop_error);
             } else {
@@ -1340,6 +1341,10 @@ public:
         pulse_slot_.set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_disconnect_stop_gaps_for_testing(std::function<void()> before_stop, std::function<void()> after_stop) {
+        disconnect_stop_gaps_for_testing_ = {std::move(before_stop), std::move(after_stop)};
+    }
+
 private:
     int device_number_;
     int camera_index_;
@@ -1380,6 +1385,9 @@ private:
 
     // An SDK exposure is running that the SDK has not yet been told to stop.
     bool sdk_exposure_started_{false};
+
+    // Run by a disconnect just before and just after its SDK stop (issue #3571).
+    std::pair<std::function<void()>, std::function<void()>> disconnect_stop_gaps_for_testing_;
 
     mutable std::atomic<bool> pulse_guiding_{false};
     std::string pulse_guide_failure_;
@@ -1574,6 +1582,9 @@ private:
     // separately (session_.abort() / disconnect_and_join()).
     std::string stop_sdk_exposure() {
         std::lock_guard<std::mutex> lock(mutex_);
+        // Marked under mutex_ with the stop: an exposure that starts after an unlocked mark is not marked, and the
+        // download the stop breaks would be kept as a failure (#3571). A no-op when nothing is exposing.
+        session_.set_stopping(true);
         return stop_sdk_exposure_locked();
     }
 
@@ -1763,6 +1774,12 @@ void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<PlayerOneCameraDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_disconnect_stop_gaps_for_testing(CameraDriver& driver, std::function<void()> before_stop,
+                                          std::function<void()> after_stop) {
+    dynamic_cast<PlayerOneCameraDriver&>(driver).set_disconnect_stop_gaps_for_testing(std::move(before_stop),
+                                                                                      std::move(after_stop));
 }
 
 std::unique_ptr<CameraDriver> create_playerone_camera(int device_number, int camera_index) {
