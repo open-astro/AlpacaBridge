@@ -50,10 +50,12 @@ public:
     enum class CoverTarget : std::uint8_t { None, Opening, Closing };
 
     WandererCoverCalibratorDriver(int device_number, ConnectionConfig config,
-                                  util::TaskClock& clock = util::default_task_clock())
+                                  util::TaskClock& clock = util::default_task_clock(),
+                                  catalog::AttachedDeviceRoots scan_roots = {})
         : AsyncConnectable("WandererAstro"),
           device_number_(device_number),
           config_(std::move(config)),
+          scan_roots_(std::move(scan_roots)),
           connected_(false),
           protocol_(clock),
           clock_(clock) {}
@@ -164,7 +166,7 @@ public:
             // so a later reconnect re-scans (robust to the device moving ports).
             ConnectionConfig effective = config_;
             if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {
-                auto ports = enumerate_wanderer_ports();
+                auto ports = enumerate_wanderer_ports(scan_roots_);
                 if (ports.empty()) {
                     throw AlpacaException(util::serial_auto_detect_failed_message("WandererCover"),
                                           AlpacaError::NotConnected);
@@ -503,6 +505,7 @@ private:
 
     int device_number_;
     ConnectionConfig config_;
+    catalog::AttachedDeviceRoots scan_roots_;  // where an auto-detect connect scans (tests point it at a fake tree)
     std::atomic<bool> unlisted_model_{false};
     std::atomic<bool> connected_;
     WandererProtocolWrapper protocol_;
@@ -530,8 +533,8 @@ std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator(int 
     return std::make_unique<WandererCoverCalibratorDriver>(device_number, std::move(config), clock);
 }
 
-std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_index(int device_number,
-                                                                                     int cover_index) {
+std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_index(
+    int device_number, int cover_index, const catalog::AttachedDeviceRoots& roots) {
     // Defer the (blocking) port scan to connect time, which runs on the driver's
     // background connection thread. Doing it here would block the caller — the
     // HTTP handler thread at device registration — for up to ~2.5s per candidate
@@ -539,7 +542,8 @@ std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_i
     ConnectionConfig config;
     config.type = ConnectionType::Serial;
     config.auto_detect_index = cover_index;
-    return std::make_unique<WandererCoverCalibratorDriver>(device_number, std::move(config));
+    return std::make_unique<WandererCoverCalibratorDriver>(device_number, std::move(config), util::default_task_clock(),
+                                                           roots);
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver) {

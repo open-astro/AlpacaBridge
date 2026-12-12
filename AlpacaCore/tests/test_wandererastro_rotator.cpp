@@ -634,9 +634,7 @@ TEST_CASE("WandererRotator auto-detect finds a rotator that is silent through it
     });
     alpacacore::test::FakeUsbSerialTree tree;
     tree.add_linked_port("ttyUSB0", tty.slave_path(), "1a86", "", "USB Serial");
-    const alpacacore::test::wanderer::ScopedScanRoots roots(
-        alpacacore::vendor::wandererastro::set_wanderer_rotator_scan_roots_for_testing, tree);
-    const auto found = alpacacore::vendor::wandererastro::enumerate_wanderer_rotator_ports();
+    const auto found = alpacacore::vendor::wandererastro::enumerate_wanderer_rotator_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(found.front().model == "WandererRotatorMini");
 }
@@ -654,9 +652,7 @@ TEST_CASE("WandererRotator auto-detect skips a port that never answers after onl
     });
     alpacacore::test::FakeUsbSerialTree tree;
     tree.add_linked_port("ttyUSB0", tty.slave_path(), "1a86", "", "USB Serial");
-    const alpacacore::test::wanderer::ScopedScanRoots roots(
-        alpacacore::vendor::wandererastro::set_wanderer_rotator_scan_roots_for_testing, tree);
-    CHECK(alpacacore::vendor::wandererastro::enumerate_wanderer_rotator_ports().empty());
+    CHECK(alpacacore::vendor::wandererastro::enumerate_wanderer_rotator_ports(tree.roots()).empty());
     std::lock_guard<std::mutex> lock(mutex);
     CHECK(received == "15000011500001");
 }
@@ -937,27 +933,6 @@ TEST_CASE("WandererAstro Rotator Driver - a Connect that fails by hangup keeps n
     CHECK(driver->get_link_fault().empty());  // a connect that never completed is not a lost session
 }
 
-// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp raw_rotator_skip_reason
-// returning std::nullopt for an unreadable descriptor, so the scan would probe the node.
-TEST_CASE("WandererRotator auto-detect names why it skips a raw node (#2212)", "[wandererastro][rotator][autodetect]") {
-    using alpacacore::util::UsbTtyDescriptor;
-    using alpacacore::vendor::wandererastro::detail::raw_rotator_skip_reason;
-
-    // No descriptor in sysfs: skipped, and the log says so.
-    const auto unreadable = raw_rotator_skip_reason(std::nullopt);
-    REQUIRE(unreadable.has_value());
-    CHECK(*unreadable == "USB descriptor unreadable");
-
-    // Another adapter class: skipped, naming its vendor and product.
-    const auto ftdi = raw_rotator_skip_reason(UsbTtyDescriptor{"0403", "FTDI", "FT232R USB UART"});
-    REQUIRE(ftdi.has_value());
-    CHECK(*ftdi == "not a CH340/CH341 device (vendor 0403, product \"FT232R USB UART\")");
-
-    // The rotator's CH340 (raw sysfs spelling, with its space): probed, so no reason.
-    CHECK_FALSE(raw_rotator_skip_reason(UsbTtyDescriptor{"1a86", "", "USB Serial"}).has_value());
-    CHECK_FALSE(raw_rotator_skip_reason(UsbTtyDescriptor{"0000", "", "USB2.0-Serial CH340"}).has_value());
-}
-
 // Issue #2262: EBADF on the rotator's own fd is a lost link, as on every serial vendor (the shared util::SerialLink
 // verdict). Before #2262 the wrapper said "EBADF is not one": the command failed with DriverException "Serial write
 // failed" and Connected kept reading true over a dead fd.
@@ -1099,14 +1074,12 @@ int queued_input(int keepalive_fd) {
 
 }  // namespace
 
-// Falsified by: wandererastro_rotator_protocol_wrapper.cpp enumerate_wanderer_rotator_ports() not adding a by-id port
-// to `probed`, so its raw node is probed again and the rotator is listed twice.
+// Falsified by: util/serial_scan.h scan_serial_ports() not skipping a raw node whose canonical path the by-id pass
+// already took (`seen`), so the raw node is probed again and the rotator is listed twice.
 TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips what it must not open",
           "[wandererastro][rotator][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_rotator_scan_roots_for_testing,
-                                                            tree);
     const auto answer = [](const std::string& firmware) {
         return [firmware](const std::string& chunk) -> std::string {
             return chunk.find("1500001") != std::string::npos ? handshake_reply(firmware) : "";
@@ -1122,10 +1095,10 @@ TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips
     const std::string not_a_tty = tree.add_port("ttyUSB2", "1a86", "", "USB Serial", "usb-1a86_CH340_file-if00");
     tree.add_by_id_link("usb-1a86_USB_Serial_gone-if00", (tree.dev() / "ttyUSB_gone").string());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00", unnamed.slave_path());
-    // Both endpoints respond, but the raw fallback stops before ttyUSB10.
+    // The raw walk has no 0-9 cap (decision 0029 rule 3): ttyUSB10 is listed, after ttyUSB6.
     tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB2.0-Serial");
-    alpacacore::test::PtyResponder outside_range(answer("20250101"));
-    tree.add_linked_port("ttyUSB10", outside_range.slave_path(), "1a86", "", "USB Serial");
+    alpacacore::test::PtyResponder past_nine(answer("20250101"));
+    tree.add_linked_port("ttyUSB10", past_nine.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB3", unnamed.slave_path(), "0403", "FTDI", "FT232R USB UART");
     tree.add_linked_port("ttyUSB5", other_held.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB6", sibling.slave_path(), "1a86", "", "USB Serial");
@@ -1144,9 +1117,9 @@ TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips
                 tried_dangling_link.store(true);
             }
         });
-    const auto found = wanderer::enumerate_wanderer_rotator_ports();
+    const auto found = wanderer::enumerate_wanderer_rotator_ports(tree.roots());
     CHECK_FALSE(tried_dangling_link.load());
-    REQUIRE(found.size() == 3);
+    REQUIRE(found.size() == 4);
     CHECK(found[0].port_path == by_id.slave_path());
     CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
     CHECK(found[0].model == "WandererRotatorMini");
@@ -1156,6 +1129,8 @@ TEST_CASE("WandererRotator scan - lists rotators by-id and by raw node and skips
     CHECK(found[1].firmware_version == 20250222);
     CHECK(found[2].port_path == sibling.slave_path());
     CHECK(found[2].model.empty());
+    CHECK(found[3].port_path == past_nine.slave_path());
+    CHECK(found[3].device_id.empty());
     CHECK(unnamed.received().empty());     // neither a non-CH340 by-id name nor an FTDI raw node is probed
     CHECK(other_held.received().empty());  // nor a port another kind of device holds
     CHECK_FALSE(util::is_serial_port_in_use(not_a_tty));
@@ -1186,32 +1161,25 @@ TEST_CASE("WandererAstro scan - skips raw nodes that no longer resolve", "[wande
     fs::create_directory(empty_node);
     std::ofstream(empty_node / "idVendor") << "1a86\n";
     std::ofstream(empty_node / "product") << "USB Serial\n";
-    const alpacacore::test::wanderer::ScopedScanRoots box_roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
-    const alpacacore::test::wanderer::ScopedScanRoots cover_roots(wanderer::set_wanderer_cover_scan_roots_for_testing,
-                                                                  tree);
-    const alpacacore::test::wanderer::ScopedScanRoots rotator_roots(
-        wanderer::set_wanderer_rotator_scan_roots_for_testing, tree);
     std::vector<std::string> probes;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
                                        [&](alpacacore::logging::LogLevel, std::string_view message) {
                                            if (message.starts_with("Probing ")) probes.emplace_back(message);
                                        });
-    CHECK(wanderer::enumerate_wandererbox_ports().empty());
-    CHECK(wanderer::enumerate_wanderer_ports().empty());
-    CHECK(wanderer::enumerate_wanderer_rotator_ports().empty());
+    CHECK(wanderer::enumerate_wandererbox_ports(tree.roots()).empty());
+    CHECK(wanderer::enumerate_wanderer_ports(tree.roots()).empty());
+    CHECK(wanderer::enumerate_wanderer_rotator_ports(tree.roots()).empty());
     CHECK(probes.empty());
 }
 
 TEST_CASE("WandererRotator scan - skips a handshake with malformed firmware", "[wandererastro][rotator][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_rotator_scan_roots_for_testing,
-                                                            tree);
     alpacacore::test::PtyResponder malformed([](const std::string& chunk) -> std::string {
         return chunk.find("1500001") != std::string::npos ? handshake_reply("invalid") : "";
     });
     tree.add_linked_port("ttyUSB0", malformed.slave_path(), "1a86", "", "USB Serial");
 
-    CHECK(wanderer::enumerate_wanderer_rotator_ports().empty());
+    CHECK(wanderer::enumerate_wanderer_rotator_ports(tree.roots()).empty());
     CHECK(malformed.received().find("1500001") != std::string::npos);
 }
 
@@ -1254,9 +1222,7 @@ TEST_CASE("WandererAstro Rotator Driver - auto-detect picks the indexed rotator 
           "[wandererastro][rotator][autodetect]") {
     alpacacore::test::TempSyncOffsetDir dir;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_rotator_scan_roots_for_testing,
-                                                            tree);
-    auto none = wanderer::create_wandererastro_rotator_by_index(0, 0);
+    auto none = wanderer::create_wandererastro_rotator_by_index(0, 0, tree.roots());
     none->connect();
     REQUIRE(alpacacore::test::wait_connect_task_done(*none));
     CHECK(none->get_last_connect_error().find("No WandererRotator found on any serial port.") != std::string::npos);
@@ -1264,10 +1230,10 @@ TEST_CASE("WandererAstro Rotator Driver - auto-detect picks the indexed rotator 
 
     alpacacore::test::FakeWandererRotator rotator;
     tree.add_linked_port("ttyUSB0", rotator.slave_path(), "1a86", "", "USB Serial");
-    auto second = wanderer::create_wandererastro_rotator_by_index(0, 1);
+    auto second = wanderer::create_wandererastro_rotator_by_index(0, 1, tree.roots());
     CHECK(alpaca_error_message([&] { second->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
           "Rotator index 1 out of range (detected 1)");
-    auto first = wanderer::create_wandererastro_rotator_by_index(0, 0);
+    auto first = wanderer::create_wandererastro_rotator_by_index(0, 0, tree.roots());
     first->set_connected(true);
     CHECK(first->get_connected());
     CHECK_FALSE(first->get_reverse());

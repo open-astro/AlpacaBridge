@@ -34,10 +34,12 @@ public:
     ALPACA_EXPOSE_CONNECT_ERROR()
 
     WandererFilterWheelDriver(int device_number, FilterWheelConnectionConfig config,
-                              util::TaskClock& clock = util::default_task_clock())
+                              util::TaskClock& clock = util::default_task_clock(),
+                              catalog::AttachedDeviceRoots scan_roots = {})
         : AsyncConnectable("WandererAstro"),
           device_number_(device_number),
           config_(std::move(config)),
+          scan_roots_(std::move(scan_roots)),
           connected_(false),
           protocol_(clock) {
         // The whole Wanderer lineup is 8-slot, so the count is published at
@@ -151,7 +153,7 @@ public:
             // durable intent so a later reconnect re-scans.
             FilterWheelConnectionConfig effective = config_;
             if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {
-                auto ports = enumerate_wanderer_filterwheel_ports();
+                auto ports = enumerate_wanderer_filterwheel_ports(scan_roots_);
                 if (ports.empty()) {
                     throw AlpacaException(util::serial_auto_detect_failed_message("Wanderer filter wheel"),
                                           AlpacaError::NotConnected);
@@ -327,6 +329,7 @@ private:
 
     int device_number_;
     FilterWheelConnectionConfig config_;
+    catalog::AttachedDeviceRoots scan_roots_;  // where an auto-detect connect scans (tests point it at a fake tree)
     std::atomic<bool> connected_;
     WandererFilterWheelProtocolWrapper protocol_;
 
@@ -350,12 +353,14 @@ std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel(int device_n
     return std::make_unique<WandererFilterWheelDriver>(device_number, std::move(config), clock);
 }
 
-std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(int device_number, int filterwheel_index) {
+std::unique_ptr<FilterWheelDriver> create_wandererastro_filterwheel_by_index(
+    int device_number, int filterwheel_index, const catalog::AttachedDeviceRoots& roots) {
     // Defer the (blocking) port scan to connect time, which runs on the
     // driver's background connection thread — never at registration.
     FilterWheelConnectionConfig config;
     config.auto_detect_index = filterwheel_index;
-    return std::make_unique<WandererFilterWheelDriver>(device_number, std::move(config));
+    return std::make_unique<WandererFilterWheelDriver>(device_number, std::move(config), util::default_task_clock(),
+                                                       roots);
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {

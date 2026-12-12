@@ -117,11 +117,7 @@ struct BoxState {
  *
  * @return Vector of detected WandererBox Pro V3 ports
  */
-std::vector<BoxPortInfo> enumerate_wandererbox_ports();
-
-/// Test seam for enumerate_wandererbox_ports(): @p roots is where the scan looks. A default-constructed value
-/// restores the real paths.
-void set_wandererbox_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+std::vector<BoxPortInfo> enumerate_wandererbox_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a WandererBox adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

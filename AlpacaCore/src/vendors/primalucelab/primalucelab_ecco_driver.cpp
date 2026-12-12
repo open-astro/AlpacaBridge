@@ -21,6 +21,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_ecco_protocol_wrapper.h>
 #include <alpacacore/version.h>
@@ -176,9 +177,9 @@ const char* sensor_description(const std::string& normalized) {
     return nullptr;
 }
 
-bool raw_port_looks_like_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    auto descriptor = util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    return descriptor && util::usb_tty_descriptor_matches(*descriptor, ecco_usb_tokens());
+// A named function, not a lambda: gcov counts a multi-line lambda's header as a line of its own.
+bool ecco_raw_node_matches(const util::UsbTtyDescriptor& descriptor) {
+    return util::usb_tty_descriptor_matches(descriptor, ecco_usb_tokens());
 }
 
 }  // namespace
@@ -282,75 +283,20 @@ bool probe_ecco_port(const std::string& port_path, std::string& model) {
 }
 
 std::vector<EccoPortInfo> enumerate_ecco_ports(const catalog::AttachedDeviceRoots& roots) {
+    util::SerialScanSpec<std::string> scan;
+    scan.owner = kEccoSerialOwner;
+    scan.tokens = ecco_usb_tokens();
+    scan.raw_node_matches = ecco_raw_node_matches;
+    scan.what = "a PrimaLuceLab ECCO";
+    scan.log_tag = kLog;
+    scan.probe = [](const std::string& port_path) -> std::optional<std::string> {
+        std::string model;
+        if (!probe_ecco_port(port_path, model)) return std::nullopt;
+        return model;
+    };
     std::vector<EccoPortInfo> results;
-    std::set<std::string> seen;
-    struct Candidate {
-        std::string path;
-        std::string name;
-        bool sibling = false;  // a connected ECCO holds it: count it, never open it
-    };
-    std::vector<Candidate> candidates;
-    auto add_candidate = [&candidates](const std::string& path, const std::string& name) {
-        switch (util::serial_candidate_use(path, kEccoSerialOwner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                ALPACA_LOG_DEBUG(kLog, "Scan skipped " + path + ": another connected device holds it");
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                candidates.push_back({path, name, true});
-                return;
-            case util::SerialCandidateUse::Free:
-                candidates.push_back({path, name, false});
-                return;
-        }
-    };
-    const auto& tokens = ecco_usb_tokens();
-    if (util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : util::list_serial_by_id(roots.serial_by_id)) {
-            const bool is_candidate = std::any_of(tokens.begin(), tokens.end(), [&sym](const std::string& t) {
-                return sym.name.find(t) != std::string::npos;
-            });
-            if (!is_candidate) continue;
-            std::error_code ec;
-            const std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec || !seen.insert(resolved).second) continue;
-            add_candidate(resolved, sym.name);
-        }
-    }
-    for (const char* prefix : {"ttyUSB", "ttyACM"}) {
-        for (int i = 0; i < 10; ++i) {
-            const std::filesystem::path port = roots.dev / (prefix + std::to_string(i));
-            if (!util::path_exists(port)) continue;
-            std::error_code ec;
-            const std::string resolved = std::filesystem::canonical(port, ec).string();
-            if (ec || seen.count(resolved) != 0) continue;
-            if (!raw_port_looks_like_candidate(resolved, roots.tty_class)) continue;
-            seen.insert(resolved);
-            add_candidate(resolved, "");
-        }
-    }
-
-    // Probe concurrently (issue #218): a port that is not an ECCO costs the whole reply wait.
-    std::vector<std::string> models(candidates.size());
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (candidates[i].sibling) continue;
-        ALPACA_LOG_INFO(kLog, "Probing " + candidates[i].path + " for a PrimaLuceLab ECCO...");
-        workers.emplace_back([&, i] { found[i] = probe_ecco_port(candidates[i].path, models[i]) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) {
-            ALPACA_LOG_INFO(kLog, "Counted " + c.path + " without probing: a connected ECCO holds it");
-            results.push_back({c.path, c.name, ""});
-            continue;
-        }
-        if (!found[i]) continue;
-        ALPACA_LOG_INFO(kLog, "Found " + models[i] + " on " + c.path);
-        results.push_back({c.path, c.name, models[i]});
+    for (auto& entry : util::scan_serial_ports(roots, scan)) {
+        results.push_back({std::move(entry.path), std::move(entry.by_id_name), entry.info.value_or("")});
     }
     return results;
 }

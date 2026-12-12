@@ -242,13 +242,22 @@ mount, serial and network) follows these rules:
   auto-detected driver, so no test writes `config/device_locations.json` in
   the build tree.
 
-### Serial auto-detect scan (`util/serial_by_id_scan.h`)
+### Serial auto-detect scan (`util/serial_scan.h`)
 
-Every auto-detect `enumerate_*_ports()` scans `/dev/serial/by-id` and, for most
-vendors, falls back to raw `/dev/ttyUSBn`/`ttyACMn` nodes when a device isn't
-covered by (or visible in) `by-id`. Use the shared helpers below instead of
-hand-rolling this — issue #179 found nine near-identical copies of the scan, each
-independently broken the same way, before it was centralised:
+Every auto-detect `enumerate_*_ports()` calls **`util::scan_serial_ports<Info>(roots, spec)`**
+([decision 0029](../../docs/decisions/0029-shared-auto-detect-scan.md); the
+[roster](../../docs/adoption/0029-shared-auto-detect-scan.md) lists the scans not yet
+moved). The vendor writes a `util::SerialScanSpec<Info>`: the owner name, the by-id
+name tokens, a raw-node filter, a log noun and a probe returning `std::optional<Info>`.
+The module does the by-id walk, the canonical-path dedup, the raw walk over every
+`ttyUSB*` then `ttyACM*` node in numeric order (no 0-9 cap), the
+`serial_candidate_use()` classification, one probe thread per free candidate and the
+ordered results, where `std::nullopt` marks a port a connected sibling holds. Tests
+point it at a fake tree through `catalog::AttachedDeviceRoots`; add no per-vendor
+scan-root setter. Issue #179 found nine near-identical copies of the scan, each
+broken the same way, before the low-level reads were centralised in
+`util/serial_by_id_scan.h`; these rules hold inside the module, and for a scan
+still on the roster:
 
 - **`alpacacore::util::list_serial_by_id(dir)`** instead of a raw
   `std::filesystem::directory_iterator` + `is_symlink()` loop. Built entirely on
@@ -286,22 +295,13 @@ independently broken the same way, before it was centralised:
   absent, and dedupe by resolved canonical path.** Generic USB-serial adapters
   (CH340/CH341, Prolific, FTDI, CP210x) report identical descriptor strings
   with no per-device serial number, so when two of the same chip are plugged
-  in at once, udev's by-id naming collides and only ONE gets a symlink — the
-  other silently vanishes from a `by-id`-only scan even though the directory
-  itself exists. Track already-probed canonical paths in a
-  `std::set<std::string>` (or `unordered_set`) populated as the `by-id` pass
-  resolves each candidate, and skip any raw-fallback port already in that set
-  — otherwise a port tried via `by-id` gets opened (and reset) a second time.
-- **Collect candidates first, then probe them concurrently (issue #218).** A
-  probe against a port that isn't this device (the iOptron mount shares the
-  Prolific chip class with the iEAF and iEFW; a mount controller often shares
-  CH340 with the Gemini gear) costs the full handshake timeout — ~5 s for the
-  iOptron probes, ~6 s for Gemini — so probing inside the scan loop made
-  auto-detect connect time grow linearly with adapter count. Both scan passes
-  now only append `{path, name}` to a `candidates` vector; a `std::thread` per
-  candidate then runs `probe_port()` into an index-matched results vector, and
-  the found ports are emitted in candidate order (so the auto-detect device
-  index stays deterministic). Wall time is bounded by one port's worst case.
-  Don't move the probe back into the scan loop when copying this pattern to a
-  new vendor, and keep the by-id/raw dedupe set — it is what stops two threads
-  opening the same port at once.
+  in at once, udev's by-id naming collides and only ONE gets a symlink. The
+  module's `seen` set is what keeps a port tried through by-id from being
+  opened (and reset) a second time on the raw pass.
+- **Probe concurrently (issue #218).** A probe against a port that isn't this
+  device costs the full handshake timeout (~5 s for the iOptron probes, ~6 s
+  for Gemini), so probing inside the scan loop made auto-detect connect time
+  grow linearly with adapter count. The module collects every candidate, runs
+  one thread per free candidate and emits results in candidate order, so the
+  auto-detect index stays deterministic. A probe that throws counts as not
+  found and is logged at WARN; it never ends the scan.

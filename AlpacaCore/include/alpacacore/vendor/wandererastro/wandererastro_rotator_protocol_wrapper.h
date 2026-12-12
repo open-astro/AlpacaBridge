@@ -93,30 +93,12 @@ struct RotatorState {
  *
  * @return Vector of detected WandererRotator ports
  */
-std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports();
+std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Wanderer rotator adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
 /// for the attacheddevices listing (#2312), so the two read one list.
 const std::vector<std::string>& wanderer_rotator_usb_tokens();
-
-/// Test seam for enumerate_wanderer_rotator_ports(): @p roots is where the scan looks. A default-constructed value
-/// restores the real paths.
-void set_wanderer_rotator_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
-
-namespace detail {
-/**
- * @brief Why the raw /dev/ttyUSBn pass of enumerate_wanderer_rotator_ports()
- *        skips a node whose USB descriptor read gave @p descriptor, or
- *        std::nullopt to probe it (issue #2212).
- *
- * "USB descriptor unreadable" when sysfs gave none, else "not a CH340/CH341
- * device (vendor <id>, product "<product>")" for an adapter of another
- * class. The scan logs the reason at DEBUG, so a log shows whether a node
- * existed and why it was not probed.
- */
-std::optional<std::string> raw_rotator_skip_reason(const std::optional<util::UsbTtyDescriptor>& descriptor);
-}  // namespace detail
 
 /**
  * @brief Protocol wrapper for the WandererRotator Mini (V1/V2).

@@ -78,6 +78,7 @@ set(TEST_SOURCES
     test_capture_session.cpp
     test_connection_resolver.cpp
     test_serial_by_id_scan.cpp
+    test_serial_scan.cpp
     test_serial_link.cpp
     test_serial_read.cpp
     test_mount_read_until_hangup.cpp

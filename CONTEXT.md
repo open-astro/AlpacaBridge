@@ -144,3 +144,17 @@ not to call it. Module names (Device Catalog, task clock, and so on) live in
   least one of those three tests.
 - Avoid: calling a topic-file rule an "ADR" or writing a record for a plain
   convention.
+
+## Auto-detect scan vs discovery
+
+- **Auto-detect scan**: the walk over plugged-in serial ports (`/dev/serial/by-id`, then raw
+  `ttyUSB*`/`ttyACM*`) that probes each candidate and returns an ordered list, which an
+  enumeration index names. A port a connected device of the same owner holds keeps its
+  place unprobed. One shared module runs it, `util::scan_serial_ports()`
+  ([decision 0029](docs/decisions/0029-shared-auto-detect-scan.md)); a vendor supplies only
+  its tokens, USB descriptor filter and probe.
+- **Discovery**: finding a device on the network, either the Alpaca UDP discovery that
+  AlpacaHTTP answers or a vendor's subnet sweep or UDP broadcast (the iOptron Wi-Fi sweep,
+  Sky-Watcher's Wi-Fi discovery). It returns hosts, not ports, and has no enumeration index.
+- Avoid: "enumeration" for the scan (it collides with the enumeration index) or
+  "discovery" for a serial scan.

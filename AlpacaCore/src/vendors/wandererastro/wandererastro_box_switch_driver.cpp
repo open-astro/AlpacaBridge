@@ -114,10 +114,12 @@ public:
     ALPACA_EXPOSE_CONNECT_ERROR()
 
     WandererBoxSwitchDriver(int device_number, BoxConnectionConfig config,
-                            util::TaskClock& clock = util::default_task_clock())
+                            util::TaskClock& clock = util::default_task_clock(),
+                            catalog::AttachedDeviceRoots scan_roots = {})
         : AsyncConnectable("WandererAstro"),
           device_number_(device_number),
           config_(std::move(config)),
+          scan_roots_(std::move(scan_roots)),
           connected_(false),
           protocol_(clock) {
         for (int i = 0; i < kBoxSwitchCount; ++i) {
@@ -221,7 +223,7 @@ public:
             // so a later reconnect re-scans (robust to the device moving ports).
             BoxConnectionConfig effective = config_;
             if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {
-                auto ports = enumerate_wandererbox_ports();
+                auto ports = enumerate_wandererbox_ports(scan_roots_);
                 if (ports.empty()) {
                     throw AlpacaException(util::serial_auto_detect_failed_message("WandererBox Pro V3"),
                                           AlpacaError::NotConnected);
@@ -534,6 +536,7 @@ private:
 
     int device_number_;
     BoxConnectionConfig config_;
+    catalog::AttachedDeviceRoots scan_roots_;  // where an auto-detect connect scans (tests point it at a fake tree)
     std::atomic<bool> unlisted_model_{false};
     std::atomic<bool> connected_;
     WandererBoxProtocolWrapper protocol_;
@@ -557,12 +560,14 @@ std::unique_ptr<SwitchDriver> create_wandererastro_box_switch(int device_number,
     return std::make_unique<WandererBoxSwitchDriver>(device_number, std::move(config), clock);
 }
 
-std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int device_number, int box_index) {
+std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int device_number, int box_index,
+                                                                       const catalog::AttachedDeviceRoots& roots) {
     // Defer the (blocking) port scan to connect time, which runs on the driver's
     // background connection thread — never on the HTTP registration thread.
     BoxConnectionConfig config;
     config.auto_detect_index = box_index;
-    return std::make_unique<WandererBoxSwitchDriver>(device_number, std::move(config));
+    return std::make_unique<WandererBoxSwitchDriver>(device_number, std::move(config), util::default_task_clock(),
+                                                     roots);
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(SwitchDriver& driver) {

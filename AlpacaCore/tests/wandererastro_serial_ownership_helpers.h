@@ -41,20 +41,6 @@ inline void retune_to_blocking_read(int keepalive_fd) {
     REQUIRE(tcsetattr(keepalive_fd, TCSANOW, &tty) == 0);
 }
 
-/// Points one WandererAstro auto-detect scan at @p tree for the case's lifetime and restores the real paths after
-/// (#2893): pass the scan's set_*_scan_roots_for_testing().
-class ScopedScanRoots {
-public:
-    using Setter = void (*)(catalog::AttachedDeviceRoots);
-    ScopedScanRoots(Setter set, const FakeUsbSerialTree& tree) : set_(set) { set_(tree.roots()); }
-    ~ScopedScanRoots() { set_(catalog::AttachedDeviceRoots{}); }
-    ScopedScanRoots(const ScopedScanRoots&) = delete;
-    ScopedScanRoots& operator=(const ScopedScanRoots&) = delete;
-
-private:
-    Setter set_;
-};
-
 inline speed_t line_speed(int keepalive_fd) {
     struct termios tty {};
     REQUIRE(tcgetattr(keepalive_fd, &tty) == 0);

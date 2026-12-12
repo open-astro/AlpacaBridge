@@ -87,11 +87,7 @@ struct WandererStatus {
  *
  * @return Vector of detected WandererCover ports
  */
-std::vector<WandererPortInfo> enumerate_wanderer_ports();
-
-/// Test seam for enumerate_wanderer_ports(): @p roots is where the scan looks. A default-constructed value restores
-/// the real paths.
-void set_wanderer_cover_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+std::vector<WandererPortInfo> enumerate_wanderer_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a WandererCover adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

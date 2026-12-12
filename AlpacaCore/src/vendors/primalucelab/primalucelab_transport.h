@@ -80,9 +80,9 @@ struct ScanSpec {
     std::function<bool(const std::string& port_path, std::string& modname)> probe;  // true for this product
 };
 
-/// Candidates from /dev/serial/by-id and raw /dev/ttyUSB*/ttyACM*, probed concurrently (issue #218). A port a
-/// connected link of the same owner holds keeps its place without a probe (decision 0017 rule 3); a port another
-/// kind of device holds is skipped.
+/// The shared auto-detect scan, util::scan_serial_ports() (decision 0029), in this vendor's port-info shape: the
+/// three PrimaLuceLab products differ only in their spec. A port a connected link of the same owner holds keeps its
+/// place with an empty modname.
 std::vector<PrimaLucePortInfo> scan_ports(const catalog::AttachedDeviceRoots& roots, const ScanSpec& spec);
 
 /**

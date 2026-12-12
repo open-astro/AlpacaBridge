@@ -87,11 +87,7 @@ struct FilterWheelStatus {
  *
  * @return Vector of detected Wanderer filter wheel ports
  */
-std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports();
-
-/// Test seam for enumerate_wanderer_filterwheel_ports(): @p roots is where the scan looks. A default-constructed
-/// value restores the real paths.
-void set_wanderer_filterwheel_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Wanderer filter wheel adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

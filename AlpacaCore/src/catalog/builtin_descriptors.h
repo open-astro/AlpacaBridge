@@ -86,7 +86,7 @@ void register_touptek_factory(DeviceCatalog& catalog);
 void register_gemini_schema(DeviceCatalog& catalog);
 void register_gemini_factory(DeviceCatalog& catalog);
 void register_wandererastro_schema(DeviceCatalog& catalog);
-void register_wandererastro_factory(DeviceCatalog& catalog);
+void register_wandererastro_factory(DeviceCatalog& catalog, const AttachedDeviceRoots& roots = {});
 void register_ioptron_schema(DeviceCatalog& catalog);
 void register_ioptron_factory(DeviceCatalog& catalog);
 void register_jackery_schema(DeviceCatalog& catalog);

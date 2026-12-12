@@ -254,7 +254,7 @@ TEST_CASE("WandererAstro Box Switch Driver - Silent link faults reads, frames re
     REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(1)));
     const auto sent_before = box.commands().size();
     CHECK(value_read_throws());
-    CHECK(driver->get_connected());                 // the client decides whether to reconnect
+    CHECK(driver->get_connected());  // the client decides whether to reconnect
     CHECK(driver->get_link_fault() == "no status frame for 10 s");
     require_alpaca_error([&]() { (void)driver->get_switch_value(14); }, alpacacore::AlpacaError::DriverException);
     require_alpaca_error([&]() { (void)driver->get_switch(7); }, alpacacore::AlpacaError::DriverException);
@@ -637,13 +637,12 @@ int box_fd(const std::string& port, const std::set<int>& before) {
 
 }  // namespace
 
-// Falsified by: wandererastro_box_protocol_wrapper.cpp enumerate_wandererbox_ports() not adding a by-id port to
-// `probed`, so its raw node is probed again and the box is listed twice.
+// Falsified by: util/serial_scan.h scan_serial_ports() not skipping a raw node whose canonical path the by-id pass
+// already took (`seen`), so the raw node is probed again and the box is listed twice.
 TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips what it must not open",
           "[wandererastro][switch][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     alpacacore::test::FakeSerialStreamer by_id(kBoxFrame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer raw(kOtherBoxFrame, std::chrono::milliseconds(20));
     alpacacore::test::FakeSerialStreamer unnamed(kBoxFrame, std::chrono::milliseconds(20));
@@ -657,7 +656,7 @@ TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips 
     const std::string not_a_tty = tree.add_port("ttyUSB2", "1a86", "", "USB Serial", "usb-1a86_CH340_file-if00");
     tree.add_by_id_link("usb-1a86_USB_Serial_gone-if00", (tree.dev() / "ttyUSB_gone").string());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00", unnamed.slave_path());
-    // Both endpoints respond, but the raw fallback stops before ttyUSB10.
+    // The raw walk has no 0-9 cap (decision 0029 rule 3): ttyUSB10 is listed, after ttyUSB6.
     tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB2.0-Serial");
     tree.add_linked_port("ttyUSB10", unnamed.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB3", ftdi.slave_path(), "0403", "FTDI", "FT232R USB UART");
@@ -677,9 +676,9 @@ TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips 
                 probed_dangling.store(true);
             }
         });
-    const auto found = wanderer::enumerate_wandererbox_ports();
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     CHECK_FALSE(probed_dangling.load());
-    REQUIRE(found.size() == 3);
+    REQUIRE(found.size() == 4);
     CHECK(found[0].port_path == by_id.slave_path());
     CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
     CHECK(found[0].model == "ZXWBProV3");
@@ -689,6 +688,8 @@ TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips 
     CHECK(found[1].firmware_version == 20250501);
     CHECK(found[2].port_path == sibling.slave_path());
     CHECK(found[2].model.empty());
+    CHECK(found[3].port_path == unnamed.slave_path());
+    CHECK(found[3].device_id.empty());
     CHECK_FALSE(util::is_serial_port_in_use(not_a_tty));
     CHECK(connected->get_connected());
     connected->set_connected(false);
@@ -702,12 +703,11 @@ TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips 
 TEST_CASE("WandererAstro Box scan - gives up on a port that is silent until the probe deadline",
           "[wandererastro][switch][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     alpacacore::test::FakeSerialStreamer quiet(kBoxFrame, std::chrono::milliseconds(20));
     quiet.set_muted(true);
     REQUIRE(quiet.wait_for_quiet(std::chrono::seconds(5)));  // no write in flight; the probe's flush drops the rest
     tree.add_linked_port("ttyUSB0", quiet.slave_path(), "1a86", "", "USB Serial");
-    CHECK(wanderer::enumerate_wandererbox_ports().empty());
+    CHECK(wanderer::enumerate_wandererbox_ports(tree.roots()).empty());
 }
 
 // Falsified by: wandererastro_box_switch_driver.cpp set_connected not assigning the auto-detected port to
@@ -715,8 +715,7 @@ TEST_CASE("WandererAstro Box scan - gives up on a port that is silent until the 
 TEST_CASE("WandererAstro Box Switch Driver - auto-detect picks the indexed box and names what it found",
           "[wandererastro][switch][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
-    auto none = wanderer::create_wandererastro_box_switch_by_index(0, 0);
+    auto none = wanderer::create_wandererastro_box_switch_by_index(0, 0, tree.roots());
     none->connect();
     REQUIRE(alpacacore::test::wait_connect_task_done(*none));
     CHECK(none->get_last_connect_error().find("No WandererBox Pro V3 found on any serial port.") != std::string::npos);
@@ -724,10 +723,10 @@ TEST_CASE("WandererAstro Box Switch Driver - auto-detect picks the indexed box a
 
     alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
-    auto second = wanderer::create_wandererastro_box_switch_by_index(0, 1);
+    auto second = wanderer::create_wandererastro_box_switch_by_index(0, 1, tree.roots());
     CHECK(alpaca_error_message([&] { second->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
           "Box index 1 out of range (detected 1)");
-    auto first = wanderer::create_wandererastro_box_switch_by_index(0, 0);
+    auto first = wanderer::create_wandererastro_box_switch_by_index(0, 0, tree.roots());
     first->set_connected(true);
     CHECK(first->get_connected());
     CHECK(first->get_switch_value(14) == 13.1);
@@ -793,11 +792,10 @@ private:
 TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery overflows its read on a long run with no token end",
           "[wandererastro][switch][unit][fake][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     FlushGatedStream box(std::string(100, 'x') + "A" + kBoxFrame);
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
 
-    const auto found = wanderer::enumerate_wandererbox_ports();
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(found.front().port_path == box.slave_path());
     CHECK(found.front().firmware_version == 20250410);
@@ -811,12 +809,11 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery overflows its r
 TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery ends a probe at once when the port hangs up",
           "[wandererastro][switch][unit][fake][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     FlushGatedStream box(kBoxFrame, true);
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
 
     const auto started = std::chrono::steady_clock::now();
-    const auto found = wanderer::enumerate_wandererbox_ports();
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     const auto elapsed = std::chrono::steady_clock::now() - started;
     CHECK(found.empty());
     CHECK(elapsed < std::chrono::milliseconds(2500));
@@ -1326,12 +1323,11 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - retains a full length numeric to
 TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery discards frames queued before the probe",
           "[wandererastro][switch][unit][fake][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     alpacacore::test::FakeSerialStreamer box(kBoxFrame, std::chrono::milliseconds(20));
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
     REQUIRE(alpacacore::test::wanderer::stage_stale_frame(box, kOtherBoxFrame));
 
-    const auto found = wanderer::enumerate_wandererbox_ports();
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(found.front().port_path == box.slave_path());
     CHECK(found.front().firmware_version == 20250501);
@@ -1342,7 +1338,6 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery discards frames
 TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery skips a malformed frame and an overlong token",
           "[wandererastro][switch][unit][fake][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
     std::string malformed = kBoxFrame;
     malformed.replace(malformed.find("45.20"), 5, "bad");
     malformed.pop_back();  // no newline: the next token must start at its identity
@@ -1351,7 +1346,7 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery skips a malform
                                              std::chrono::milliseconds(20));
     tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
 
-    const auto found = wanderer::enumerate_wandererbox_ports();
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(found.front().port_path == box.slave_path());
     CHECK(found.front().firmware_version == 20250410);
