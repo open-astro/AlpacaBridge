@@ -192,7 +192,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 - **Switches**: 0-4 DC1..DC5, 5 USB-C with USB1-2, 6 USB3-5 (on/off); 7 the adjustable output (0..15.3 V in 0.1 V steps; SetSwitch true sets 15.3 V); 8 the dew heater PWM1 (0..253, read-only: the box runs it as its automatic dew heater and ignores writes); 9 the dew heater PWM2 (0..253); 10-15 read-only: input voltage, power, ambient temperature, humidity, dew point (computed) and lens temperature.
 - **Safety**: connecting only reads the box. A write sends the target value and is read back from the box; a box that does not apply it fails the write with `DriverException`. The vendor driver's all-on/all-off toggle is not offered.
 - **Protocol**: `AlpacaCore/external/SVBONY-SV241/SV241-protocol.md` (from the frames in issue #3349).
-- **SV241 Pro validated**: ConformU 4.6.0 on Linux arm64, 2026-12-09 (firmware V1.3 2025-12-18): 0 errors, 0 issues, 0 timing issues.
+- **SV241 Pro validated**: ConformU 4.6.0 on Linux arm64, 2026-12-09 (firmware V1.3 2025-12-18): 0 errors, 0 issues, 0 timing issues. 7.0 re-validation: ConformU 4.6.0 (build 56430) on Linux arm64 against AlpacaBridge 7.0.0-beta.2 (tag `v7.0.0-beta.2`, `dce3971d4`), 2026-12-12: 0 errors, 0 issues, 0 timing issues (issue #3490).
 
 </details>
 
@@ -279,7 +279,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrato
 - **Cover**: `OpenCover`/`CloseCover` start the flap and return at once; `CoverState` reads `Moving` until a poll shows the flap stopped at the wanted end (11 s each way on the FP2). A flap that stops part-way or is still moving after 90 s reads `Error` until the next cover command. `HaltCover` has no hardware equivalent (the protocol has no stop command): it stops the driver reporting the move.
 - **Calibrator**: brightness 0-4096; `CalibratorOn` and `CalibratorOff` are synchronous: `CalibratorState` reads `Ready` when `CalibratorOn` returns and `Off` when `CalibratorOff` returns.
 - **Tested model**: Deep Sky Dad FP2 on Linux arm64 (Raspberry Pi, Debian 13). The FP1 code path is from INDI and not run on hardware.
-- **ConformU**: 4.6.0 — 0 errors, 0 issues, 0 timing issues. Start ConformU with the flap closed: from an open flap ConformU 4.5.3 runs `HaltCover` before it has classified the cover as asynchronous and reports a spurious issue.
+- **ConformU**: 4.6.0 — 0 errors, 0 issues, 0 timing issues. Start ConformU with the flap closed: from an open flap ConformU 4.5.3 runs `HaltCover` before it has classified the cover as asynchronous and reports a spurious issue. 7.0 re-validation: ConformU 4.6.0 (build 56430) on Linux arm64 against AlpacaBridge 7.0.0-beta.2 (tag `v7.0.0-beta.2`, `dce3971d4`), 2026-12-12: 0 errors, 0 issues, 0 timing issues (issue #3488; OpenCover 11.5 s, CloseCover 9.5 s).
 
 </details>
 
@@ -347,9 +347,9 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrato
 - **Cover**: `OpenCover` moves to the calibrated open position (100), `CloseCover` to the closed one (0); both return at once and `CoverState` reads `Moving` until a poll shows the motor stopped at the wanted end. A cover that stops part-way, or is still moving after 120 s, reads `Error` until the next cover command. `HaltCover` sends the ALTO's stop. The ALTO is calibrated in PrimaLuceLab's software; this driver never sends calibration.
 - **Calibrator**: not present (`CalibratorState` `NotPresent`; the brightness members are not implemented). Add the GIOTTO as its own device.
 - **Tested models**: ALTO-1 (`MODNAME` `ALTO1`) and ALTO-2 (`ALTO2`), firmware 1.03.11, each with a GIOTTO behind its USB hub. A full travel takes about 35 s and 36 s.
-- **ConformU**: 4.6.0 (build 56430) on a Raspberry Pi (Debian 13, arm64) over localhost, 2026-12-07: 0 errors, 0 issues, 0 timing issues on both units (OpenCover 35.0 s and CloseCover 34.6 s on the ALTO-1; 36.5 s and 36.1 s on the ALTO-2).
+- **ConformU**: 4.6.0 (build 56430) on a Raspberry Pi (Debian 13, arm64) over localhost, 2026-12-07: 0 errors, 0 issues, 0 timing issues on both units (OpenCover 35.0 s and CloseCover 34.6 s on the ALTO-1; 36.5 s and 36.1 s on the ALTO-2). 7.0 re-validation: ConformU 4.6.0 (build 56430) on Linux arm64 against AlpacaBridge 7.0.0-beta.2 (tag `v7.0.0-beta.2`, `dce3971d4`), 2026-12-12: 0 errors, 0 issues, 0 timing issues on the ALTO-1 (firmware 1.03.11) and the ALTO-2 (issue #3485).
 - **GIOTTO flat field panel**: `primaluceCoverModel` `giotto`, on the panel's own USB port; commands from INDI's `giotto.cpp`, summary in `AlpacaCore/external/PrimaLuceLab/GIOTTO-protocol.md`. `CalibratorOn(b)` sets the level, then the light; `CalibratorState` is `NotReady` while the panel fades (about 0.5 s). `MaxBrightness` is the unit's own (114 on every size tested). The cover is not present.
-- **GIOTTO ConformU**: 4.6.0 (build 56430) on the same Raspberry Pi, every GIOTTO size: the 120, 150 and 255 on 2026-12-08, the 220 and 320 on 2026-12-09 (all firmware 1.03.09, `MaxBrightness` 114): 0 errors, 0 warnings, 0 issues, 0 timing issues on each (`CalibratorOn` 0.6 s or 1.1 s per level, the fade; `CalibratorOff` at once).
+- **GIOTTO ConformU**: 4.6.0 (build 56430) on the same Raspberry Pi, every GIOTTO size: the 120, 150 and 255 on 2026-12-08, the 220 and 320 on 2026-12-09 (all firmware 1.03.09, `MaxBrightness` 114): 0 errors, 0 warnings, 0 issues, 0 timing issues on each (`CalibratorOn` 0.6 s or 1.1 s per level, the fade; `CalibratorOff` at once). 7.0 re-validation: ConformU 4.6.0 (build 56430) on Linux arm64 against AlpacaBridge 7.0.0-beta.2 (tag `v7.0.0-beta.2`, `dce3971d4`), 2026-12-12: 0 errors, 0 warnings, 0 issues, 0 timing issues on all five sizes (issue #3486).
 
 </details>
 
@@ -601,8 +601,8 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 - **Protocol**: PrimaLuceLab JSON serial protocol at 115200 8N1 over the unit's CP210x bridge (no SDK); summary in `AlpacaCore/external/PrimaLuceLab/ESATTO-ARCO-protocol.md`. ESATTO and SESTO SENSO 3 share the driver; one USB link per unit, shared with an ARCO plugged into it (see the Rotator section).
 - **Capabilities**: absolute moves within the calibrated travel (`MaxStep` is the unit's calibrated maximum; a connect is refused on an uncalibrated unit), halt, temperature (external probe when plugged in, else the internal sensor). No temperature compensation; `StepSize` is not reported for the ESATTO 2" LP or the SESTO SENSO 3 (PrimaLuceLab publishes none for them).
 - **Two-stage finish**: the ESATTO stops a few hundred steps short of the target, pauses under 0.2 s, then makes its final approach; the driver reads a stop short of the target as that pause for 1.5 s before it ends the move.
-- **Tested models**: ESATTO 2" LP and ESATTO 2" (firmware 3.05.28, external temperature probe plugged in) on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 81 ms and 80 ms against the 100 ms FAST target).
-- **SESTO SENSO 3 and SESTO SENSO 3 SC**: identify themselves as `SESTOSENSO3` (firmware 1.0.9) and `SESTOSENSO3SC` (firmware 1.0.3) over the same CP2102N bridge as the ESATTO; each needs its 12 V supply plugged in (without it the SC refused its travel, and the connect says to plug it in). PrimaLuceLab publishes no step size for either, so `StepSize` is not implemented. Both validated on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 87 ms each).
+- **Tested models**: ESATTO 2" LP and ESATTO 2" (firmware 3.05.28, external temperature probe plugged in) on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 81 ms and 80 ms against the 100 ms FAST target). 7.0 re-validation: ConformU 4.6.0 (build 56430) on Linux arm64 against AlpacaBridge 7.0.0-beta.2 (tag `v7.0.0-beta.2`, `dce3971d4`), 2026-12-12: 0 errors, 0 issues, 0 timing issues on the ESATTO 2" LP (issue #3484).
+- **SESTO SENSO 3 and SESTO SENSO 3 SC**: identify themselves as `SESTOSENSO3` (firmware 1.0.9) and `SESTOSENSO3SC` (firmware 1.0.3) over the same CP2102N bridge as the ESATTO; each needs its 12 V supply plugged in (without it the SC refused its travel, and the connect says to plug it in). PrimaLuceLab publishes no step size for either, so `StepSize` is not implemented. Both validated on Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1: 0 errors, 0 issues, 0 timing issues (DeviceState 87 ms each). 7.0 re-validation: ConformU 4.6.0 (build 56430) on Linux arm64 against AlpacaBridge 7.0.0-beta.2 (tag `v7.0.0-beta.2`, `dce3971d4`), 2026-12-12: 0 errors, 0 issues, 0 timing issues on the SESTO SENSO 3 (issue #3484). The SESTO SENSO 3 SC report stays at 6.0.0-beta.8: on 7.0.0-beta.2 its ConformU run fails on issue #3600.
 - **Late replies**: a reply that names none of the values asked for (the late answer to a request already asked again) is skipped.
 - **Lost and garbled replies**: the tested ESATTO 2" once answered a status read with the first 65 bytes missing and once left one unanswered during a move; a read whose reply is not JSON, or that has no reply within 400 ms, is asked once more. The same unit later stopped answering altogether until its 12 V was power-cycled.
 
@@ -689,6 +689,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingCondi
 - **The API key** is kept in `config/secrets.json` (mode 0600), never in `registered_devices.json`, and no response returns it. The web form shows it as set or not set; leave the box empty to keep it. Removing the device deletes the key; moving it to another number needs the key entered again. Any host on the LAN can still replace it, since Alpaca has no login (decision 0007).
 - **Not served**: SkyBrightness, SkyQuality, SkyTemperature and StarFWHM. A value OpenWeather leaves out (a gust on a calm day) reads `ValueNotSet`; a sensor is supported from its first value.
 - **Fake ConformU run**: a fake report over a scripted reply (`AlpacaCore/conformu/OpenWeather/Fake/`) is fake evidence only; the table row rests on the report against the live service.
+- **7.0 re-validation**: ConformU 4.6.0 (build 56430) on Linux arm64 against AlpacaBridge 7.0.0-beta.2 (tag `v7.0.0-beta.2`, `dce3971d4`), 2026-12-12: 0 errors, 0 issues, 0 timing issues against the live service (issue #3492; site coordinates redacted in the report).
 
 </details>
 
@@ -705,7 +706,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the ObservingCondi
 - **Sensors**: Temperature, Humidity, Pressure (station pressure, not reduced to sea level) and DewPoint (computed from the first two). The rest answer `PropertyNotImplemented`. `AveragePeriod` is 0 only.
 - **Probes**: the Action `eccoprobes` returns the temperatures and states (ok, missing, uncalibrated) of the three probe ports, 5 to 7. AlpacaBridge only reads the module: calibrate the probes and set the LED in PrimaLuceLab's software.
 - **Read spacing**: the module reads its temperature 1.23 °C low for each read sent within about 1 s of the last one, so the driver keeps reads at least 1.5 s apart: a Refresh or a poll sooner than that serves the last reading.
-- **ConformU**: 4.6.0-rc.1 (build 56430) on a Raspberry Pi (Debian 13, arm64) over localhost, 2026-12-07, an ECCO2 with firmware 2.0 and three probes: 0 errors, 0 issues, 0 timing issues (interface version 2; DeviceState 20 ms).
+- **ConformU**: 4.6.0-rc.1 (build 56430) on a Raspberry Pi (Debian 13, arm64) over localhost, 2026-12-07, an ECCO2 with firmware 2.0 and three probes: 0 errors, 0 issues, 0 timing issues (interface version 2; DeviceState 20 ms). 7.0 re-validation: ConformU 4.6.0 (build 56430) on Linux arm64 against AlpacaBridge 7.0.0-beta.2 (tag `v7.0.0-beta.2`, `dce3971d4`), 2026-12-12: 0 errors, 0 issues, 0 timing issues (issue #3487).
 - **Protocol**: `AlpacaCore/external/PrimaLuceLab/ECCO-protocol.md`.
 
 </details>
@@ -763,7 +764,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device
 - **Connection**: the ARCO has no USB port of its own; it plugs into an ESATTO or SESTO SENSO 3 and shares that unit's USB link with the focuser. A connect is refused while the host unit reports its ARCO port disabled.
 - **Capabilities**: absolute/relative/mechanical moves, halt, Reverse and IRotatorV4 Sync done in the driver (the ARCO's own frame is never moved). The ARCO turns within -180..+180 degrees, so a move across 180 degrees goes the long way round.
 - **Speed**: about 1.3 degrees/s on the tested unit, so a 90 degree move takes about 70 s and a move across 180 degrees up to about 270 s. ConformU's default 60 s rotator timeout (`RotatorTimeout` in `conform.settings`) is too short; the validation run used 300 s.
-- **Tested model**: ARCO 2 on an ESATTO 2" LP, Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1 with `RotatorTimeout` 300: 0 errors, 0 issues, 0 timing issues.
+- **Tested model**: ARCO 2 on an ESATTO 2" LP, Linux arm64 (Raspberry Pi, Debian 13), ConformU 4.6.0-rc.1 with `RotatorTimeout` 300: 0 errors, 0 issues, 0 timing issues. Not yet re-validated on 7.0.0-beta.2: its run there gives 7 issues, issue #3598.
 
 </details>
 
