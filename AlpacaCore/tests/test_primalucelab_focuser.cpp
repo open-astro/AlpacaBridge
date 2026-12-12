@@ -681,7 +681,7 @@ TEST_CASE("PrimaLuceLab scan - finds units by by-id name and raw node, counts a 
     const char* bridge = "CP2102N USB to UART Bridge Controller";
     tree.add_linked_port("ttyUSB4", by_id_unit.slave_path(), "10c4", cp210x, bridge,
                          "usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_A1-if00-port0");
-    tree.add_linked_port("ttyUSB1", raw_unit.slave_path(), "10c4", cp210x, bridge);
+    tree.add_linked_port("ttyUSB12", raw_unit.slave_path(), "10c4", cp210x, bridge);
     tree.add_linked_port("ttyUSB2", foreign.slave_path(), "10c4", cp210x, bridge);
     tree.add_linked_port("ttyUSB3", session.slave_path(), "10c4", cp210x, bridge);
     tree.add_linked_port("ttyUSB5", held.slave_path(), "10c4", cp210x, bridge);

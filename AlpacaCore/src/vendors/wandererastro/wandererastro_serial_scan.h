@@ -12,52 +12,70 @@
 
 #pragma once
 
-// Shared by the four WandererAstro auto-detect scans (cover, rotator, filter
-// wheel, box): how one candidate port a connected device may hold is treated
-// (issue #1202). Private to this vendor's sources.
-
-#include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_port_registry.h>
-
-#include <string>
-#include <vector>
+#include <alpacacore/util/auto_detect.h>
+#include <alpacacore/util/connection_resolver.h>
+#include <alpacacore/util/serial_scan.h>
 
 namespace alpacacore::vendor::wandererastro::detail {
 
-/**
- * @brief Decide whether a scan whose devices connect as @p owner may probe
- *        @p resolved.
- *
- * Returns true for a free port. A port another kind of connected device holds
- * is skipped without being opened. A port a connected device of this same
- * kind holds is not probed either, but gets a placeholder entry in
- * @p results at its scan position (port path and by-id name only), so "the
- * second WandererCover" stays the second one while the first is connected;
- * a driver that picks the placeholder is refused by its link claim, which
- * names the holder.
- */
-template <typename PortInfo>
-bool admit_serial_candidate(const std::string& resolved, const std::string& device_id, const char* owner,
-                            std::vector<PortInfo>& results) {
-    switch (util::serial_candidate_use(resolved, owner)) {
-        case util::SerialCandidateUse::HeldByOther:
-            ALPACA_LOG_DEBUG("WandererAstro",
-                             std::string(owner) + " scan skipped " + resolved + ": held by another connected device");
-            return false;
-        case util::SerialCandidateUse::HeldBySibling: {
-            ALPACA_LOG_DEBUG("WandererAstro", std::string(owner) + " scan kept " + resolved +
-                                                  " in the auto-detect index without probing: a connected " + owner +
-                                                  " holds it");
-            PortInfo held;
-            held.port_path = resolved;
-            held.device_id = device_id;
-            results.push_back(held);
-            return false;
-        }
-        case util::SerialCandidateUse::Free:
-            break;
+// Each wrapper retains its own identification handshake. Connected siblings keep only their path and by-id name.
+template <typename Info>
+std::vector<Info> scan_ports(const catalog::AttachedDeviceRoots& roots, const char* owner,
+                             const std::vector<std::string>& tokens,
+                             bool (*matches)(const std::string&, const std::optional<util::UsbTtyDescriptor>&),
+                             bool (*probe)(const std::string&, Info&)) {
+    const auto identify = [probe](const std::string& path) -> std::optional<Info> {
+        Info info;
+        if (!probe(path, info)) return std::nullopt;
+        ALPACA_LOG_INFO("WandererAstro", "Found " + info.model + " on " + path + " (firmware " +
+                                             std::to_string(info.firmware_version) + ")");
+        return info;
+    };
+    std::vector<Info> ports;
+    for (auto& match : util::scan_serial_ports<Info>(roots, {owner, tokens, matches, owner, identify})) {
+        auto& port = ports.emplace_back(std::move(match.info).value_or(Info{}));
+        port.port_path = std::move(match.path);
+        port.device_id = std::move(match.by_id_name);
     }
-    return true;
+    return ports;
+}
+
+template <typename Config, typename Info>
+Config select_port(const std::vector<Info>& ports, int index, const char* device, const char* label) {
+    if (ports.empty()) {
+        throw AlpacaException(util::serial_auto_detect_failed_message(device), AlpacaError::NotConnected);
+    }
+    if (index < 0 || static_cast<std::size_t>(index) >= ports.size()) {
+        throw AlpacaException(std::string(label) + " index " + std::to_string(index) + " out of range (detected " +
+                                  std::to_string(ports.size()) + ")",
+                              AlpacaError::NotConnected);
+    }
+    const auto& port = ports[static_cast<std::size_t>(index)];
+    ALPACA_LOG_INFO("WandererAstro", "Auto-detected " + port.model + " at " + port.port_path);
+    return Config{.serial_port = port.port_path};
+}
+
+template <typename Protocol, typename Config>
+std::string connect_serial(Protocol& protocol, Config& config, bool& resolved,
+                           const util::ConnectionResolver<Config>& resolver) {
+    std::string model;
+    util::connect_resolved(
+        config, resolved, resolver,
+        [&](const Config& endpoint) {
+            try {
+                model = protocol.connect(endpoint);
+            } catch (const AlpacaException& error) {
+                if (resolver && util::serial_endpoint_stale(endpoint.serial_port)) {
+                    // connect_resolved marks even a sibling placeholder resolved before the link claim.
+                    // Once refused, that unprobed port must not bypass index selection on a later attempt.
+                    resolved = false;
+                    throw util::StaleEndpoint(error.what(), error.error_code());
+                }
+                throw;
+            }
+        },
+        "WandererAstro");
+    return model;
 }
 
 }  // namespace alpacacore::vendor::wandererastro::detail

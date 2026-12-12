@@ -11,7 +11,6 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
-#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_covercalibrator_driver.h>
@@ -26,6 +25,8 @@
 #include <optional>
 #include <string>
 #include <thread>
+
+#include "wandererastro_serial_scan.h"
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -49,11 +50,12 @@ public:
 
     enum class CoverTarget : std::uint8_t { None, Opening, Closing };
 
-    WandererCoverCalibratorDriver(int device_number, ConnectionConfig config,
-                                  util::TaskClock& clock = util::default_task_clock())
+    WandererCoverCalibratorDriver(int device_number, ConnectionConfig config, util::TaskClock& clock,
+                                  util::ConnectionResolver<ConnectionConfig> resolver = {})
         : AsyncConnectable("WandererAstro"),
           device_number_(device_number),
           config_(std::move(config)),
+          resolver_(std::move(resolver)),
           connected_(false),
           protocol_(clock),
           clock_(clock) {}
@@ -158,34 +160,14 @@ public:
             if (connected_.load()) {
                 teardown();  // a lost link: drop it before reconnecting, never reopen it as it was
             }
-            // Resolve an auto-detect request here (on the background connection
-            // thread), not at registration: enumerate the ports and pick the
-            // requested match. A local copy keeps config_ as the durable intent
-            // so a later reconnect re-scans (robust to the device moving ports).
-            ConnectionConfig effective = config_;
-            if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {
-                auto ports = enumerate_wanderer_ports();
-                if (ports.empty()) {
-                    throw AlpacaException(util::serial_auto_detect_failed_message("WandererCover"),
-                                          AlpacaError::NotConnected);
-                }
-                if (effective.auto_detect_index >= static_cast<int>(ports.size())) {
-                    throw AlpacaException("Cover index " + std::to_string(effective.auto_detect_index) +
-                                              " out of range (detected " + std::to_string(ports.size()) + ")",
-                                          AlpacaError::NotConnected);
-                }
-                const auto& port = ports[static_cast<std::size_t>(effective.auto_detect_index)];
-                ALPACA_LOG_INFO("WandererAstro", "Auto-detected " + port.model + " at " + port.port_path);
-                effective.serial_port = port.port_path;
-            }
             // A saved serial entry with no port (#508 item 1) is registered so it stays listed;
             // refuse here, in words an operator can act on, instead of opening "".
-            if (effective.serial_port.empty()) {
+            if (!resolver_ && config_.serial_port.empty()) {
                 throw AlpacaException(
                     "WandererCover: portPath is required when connectionType is 'serial' (or use 'auto').",
                     AlpacaError::NotConnected);
             }
-            const std::string model = protocol_.connect(effective);
+            const std::string model = detail::connect_serial(protocol_, config_, resolved_, resolver_);
             unlisted_model_.store(model.rfind("WandererCoverV4", 0) != 0);
             if (unlisted_model_.load()) {
                 ALPACA_LOG_WARN("WandererAstro", "Cover reports an unlisted model '" + model + "'; unvalidated");
@@ -503,6 +485,8 @@ private:
 
     int device_number_;
     ConnectionConfig config_;
+    util::ConnectionResolver<ConnectionConfig> resolver_;
+    bool resolved_ = false;
     std::atomic<bool> unlisted_model_{false};
     std::atomic<bool> connected_;
     WandererProtocolWrapper protocol_;
@@ -530,16 +514,14 @@ std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator(int 
     return std::make_unique<WandererCoverCalibratorDriver>(device_number, std::move(config), clock);
 }
 
-std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_index(int device_number,
-                                                                                     int cover_index) {
-    // Defer the (blocking) port scan to connect time, which runs on the driver's
-    // background connection thread. Doing it here would block the caller — the
-    // HTTP handler thread at device registration — for up to ~2.5s per candidate
-    // port while every already-registered device is unreachable.
-    ConnectionConfig config;
-    config.type = ConnectionType::Serial;
-    config.auto_detect_index = cover_index;
-    return std::make_unique<WandererCoverCalibratorDriver>(device_number, std::move(config));
+std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_index(
+    int device_number, int cover_index, const catalog::AttachedDeviceRoots& roots) {
+    auto resolve = [cover_index, roots] {
+        return detail::select_port<ConnectionConfig>(enumerate_wanderer_ports(roots), cover_index, "WandererCover",
+                                                     "Cover");
+    };
+    return std::make_unique<WandererCoverCalibratorDriver>(device_number, ConnectionConfig{},
+                                                           util::default_task_clock(), std::move(resolve));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CoverCalibratorDriver& driver) {

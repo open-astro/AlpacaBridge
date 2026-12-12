@@ -11,7 +11,6 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
-#include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/pointing.h>
@@ -26,6 +25,8 @@
 #include <optional>
 #include <string>
 
+#include "wandererastro_serial_scan.h"
+
 namespace alpacacore::vendor::wandererastro {
 
 class WandererRotatorDriver : public RotatorDriver, protected alpacacore::AsyncConnectable {
@@ -33,11 +34,12 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    WandererRotatorDriver(int device_number, RotatorConnectionConfig config,
-                          util::TaskClock& clock = util::default_task_clock())
+    WandererRotatorDriver(int device_number, RotatorConnectionConfig config, util::TaskClock& clock,
+                          util::ConnectionResolver<RotatorConnectionConfig> resolver = {})
         : AsyncConnectable("WandererAstro"),
           device_number_(device_number),
           config_(std::move(config)),
+          resolver_(std::move(resolver)),
           connected_(false),
           protocol_(clock) {}
 
@@ -146,34 +148,14 @@ public:
             if (connected_.load()) {
                 teardown();  // a lost link: join the monitor and drop it before reconnecting
             }
-            // Resolve an auto-detect request here (on the background connection
-            // thread), not at registration: enumerate the ports and pick the
-            // requested match. A local copy keeps config_ as the durable intent
-            // so a later reconnect re-scans (robust to the device moving ports).
-            RotatorConnectionConfig effective = config_;
-            if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {
-                auto ports = enumerate_wanderer_rotator_ports();
-                if (ports.empty()) {
-                    throw AlpacaException(util::serial_auto_detect_failed_message("WandererRotator"),
-                                          AlpacaError::NotConnected);
-                }
-                if (effective.auto_detect_index >= static_cast<int>(ports.size())) {
-                    throw AlpacaException("Rotator index " + std::to_string(effective.auto_detect_index) +
-                                              " out of range (detected " + std::to_string(ports.size()) + ")",
-                                          AlpacaError::NotConnected);
-                }
-                const auto& port = ports[static_cast<std::size_t>(effective.auto_detect_index)];
-                ALPACA_LOG_INFO("WandererAstro", "Auto-detected " + port.model + " at " + port.port_path);
-                effective.serial_port = port.port_path;
-            }
             // A saved serial entry with no port (#508 item 1) is registered so it stays listed;
             // refuse here, in words an operator can act on, instead of opening "".
-            if (effective.serial_port.empty()) {
+            if (!resolver_ && config_.serial_port.empty()) {
                 throw AlpacaException(
                     "WandererAstro rotator: portPath is required when connectionType is 'serial' (or use 'auto').",
                     AlpacaError::NotConnected);
             }
-            const std::string model = protocol_.connect(effective);
+            const std::string model = detail::connect_serial(protocol_, config_, resolved_, resolver_);
             unlisted_model_.store(model.rfind("WandererRotatorMini", 0) != 0);
             if (unlisted_model_.load()) {
                 ALPACA_LOG_WARN("WandererAstro",
@@ -378,6 +360,8 @@ private:
 
     int device_number_;
     RotatorConnectionConfig config_;
+    util::ConnectionResolver<RotatorConnectionConfig> resolver_;
+    bool resolved_ = false;
     std::atomic<bool> unlisted_model_{false};
     std::atomic<bool> connected_;
     WandererRotatorProtocolWrapper protocol_;
@@ -402,12 +386,14 @@ std::unique_ptr<RotatorDriver> create_wandererastro_rotator(int device_number, c
     return std::make_unique<WandererRotatorDriver>(device_number, std::move(config), clock);
 }
 
-std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_number, int rotator_index) {
-    // Defer the (blocking) port scan to connect time, which runs on the driver's
-    // background connection thread — never on the HTTP registration thread.
-    RotatorConnectionConfig config;
-    config.auto_detect_index = rotator_index;
-    return std::make_unique<WandererRotatorDriver>(device_number, std::move(config));
+std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_number, int rotator_index,
+                                                                     const catalog::AttachedDeviceRoots& roots) {
+    auto resolve = [rotator_index, roots] {
+        return detail::select_port<RotatorConnectionConfig>(enumerate_wanderer_rotator_ports(roots), rotator_index,
+                                                            "WandererRotator", "Rotator");
+    };
+    return std::make_unique<WandererRotatorDriver>(device_number, RotatorConnectionConfig{}, util::default_task_clock(),
+                                                   std::move(resolve));
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver) {

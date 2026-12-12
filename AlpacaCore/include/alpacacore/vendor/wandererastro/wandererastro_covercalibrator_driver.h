@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/covercalibrator_driver.h>
 #include <alpacacore/util/task_clock.h>
 
@@ -47,10 +48,11 @@ std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator(
  *
  * @param device_number Alpaca device number
  * @param cover_index 0-based index into the list of detected covers
+ * @param roots Device and sysfs roots for serial discovery
  * @return Unique pointer to CoverCalibrator driver
  */
-std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_index(int device_number,
-                                                                                     int cover_index = 0);
+std::unique_ptr<CoverCalibratorDriver> create_wandererastro_covercalibrator_by_index(
+    int device_number, int cover_index = 0, const catalog::AttachedDeviceRoots& roots = {});
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).

@@ -26,6 +26,7 @@
 #include <utility>
 
 #include "primalucelab_json.h"
+#include "primalucelab_scan.h"
 #include "primalucelab_transport.h"
 
 namespace alpacacore::vendor::primalucelab {
@@ -87,8 +88,9 @@ bool alto_raw_node_matches(const util::UsbTtyDescriptor& descriptor) {
 }  // namespace
 
 std::vector<PrimaLucePortInfo> enumerate_primalucelab_alto_ports(const catalog::AttachedDeviceRoots& roots) {
-    return detail::scan_ports(roots, {kAltoOwner, &primalucelab_alto_usb_tokens(), alto_raw_node_matches,
-                                      "a PrimaLuceLab ALTO", probe_primalucelab_alto_port});
+    return detail::scan_primaluce_ports<PrimaLucePortInfo>(roots, kAltoOwner, primalucelab_alto_usb_tokens(),
+                                                           alto_raw_node_matches, "a PrimaLuceLab ALTO",
+                                                           probe_primalucelab_alto_port);
 }
 
 class AltoLink::Impl {

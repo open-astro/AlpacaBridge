@@ -80,6 +80,7 @@ set(TEST_SOURCES
     test_serial_by_id_scan.cpp
     test_serial_link.cpp
     test_serial_read.cpp
+    test_serial_scan.cpp
     test_mount_read_until_hangup.cpp
     test_mount_tcp_hangup.cpp
     # A Disconnect cancels a pending mount TCP connect (#2712); vendor cases compile in with their vendor.

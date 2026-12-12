@@ -17,8 +17,6 @@
 // link (PrimaLuceLink: ESATTO, SESTO SENSO 3 and the ARCO) and the ALTO link each own one and add their own
 // identity checks and commands on top. Private to the PrimaLuceLab vendor.
 
-#include <alpacacore/catalog/attached_devices.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
 #include <functional>
@@ -27,7 +25,6 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 #include "primalucelab_json.h"
 
@@ -68,22 +65,6 @@ std::string strip_markers(std::string line);
 
 /// MODNAME of the unit on @p port_path, read under a probe claim for @p owner (two tries), or nullopt.
 std::optional<std::string> probe_modname(const std::string& port_path, const char* owner);
-
-/// What one product's auto-detect looks for.
-struct ScanSpec {
-    const char* owner;                       // the probe and sibling owner name
-    const std::vector<std::string>* tokens;  // by-id name tokens
-    // The raw-node filter: the caller's usb_tty_descriptor_matches() over its own <x>_usb_tokens(), so the catalog's
-    // USB identity and the scan read one list (#2312, check_docs_drift.py check 29).
-    std::function<bool(const util::UsbTtyDescriptor&)> raw_node_matches;
-    const char* what;  // "a PrimaLuceLab focuser": the probe log line's object
-    std::function<bool(const std::string& port_path, std::string& modname)> probe;  // true for this product
-};
-
-/// Candidates from /dev/serial/by-id and raw /dev/ttyUSB*/ttyACM*, probed concurrently (issue #218). A port a
-/// connected link of the same owner holds keeps its place without a probe (decision 0017 rule 3); a port another
-/// kind of device holds is skipped.
-std::vector<PrimaLucePortInfo> scan_ports(const catalog::AttachedDeviceRoots& roots, const ScanSpec& spec);
 
 /**
  * @brief One open PrimaLuceLab serial port and its exchanges.

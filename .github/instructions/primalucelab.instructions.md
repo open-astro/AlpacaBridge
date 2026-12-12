@@ -91,9 +91,11 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   probe whose `St` bits are not clear. Fake: `tests/fake_primalucelab_ecco.h`; cases: `test_primalucelab_ecco.cpp`
   (in `alpacacore_primalucelab_tests`).
 - **Request handling** (`primalucelab_transport.{h,cpp}`, private): the framing, the marker and `ERR:` handling, the
-  400 ms get retry, the two-key status get, the command answers and the concurrent port scan, shared by the focuser
+  400 ms get retry, the two-key status get, and the command answers, shared by the focuser
   session, the ALTO link and the GIOTTO link. Each user passes its own names (owner, device, noun), so every error
   and log line names the device it is about. A change there is a change to every device: run every test file.
+- **Serial scans** use `primalucelab_scan.h` for the focuser, ALTO, GIOTTO and ECCO. Each supplies its own
+  probe and owner. A connected sibling carries an empty model and retains its position.
 - **ALTO** (`primalucelab_alto_{link,driver}.cpp`): protocol summary, sources and what is unconfirmed in
   `AlpacaCore/external/PrimaLuceLab/ALTO-protocol.md` (INDI `alto.cpp` and the ALTO manual; no vendor driver read).
   A CoverCalibrator with a cover and no calibrator: the calibrator members check the connection, then answer

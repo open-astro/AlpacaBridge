@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/task_clock.h>
 
@@ -52,9 +53,11 @@ std::unique_ptr<SwitchDriver> create_wandererastro_box_switch(int device_number,
  *
  * @param device_number Alpaca device number
  * @param box_index 0-based index into the list of detected boxes
+ * @param roots Device and sysfs roots for serial discovery
  * @return Unique pointer to switch driver
  */
-std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int device_number, int box_index = 0);
+std::unique_ptr<SwitchDriver> create_wandererastro_box_switch_by_index(int device_number, int box_index = 0,
+                                                                       const catalog::AttachedDeviceRoots& roots = {});
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).

@@ -49,10 +49,9 @@ inline constexpr int kBoxCalibratedPowerMinFirmware = 20240216;
  * its full status frame continuously, so identification is passive.
  */
 struct BoxConnectionConfig {
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"
     int baud_rate = 19200;    // WandererBox fixed protocol baud
     int serial_timeout_s = 3;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
 };
 
 /**
@@ -111,17 +110,13 @@ struct BoxState {
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86)
  * and listens on each for the streamed status frame, accepting ports whose
- * identity token starts with "ZXWBPro". Falls back to /dev/ttyUSB0..9 if
- * /dev/serial/by-id is absent. Fully passive — nothing is written to a
+ * identity token starts with "ZXWBPro".
+ * Also checks matching raw ttyUSB and ttyACM nodes. Fully passive — nothing is written to a
  * candidate port.
  *
  * @return Vector of detected WandererBox Pro V3 ports
  */
-std::vector<BoxPortInfo> enumerate_wandererbox_ports();
-
-/// Test seam for enumerate_wandererbox_ports(): @p roots is where the scan looks. A default-constructed value
-/// restores the real paths.
-void set_wandererbox_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+std::vector<BoxPortInfo> enumerate_wandererbox_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a WandererBox adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

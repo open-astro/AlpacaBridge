@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "primalucelab_json.h"
+#include "primalucelab_scan.h"
 #include "primalucelab_transport.h"
 
 namespace alpacacore::vendor::primalucelab {
@@ -145,8 +146,9 @@ bool focuser_raw_node_matches(const util::UsbTtyDescriptor& descriptor) {
 }  // namespace
 
 std::vector<PrimaLucePortInfo> enumerate_primalucelab_ports(const catalog::AttachedDeviceRoots& roots) {
-    return detail::scan_ports(roots, {kSerialOwner, &primalucelab_usb_tokens(), focuser_raw_node_matches,
-                                      "a PrimaLuceLab focuser", probe_primalucelab_port});
+    return detail::scan_primaluce_ports<PrimaLucePortInfo>(roots, kSerialOwner, primalucelab_usb_tokens(),
+                                                           focuser_raw_node_matches, "a PrimaLuceLab focuser",
+                                                           probe_primalucelab_port);
 }
 
 // The focuser's connect checks on top of the shared request handling (detail::Transport).

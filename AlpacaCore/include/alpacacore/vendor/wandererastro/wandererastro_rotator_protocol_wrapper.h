@@ -40,10 +40,9 @@ inline constexpr int kRotatorMiniLatestFirmware = 20261025;
  * is separate and the serial link stays up even when motor power is absent.
  */
 struct RotatorConnectionConfig {
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"
     int baud_rate = 19200;    // WandererRotator fixed protocol baud
     int serial_timeout_s = 3;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
 };
 
 /**
@@ -88,25 +87,21 @@ struct RotatorState {
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
  * probes each with the handshake command ("1500001") and accepts ports whose
- * reply token starts with "WandererRotator" (any version of the product). Falls
- * back to /dev/ttyUSB0..9 if /dev/serial/by-id is absent.
+ * reply token starts with "WandererRotator" (any version of the product).
+ * Also checks matching raw ttyUSB and ttyACM nodes.
  *
  * @return Vector of detected WandererRotator ports
  */
-std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports();
+std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Wanderer rotator adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
 /// for the attacheddevices listing (#2312), so the two read one list.
 const std::vector<std::string>& wanderer_rotator_usb_tokens();
 
-/// Test seam for enumerate_wanderer_rotator_ports(): @p roots is where the scan looks. A default-constructed value
-/// restores the real paths.
-void set_wanderer_rotator_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
-
 namespace detail {
 /**
- * @brief Why the raw /dev/ttyUSBn pass of enumerate_wanderer_rotator_ports()
+ * @brief Why the raw ttyUSB and ttyACM pass of enumerate_wanderer_rotator_ports()
  *        skips a node whose USB descriptor read gave @p descriptor, or
  *        std::nullopt to probe it (issue #2212).
  *

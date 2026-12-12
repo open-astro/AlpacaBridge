@@ -41,10 +41,9 @@ inline constexpr int kFilterWheelMinFirmware = 20260124;
  * absent, but moves do nothing.
  */
 struct FilterWheelConnectionConfig {
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"
     int baud_rate = 19200;    // Wanderer filter wheel fixed protocol baud
     int serial_timeout_s = 5;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
 };
 
 /**
@@ -82,16 +81,12 @@ struct FilterWheelStatus {
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
  * then listens passively on each for the continuously-streamed status frame,
- * accepting a port whose model token starts with "WSFW". Falls back to
- * /dev/ttyUSB0..9 if /dev/serial/by-id is absent.
+ * accepting a port whose model token starts with "WSFW".
+ * Also checks matching raw ttyUSB and ttyACM nodes.
  *
  * @return Vector of detected Wanderer filter wheel ports
  */
-std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports();
-
-/// Test seam for enumerate_wanderer_filterwheel_ports(): @p roots is where the scan looks. A default-constructed
-/// value restores the real paths.
-void set_wanderer_filterwheel_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Wanderer filter wheel adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

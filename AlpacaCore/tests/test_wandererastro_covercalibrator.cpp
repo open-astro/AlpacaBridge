@@ -288,6 +288,7 @@ TEST_CASE("WandererAstro CoverCalibrator Driver - Connect with empty serial port
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 
+#include "fake_usb_serial_tree.h"
 #include "wandererastro_serial_ownership_helpers.h"
 
 // #2204: Falsified by: wandererastro_protocol_wrapper.cpp kModelPrefix naming only the V4 cover.
@@ -565,23 +566,20 @@ TEST_CASE("WandererAstro Cover scan - discovery resumes after an overlong status
           "[wandererastro][covercalibrator][autodetect]") {
     using namespace std::chrono_literals;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
     alpacacore::test::FakeSerialStreamer cover(std::string(257, 'x') + kCoverFrame, 20ms);
     tree.add_linked_port("ttyUSB0", cover.slave_path(), "1a86", "", "USB Serial");
 
-    const auto found = wanderer::enumerate_wanderer_ports();
+    const auto found = wanderer::enumerate_wanderer_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(found[0].port_path == cover.slave_path());
     CHECK(found[0].firmware_version == 20240301);
 }
 
-// Falsified by: wandererastro_protocol_wrapper.cpp enumerate_wanderer_ports() not adding a by-id port to `probed`,
-// so its raw node is probed again and the cover is listed twice.
+// Falsified by: serial_scan.h ignoring raw ttyUSB nodes above 9 or probing a by-id port again as a raw node.
 TEST_CASE("WandererAstro Cover scan - lists covers by-id and by raw node and skips what it must not open",
           "[wandererastro][covercalibrator][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
     std::string max_line = "WandererCoverV4ProA20240301A100000.0A270000.0A100000.0A12.5A0A0A0";
     max_line.resize(256, 'A');
     max_line += '\n';
@@ -603,7 +601,6 @@ TEST_CASE("WandererAstro Cover scan - lists covers by-id and by raw node and ski
     tree.add_by_id_link("usb-1a86_USB_Serial_gone-if00", (tree.dev() / "ttyUSB_gone").string());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00", unnamed.slave_path());
     // Raw nodes: another cover; an FTDI adapter; a wheel; a port another kind holds; one a connected cover holds.
-    // Both endpoints respond, but the raw fallback stops before ttyUSB10.
     tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB2.0-Serial");
     tree.add_linked_port("ttyUSB10", unnamed.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB3", ftdi.slave_path(), "0403", "FTDI", "FT232R USB UART");
@@ -624,9 +621,11 @@ TEST_CASE("WandererAstro Cover scan - lists covers by-id and by raw node and ski
                 probed_dangling.store(true);
             }
         });
-    const auto found = wanderer::enumerate_wanderer_ports();
+    const auto found = wanderer::enumerate_wanderer_ports(tree.roots());
     CHECK_FALSE(probed_dangling.load());
-    REQUIRE(found.size() == 3);
+    REQUIRE(found.size() == 4);
+    CHECK(found[3].port_path == unnamed.slave_path());
+    CHECK(found[3].device_id.empty());
     CHECK(found[0].port_path == by_id.slave_path());
     CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
     CHECK(found[0].model == "WandererCoverV4Pro");
@@ -648,7 +647,6 @@ TEST_CASE("WandererAstro Cover scan - a transient read error does not end the pr
           "[wandererastro][covercalibrator][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
     alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
     tree.add_linked_port("ttyUSB0", cover.slave_path(), "1a86", "", "USB Serial");
 
@@ -665,7 +663,7 @@ TEST_CASE("WandererAstro Cover scan - a transient read error does not end the pr
         return ::read(fd, buffer, size);
     })};
 
-    const auto found = wanderer::enumerate_wanderer_ports();
+    const auto found = wanderer::enumerate_wanderer_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(reads.load() > 2);
     CHECK(found[0].port_path == cover.slave_path());
@@ -692,7 +690,6 @@ TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read unt
           "[wandererastro][covercalibrator][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
     // A line that is no status keeps the probe reading, so the first counted read says it is past open().
     alpacacore::test::FakeSerialStreamer cover("noise\n", std::chrono::milliseconds(20));
     const std::string port = cover.slave_path();
@@ -705,7 +702,7 @@ TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read unt
     } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
 
     const auto started = std::chrono::steady_clock::now();
-    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_ports(); });
+    auto scan = std::async(std::launch::async, [&tree] { return wanderer::enumerate_wanderer_ports(tree.roots()); });
     // Not the registry claim: a cut between the claim and open() leaves the probe nothing to read.
     REQUIRE(wait_until([] { return g_cover_probe_reads.load() > 0; }, std::chrono::seconds(5)));
     cover.sever_link();  // every later read of the probe fails with EIO
@@ -721,7 +718,6 @@ TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read at 
           "[wandererastro][covercalibrator][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
     // A line that is no status keeps the probe reading, so the first counted read says it is past open().
     alpacacore::test::FakeSerialStreamer cover("noise\n", std::chrono::milliseconds(20));
     const std::string port = cover.slave_path();
@@ -733,7 +729,7 @@ TEST_CASE("WandererAstro Cover scan - a port that hangs up mid-probe is read at 
         ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
     } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
 
-    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_ports(); });
+    auto scan = std::async(std::launch::async, [&tree] { return wanderer::enumerate_wanderer_ports(tree.roots()); });
     // Not the registry claim: a cut between the claim and open() leaves the probe nothing to read.
     REQUIRE(wait_until([] { return g_cover_probe_reads.load() > 0; }, std::chrono::seconds(5)));
     cover.sever_link();
@@ -749,7 +745,6 @@ TEST_CASE("WandererAstro Cover scan - a read error that persists is retried at a
           "[wandererastro][covercalibrator][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
     alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
     tree.add_linked_port("ttyUSB0", cover.slave_path(), "1a86", "", "USB Serial");
     g_cover_probe_reads.store(0);
@@ -759,29 +754,27 @@ TEST_CASE("WandererAstro Cover scan - a read error that persists is retried at a
         ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
     } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
 
-    CHECK(wanderer::enumerate_wanderer_ports().empty());
+    CHECK(wanderer::enumerate_wanderer_ports(tree.roots()).empty());
     CHECK(g_cover_probe_reads.load() > 5);
     CHECK(g_cover_probe_reads.load() < 200);
 }
 
-// Falsified by: wandererastro_covercalibrator_driver.cpp set_connected not assigning the auto-detected port to
-// effective.serial_port, so the connect refuses an empty portPath.
+// Falsified by: dropping ttyACM nodes in serial_scan.h or ignoring the requested index in select_port().
 TEST_CASE("WandererAstro CoverCalibrator Driver - auto-detect picks the indexed cover and names what it found",
           "[wandererastro][covercalibrator][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
-    auto none = wanderer::create_wandererastro_covercalibrator_by_index(0, 0);
+    auto none = wanderer::create_wandererastro_covercalibrator_by_index(0, 0, tree.roots());
     none->connect();
     REQUIRE(alpacacore::test::wait_connect_task_done(*none));
     CHECK(none->get_last_connect_error().find("No WandererCover found on any serial port.") != std::string::npos);
     CHECK_FALSE(none->get_connected());
 
     alpacacore::test::FakeSerialStreamer cover(kCoverFrame, std::chrono::milliseconds(20));
-    tree.add_linked_port("ttyUSB0", cover.slave_path(), "1a86", "", "USB Serial");
-    auto second = wanderer::create_wandererastro_covercalibrator_by_index(0, 1);
+    tree.add_linked_port("ttyACM12", cover.slave_path(), "1a86", "", "USB Serial");
+    auto second = wanderer::create_wandererastro_covercalibrator_by_index(0, 1, tree.roots());
     CHECK(alpaca_error_message([&] { second->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
           "Cover index 1 out of range (detected 1)");
-    auto first = wanderer::create_wandererastro_covercalibrator_by_index(0, 0);
+    auto first = wanderer::create_wandererastro_covercalibrator_by_index(0, 0, tree.roots());
     first->set_connected(true);
     CHECK(first->get_connected());
     CHECK(alpacacore::util::is_serial_port_in_use(cover.slave_path()));
@@ -1436,13 +1429,12 @@ TEST_CASE("WandererAstro Cover scan - a line stream that never goes quiet ends t
           "[wandererastro][covercalibrator][autodetect]") {
     using namespace std::chrono_literals;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
     std::string flood;
     while (flood.size() < 256 * 1024) flood += "garbage\n";
     alpacacore::test::FakeSerialStreamer cover(flood, 0ms);
     tree.add_linked_port("ttyUSB0", cover.slave_path(), "1a86", "", "USB Serial");
 
-    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_ports(); });
+    auto scan = std::async(std::launch::async, [&tree] { return wanderer::enumerate_wanderer_ports(tree.roots()); });
     const bool ended = scan.wait_for(20s) == std::future_status::ready;
     if (!ended) cover.sever_link();  // unblock the hung probe so the case can fail instead of hanging
     CHECK(ended);

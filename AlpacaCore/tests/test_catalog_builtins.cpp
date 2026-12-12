@@ -58,9 +58,10 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_protocol_wrapper.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_rotator_protocol_wrapper.h>
 
+#include "../src/catalog/builtin_descriptors.h"
 #include "fake_serial_streamer.h"
+#include "fake_usb_serial_tree.h"
 #include "fake_wandererastro_rotator.h"
-#include "wandererastro_serial_ownership_helpers.h"
 #endif
 
 #ifdef ALPACACORE_ENABLE_IOPTRON
@@ -3993,15 +3994,11 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the WandererAstro 
 TEST_CASE("Builtin catalog - WandererAstro serial factories connect on the configured ports",
           "[catalog][wandererastro][unit][fake]") {
     using alpacacore::test::FakeSerialStreamer;
-    using alpacacore::test::wanderer::ScopedScanRoots;
-    namespace wanderer = alpacacore::vendor::wandererastro;
     // If the factory accidentally auto-detects, its scan stays in this empty tree.
     const alpacacore::test::FakeUsbSerialTree tree;
-    const ScopedScanRoots cover_roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
-    const ScopedScanRoots rotator_roots(wanderer::set_wanderer_rotator_scan_roots_for_testing, tree);
-    const ScopedScanRoots wheel_roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing, tree);
-    const ScopedScanRoots box_roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
-    const DeviceCatalog catalog = builtin_catalog();
+    DeviceCatalog catalog;
+    register_wandererastro_schema(catalog);
+    register_wandererastro_factory(catalog, tree.roots());
     const auto check_port = [&](const DeviceKey& key, const std::string& port) {
         CAPTURE(key.type, port);
         DeviceConfig serial;
@@ -4039,14 +4036,10 @@ TEST_CASE("Builtin catalog - WandererAstro serial factories connect on the confi
 TEST_CASE("Builtin catalog - WandererAstro auto factories keep the selected index",
           "[catalog][wandererastro][unit][fake]") {
     using alpacacore::test::FakeSerialStreamer;
-    using alpacacore::test::wanderer::ScopedScanRoots;
-    namespace wanderer = alpacacore::vendor::wandererastro;
     alpacacore::test::FakeUsbSerialTree tree;
-    const ScopedScanRoots cover_roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
-    const ScopedScanRoots rotator_roots(wanderer::set_wanderer_rotator_scan_roots_for_testing, tree);
-    const ScopedScanRoots wheel_roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing, tree);
-    const ScopedScanRoots box_roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
-    const DeviceCatalog catalog = builtin_catalog();
+    DeviceCatalog catalog;
+    register_wandererastro_schema(catalog);
+    register_wandererastro_factory(catalog, tree.roots());
     const auto check_index = [&](const DeviceKey& key, std::string_view field, const auto& first, const auto& second) {
         tree.add_linked_port("ttyUSB0", first.slave_path(), "1a86", "", "USB Serial", "usb-CH340-first");
         tree.add_linked_port("ttyUSB1", second.slave_path(), "1a86", "", "USB Serial", "usb-CH340-second");
