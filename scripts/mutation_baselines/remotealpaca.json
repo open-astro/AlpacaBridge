@@ -337,22 +337,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 217,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!connected && record_disconnect_if_connect_in_flight(proxy_.connected_flag().load())) {",
-    "classification": "skipped-gap",
-    "reason": "Real gap, skipped: With connected_now forced true, record_disconnect_if_connect_in_flight returns false (async_connectable.h:287) even when the camera is not connected. A sync set_connected(false) during an in-flight connect on a disconnected camera then runs proxy_.disconnect() (camera_driver.cpp:229) instead of skipping. proxy_.disconnect() clears loss_text_ and resets state_ (upstream_proxy.h:339-342), so after a lost link get_link_fault() becomes empty. In the original the text is kept: the skipped Disconnect never reaches the proxy, and the task drops its connect at line 220. Reachable only with a connect task in flight, which no unit test creates. The [stress] cases (excluded) check only the final Connected state."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 217,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (!connected && record_disconnect_if_connect_in_flight(proxy_.connected_flag().load())) {",
-    "classification": "skipped-gap",
-    "reason": "Real gap, skipped: record_disconnect_if_connect_in_flight(false) returns !false = true whenever conn_task_ == kConnConnect (async_connectable.h:268-288). A sync set_connected(false) on a connected camera with a connect task in flight then returns at camera_driver.cpp:218 and skips its own teardown, leaving it to the task tail. get_connected() is still true when set_connected(false) returns, and no Disconnect has been forwarded yet. Unit tests never have a connect task (sync set_connected only), so conn_task_ is always Idle there. The [stress] helper connected_then_connect_disconnect_settles_disconnected(use_sync=true) (concurrency_stress.h:589-608) only polls for the settled final state, which the deferred tail still reaches."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 227,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.connect([this] { return read_at_connect(); });",
@@ -393,14 +377,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 349,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (ctx.stop_reason() == util::StopReason::Superseded || !self.get_connected() ||",
-    "classification": "skipped-gap",
-    "reason": "Real gap, skipped: Download hold guard (cpp:348-353): with get_connected() forced true, a download body that ends while not connected still sets image_. The disconnect path resets image_ after proxy_.disconnect() (cpp:231), and the Connect store resets it (cpp:846-849) without bumping exposure_serial_. So the only visible case is the #2446 reconnect race: the body finishes after the Connect's store but before connected_ is true. The mutant then holds a pre-reconnect download into the new connection, and the next fast-path read answers it with no call (with the upstream ImageReady true, sample() does not bump the serial). This is the same class as covercalibrator 371:71 and dome 392:71 (real-gap). The camera has no caller-hook seam (only command_hook_, cpp:515)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 378,
     "mutator": "cxx_remove_void_call",
     "line": "proxy_.require_connected();",
@@ -414,14 +390,6 @@
     "line": "run([this, seconds, light](util::OperationContext& ctx) {",
     "classification": "misreport",
     "reason": "Removing run(...) drops the startexposure PUT and the Exposing write-through. 'Remote Alpaca Camera Driver - StartExposure reads Exposing at once, and only the poll reads ImageReady true' (test_remotealpaca_camera.cpp:264-272) asserts CHECK(rig.upstream.last_start()==\"2.5 false\") and CHECK(c.get_camera_state()==CameraState::Exposing). With no PUT, both fail. Matches telescope 389:9 (a std::function temporary passed to run; the mutant was likely not applied)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 392,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (ctx.stop_reason() == util::StopReason::Superseded || !get_connected()) return;",
-    "classification": "skipped-gap",
-    "reason": "Real gap, skipped: The !get_connected() guard in the StartExposure body (#2446, cpp:392). With it forced off, a body that runs during a reconnect writes Exposing, ImageReady false and PercentCompleted 0 into the Connect's first frame, and bumps exposure_serial_. A Disconnect is serialized behind the command (run_command holds command_order_mutex_, upstream_proxy.h:360-400), and a lost link refuses reads until a Connect, so the reconnect race is the only visible case. Same verdict as covercalibrator 371:71 and dome 392:71. Only OC has the race case, and the camera has no caller hook."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
@@ -649,22 +617,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 691,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (ctx.stop_reason() == util::StopReason::Superseded || !get_connected()) return;",
-    "classification": "skipped-gap",
-    "reason": "Real gap, skipped: The !get_connected() guard in the StartExposure body (#2446, cpp:392). With it forced off, a body that runs during a reconnect writes Exposing, ImageReady false and PercentCompleted 0 into the Connect's first frame, and bumps exposure_serial_. A Disconnect is serialized behind the command (run_command holds command_order_mutex_, upstream_proxy.h:360-400), and a lost link refuses reads until a Connect, so the reconnect race is the only visible case. Same verdict as covercalibrator 371:71 and dome 392:71. Only OC has the race case, and the camera has no caller hook."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 700,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (ctx.stop_reason() == util::StopReason::Superseded || !get_connected()) return;",
-    "classification": "skipped-gap",
-    "reason": "Real gap, skipped: The !get_connected() guard in the StartExposure body (#2446, cpp:392). With it forced off, a body that runs during a reconnect writes Exposing, ImageReady false and PercentCompleted 0 into the Connect's first frame, and bumps exposure_serial_. A Disconnect is serialized behind the command (run_command holds command_order_mutex_, upstream_proxy.h:360-400), and a lost link refuses reads until a Connect, so the reconnect race is the only visible case. Same verdict as covercalibrator 371:71 and dome 392:71. Only OC has the race case, and the camera has no caller hook."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
     "at": 748,
     "mutator": "cxx_assign_const",
     "line": "frame.last_exposure_read = ready && previous->last_exposure_read;",
@@ -711,11 +663,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
-    "at": 883,
+    "at": 887,
     "mutator": "cxx_div_to_mul",
     "line": "if (w <= room / h && w * h <= room / p) cap = w * h * p * kElementBytes + kSlack;",
-    "classification": "skipped-gap",
-    "reason": "`w <= room / h` -> `room * h` only loosens the first overflow guard; no case pushes w*h past the integer range, and the second check still bounds the body. Real gap, skipped"
+    "classification": "equivalent",
+    "reason": "Only the first division changes. Positive int dimensions give w*h < 2^62 and room*h < 2^58 on arm64 (room = 134201344). Neither product wraps. The unchanged w*h <= room/p implies w <= room/h and w <= room*h for p,h >= 1. Both versions choose the same cap."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/remotealpaca_camera_driver.cpp",
@@ -2494,14 +2446,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
-    "at": 188,
-    "mutator": "cxx_remove_void_call",
-    "line": "command_op_.cancel_all_and_join();",
-    "classification": "skipped-gap",
-    "reason": "Real gap, skipped: The mutant removes command_op_.cancel_all_and_join() from UpstreamProxy::disconnect() (upstream_proxy.h:331-349). set_connected(false) does not take command_order_mutex_, so a command body can be running when the Disconnect starts. In the rotator the body's command_hook_ sits before its unchecked PUT (rotator:207-211). The original waits for that body before forwarding the Disconnect. The mutant forwards the upstream Disconnect first, returns, and lets the body's PUT reach the upstream afterwards. The telescope is not affected because its Disconnect stops queue behind running commands (:1105-1112). The dome is masked because checked_put re-checks. No remotealpaca case disconnects while a body is held: the command-hook cases (rotator:375, OC:510-560, covercalibrator:395) only order commands, and the [stress] cases join all callers before their final Disconnect."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
     "at": 242,
     "mutator": "cxx_remove_void_call",
     "line": "require_connected();",
@@ -2518,11 +2462,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",
-    "at": 317,
+    "at": 318,
     "mutator": "cxx_remove_void_call",
     "line": "if (error) std::rethrow_exception(error);",
-    "classification": "skipped-gap",
-    "reason": "Real gap, skipped: With std::rethrow_exception(error) removed at :317, control falls through to the generic 'state poll did not start' throw at :318. Same gap as 317:21: no case checks the probe error's text on a failed first frame."
+    "classification": "misreport",
+    "reason": "Removing std::rethrow_exception(error) by hand fails 'Remote Alpaca Camera Driver - Connect reports the first frame's upstream error'. The generic poll failure omits HTTP status 500 for camerastate. Mull still reports cxx_remove_void_call at this location."
   },
   {
     "file": "AlpacaCore/src/vendors/remotealpaca/upstream_proxy.h",

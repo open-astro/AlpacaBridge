@@ -509,6 +509,10 @@ public:
                      kFirstVersionV3);
     }
 
+    void set_poll_spawn(std::function<std::thread(std::function<void()>)>&& spawn) {
+        proxy_.set_poll_spawn_for_testing(std::move(spawn));
+    }
+
     void set_poll_paused(bool paused) { proxy_.set_poll_paused(paused); }
 
     // Set while no command runs; a command body calls it first, before its call.
@@ -905,6 +909,10 @@ void set_poll_paused_for_testing(CameraDriver& driver, bool paused) {
     if (auto* remote = dynamic_cast<RemoteAlpacaCameraDriver*>(&driver)) {
         remote->set_poll_paused(paused);
     }
+}
+
+void set_poll_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<RemoteAlpacaCameraDriver&>(driver).set_poll_spawn(std::move(spawn));
 }
 
 void set_command_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
