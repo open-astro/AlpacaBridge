@@ -102,7 +102,7 @@ test('renders the release-notes subset and drops the title line', () => {
         '  wrapped onto a second line.',
         '',
         '```sh',
-        'sudo apt update && sudo apt upgrade alpacabridge',
+        'sudo apt update && sudo apt install --only-upgrade alpacabridge',
         '```',
         '',
     ].join('\n');
@@ -112,7 +112,7 @@ test('renders the release-notes subset and drops the title line', () => {
     assert.match(html, /<h5>Read this first<\/h5>/);
     assert.match(html, /<ul>\n<li><strong>First bullet\.<\/strong> Details <a href="https:\/\/example\.org\/x" target="_blank" rel="noopener">here<\/a>\.<\/li>/);
     assert.match(html, /<li>Second bullet wrapped onto a second line\.<\/li>\n<\/ul>/);
-    assert.match(html, /<pre><code>sudo apt update &amp;&amp; sudo apt upgrade alpacabridge<\/code><\/pre>/);
+    assert.match(html, /<pre><code>sudo apt update &amp;&amp; sudo apt install --only-upgrade alpacabridge<\/code><\/pre>/);
 });
 
 test('a second top-level heading is rendered, only the first is the title', () => {
