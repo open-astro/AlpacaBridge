@@ -4118,8 +4118,8 @@ void base_rate(Rig& rig, const char* us_per_step, const char* steps_per_degree) 
 // #2296 leftover: a mount built with a tangent arm (OnStep 4.x, OnStepX) or a sector gear (OnStepX) centres that axis
 // on FindHome, and neither firmware then reports 'H' (4.x MoveTo.ino sets atHome only without a tangent arm; OnStepX
 // Home::request() and guideDone() leave no home state). So that home is not watched: AtHome stays false and no failure
-// is kept. The flags are read once a session, at the first FindHome that sends a home; a reply that is neither '1' nor
-// '0' leaves them unknown, so that home is watched and the next FindHome reads them again.
+// is kept. The flags are read once a session, at connect (#3630); a reply that is neither '1' nor '0' leaves them
+// unknown, so that home is watched and the next FindHome reads them again.
 // A firmware whose version did not read at connect is asked :GXEG# too: only one identified as 4.x has no sector gear.
 // Falsified by: finish_park_or_home_locked() watching every home again (dropping the home_moves_one_axis_ check),
 // read_home_geometry_locked() caching a reply that is neither digit as false (the fourth section), or asking :GXEG#
@@ -4155,7 +4155,7 @@ TEST_CASE("OnStep home watch - a tangent-arm or sector-gear mount's FindHome end
         CHECK_NOTHROW(rig.driver->get_at_home());
         CHECK_NOTHROW(rig.driver->get_slewing());
     }
-    SECTION("a mount without either is still watched, and the flags are read once") {
+    SECTION("a mount without either is still watched, and the flags are read once, at connect") {
         connect_rates(rig, "4.24s");
         show(rig, "NpEW180#");
         rig.driver->find_home();
@@ -4175,7 +4175,9 @@ TEST_CASE("OnStep home watch - a tangent-arm or sector-gear mount's FindHome end
         }
         connect_rates(rig, "4.24s");
         show(rig, "NpEW180#");
+        CHECK(rig.mount->count(":GXEF") == 1);  // the connect read: unknown
         rig.driver->find_home();
+        CHECK(rig.mount->count(":GXEF") == 2);  // FindHome's fallback read: still unknown
         show(rig, "nphEW180#");
         show(rig, "nNpEW180#");  // unknown: watched, as before
         CHECK(contains(thrown_by([&] { (void)rig.driver->get_at_home(); }).second,
@@ -4185,7 +4187,7 @@ TEST_CASE("OnStep home watch - a tangent-arm or sector-gear mount's FindHome end
             rig.mount->gxef = "1";
         }
         rig.driver->find_home();
-        CHECK(rig.mount->count(":GXEF") == 2);
+        CHECK(rig.mount->count(":GXEF") == 3);
         show(rig, "nphEW180#");
         show(rig, "nNpEW180#");  // ended, with no 'H'
         CHECK_NOTHROW(rig.driver->get_at_home());
@@ -4753,31 +4755,93 @@ TEST_CASE("OnStep goto-safety - a stop the driver sends that fails is logged at 
     }
 }
 
-// A tangent-arm flag that does not read (#2296) leaves the home geometry unknown: the home is watched as before, the
-// FindHome goes out, and the next FindHome reads the flags again.
-TEST_CASE("OnStep home watch - a tangent-arm read that fails leaves the home watched",
+// A tangent-arm flag that does not read (#2296) leaves the home geometry unknown at connect (#3630, which never fails
+// the connect): the home is watched as before, FindHome is the fallback that reads the flags again and goes out.
+TEST_CASE("OnStep home watch - a tangent-arm read that fails at connect leaves the home watched",
           "[onstep][telescope][snapshot]") {
     Rig rig;
     {
         std::lock_guard<std::mutex> lock(rig.mount->mutex);
         rig.mount->gxef = std::string(2000, '1');
     }
-    connect_paused(rig);
     LevelCounter logged("Tangent-arm and sector-gear flags not read");
+    connect_paused(rig);
+    CHECK(rig.driver->get_connected());
+    CHECK(logged.info() == 1);  // the connect read
+    CHECK(rig.mount->count(":GXEF#") == 1);
     REQUIRE_NOTHROW(rig.driver->find_home());
-    CHECK(logged.info() == 1);
+    CHECK(logged.info() == 2);  // FindHome's fallback read
+    CHECK(rig.mount->count(":GXEF#") == 2);
     CHECK(rig.mount->count(":hC#") == 1);
-    CHECK(rig.mount->count(":GXEG#") == 0);  // the read ended at :GXEF#
+    CHECK(rig.mount->count(":GXEG#") == 0);  // the reads ended at :GXEF#
 }
 
-// A link lost on that read is the lost link it is: FindHome reports it and sends no :hC#.
-TEST_CASE("OnStep home watch - a tangent-arm read that loses the link fails FindHome",
+// A link lost on the connect read is treated as on the connect's other reads (the pier settings, the status seed):
+// the read itself throws, the connect goes on, and the link check at its end fails it (#1895). Nothing is left
+// connected.
+TEST_CASE("OnStep home watch - a tangent-arm read that loses the link fails the connect",
           "[onstep][telescope][snapshot]") {
     Rig rig;
+    rig.server.hang_up_on(":GXEF#");
+    CHECK_THROWS(rig.driver->set_connected(true));
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
+// FindHome is the fallback when the connect read left the flags unknown (a garbled reply): a link lost on that read
+// is the lost link it is, FindHome reports it and sends no :hC#.
+TEST_CASE("OnStep home watch - FindHome's fallback tangent-arm read that loses the link fails FindHome",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxef = "x";  // neither digit: unknown after the connect
+    }
     connect_paused(rig);
     rig.server.hang_up_on(":GXEF#");
     CHECK(error_code_of([&] { rig.driver->find_home(); }) == alpacacore::AlpacaError::NotConnected);
     CHECK(rig.mount->count(":hC#") == 0);
+}
+
+// #3630: the flags are read at connect, so FindHome sends no bare-digit read (each waits out its timeout; over Wi-Fi
+// the two took 0.75 s and put FindHome past ConformU's 1 s target), and the value read at connect still drives the
+// home watch.
+TEST_CASE("OnStep home watch - FindHome sends no flag reads after a connect that read them",
+          "[onstep][telescope][snapshot]") {
+    Rig rig(false);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxef = "1";
+    }
+    connect_rates(rig);
+    CHECK(rig.mount->count(":GXEF") == 1);
+    show(rig, "NpEW180#");
+    rig.driver->find_home();
+    CHECK(rig.mount->count(":GXEF") == 1);  // unchanged by FindHome
+    CHECK(rig.mount->count(":GXEG") == 0);
+    CHECK(rig.mount->count(":hC#") == 1);
+    show(rig, "nNpEW180#");  // ended with no 'H': not watched, as the tangent arm read at connect says
+    CHECK_NOTHROW(rig.driver->get_at_home());
+    CHECK_FALSE(rig.driver->get_at_home());
+}
+
+// #3630: a reconnect is a new session and reads the flags again.
+TEST_CASE("OnStep home watch - a reconnect reads the flags again", "[onstep][telescope][snapshot]") {
+    Rig rig(false);
+    connect_rates(rig);
+    CHECK(rig.mount->count(":GXEF") == 1);
+    rig.driver->set_connected(false);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxef = "1";
+    }
+    rig.driver->set_connected(true);
+    CHECK(rig.mount->count(":GXEF") == 2);
+    show(rig, "NpEW180#");
+    rig.driver->find_home();
+    CHECK(rig.mount->count(":GXEF") == 2);
+    show(rig, "nNpEW180#");
+    CHECK_FALSE(rig.driver->get_at_home());
+    CHECK_NOTHROW(rig.driver->get_slewing());  // the new value is in use: not watched
 }
 
 // A connect whose status reads all failed leaves a frame with no status (#1895): a slew then reads :GU# itself, goes
