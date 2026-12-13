@@ -354,21 +354,17 @@ bool probe_gemini_pdh_port(const std::string& port_path) {
 
 std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports(const catalog::AttachedDeviceRoots& roots) {
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, gemini_pdh_usb_tokens());
+    };
+    const auto identify = [](const std::string& path) -> std::optional<bool> {
+        if (!probe_pdh_port(path)) return std::nullopt;
+        return true;
+    };
     auto ports = util::scan_serial_ports<bool>(
-        roots, {kSerialOwner, gemini_pdh_usb_tokens(),
-                [](const std::string&, const auto& descriptor) {
-                    return descriptor && util::usb_tty_descriptor_matches(*descriptor, gemini_pdh_usb_tokens());
-                },
-                "a Power & Data Hubs Advanced 3",
-                [](const std::string& path) -> std::optional<bool> {
-                    if (!probe_pdh_port(path)) return std::nullopt;
-                    return true;
-                }});
+        roots, {kSerialOwner, gemini_pdh_usb_tokens(), matches, "a Power & Data Hubs Advanced 3", identify, "Gemini"});
     std::vector<GeminiPdhPortInfo> results;
     for (auto& port : ports) {
-        if (port.info) {
-            ALPACA_LOG_INFO("Gemini", "Found Power & Data Hubs Advanced 3 on " + port.path);
-        }
         results.push_back({std::move(port.path), std::move(port.by_id_name)});
     }
     return results;

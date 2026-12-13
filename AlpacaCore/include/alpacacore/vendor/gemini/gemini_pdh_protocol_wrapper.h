@@ -123,11 +123,9 @@ struct GeminiPdhPortInfo {
 /**
  * @brief Enumerate serial ports that host a Power & Data Hubs Advanced 3.
  *
- * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86)
- * plus the raw ttyUSB and ttyACM nodes, probes each with the >H# handshake at
- * 19200 baud and accepts only ports whose reply passes
- * is_pdh_handshake_reply() -- so the Gemini focuser and flat panels (which share
- * the same adapter chip and by-id naming) can never be mistaken for a hub.
+ * Scans by-id links and matching raw ttyUSB and ttyACM nodes. A connected sibling
+ * keeps its slot without a probe. Free ports must pass the hub's >H# handshake
+ * at 19200 baud (is_pdh_handshake_reply).
  *
  * @return Vector of detected hub ports
  */

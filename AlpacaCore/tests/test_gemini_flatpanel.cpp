@@ -1635,11 +1635,15 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
             pulled.unplug();
         }
     });
+    std::atomic<bool> wrong_tag{false};
     std::atomic<int> logged_devices{0};
     std::atomic<bool> probed_dangling_link{false};
     using Level = alpacacore::logging::LogLevel;
-    alpacacore::test::CaseLogSink sink(Level::Info, [&](Level level, std::string_view message) {
-        if (message.starts_with("Found flat panel on ")) ++logged_devices;
+    alpacacore::test::CaseLogSink sink(Level::Info, [&](Level level, std::string_view tag, std::string_view message) {
+        if (message.starts_with("Found ")) {
+            if (tag != "Gemini") wrong_tag = true;
+            ++logged_devices;
+        }
         if (level == Level::Info && message.starts_with("Probing ") && message.find("USB_Serial_B") != message.npos) {
             probed_dangling_link.store(true);
         }
@@ -1647,6 +1651,7 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     const auto ports = gemini::enumerate_gemini_flatpanel_ports(tree.roots());
     pull.join();
 
+    CHECK_FALSE(wrong_tag.load());
     CHECK(logged_devices.load() == 2);
     CHECK_FALSE(probed_dangling_link.load());
     REQUIRE(ports.size() == 3);

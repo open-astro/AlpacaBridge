@@ -257,21 +257,17 @@ std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports(const cata
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
     // Keep descriptor-only tokens such as 303a out of the by-id match. Opening a port can reset it.
     static const std::vector<std::string> by_id{"USB_Serial", "CH340", "CH341", "1a86", "Espressif"};
-    auto ports = util::scan_serial_ports<bool>(
-        roots, {kSerialOwner, by_id,
-                [](const std::string&, const auto& descriptor) {
-                    return descriptor && util::usb_tty_descriptor_matches(*descriptor, gemini_flatpanel_usb_tokens());
-                },
-                "a flat panel",
-                [](const std::string& path) -> std::optional<bool> {
-                    if (!probe_port(path)) return std::nullopt;
-                    return true;
-                }});
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, gemini_flatpanel_usb_tokens());
+    };
+    const auto identify = [](const std::string& path) -> std::optional<bool> {
+        if (!probe_port(path)) return std::nullopt;
+        return true;
+    };
+    auto ports =
+        util::scan_serial_ports<bool>(roots, {kSerialOwner, by_id, matches, "a flat panel", identify, "Gemini"});
     std::vector<GeminiFlatPanelPortInfo> results;
     for (auto& port : ports) {
-        if (port.info) {
-            ALPACA_LOG_INFO("Gemini", "Found flat panel on " + port.path);
-        }
         results.push_back({std::move(port.path), std::move(port.by_id_name)});
     }
     return results;

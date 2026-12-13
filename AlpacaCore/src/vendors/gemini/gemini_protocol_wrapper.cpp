@@ -120,22 +120,21 @@ void set_gemini_focuser_scan_hooks_for_testing(GeminiFocuserScanHooks hooks) { s
 
 std::vector<GeminiPortInfo> enumerate_gemini_ports(const catalog::AttachedDeviceRoots& roots) {
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, gemini_focuser_usb_tokens());
+    };
+    const auto identify = [](const std::string& path) -> std::optional<int> {
+        const int firmware = probe_port(path);
+        if (firmware <= 0) return std::nullopt;
+        return firmware;
+    };
     auto ports = util::scan_serial_ports<int>(
-        roots, {kSerialOwner, gemini_focuser_usb_tokens(),
-                [](const std::string&, const auto& descriptor) {
-                    return descriptor && util::usb_tty_descriptor_matches(*descriptor, gemini_focuser_usb_tokens());
-                },
-                "a focuser",
-                [](const std::string& path) -> std::optional<int> {
-                    const int firmware = probe_port(path);
-                    if (firmware <= 0) return std::nullopt;
-                    return firmware;
-                }});
+        roots, {kSerialOwner, gemini_focuser_usb_tokens(), matches, "a focuser", identify, "Gemini"});
     std::vector<GeminiPortInfo> results;
     for (auto& port : ports) {
         if (port.info) {
-            ALPACA_LOG_INFO("Gemini",
-                            "Found focuser on " + port.path + " (firmware " + std::to_string(*port.info) + ")");
+            ALPACA_LOG_DEBUG("Gemini",
+                             "Found focuser on " + port.path + " (firmware " + std::to_string(*port.info) + ")");
         }
         results.push_back({std::move(port.path), std::move(port.by_id_name), port.info.value_or(0)});
     }

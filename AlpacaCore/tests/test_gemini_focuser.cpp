@@ -1021,11 +1021,16 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     using Clock = std::chrono::steady_clock;
     std::atomic<Clock::time_point> first_probe{};
     found_by_id.before_reply_to(":03#", [&] { first_probe.store(Clock::now()); });
+    std::atomic<bool> wrong_tag{false};
     std::atomic<int> logged_devices{0};
     std::atomic<bool> probed_dangling{false};
     alpacacore::test::CaseLogSink sink(
-        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
-            if (message.starts_with("Found focuser on ")) ++logged_devices;
+        alpacacore::logging::LogLevel::Info,
+        [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
+            if (message.starts_with("Found ")) {
+                if (tag != "Gemini") wrong_tag = true;
+                ++logged_devices;
+            }
             if (message.starts_with("Probing ") && message.find("USB_Serial_B") != std::string_view::npos) {
                 probed_dangling.store(true);
             }
@@ -1035,6 +1040,7 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     send_old_firmware.join();
     pull.join();
 
+    CHECK_FALSE(wrong_tag.load());
     CHECK(logged_devices.load() == 4);
     CHECK_FALSE(probed_dangling.load());
     REQUIRE(old_firmware_queued.load());

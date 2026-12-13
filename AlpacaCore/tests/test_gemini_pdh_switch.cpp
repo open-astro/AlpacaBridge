@@ -1911,11 +1911,15 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     FakeGeminiPdh not_candidate;  // a raw node with no USB descriptor
     FakeGeminiPdh high_port;
     std::atomic<int> rejected_box_warnings{0};
+    std::atomic<bool> wrong_tag{false};
     std::atomic<int> logged_devices{0};
     std::atomic<bool> probed_dangling_link{false};
     using alpacacore::logging::LogLevel;
-    CaseLogSink sink(LogLevel::Info, [&](LogLevel level, std::string_view message) {
-        if (message.starts_with("Found Power & Data Hubs Advanced 3 on ")) ++logged_devices;
+    CaseLogSink sink(LogLevel::Info, [&](LogLevel level, std::string_view tag, std::string_view message) {
+        if (message.starts_with("Found ")) {
+            if (tag != "Gemini") wrong_tag = true;
+            ++logged_devices;
+        }
         if (level == LogLevel::Warn && message.find("not the Advanced 3") != std::string_view::npos) {
             ++rejected_box_warnings;
         }
@@ -1953,6 +1957,7 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     const auto ports = gemini::enumerate_gemini_pdh_ports(tree.roots());
     pull.join();
 
+    CHECK_FALSE(wrong_tag.load());
     CHECK(logged_devices.load() == 3);
     CHECK_FALSE(probed_dangling_link.load());
     REQUIRE(ports.size() == 4);
