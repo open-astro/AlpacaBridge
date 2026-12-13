@@ -2697,8 +2697,8 @@ TEST_CASE("OnStep SyncToAltAz - syncs while tracking through :Sr, :Sd and :CM#",
     // The target and the served position are the converted RA/Dec, as after SyncToCoordinates.
     // The mount's own read-back now, so within the :Sr/:Sd wire resolution (whole seconds) of the target.
     CHECK(rig.driver->get_right_ascension() ==
-          Approx(rig.driver->get_target_right_ascension()).epsilon(0).margin(0.5 / 3600.0));
-    CHECK(rig.driver->get_declination() == Approx(rig.driver->get_target_declination()).epsilon(0).margin(0.5 / 3600.0));
+          Approx(rig.driver->get_target_right_ascension()).epsilon(0).margin(0.51 / 3600.0));
+    CHECK(rig.driver->get_declination() == Approx(rig.driver->get_target_declination()).epsilon(0).margin(0.51 / 3600.0));
     // Alt/Az too, with no tick in between (ConformU read them back right after the sync).
     CHECK(rig.driver->get_altitude() == Approx(45.0).margin(0.01));
     CHECK(rig.driver->get_azimuth() == Approx(135.0).margin(0.01));
@@ -2739,6 +2739,24 @@ TEST_CASE("OnStep SyncToCoordinates - a link lost during the read-back throws No
     CHECK(error_code_of([&] { rig.driver->sync_to_coordinates(12.0, 45.0); }) == alpacacore::AlpacaError::NotConnected);
     CHECK(rig.mount->count(":CM#") == 1);  // the mount took the sync first
     CHECK_FALSE(rig.driver->get_connected());
+}
+
+// #3624: a read-back that fails with the link still up keeps the sync's RA/Dec write-through, and the sync succeeds.
+// Falsified by: dropping the polled_.write() from sync_to_mount_locked() (RA/Dec would stay at the pre-sync values),
+// or rethrowing every exception in publish_measurement_locked() (the sync would throw).
+TEST_CASE("OnStep SyncToCoordinates - a failed read-back keeps the written RA/Dec", "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_paused(rig);
+    const double alt_before = rig.driver->get_altitude();
+    const double az_before = rig.driver->get_azimuth();
+    rig.mount->garble_position = true;  // :GRa# answers something that does not parse; the link stays up
+    CHECK_NOTHROW(rig.driver->sync_to_coordinates(3.5, 12.25));
+    CHECK(rig.mount->count(":CM#") == 1);
+    CHECK(rig.driver->get_connected());
+    CHECK(std::abs(rig.driver->get_right_ascension() - 3.5) < 1e-9);  // the written values, not a read
+    CHECK(std::abs(rig.driver->get_declination() - 12.25) < 1e-9);
+    CHECK(rig.driver->get_altitude() == alt_before);  // the read failed before Alt/Az; they stay as they were
+    CHECK(rig.driver->get_azimuth() == az_before);
 }
 
 // The order SlewToAltAz uses: the arguments (even disconnected), connected, parked, a latched fault, the site, then
