@@ -27,8 +27,9 @@ std::vector<Info> scan_ports(const catalog::AttachedDeviceRoots& roots, const ch
     const auto identify = [probe](const std::string& path) -> std::optional<Info> {
         Info info;
         if (!probe(path, info)) return std::nullopt;
-        ALPACA_LOG_INFO("WandererAstro", "Found " + info.model + " on " + path + " (firmware " +
-                                             std::to_string(info.firmware_version) + ")");
+        // DEBUG: the shared scan already logs one INFO "Found" line per device.
+        ALPACA_LOG_DEBUG("WandererAstro", "Found " + info.model + " on " + path + " (firmware " +
+                                              std::to_string(info.firmware_version) + ")");
         return info;
     };
     std::vector<Info> ports;

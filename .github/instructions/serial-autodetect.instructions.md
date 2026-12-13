@@ -271,4 +271,5 @@ driver's connection resolver.
   additional presence checks.
 - Results keep candidate order. Under [decision 0017](../../docs/decisions/0017-serial-port-ownership.md)
   rule 3, a connected sibling retains its path and by-id name with empty
-  `info`. Other owners' ports and unsuccessful probes produce no entry.
+  `info`. Other owners' ports and unsuccessful probes produce no entry; a probe that
+  throws counts as unsuccessful and logs a WARN line.
