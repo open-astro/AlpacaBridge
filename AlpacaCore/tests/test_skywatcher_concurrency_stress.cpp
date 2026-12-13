@@ -174,7 +174,9 @@ TEST_CASE("SkyWatcher telescope - MoveAxis stop racing SetTracking(false)", "[sk
 
     alpacacore::test::StressCallGuard guard{alpacacore::AlpacaError::NotConnected};
     int still_tracking = 0;
-    for (int i = 0; i < 40; ++i) {
+    // One pass per offset below (#3274): with the restore not yielding (#535) every pass ends tracking (40 of 40 on
+    // an arm64 board), so twelve fail as surely as forty did.
+    for (int i = 0; i < 12; ++i) {
         guard([&] { driver->set_tracking(true); });
         guard([&] { driver->move_axis(0, 2.0); });
         guard([&] { driver->move_axis(0, 0.0); });
