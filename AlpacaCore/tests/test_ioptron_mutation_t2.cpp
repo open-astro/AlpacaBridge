@@ -223,6 +223,50 @@ std::function<std::thread(std::function<void()>)> noting_spawn(std::shared_ptr<s
     };
 }
 
+// The motion bound's body waits the time left to the deadline from when it first reads the clock, so a body that
+// starts after a case has begun stepping wakes past the steps (#3149: 7 of 3600 loaded runs sent no deadline stop).
+// Notes the body's thread; bound_waits() then returns once it waits on the clock, before the case steps.
+std::shared_ptr<std::atomic<std::thread::id>> note_motion_bound(alpacacore::TelescopeDriver& driver) {
+    auto id = std::make_shared<std::atomic<std::thread::id>>();
+    io::set_motion_bound_watchdog_spawn_for_testing(driver, [id](std::function<void()> body) {
+        std::thread thread(std::move(body));
+        id->store(thread.get_id());
+        return thread;
+    });
+    return id;
+}
+
+bool bound_waits(FakeTaskClock& clock, const std::atomic<std::thread::id>& id) {
+    return wait_until([&] { return id.load() != std::thread::id{}; }, 5s) &&
+           clock.wait_for_waiter_thread(id.load(), 5s);
+}
+
+// Notes the stop check's thread (set_stop_verify_spawn_for_testing), as note_motion_bound() notes the bound's.
+std::shared_ptr<std::atomic<std::thread::id>> note_stop_check(alpacacore::TelescopeDriver& driver) {
+    auto id = std::make_shared<std::atomic<std::thread::id>>();
+    io::set_stop_verify_spawn_for_testing(driver, [id](std::function<void()> body) {
+        std::thread thread(std::move(body));
+        id->store(thread.get_id());
+        return thread;
+    });
+    return id;
+}
+
+// Steps the clock 250 ms at a time, each step only once the stop check waits on it, until `done` or `limit` of clock
+// time. advance_verify_until() gives the check 50 ms of real time per step, and under load the check was still reading
+// the mount when the steps ran out (#3149: 80 of 1000 loaded runs).
+bool advance_check_until(FakeTaskClock& clock, const std::atomic<std::thread::id>& check,
+                         const std::function<bool()>& done, std::chrono::seconds limit) {
+    if (!wait_until([&] { return done() || check.load() != std::thread::id{}; }, 5s)) return false;
+    for (auto spent = 0ms; spent <= limit; spent += 250ms) {
+        if (done()) return true;
+        if (!clock.wait_for_waiter_thread(check.load(), 5s)) return done();
+        clock.advance(250ms);
+        static_cast<void>(clock.wait_for_woken_settled(5s));
+    }
+    return done();
+}
+
 constexpr double kJogRate = 16.0 * 15.0 / 3600.0;  // one of the driver's AxisRates, 16x sidereal
 
 std::function<bool(const std::string&)> starts_with(std::string prefix) {
@@ -1283,16 +1327,19 @@ TEST_CASE("iOptron telescope - a GOTO deadline stop starts its stop check at onc
     mount.set_goto_tracks_off(true);
     FakeTaskClock clock;
     auto driver = connected_driver(mount, clock);
+    const auto bound = note_motion_bound(*driver);
+    const auto check = note_stop_check(*driver);
 
     driver->slew_to_coordinates_async(5.5, 10.0);  // a 73 s deadline
     REQUIRE(wait_for_goto_dispatch(mount));
+    REQUIRE(bound_waits(clock, *bound));
     advance_polling(clock, 72s);
     io::set_state_poll_paused_for_testing(*driver, true);
     const int tracking_on = mount.count(":ST1#");
     advance_polling(clock, 2s);  // the deadline: the watchdog stops the mount
     REQUIRE(mount.count(":Q#") == 1);
     // The verified stop turns Tracking back on (#2762); no poll runs meanwhile.
-    CHECK(advance_verify_until(clock, [&] { return mount.count(":ST1#") > tracking_on; }, 4s));
+    CHECK(advance_check_until(clock, *check, [&] { return mount.count(":ST1#") > tracking_on; }, 4s));
     io::set_state_poll_paused_for_testing(*driver, false);
     driver->abort_slew();
     driver->set_connected(false);
@@ -1306,12 +1353,13 @@ TEST_CASE("iOptron telescope - a deadline stop the mount ignores ends the GOTO a
     mount.ignore_stops(1000);  // the GOTO runs (status 2) whatever :Q# says
     FakeTaskClock clock;
     auto driver = connected_driver(mount, clock);
+    const auto bound = note_motion_bound(*driver);
 
     driver->slew_to_coordinates_async(5.5, 10.0);  // a 73 s deadline
     REQUIRE(wait_for_goto_dispatch(mount));
+    REQUIRE(bound_waits(clock, *bound));
     advance_polling(clock, 72s);
-    advance_polling(clock, 1500ms);
-    REQUIRE(wait_until([&] { return mount.count(":Q#") >= 1; }, 5s));
+    REQUIRE(advance_verify_until(clock, [&] { return mount.count(":Q#") >= 1; }, 10s));  // the deadline's stop
     CHECK_NOTHROW(driver->pulse_guide(2, 100));
     CHECK_NOTHROW(driver->pulse_guide(0, 100));
     driver->set_connected(false);
