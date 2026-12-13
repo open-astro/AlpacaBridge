@@ -1983,7 +1983,8 @@ struct ScriptedOnStep {
     std::string ge_reply = "00#";   // :GE# last command error
     std::string ra_reply = "12:00:00.0000#";
     std::string dec_reply = "+45*00:00.000#";
-    double target_ra = std::numeric_limits<double>::quiet_NaN();  // the :Sr/:Sd target, which a :CM# sync makes the position
+    double target_ra =
+        std::numeric_limits<double>::quiet_NaN();  // the :Sr/:Sd target, which a :CM# sync makes the position
     double target_dec = std::numeric_limits<double>::quiet_NaN();
     int goto_reads = 0;  // :GU# shows a GOTO (tracking) on this many reads after each :MS#, then `status` again
     int goto_reads_left = 0;
@@ -2063,8 +2064,8 @@ struct ScriptedOnStep {
                               static_cast<int>(std::fmod(ra, 1.0) * 60.0 + 1e-9),
                               std::fmod(std::fmod(ra, 1.0) * 3600.0 + 1e-6, 60.0));
                 ra_reply = out;
-                std::snprintf(out, sizeof(out), "%c%02d*%02d:%06.3f#", target_dec < 0 ? '-' : '+', static_cast<int>(dec),
-                              static_cast<int>(std::fmod(dec, 1.0) * 60.0 + 1e-9),
+                std::snprintf(out, sizeof(out), "%c%02d*%02d:%06.3f#", target_dec < 0 ? '-' : '+',
+                              static_cast<int>(dec), static_cast<int>(std::fmod(dec, 1.0) * 60.0 + 1e-9),
                               std::fmod(std::fmod(dec, 1.0) * 3600.0 + 1e-6, 60.0));
                 dec_reply = out;
             }

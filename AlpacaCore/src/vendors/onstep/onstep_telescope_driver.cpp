@@ -4899,8 +4899,7 @@ private:
             if (is_link_lost(ex)) {
                 throw;
             }
-            ALPACA_LOG_WARN("OnStep",
-                            std::string(what) + " read failed; the last values stay served: " + ex.what());
+            ALPACA_LOG_WARN("OnStep", std::string(what) + " read failed; the last values stay served: " + ex.what());
         }
     }
 

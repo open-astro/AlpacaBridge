@@ -2726,7 +2726,8 @@ TEST_CASE("OnStep SyncToAltAz - syncs while tracking through :Sr, :Sd and :CM#",
     // The mount's own read-back now, so within the :Sr/:Sd wire resolution (whole seconds) of the target.
     CHECK(rig.driver->get_right_ascension() ==
           Approx(rig.driver->get_target_right_ascension()).epsilon(0).margin(0.51 / 3600.0));
-    CHECK(rig.driver->get_declination() == Approx(rig.driver->get_target_declination()).epsilon(0).margin(0.51 / 3600.0));
+    CHECK(rig.driver->get_declination() ==
+          Approx(rig.driver->get_target_declination()).epsilon(0).margin(0.51 / 3600.0));
     // Alt/Az too, with no tick in between (ConformU read them back right after the sync).
     CHECK(rig.driver->get_altitude() == Approx(45.0).margin(0.01));
     CHECK(rig.driver->get_azimuth() == Approx(135.0).margin(0.01));
