@@ -140,31 +140,8 @@ using alpacacore::test::wait_until;
 
 double counts_deg(uint32_t counts, const FakeMountProfile& profile) { return counts * 360.0 / profile.cpr; }
 
-// For a driver on the fake's own clock (open-astro#1221): steps virtual time
-// 250 ms at a time until pred() holds, each step once the driver's task (a
-// slew body or a pulse) and its status poll are both parked on the clock, so
-// the landing settle, the hold for the sky, the post-slew rate check and a
-// pulse's hold all pass in virtual time. False when `limit` of clock time
-// passes first, or when no task parks within 2 s of real time and pred() has
-// not turned true meanwhile.
-bool step_until(FakeTaskClock& clock, const std::function<bool()>& pred,
-                std::chrono::seconds limit = std::chrono::seconds(60)) {
-    constexpr std::size_t kParked = 2;
-    constexpr std::chrono::milliseconds kStep{250};
-    constexpr std::chrono::milliseconds kRendezvous{2000};
-    for (std::chrono::milliseconds t{0}; t < limit; t += kStep) {
-        // A parked task, or pred() turning true while the woken one reacts.
-        const auto give_up = std::chrono::steady_clock::now() + kRendezvous;
-        while (!clock.wait_for_waiters(kParked, std::chrono::milliseconds(20))) {
-            if (pred()) return true;
-            if (std::chrono::steady_clock::now() >= give_up) return pred();
-        }
-        if (pred()) return true;
-        clock.advance(kStep);
-        if (!clock.wait_for_woken_settled(kRendezvous)) return pred();
-    }
-    return pred();
-}
+// Stepping a driver on the fake's own clock: skywatcher_fake_clock.h (#3274).
+using alpacacore::test::skywatcher_clock::step_until;
 
 // A sky goto with the driver on the fake's own clock, stepped until Slewing
 // clears.
