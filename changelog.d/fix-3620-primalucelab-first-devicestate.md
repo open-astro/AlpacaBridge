@@ -3,3 +3,6 @@
 
 ### Added (tests)
 - **PrimaLuceLab focuser: DeviceState after Connect uses the reading Connect took** (issue #3620): no exchange right after Connect, no temperature exchange inside the 2 s temperature cache, and after it the motor sensor only, with no `EXT_T`.
+
+### Changed (docs)
+- **PrimaLuceLab SESTO SENSO 3 SC re-validated for 7.0** (issues #3484 and #3620): ConformU 4.6.0 on the rig (Raspberry Pi, Linux arm64) against 7.0.0-beta.2 with this fix, firmware 1.0.9, gave 0 errors, 0 issues and every member within its timing target. The report replaces the 6.0.0-beta.8 one.
