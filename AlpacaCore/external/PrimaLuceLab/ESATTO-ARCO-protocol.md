@@ -88,7 +88,7 @@ with `exec` (e427f8305).
 | --- | --- |
 | `POSITION_DEG` (get) | angle in the ARCO's own frame, -180..+180, positive counter-clockwise looking at the rotator from behind (INDI's comment on `MoveRotator`). The ARCO does not turn through +-180 |
 | `STATUS` (get) | as `MOT1` |
-| `MOVE_ABS` `{"DEG":d}` (cmd) | absolute move, `d` in -180..+180 |
+| `MOVE_ABS` `{"DEG":d}` (cmd) | absolute move, `d` in -180..+180. The ARCO answers `{"res":{"cmd":{"MOT2":{"DEG":"done"}}}}`, without the `MOVE_ABS` level (fork rig, 2026-12-12, #3598) |
 | `MOT_STOP` (cmd) | stop |
 
 Not sent: `SYNC_POS` (INDI's Sync), `REVERSE` (INDI: "Do not use Primaluca native reverse since it has

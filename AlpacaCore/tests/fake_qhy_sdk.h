@@ -191,6 +191,7 @@ public:
     /// close_camera() throws the generic DriverException, as the SDK's QHYCCD_ERROR does on the rig (#1985), and the
     /// camera list holds nothing. is_control_available() answers false and control_temp() returns, as the real
     /// wrapper does for a generic code: the one reads only QHYCCD_SUCCESS, the other only the removal code (#3527).
+    /// get_param_range() answers "not available", as the real wrapper does for a failed range query (#3591).
     /// Locked, so a case may pull and restore the camera while the driver's workers run.
     void set_pulled(bool pulled) {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
@@ -567,7 +568,7 @@ public:
         hit("get_param_range");
         require_open(camera_id);
         auto it = param_ranges.find(control_id);
-        if (it == param_ranges.end()) {
+        if (it == param_ranges.end() || pulled_now()) {
             return QHYControlRange{0.0, 0.0, 0.0, false};
         }
         return it->second;
@@ -910,7 +911,8 @@ private:
             failing = sync_.failing_fn == fn ||
                       (sync_.pulled && std::string_view(fn) != "enumerate_cameras" &&
                        std::string_view(fn) != "is_camera_listed" && std::string_view(fn) != "close_camera" &&
-                       std::string_view(fn) != "is_control_available" && std::string_view(fn) != "control_temp");
+                       std::string_view(fn) != "is_control_available" && std::string_view(fn) != "control_temp" &&
+                       std::string_view(fn) != "get_param_range");
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);
