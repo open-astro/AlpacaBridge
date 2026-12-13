@@ -342,7 +342,9 @@ std::optional<std::string> probe_onstep_port(const std::string& port_path, OnSte
         if (response.find("OnStep") != std::string::npos || response.find("On-Step") != std::string::npos) {
             tcflush(fd, TCIOFLUSH);
             auto version = probe_query(link, ":GVN#", 2000);
-            ALPACA_LOG_DEBUG("OnStep", "Found OnStep mount on " + port_path + " (" + response + ")");
+            std::string message = "Found OnStep mount on ";
+            message.append(port_path).append(" (").append(response).append(")");
+            ALPACA_LOG_DEBUG("OnStep", message);
             return version;
         }
 

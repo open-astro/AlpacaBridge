@@ -132,8 +132,11 @@ std::vector<CelestronPortInfo> enumerate_celestron_ports(const catalog::Attached
     for (auto& port :
          util::scan_serial_ports<std::string>(roots, {kSerialOwner, celestron_usb_tokens(), matches,
                                                       "Celestron NexStar mount", probe_nexstar_port, "Celestron"})) {
-        if (port.info)
-            ALPACA_LOG_DEBUG("Celestron", "Found NexStar mount on " + port.path + " (HC firmware " + *port.info + ")");
+        if (port.info) {
+            std::string message = "Found NexStar mount on ";
+            message.append(port.path).append(" (HC firmware ").append(*port.info).append(")");
+            ALPACA_LOG_DEBUG("Celestron", message);
+        }
         ports.push_back({std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or("")});
     }
     return ports;

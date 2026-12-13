@@ -158,8 +158,11 @@ std::vector<SynScanPortInfo> enumerate_synscan_ports(const catalog::AttachedDevi
     std::vector<SynScanPortInfo> ports;
     for (auto& port : util::scan_serial_ports<std::string>(
              roots, {kSerialOwner, synscan_usb_tokens(), matches, "SynScan mount", probe_synscan_port, "SynScan"})) {
-        if (port.info)
-            ALPACA_LOG_DEBUG("SynScan", "Found SynScan mount on " + port.path + " (HC firmware " + *port.info + ")");
+        if (port.info) {
+            std::string message = "Found SynScan mount on ";
+            message.append(port.path).append(" (HC firmware ").append(*port.info).append(")");
+            ALPACA_LOG_DEBUG("SynScan", message);
+        }
         ports.push_back({std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or("")});
     }
     return ports;
