@@ -6841,8 +6841,7 @@ TEST_CASE("iOptron goto-safety - PulseGuide after an unpolled GOTO, Park or Find
 // InvalidOperation, nothing is sent and the jog keeps running (no stop goes out). A pulse on the other axis is
 // accepted and leaves the jog running. ASCOM directions 0 (North) and 1 (South) move Dec (axis 1), 2 (East) and
 // 3 (West) move RA (axis 0).
-// Falsified by: ioptron_telescope_driver.cpp pulse_guide() deleting the MoveAxis refusal (every refused leg fails),
-// or reading the other axis's flag (every leg fails).
+// Falsified by removing check_pulse_axis() or passing it the opposite axis in pulse_guide().
 TEST_CASE("iOptron goto-safety - PulseGuide on the jogging axis is refused and the jog keeps running (#2503)",
           "[ioptron][telescope][unit][fake][pulseguide][moveaxis][goto-safety]") {
     struct Leg {
@@ -6861,8 +6860,10 @@ TEST_CASE("iOptron goto-safety - PulseGuide on the jogging axis is refused and t
         const int pulses = mount.count(":Z");
         const int stops_before = stops();
 
-        require_alpaca_error([&] { driver->pulse_guide(leg.direction, 1000); },
-                             alpacacore::AlpacaError::InvalidOperation);
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { driver->pulse_guide(leg.direction, 1000); }, &message) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(message == "PulseGuide is not allowed on an axis MoveAxis is moving");
         CHECK(mount.count(":Z") == pulses);
         CHECK(stops() == stops_before);
         CHECK_FALSE(driver->get_is_pulse_guiding());
@@ -6875,6 +6876,8 @@ TEST_CASE("iOptron goto-safety - PulseGuide on the jogging axis is refused and t
         CHECK(driver->get_slewing());
 
         driver->move_axis(leg.axis, 0.0);
+        REQUIRE_NOTHROW(driver->pulse_guide(leg.direction, 1000));
+        CHECK(mount.count(":Z") == pulses + 2);
         driver->set_connected(false);
     }
 }

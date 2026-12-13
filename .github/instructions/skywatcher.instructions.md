@@ -374,8 +374,9 @@ datagrams before each send so replies cannot get off-by-one.
   (decision 0006 rule 3, #2263, #2416; see the motion claims bullet below).
   Gate before ending it: a refused slew, MoveAxis or sync changes nothing.
 - **Motion claims: `util::MotionOwner` (#2263).** Every motion command claims the axes it moves under
-  `mutex_` (`claim_axis_locked()` one axis, `claim_both_axes_locked()` both), and every unlocked stop-wait
-  checks its claim (`claim_lost_locked()`); AbortSlew `cancel()`s both axes. The driver-wide
+  `mutex_`. `claim_axis_locked()` uses `AxisUpdate` for one-axis exchanges outside a slew. Only a non-zero
+  MoveAxis takes a jog claim. Every unlocked stop-wait checks its claim (`claim_lost_locked()`). AbortSlew
+  cancels both axes and clears the jogs when both stops succeed. The driver-wide
   `motion_generation_` and its per-axis follow hack (`pulse_owner_gen_`/`pulse_wait_gen_`) are gone: a
   one-axis claim is not lost to a command on the other axis alone (#1706, #2067), and a claim on both axes
   (goto, Park, sync, home, reconnect) or a newer same-axis claim takes it. Inside a slew, Park or FindHome
@@ -392,7 +393,7 @@ datagrams before each send so replies cannot get off-by-one.
   the body's first dispatch takes an axis from the slew claim (#2503). Those flags include `restoring_tracking_`,
   so a PulseGuide right after a GOTO is refused with `InvalidOperation` until the post-GOTO tracking restore ends
   (Slewing reads true until then). A PulseGuide on the axis a non-zero
-  MoveAxis drives, from its claim (`jog_pending_`, over its dispatch stop-wait) until its stop is sent, is
+  MoveAxis drives, from its claim (`MotionOwner::JogStart` spans the dispatch stop-wait) until its stop is sent, is
   refused with `InvalidOperation` before anything is sent, and the jog runs on; the other axis is not checked
   (#2503, the maintainer decision of 2026-11-22, as #2467 for SynScan and #2506 for ZWO). A moving MoveAxis supersedes its own axis's pulse
   (`supersede_pulse_locked()`: takes the pulse's state and sequence, `cancel()`s the slot, no join); the

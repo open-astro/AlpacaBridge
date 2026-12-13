@@ -3798,6 +3798,22 @@ TEST_CASE("SynScan MoveAxis - a cap stop leaves its axis free for a pulse", "[sy
     CHECK_NOTHROW(rig.driver->pulse_guide(axis == 0 ? 2 : 0, 100));  // East on RA, North on Dec
 }
 
+TEST_CASE("SynScan MoveAxis - a zero rate or a verified AbortSlew frees the jogging axis for a pulse",
+          "[synscan][telescope][goto-safety][motion-owner]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    MoveAxisBoundRig rig;
+    rig.start_move(axis);
+    SECTION("zero rate") { rig.driver->move_axis(axis, 0.0); }
+    SECTION("AbortSlew") {
+        const auto verify = abort_slew_named(*rig.driver);
+        REQUIRE(advance_body_until(rig.clock, verify, [&] { return !rig.driver->get_slewing(); }));
+    }
+    const int rates = rig.st->command_count('P');
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(axis == 0 ? 2 : 0, 100));  // East on RA, North on Dec
+    CHECK(rig.st->command_count('P') > rates);
+}
+
 // The RA cap stop's restore did not land, so the mode stays owed: the handset reads 0 after the stop, and the next RA
 // jog must keep the mode the client had and restore it at its own stop, not take that 0 for the client's mode.
 TEST_CASE("SynScan MoveAxis - an RA cap stop whose tracking restore failed keeps the mode for the next RA stop",

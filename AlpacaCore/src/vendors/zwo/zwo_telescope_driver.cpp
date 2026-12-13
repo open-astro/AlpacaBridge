@@ -393,8 +393,7 @@ public:
             teardown_slot_.start([this](util::OperationContext&) {
                 {
                     std::lock_guard<std::mutex> lock(mutex_);
-                    manual_axis_slewing_[0] = false;
-                    manual_axis_slewing_[1] = false;
+                    clear_jogs_locked();
                     slew_hold_.clear();
                     for (auto& pulse : pulse_) {
                         pulse.hold.clear();
@@ -441,8 +440,7 @@ public:
             // #2408: a redundant Connected=true (keep_telemetry_caches) keeps the bookkeeping of a motion still
             // running and the Sync offset, so the MoveAxis cap, the relink stop and the reported position hold.
             if (!keep_telemetry_caches) {
-                manual_axis_slewing_[0] = false;
-                manual_axis_slewing_[1] = false;
+                clear_jogs_locked();
                 slew_hold_.clear();
             }
             // Per axis (#2263). A kept drain (#2095) still runs the task it popped: the pulse window and the next
@@ -1448,7 +1446,7 @@ public:
         // initiator_mutex_ keeps a SlewAsync from claiming between the fence and
         // the command; it is released before the tracking restore.
         std::unique_lock<std::mutex> initiator_lock(initiator_mutex_);
-        PendingCommand pending(*this, jog_pending_[axis]);  // a jog, from its claim until this call returns (#2459)
+        util::MotionOwner::JogStart jog;
         fence_goto();
         if (initiator_hook_) initiator_hook_("MoveAxis fenced");  // test seam: after the fence, before the claim
         // open-astro#2094, #2263: a stop cancels and a jog claims this axis only, ending its queued and running guide
@@ -1456,7 +1454,7 @@ public:
         if (stop) {
             stop_axes(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         } else {
-            claim_move_axis(axis, pending);
+            claim_move_axis(axis, jog);
         }
         if (initiator_hook_) initiator_hook_("MoveAxis");
 
@@ -1489,6 +1487,7 @@ public:
             std::optional<bool> restore_tracking;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
+                motion_owner_.set_jogging(axis, false);
                 manual_axis_slewing_[axis] = false;
                 restore_tracking = manual_axis_tracking_restore_[axis];
                 manual_axis_tracking_restore_[axis] = std::nullopt;
@@ -1586,6 +1585,7 @@ public:
         util::MoveAxisCap::Ticket cap;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            jog.confirm();
             manual_axis_slewing_[axis] = true;
             // #2408, #2651: each non-zero MoveAxis restarts the dead-man, from the command's return.
             cap = move_axis_cap_.arm(axis, move_axis_time_limit());
@@ -1640,6 +1640,7 @@ public:
         }
         if (!other_axis_jogging) protocol_.abort_motion();
         std::lock_guard<std::mutex> lock(mutex_);
+        motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         manual_axis_slewing_[axis] = false;
         hand_tracking_restore_to_other_axis_locked(axis);
         // As MoveAxis(axis, 0) ends the window (decision 0022 rule 2): with the other axis still jogging no ":Q" went
@@ -1676,7 +1677,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!move_axis_cap_owns_locked(axis, ctx)) return;
-            other_busy = manual_axis_slewing_[1 - axis] || jog_pending_[1 - axis] != 0;
+            other_busy = motion_owner_.jogging(1 - axis);
             ++cap_stops_in_flight_;
         }
         struct EndStop {
@@ -1708,7 +1709,7 @@ public:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 if (!connected_.load()) return std::nullopt;
-                if (manual_axis_slewing_[1 - axis] || jog_pending_[1 - axis] != 0) {
+                if (motion_owner_.jogging(1 - axis)) {
                     return util::MotionStatusReading{false, clock_.now()};
                 }
             }
@@ -1757,6 +1758,7 @@ public:
             return;
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
+        motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         manual_axis_slewing_[axis] = false;
         hand_tracking_restore_to_other_axis_locked(axis);
         write_frame_locked();
@@ -1942,7 +1944,7 @@ public:
         // claim between the fence and ":hC" (initiator_mutex_, held to the end).
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         fence_goto();
-        PendingCommand pending(*this, slew_commands_pending_);
+        PendingCommand pending(*this);
         claim_slew(pending, /*home=*/true);
         clear_jog_for_initiator();
         if (initiator_hook_) initiator_hook_("FindHome");
@@ -1986,7 +1988,7 @@ public:
         // lock anyway).
         std::lock_guard<std::mutex> initiator_lock(initiator_mutex_);
         fence_goto();
-        PendingCommand pending(*this, slew_commands_pending_);
+        PendingCommand pending(*this);
         claim_slew(pending);
         clear_jog_for_initiator();
         if (initiator_hook_) initiator_hook_("Park");
@@ -2047,8 +2049,7 @@ public:
         if (initiator_hook_) initiator_hook_("AbortSlew");
         protocol_.abort_motion();
         std::lock_guard<std::mutex> lock(mutex_);
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
+        clear_jogs_locked();
         manual_axis_tracking_restore_[0] = std::nullopt;
         manual_axis_tracking_restore_[1] = std::nullopt;
         park_command_active_ = false;
@@ -2150,12 +2151,11 @@ public:
             // #2263, #2459, ITelescopeV4: refused while a slew, park or home runs, or while MoveAxis moves this axis;
             // nothing has changed yet. The other axis is not checked.
             refuse_pulse_during_slew_locked(now);
-            if (manual_axis_slewing_[axis] || jog_pending_[axis] != 0) {
-                throw AlpacaException("PulseGuide is not allowed on an axis MoveAxis is moving",
-                                      AlpacaError::InvalidOperation);
-            }
-            ++slew_error_epoch_;
             auto& pulse = pulse_[axis];
+            // Only a new drain claims. A jog ends any running drain under these same locks in end_pulses().
+            start_drain = !pulse.drain_active;
+            if (start_drain) claim = motion_owner_.claim(util::MotionCommand::PulseGuide, axis);
+            ++slew_error_epoch_;
             const auto start_time = std::max(pulse.queue_end, now);
             pulse.queue_end = start_time + std::chrono::milliseconds(effective_duration);
             ra_offset_hours_ += expected_hours;
@@ -2166,13 +2166,9 @@ public:
             pulse_armed_until = pulse.hold.until();
             pulse.queue.push_back(task);
             snapshot_.write([](PolledFrame&) {});
-            // A drain that is running on this axis takes the task under its own claim; only the caller that finds
-            // none starts one, and claims the axis for it (#2263).
-            start_drain = !pulse.drain_active;
             if (start_drain) {
                 // A new drain has taken no task yet: a redundant connect before it pops one keeps no stale end (#2095).
                 pulse.task_end = now;
-                claim = motion_owner_.claim(util::MotionCommand::PulseGuide, axis);
             }
             pulse.drain_active = true;
         }
@@ -2276,7 +2272,7 @@ public:
         double target_ra = 0.0;
         double target_dec = 0.0;
         // Until this call returns: past the initiator_mutex_ wait and the arm.
-        PendingCommand pending(*this, slew_commands_pending_);
+        PendingCommand pending(*this);
         try {
             ensure_not_parked("SlewToTargetAsync");
             {
@@ -2323,8 +2319,7 @@ public:
             setup_was_pending = goto_setup_pending_;
             goto_was_active = goto_active_;
             hold_before = slew_hold_;
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
+            clear_jogs_locked();
             manual_axis_tracking_restore_[0] = std::nullopt;
             manual_axis_tracking_restore_[1] = std::nullopt;
             slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
@@ -2863,34 +2858,32 @@ private:
     // A slew, park or home counts as running from its claim (`pending`, in the claim's section) until its call ends,
     // on the throw path too: between the claim and its own state (goto_active_, park_command_active_, the slew window)
     // it does wire I/O or waits for initiator_mutex_, and a PulseGuide there must be refused (#2263). A jog in that gap
-    // takes an axis from the slew claim, so the refusal reads this count itself (#2459). A jog counts the same way
-    // (jog_pending_[axis]) from its claim until its call returns, over its ":Rv" and jog command, before its flag is
-    // set (#2459).
+    // takes an axis from the slew claim, so the refusal reads this count itself (#2459).
     class PendingCommand {
     public:
-        PendingCommand(ZWOTelescopeDriver& driver, int& count) : driver_(driver), count_(count) {}
+        explicit PendingCommand(ZWOTelescopeDriver& driver) : driver_(driver) {}
         PendingCommand(const PendingCommand&) = delete;
         PendingCommand& operator=(const PendingCommand&) = delete;
         ~PendingCommand() {
             if (!counted_) return;
             std::lock_guard<std::mutex> lock(driver_.mutex_);
-            --count_;
+            --driver_.slew_commands_pending_;
         }
 
     private:
         friend class ZWOTelescopeDriver;
         void count_locked() {
-            ++count_;
+            ++driver_.slew_commands_pending_;
             counted_ = true;
         }
         ZWOTelescopeDriver& driver_;
-        int& count_;
         bool counted_ = false;
     };
 
     uint64_t claim_slew(PendingCommand& pending, bool home = false) {
         return end_pulses(util::MotionOwner::kBothAxes, [&] {
-            slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
+            // SlewAsync can claim before taking initiator_mutex_. Leave jogs intact until the slew takes over.
+            slew_claim_ = motion_owner_.claim_slew_keep_jogs();
             home_claimed_ = home;
             pending.count_locked();
             // #2966: the claim owns the mount, so an older stop check sends nothing from here on; a resend already past
@@ -2899,10 +2892,9 @@ private:
         });
     }
 
-    uint64_t claim_move_axis(int axis, PendingCommand& pending) {
+    uint64_t claim_move_axis(int axis, util::MotionOwner::JogStart& jog) {
         return end_pulses(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis), [&] {
-            static_cast<void>(motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
-            pending.count_locked();
+            jog.watch(motion_owner_, motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
             end_stop_verify_locked();  // #2966, as in claim_slew()
         });
     }
@@ -2921,8 +2913,16 @@ private:
         }
     }
 
+    void clear_jogs_locked() {
+        for (int axis = 0; axis < 2; ++axis) {
+            manual_axis_slewing_[axis] = false;
+            motion_owner_.set_jogging(axis, false);
+        }
+    }
+
+    // Sync and SetPark only end pulses. A stop keeps the jog until its wire commands succeed.
     uint64_t stop_axes(std::uint8_t axes) {
-        return end_pulses(axes, [&] { motion_owner_.cancel(axes); });
+        return end_pulses(axes, [&] { motion_owner_.cancel_keep_jogs(axes); });
     }
 
     static constexpr bool has_axis(std::uint8_t axes, int axis) { return (axes & (1U << axis)) != 0; }
@@ -3981,8 +3981,7 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             jogging = manual_axis_slewing_;
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
+            clear_jogs_locked();
             manual_axis_tracking_restore_[0] = std::nullopt;
             manual_axis_tracking_restore_[1] = std::nullopt;
         }
@@ -4330,8 +4329,6 @@ private:
     util::MotionClaim slew_claim_;
     bool home_claimed_ = false;
     int slew_commands_pending_ = 0;
-    // #2459: the non-zero MoveAxis calls per axis between their claim and their return (PendingCommand). Under mutex_.
-    std::array<int, 2> jog_pending_{};
     // Serializes set_connected() bodies (sync PUT / async task / refresh) and
     // the destructor's reaps, so the poll, pulse, GOTO and teardown slots'
     // start/reap and their stop flags can never interleave between two

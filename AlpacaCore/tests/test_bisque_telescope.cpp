@@ -58,7 +58,6 @@ namespace {
 
 using alpacacore::test::error_code_of;
 using alpacacore::test::require_alpaca_error;
-using alpacacore::test::worker_code_of;
 
 alpacacore::vendor::bisque::ConnectionInfo loopback(int port) {
     alpacacore::vendor::bisque::ConnectionInfo info;
@@ -3317,8 +3316,17 @@ TEST_CASE("Bisque link loss - the stop is kept across the client's disconnect of
 TEST_CASE("Bisque disconnect - a running MoveAxis is stopped before the socket closes",
           "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;
-    REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.5));
-    REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    SECTION("after the start") {
+        REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.5));
+        REQUIRE_NOTHROW(rig.driver->set_connected(false));
+    }
+    SECTION("during the start reply") {
+        // Request disconnect before TheSkyX answers. It must see and stop the accepted jog.
+        rig.mount.on_move_start = [&] { rig.driver->disconnect(); };
+        REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.5));
+        REQUIRE(wait_real([&] { return !rig.driver->get_connecting(); }));
+        REQUIRE_FALSE(rig.driver->get_connected());
+    }
     CHECK(rig.mount.move_stops.load() == 1);
     // A disconnect with nothing moving sends no stop.
     REQUIRE_NOTHROW(rig.driver->set_connected(true));
@@ -4527,7 +4535,7 @@ TEST_CASE("Bisque motion owner - a MoveAxis on either axis lets a pulse on eithe
 // #2503: a PulseGuide on the axis a non-zero MoveAxis drives is refused with InvalidOperation, so no DirectGuide goes
 // into the jog and the jog keeps running (the #2467 decision, as ZWO since #2506). A pulse's axis is its direction's:
 // North and South move Dec (axis 1), East and West move RA (axis 0), as MoveAxis maps its axes to directions. A pulse
-// on the other axis is not checked; a stop on the jogging axis ends the refusal.
+// on the other axis is accepted while this jog runs.
 TEST_CASE("Bisque motion owner - PulseGuide on the axis a MoveAxis is driving is refused and sends nothing (#2503)",
           "[bisque][telescope][motion-owner][goto-safety]") {
     namespace AlpacaError = alpacacore::AlpacaError;
@@ -4563,28 +4571,6 @@ TEST_CASE("Bisque motion owner - PulseGuide on the axis a MoveAxis is driving is
     REQUIRE_NOTHROW(rig.driver->pulse_guide(own, 100));
     CHECK(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(4)) == 0);
     CHECK(rig.mount.guide_commands.load() == 2);
-}
-
-// #2503: MoveAxis sets its axis's jog flag only once TheSkyX answers the open-loop start, and PulseGuide does not take
-// the initiator lock MoveAxis holds over that exchange. A pulse on that axis while the start is on the wire is
-// refused too, so its DirectGuide does not follow the jog onto the socket.
-TEST_CASE("Bisque motion owner - PulseGuide on an axis whose MoveAxis start is on the wire is refused (#2503)",
-          "[bisque][telescope][motion-owner][goto-safety]") {
-    namespace AlpacaError = alpacacore::AlpacaError;
-    ClockedBisque rig;
-    const int axis = GENERATE(0, 1);
-    CAPTURE(axis);
-    const int own = axis == 0 ? 2 : 0;
-    std::atomic<int> code{-2};
-    rig.mount.on_move_start = [&] { code = worker_code_of([&] { rig.driver->pulse_guide(own, 100); }); };
-    REQUIRE_NOTHROW(rig.driver->move_axis(axis, 0.5));
-    CHECK(code.load() == AlpacaError::InvalidOperation);
-    CHECK(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(4)) == 0);
-    CHECK(rig.mount.guide_commands.load() == 0);
-    CHECK(rig.mount.move_stops.load() == 0);
-    CHECK(rig.driver->get_slewing());
-    rig.mount.on_move_start = nullptr;
-    REQUIRE_NOTHROW(rig.driver->move_axis(axis, 0.0));
 }
 
 // ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────

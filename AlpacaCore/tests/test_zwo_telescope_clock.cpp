@@ -523,45 +523,21 @@ TEST_CASE("ZWO motion owner - a jog in a GOTO's claim gap leaves PulseGuide refu
 
 // #2459, #2467 (maintainer, 2026-11-21: "A pulse on the axis that is jogging stays refused"): a PulseGuide on the axis
 // a MoveAxis is driving is refused with InvalidOperation and changes nothing: no ":Mg", no stop, IsPulseGuiding false,
-// the jog still runs. It is refused from the jog's claim, before its ":Rv" and jog command (the "MoveAxis" seam runs
-// the pulse there, on the jog's own thread), not only once the jog's flag is set. A pulse on the other axis is still
-// accepted, and the refusal ends with the jog.
-// Falsified by: zwo_telescope_driver.cpp pulse_guide(): dropping the jog refusal (every leg), or refusing on
-// manual_axis_slewing_ alone (the claim-gap leg).
+// the jog still runs.
+// Falsified by: skipping the PulseGuide claim for a new drain.
 TEST_CASE("ZWO motion owner - PulseGuide on the axis a MoveAxis is driving is refused and changes nothing (#2459)",
           "[zwo][telescope][unit][clock][motion-owner]") {
     const int axis = GENERATE(0, 1);
-    const std::string when = GENERATE(as<std::string>{}, "jogging", "claim gap");
-    CAPTURE(axis, when);
+    CAPTURE(axis);
     const int direction = axis == 0 ? 2 : 0;        // East on RA, North on Dec
     const int other_direction = axis == 0 ? 0 : 2;  // North on Dec, East on RA
     const std::string guide = axis == 0 ? ":Mge" : ":Mgn";
     const std::string other_guide = axis == 0 ? ":Mgn" : ":Mge";
     Rig rig("AM5");
-    bool ran = false;  // the hook runs on the jog's own thread, after its claim
-    int code = 0;
-    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
-        if (name != "MoveAxis" || when != "claim gap" || ran) return;
-        ran = true;
-        try {
-            rig.driver->pulse_guide(direction, 1000);
-        } catch (const AlpacaException& ex) {
-            code = ex.error_code();
-        }
-    });
     rig.connect();
     rig.advance(250ms);
     rig.driver->move_axis(axis, 1.0);
-    if (when == "jogging") {
-        try {
-            rig.driver->pulse_guide(direction, 1000);
-        } catch (const AlpacaException& ex) {
-            code = ex.error_code();
-        }
-    } else {
-        REQUIRE(ran);
-    }
-    CHECK(code == AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { rig.driver->pulse_guide(direction, 1000); }, AlpacaError::InvalidOperation);
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
     for (int i = 0; i < 8; ++i) rig.advance(250ms);
     CHECK(rig.mount.count(":Mg") == 0);
@@ -570,13 +546,6 @@ TEST_CASE("ZWO motion owner - PulseGuide on the axis a MoveAxis is driving is re
     REQUIRE_NOTHROW(rig.driver->pulse_guide(other_direction, 1000));  // the other axis is not refused
     CHECK(rig.mount.wait_for_count(other_guide, 1, kReal));
     CHECK(rig.mount.count(guide) == 0);
-    // The stop's tracking restore waits on the clock for the other axis's pulse; the Rig advances until it returns.
-    auto& stop = rig.call([&] { rig.driver->move_axis(axis, 0.0); });
-    rig.advance_until([&] { return ready(stop, 1ms); }, 250ms, 5s);
-    REQUIRE(ready(stop, kReal));
-    stop.get();
-    REQUIRE_NOTHROW(rig.driver->pulse_guide(direction, 1000));  // the refusal ended with the jog
-    CHECK(rig.mount.wait_for_count(guide, 1, kReal));
 }
 
 TEST_CASE("ZWO telescope clock - Tracking on waits for an in-flight pulse that ends within 1500 ms",

@@ -67,8 +67,7 @@ constexpr Row kPolicy[] = {
     // A pulse claims its own axis and leaves the other alone.
     {MotionCommand::PulseGuide, 0, MotionCommand::PulseGuide, 0, Outcome::Superseded},
     {MotionCommand::PulseGuide, 1, MotionCommand::PulseGuide, 0, Outcome::Kept},
-    // The owner's outcome only: every mount driver refuses this pulse before it claims (#2503).
-    {MotionCommand::MoveAxis, 0, MotionCommand::PulseGuide, 0, Outcome::Superseded},
+    {MotionCommand::MoveAxis, 0, MotionCommand::PulseGuide, 0, Outcome::Refused},
     {MotionCommand::MoveAxis, 1, MotionCommand::PulseGuide, 0, Outcome::Kept},
     // A PulseGuide while a slew, park or home runs is refused and changes nothing.
     {MotionCommand::Slew, 0, MotionCommand::PulseGuide, 0, Outcome::Refused},
@@ -91,6 +90,8 @@ const char* name(MotionCommand c) {
             return "PulseGuide";
         case MotionCommand::MoveAxis:
             return "MoveAxis";
+        case MotionCommand::AxisUpdate:
+            return "AxisUpdate";
     }
     return "?";
 }
@@ -104,6 +105,8 @@ TEST_CASE("MotionOwner - a new command supersedes, keeps or is refused per the p
              name(row.next) + " on axis " + std::to_string(row.next_axis));
         MotionOwner owner;
         const MotionClaim running = owner.claim(row.running, row.running_axis);
+        CHECK(running.axes == MotionOwner::axes_of(row.running, row.running_axis));
+        const auto before = owner.observe(MotionOwner::kBothAxes);
         if (row.outcome == Outcome::Refused) {
             try {
                 (void)owner.claim(row.next, row.next_axis);
@@ -112,7 +115,8 @@ TEST_CASE("MotionOwner - a new command supersedes, keeps or is refused per the p
                 CHECK(e.error_code() == AlpacaError::InvalidOperation);
             }
             CHECK(owner.stop_reason(running) == StopReason::None);
-            CHECK(owner.slew_running());
+            CHECK(owner.stop_reason(before) == StopReason::None);
+            CHECK(owner.slew_running() == (row.running == MotionCommand::Slew));
             continue;
         }
         const MotionClaim next = owner.claim(row.next, row.next_axis);
@@ -212,8 +216,11 @@ TEST_CASE("MotionOwner - axes_of names the axes each command claims", "[util][mo
     STATIC_REQUIRE(MotionOwner::axes_of(MotionCommand::MoveAxis, 2) == 0);
     MotionOwner owner;
     const MotionClaim dec = owner.claim(MotionCommand::PulseGuide, 1);
-    (void)owner.claim(MotionCommand::MoveAxis, 2);
+    MotionOwner::JogStart tertiary;
+    tertiary.watch(owner, owner.claim(MotionCommand::MoveAxis, 2));
+    tertiary.confirm();
     CHECK(owner.stop_reason(dec) == StopReason::None);
+    CHECK_FALSE(owner.jogging(1));
 }
 
 TEST_CASE("MotionOwner - a body in a slot on the task clock sees its own reason", "[util][motion_owner][unit]") {
@@ -256,4 +263,67 @@ TEST_CASE("MotionOwner - a body in a slot on the task clock sees its own reason"
         slot.cancel_all_and_join();
     }
     CHECK(reason == static_cast<int>(StopReason::Superseded));
+}
+
+TEST_CASE("MotionOwner - a jog blocks its axis from claim through confirmed motion", "[util][motion_owner][unit]") {
+    MotionOwner owner;
+    {
+        MotionOwner::JogStart start;
+        start.watch(owner, owner.claim(MotionCommand::MoveAxis, 1));
+        CHECK_THROWS_AS(owner.claim(MotionCommand::PulseGuide, 1), AlpacaException);
+        CHECK_NOTHROW(owner.claim(MotionCommand::PulseGuide, 0));
+        start.confirm();
+    }
+    CHECK_THROWS_AS(owner.claim(MotionCommand::PulseGuide, 1), AlpacaException);
+    owner.cancel(MotionOwner::kSecondaryAxis);
+    CHECK_NOTHROW(owner.claim(MotionCommand::PulseGuide, 1));
+}
+
+TEST_CASE("MotionOwner - only the current jog owns its cap stop", "[util][motion_owner][unit]") {
+    MotionOwner owner;
+    MotionOwner::JogStart start;
+    const auto jog = owner.claim(MotionCommand::MoveAxis, 0);
+    start.watch(owner, jog);
+    start.confirm();
+    SECTION("confirmed") {
+        owner.cancel_jog(0);
+        CHECK(owner.stop_reason(jog) == StopReason::Cancelled);
+    }
+    SECTION("a renewal has claimed the axis") {
+        MotionOwner::JogStart renewal;
+        const auto next = owner.claim(MotionCommand::MoveAxis, 0);
+        renewal.watch(owner, next);
+        owner.cancel_jog(0);
+        CHECK(owner.stop_reason(next) == StopReason::None);
+        CHECK(owner.jogging(0));
+    }
+    SECTION("firmware slew runs beside a jog") {
+        const auto slew = owner.claim_slew_keep_jogs();
+        CHECK(owner.jogging(0));
+        owner.cancel_jog(0);
+        CHECK(owner.stop_reason(slew) == StopReason::None);
+    }
+    CHECK_FALSE(owner.jogging(0));
+}
+
+TEST_CASE("MotionOwner - an abandoned start releases only its own pending jog", "[util][motion_owner][unit]") {
+    MotionOwner owner;
+    const auto abandon = [&] {
+        MotionOwner::JogStart start;
+        start.watch(owner, owner.claim(MotionCommand::MoveAxis, 0));
+    };
+    abandon();
+    CHECK_NOTHROW(owner.claim(MotionCommand::PulseGuide, 0));
+    MotionOwner::JogStart current;
+    {
+        MotionOwner::JogStart older;
+        older.watch(owner, owner.claim(MotionCommand::MoveAxis, 0));
+        current.watch(owner, owner.claim(MotionCommand::MoveAxis, 0));
+    }
+    CHECK_THROWS_AS(owner.claim(MotionCommand::PulseGuide, 0), AlpacaException);
+    current.confirm();
+    abandon();
+    CHECK_THROWS_AS(owner.claim(MotionCommand::PulseGuide, 0), AlpacaException);
+    owner.finished(owner.claim(MotionCommand::Slew));
+    CHECK_NOTHROW(owner.claim(MotionCommand::PulseGuide, 0));
 }

@@ -129,7 +129,6 @@ constexpr util::TelescopeCommandLimits kCommandLimits = [] {
 constexpr const char* kPulseRefusedText =
     "PulseGuide is not allowed while a slew, park or home is running; a failed stop keeps Slewing true, and with it "
     "this refusal, until the mount is stopped";
-constexpr const char* kPulseOnJogRefusedText = "PulseGuide is not allowed on an axis MoveAxis is moving";
 constexpr auto kPulseGuideHoldGrace = std::chrono::milliseconds(200);
 constexpr auto kPulseGuideCorrectionGrace = std::chrono::milliseconds(5000);
 
@@ -1361,8 +1360,7 @@ public:
         // The home took both axes from any jog (claim_slew_locked() cancelled the caps), so no jog is left to report:
         // as Park and the slews clear them once their command is out. Slewing would otherwise stay true after the
         // home lands (#2651).
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
+        set_jogs_locked(false, false);
         set_slewing_locked(true);
         // homing_ reports Slewing from here on, so the hold of a GOTO this call took over ends here: a home that lands
         // inside that hold reads false at once (decision 0022 rule 2). Not at the claim: the hold keeps Slewing true
@@ -1430,8 +1428,7 @@ public:
             // never sees Slewing false between Park returning and dispatch.
             set_slewing_locked(true);
             slew_hold_.arm(clock_.now(), std::chrono::seconds(8));
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
+            set_jogs_locked(false, false);
             homing_ = false;
             at_home_ = false;
             // open-astro#575: a fresh initiator is a clean start -- a client
@@ -1522,8 +1519,7 @@ public:
                 // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set): the cap bodies
                 // were cancelled when the claim took the axes, so a restored jog has no 60 s limit until it is
                 // renewed.
-                manual_axis_slewing_[0] = prev_manual[0];
-                manual_axis_slewing_[1] = prev_manual[1];
+                set_jogs_locked(prev_manual[0], prev_manual[1]);
                 slew_hold_.clear();
                 keep_pending_stop_locked(superseded);  // the park goto never went out
             });
@@ -1892,8 +1888,7 @@ public:
         const std::string stop_error = stop_park_slew(lock, [] { return true; });
         if (stop_error.empty()) {
             homing_ = false;
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
+            set_jogs_locked(false, false);
             set_slewing_locked(false);
         } else {
             last_home_error_.clear();
@@ -1990,12 +1985,7 @@ public:
             // 0 North and 1 South move Dec (axis 1), 2 East and 3 West move RA (axis 0). North and West are positive
             // (East slows tracking, so RA increases on the sky); a rate that rounds to 0 still moves one step.
             axis = direction <= 1 ? 1 : 0;
-            // #2503: refused on the axis a non-zero MoveAxis drives, before the pier read, so the guide write never
-            // goes into the running jog. The other axis is not checked. The initiator lock keeps every MoveAxis out
-            // until this call returns, so the jog cannot start or stop after this check.
-            if (manual_axis_slewing_[axis]) {
-                throw AlpacaException(kPulseOnJogRefusedText, AlpacaError::InvalidOperation);
-            }
+            motion_owner_.check_pulse_axis(axis);  // refuse before the pier read, while the initiator lock holds
             // #3306: refused on the axis a GOTO or FindHome still drives after a jog took the other one from it.
             if ((leftover_axes_locked() & util::MotionOwner::axes_of(util::MotionCommand::PulseGuide, axis)) != 0) {
                 throw AlpacaException(kPulseRefusedText, AlpacaError::InvalidOperation);
@@ -2290,8 +2280,7 @@ public:
             target_dec_degrees_ = dec;
             target_ra_set_ = true;
             target_dec_set_ = true;
-            manual_axis_slewing_[0] = false;
-            manual_axis_slewing_[1] = false;
+            set_jogs_locked(false, false);
             parked_ = false;
             at_home_ = false;
         }
@@ -2455,8 +2444,7 @@ public:
                 // TODO: a jog flag with no running cap (cap restart where a restored jog flag is set): the cap bodies
                 // were cancelled when the claim took the axes, so a restored jog has no 60 s limit until it is
                 // renewed.
-                manual_axis_slewing_[0] = prev_manual[0];
-                manual_axis_slewing_[1] = prev_manual[1];
+                set_jogs_locked(prev_manual[0], prev_manual[1]);
                 slew_hold_.clear();
                 keep_pending_stop_locked(superseded);  // the goto never went out
             });
@@ -2658,9 +2646,11 @@ public:
         // the pulse on this axis; that pulse body is woken, not joined, and sends this axis nothing more (it checks its
         // claim under mutex_ before every chunk). A pulse on the other axis keeps running. A stop claims nothing and
         // cancels its axis. Axis 2 never gets here: the argument check refuses it.
+        util::MotionOwner::JogStart jog;
         util::MotionClaim mine;  // a stop's stays empty, so it is never lost: the initiator lock keeps others out
         if (moving) {
             mine = motion_owner_.claim(util::MotionCommand::MoveAxis, axis);
+            jog.watch(motion_owner_, mine);
             move_axis_claim_[axis] = mine;  // #2409: the cap's stop acts only while this MoveAxis owns the axis
             pulse_ops_[axis].cancel();
             if (takes_slew) {  // #3306: the rate frame reaches this axis's motor only; the GOTO drives the other on
@@ -2668,11 +2658,8 @@ public:
                     motion_owner_.observe(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, 1 - axis)),
                     homing_};
             }
-        } else {
-            motion_owner_.cancel(stop_goto ? util::MotionOwner::kBothAxes
-                                           : util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
-        }
-        if (stop_goto) {
+        } else if (stop_goto) {
+            motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
             // The initiator lock keeps every other command out until the stops are sent, so the gate needs no claim.
             const std::string stop_error = stop_park_slew(lock, [] { return true; });
             if (!stop_error.empty()) {
@@ -2682,7 +2669,9 @@ public:
                 throw AlpacaException("MoveAxis stop failed: " + stop_error, AlpacaError::DriverException);
             }
             homing_ = false;
-            manual_axis_slewing_[1 - axis] = false;
+            set_jogs_locked(false, false);
+        } else {
+            motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         }
 
         set_slewing_locked(false);
@@ -2711,13 +2700,15 @@ public:
         }
         if (!stop_goto) {  // the stops above already sent rate 0 to both axes
             try {
-                send_motion_locked(
+                const bool sent = send_motion_locked(
                     lock, [this, &mine] { return !lost_locked(mine); },
                     [&] { CelestronProtocolWrapper::instance().move_axis_variable_rate(axis, moving ? rate : 0.0); });
+                if (sent && moving) jog.confirm();
             } catch (const std::exception&) {
                 // A rate command that threw (a timeout) may still have reached the mount, and Slewing stays true: the
                 // jog keeps its 60 s cap. A cap that cannot start leaves the original error to throw.
                 if (moving) {
+                    jog.confirm();
                     lock.unlock();  // the start runs with no driver mutex (decision 0006 rule 4)
                     try {
                         start_move_axis_cap(cap, mine);
@@ -2773,7 +2764,7 @@ public:
             // A stop, so it cancels both axes and claims none (#2263); the initiator lock it holds keeps every other
             // command out until its stops are sent.
             claim_slew_slot_locked();
-            motion_owner_.cancel(util::MotionOwner::kBothAxes);
+            motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
             parking_ = false;
         }
         // Stop both pulse chains before stopping hardware, so none can re-arm a guide pulse after the stop commands:
@@ -2799,8 +2790,7 @@ public:
         clear_pulse_guiding_locked();
         homing_ = false;
         slew_hold_.clear();
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
+        set_jogs_locked(false, false);
         move_axis_cap_.cancel_all();
         // #2409, the shared verified stop: an acknowledged stop is not a stopped mount. When a motion was under way,
         // Slewing stays true while a body on its own slot (abort_verify_, so its start never reaps a slew body's
@@ -2959,8 +2949,7 @@ private:
         clear_pulse_guiding_locked();
         set_slewing_locked(false);
         slew_hold_.clear();
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
+        set_jogs_locked(false, false);
         move_axis_cap_.cancel_all();
         sync_completed_this_session_ = false;
         skip_next_ra_learn_ = false;
@@ -3282,6 +3271,14 @@ private:
         return displaced;
     }
 
+    // A blocking slew or FindHome takes over the jogs only after its command goes out. Async starts can roll back.
+    void set_jogs_locked(bool primary, bool secondary) const {
+        motion_owner_.set_jogging(0, primary);
+        motion_owner_.set_jogging(1, secondary);
+        manual_axis_slewing_[0] = primary;
+        manual_axis_slewing_[1] = secondary;
+    }
+
     // A slew, Park or FindHome: claims the slew slot and both axes (#2263), which supersedes both pulses as well.
     // Their bodies are woken, never joined (decision 0006 rule 3); each checks its claim under mutex_ before a chunk.
     // The pulse windows close in this same locked step, not before the initiator's own checks: a command those checks
@@ -3290,7 +3287,7 @@ private:
     // read) still ends the pulse when it throws, as it did before #2263.
     bool claim_slew_locked() {
         const bool displaced = claim_slew_slot_locked();
-        slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
+        slew_claim_ = motion_owner_.claim_slew_keep_jogs();
         move_axis_cap_.cancel_all();  // the slew took both axes: no cap has a move left to stop
         pulse_ops_[0].cancel();
         pulse_ops_[1].cancel();
@@ -3392,8 +3389,7 @@ private:
         parking_ = false;
         motion_owner_.cancel(util::MotionOwner::kBothAxes);
         slew_hold_.clear();
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
+        set_jogs_locked(false, false);
         move_axis_cap_.cancel_all();
     }
 
@@ -4687,8 +4683,7 @@ private:
         target_dec_degrees_ = dec;
         target_ra_set_ = true;
         target_dec_set_ = true;
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
+        set_jogs_locked(false, false);
         parked_ = false;
         at_home_ = false;
         homing_ = false;

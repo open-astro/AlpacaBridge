@@ -17,6 +17,7 @@
 #include <alpacacore/util/error_handling.h>
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -24,9 +25,9 @@
 // already running. A command owns only the axes it moves (CONTEXT.md, "Cancelled vs superseded"):
 //
 //   - a slew, Park or FindHome (MotionCommand::Slew) claims both axes and supersedes everything on them;
-//   - a PulseGuide claims its own axis and supersedes a pulse or MoveAxis there; the other axis keeps running.
-//     Every mount driver refuses a PulseGuide on the axis a non-zero MoveAxis drives before it claims (#2503), so
-//     no driver reaches the MoveAxis case;
+//   - a PulseGuide supersedes a pulse on its own axis and leaves the other axis alone. A pending or running
+//     MoveAxis on the pulse axis blocks the pulse with InvalidOperation before any claim (#2503, #3305).
+//     Drivers whose pulses take no claim use check_pulse_axis() for the same refusal;
 //   - a PulseGuide while a slew, park or home runs is refused with InvalidOperation and claims nothing;
 //   - a non-zero MoveAxis claims its own axis: it supersedes a pulse there, keeps one on the other axis, and
 //     supersedes a slew, park or home, which own both axes;
@@ -36,6 +37,9 @@
 // stop bumps the axis's cancel count. A body asks stop_reason() with its claim: Superseded once any of its axes has a
 // newer claim, otherwise Cancelled once a stop reached one of its axes, otherwise None. Superseded wins (decision
 // 0006 rule 6) and both reasons are sticky, because both counts only grow.
+//
+// A driver that cannot tell whether a stop succeeded keeps the jog until the wire outcome is known.
+// An internal AxisUpdate orders single-axis writes without declaring manual motion.
 //
 // The owner runs no body and keeps no thread: a driver still runs its bodies in util::AsyncOperation slots and
 // cancels or joins them as decision 0006 says. claim(), cancel() and finished() are called under the driver mutex_,
@@ -47,7 +51,8 @@ namespace alpacacore::util {
 
 /// The motion command families the policy knows. Slew stands for every command that moves both axes: the
 /// equatorial and Alt/Az slews, Park and FindHome.
-enum class MotionCommand : std::uint8_t { Slew, PulseGuide, MoveAxis };
+/// AxisUpdate orders internal single-axis writes (tracking or a stop) without starting a jog.
+enum class MotionCommand : std::uint8_t { Slew, PulseGuide, MoveAxis, AxisUpdate };
 
 /// What a claim took: its axes and, per axis, the generation and cancel count it saw. Handed back to the owner.
 struct MotionClaim {
@@ -79,29 +84,102 @@ public:
     MotionOwner(const MotionOwner&) = delete;
     MotionOwner& operator=(const MotionOwner&) = delete;
 
-    /// Claims the axes of `command`, superseding every body on them. A PulseGuide while a slew, park or home runs is
-    /// refused with InvalidOperation in `refused_text` and changes nothing. Call under the driver mutex_.
+    /// Refuse a pulse during a jog on its axis or a slew on both axes before changing any generation.
+    /// Call under the driver mutex_. Use JogStart for a MoveAxis that has not reached the mount yet.
     MotionClaim claim(MotionCommand command, int axis = 0,
                       const char* refused_text = "PulseGuide is not allowed while a slew, park or home is running") {
-        if (command == MotionCommand::PulseGuide && slew_running()) {
-            throw AlpacaException(refused_text, AlpacaError::InvalidOperation);
-        }
-        MotionClaim claim;
-        claim.axes = axes_of(command, axis);
-        for (std::size_t i = 0; i < 2; ++i) {
-            claim.generation[i] = has(claim.axes, i) ? generation_[i].bump() : generation_[i].current();
-            claim.cancels[i] = cancels_[i].current();
+        if (command == MotionCommand::PulseGuide) {
+            check_pulse_axis(axis);
+            if (slew_running()) {
+                throw AlpacaException(refused_text, AlpacaError::InvalidOperation);
+            }
         }
         if (command == MotionCommand::Slew) {
-            slew_ = claim;
-            slew_active_ = true;
+            clear_jogs(kBothAxes);
+            return claim_slew_keep_jogs();
+        }
+        const auto claim = take(axes_of(command, axis));
+        if (command == MotionCommand::MoveAxis && claim.axes != 0) {
+            pending_[axis] = claim.generation[axis];
         }
         return claim;
+    }
+
+    // Arm immediately after a MoveAxis claim and confirm under the same driver state lock once sent.
+    // A failed send can unwind with the lock released. Retire only this pending generation.
+    class JogStart {
+    public:
+        JogStart() = default;
+        JogStart(const JogStart&) = delete;
+        JogStart& operator=(const JogStart&) = delete;
+
+        void watch(MotionOwner& owner, const MotionClaim& claim) {
+            if (claim.axes == 0) return;
+            owner_ = &owner;
+            claim_ = claim;
+            axis_ = claim.axes == kPrimaryAxis ? 0 : 1;
+        }
+
+        void confirm() {
+            if (retire()) {
+                owner_->running_[axis_] = claim_;
+            }
+        }
+
+        ~JogStart() { retire(); }
+
+    private:
+        bool retire() {
+            auto expected = claim_.generation[axis_];
+            return owner_ && owner_->pending_[axis_].compare_exchange_strong(expected, 0);
+        }
+
+        MotionOwner* owner_ = nullptr;
+        MotionClaim claim_;
+        int axis_ = 0;
+    };
+
+    // Firmware-run pulses and checks before a wire read must not advance a generation.
+    void check_pulse_axis(int axis) const {
+        if (jogging(axis)) {
+            throw AlpacaException("PulseGuide is not allowed on an axis MoveAxis is moving",
+                                  AlpacaError::InvalidOperation);
+        }
+    }
+
+    bool jogging(int axis) const {
+        return axes_of(MotionCommand::MoveAxis, axis) != 0 && (running_[axis].axes != 0 || pending_[axis] != 0);
+    }
+
+    // An on-wire jog may outlive a failed stop or end without cancelling a newer motion.
+    void set_jogging(int axis, bool running) {
+        running_[axis] = running ? observe(axes_of(MotionCommand::MoveAxis, axis)) : MotionClaim{};
+    }
+
+    // A cap stops the confirmed jog, never a replacement start or a newer firmware operation.
+    void cancel_jog(int axis) {
+        const auto& jog = running_[axis];
+        if (jog.axes != 0 && stop_reason(jog) == StopReason::None) {
+            cancels_[axis].bump();
+        }
+        running_[axis] = {};
+    }
+
+    // Some mounts start a firmware operation without stopping manual motion.
+    MotionClaim claim_slew_keep_jogs() {
+        slew_ = take(kBothAxes);
+        slew_active_ = true;
+        return slew_;
     }
 
     /// The stop path: cancels the bodies on `axes` (MoveAxis(axis, 0) its own axis; AbortSlew, Halt and
     /// disconnect kBothAxes). Claims nothing. Call under the driver mutex_.
     void cancel(std::uint8_t axes) {
+        clear_jogs(axes);
+        cancel_keep_jogs(axes);
+    }
+
+    void cancel_keep_jogs(std::uint8_t axes) {
         for (std::size_t i = 0; i < 2; ++i) {
             if (has(axes, i)) {
                 cancels_[i].bump();
@@ -150,6 +228,28 @@ public:
     bool slew_running() const { return slew_active_ && stop_reason(slew_) != StopReason::Superseded; }
 
 private:
+    MotionClaim take(std::uint8_t axes) {
+        MotionClaim claim;
+        claim.axes = axes;
+        for (std::size_t i = 0; i < 2; ++i) {
+            claim.generation[i] = has(axes, i) ? generation_[i].bump() : generation_[i].current();
+            claim.cancels[i] = cancels_[i].current();
+        }
+        return claim;
+    }
+
+    void clear_jogs(std::uint8_t axes) {
+        for (std::size_t i = 0; i < 2; ++i) {
+            if (has(axes, i)) {
+                pending_[i] = 0;
+                running_[i] = {};
+            }
+        }
+    }
+
+    std::array<std::atomic<std::uint64_t>, 2> pending_{};
+    std::array<MotionClaim, 2> running_{};
+
     static constexpr bool has(std::uint8_t axes, std::size_t i) { return (axes & (1U << i)) != 0; }
 
     std::array<OperationGeneration, 2> generation_;
