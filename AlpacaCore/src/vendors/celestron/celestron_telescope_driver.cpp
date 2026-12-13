@@ -5177,8 +5177,16 @@ std::unique_ptr<TelescopeDriver> create_celestron_telescope_deferred(
                                                       alignment, std::move(connection_resolver), clock);
 }
 
+namespace {
+std::function<std::vector<CelestronPortInfo>()> scan_for_testing;
+}  // namespace
+
+void set_celestron_scan_for_testing(std::function<std::vector<CelestronPortInfo>()> scan) {
+    scan_for_testing = std::move(scan);
+}
+
 ConnectionInfo resolve_celestron_serial_auto(int mount_index) {
-    auto ports = enumerate_celestron_ports();
+    auto ports = scan_for_testing ? scan_for_testing() : enumerate_celestron_ports();
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("Celestron NexStar mount"));
     }

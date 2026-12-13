@@ -5960,8 +5960,16 @@ std::unique_ptr<TelescopeDriver> create_onstep_telescope_deferred(
                                                    std::move(connection_resolver));
 }
 
+namespace {
+std::function<std::vector<OnStepPortInfo>()> scan_for_testing;
+}  // namespace
+
+void set_onstep_scan_for_testing(std::function<std::vector<OnStepPortInfo>()> scan) {
+    scan_for_testing = std::move(scan);
+}
+
 ConnectionInfo resolve_onstep_serial_auto(int mount_index) {
-    auto ports = enumerate_onstep_ports();
+    auto ports = scan_for_testing ? scan_for_testing() : enumerate_onstep_ports();
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("OnStep mount"));
     }

@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <atomic>
@@ -32,7 +33,17 @@ struct OnStepPortInfo {
     std::string version_string;  // :GVN# response, captured for logging/diagnostics
 };
 
-std::vector<OnStepPortInfo> enumerate_onstep_ports();
+struct OnStepProbeWaits {
+    std::chrono::milliseconds boot{};
+    std::chrono::milliseconds retry{};
+};
+
+// Opening the serial port can reset the controller before the first :GVP#.
+inline constexpr OnStepProbeWaits kDefaultOnStepProbeWaits{.boot = std::chrono::seconds(2),
+                                                           .retry = std::chrono::seconds(1)};
+
+std::vector<OnStepPortInfo> enumerate_onstep_ports(const catalog::AttachedDeviceRoots& roots = {},
+                                                   OnStepProbeWaits waits = kDefaultOnStepProbeWaits);
 
 /// OnStepX numbers its releases from 10 (`:GVN#` "10.23a"); OnStep 4.x and older are below it.
 bool is_onstepx_version(const std::string& version);
@@ -784,18 +795,6 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook);
 void run_connection_check_hook();
 /// The live registered link on @p info's key, or null; opens nothing. For tests that inspect a driver's link.
 std::shared_ptr<OnStepProtocolWrapper> registered_link_for_testing(const ConnectionInfo& info);
-/// Where the serial auto-detect scan (enumerate_onstep_ports()) looks and how long its probe waits for a board to
-/// boot, so a test can scan a directory of links to pseudo-terminals with a fake sysfs tree beside it (#2885; the
-/// catalog::AttachedDeviceRoots shape). Production keeps these defaults.
-struct SerialScanForTesting {
-    std::string by_id_dir = "/dev/serial/by-id";
-    std::string dev_dir = "/dev";
-    std::string tty_class_dir = "/sys/class/tty";  // the raw-node fallback's USB descriptors
-    std::chrono::milliseconds boot_wait{2000};     // before the first :GVP#, for the DTR reset's boot
-    std::chrono::milliseconds retry_wait{1000};    // before the second
-};
-/// Installs @p scan for every scan until the next call; std::nullopt puts the defaults back.
-void set_serial_scan_for_testing(std::optional<SerialScanForTesting> scan);
 /// The read slice over TCP: the drain after a blind command waits it for a first byte and ends after one quiet slice,
 /// so each blind command costs at least one slice. Production keeps 200 ms (the socket timeout); a test binary that
 /// connects thousands of times sets a shorter one (#3274). Zero puts the production slice back. Real time throughout

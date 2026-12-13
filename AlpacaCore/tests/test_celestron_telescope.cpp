@@ -4155,16 +4155,6 @@ private:
     alpacacore::test::PtyResponder device_;
 };
 
-// Points enumerate_celestron_ports() at a fake tree for the case, and back at the real paths after.
-struct CelestronScanRoots {
-    explicit CelestronScanRoots(const alpacacore::test::FakeUsbSerialTree& tree) {
-        cel::set_celestron_scan_hooks_for_testing({tree.roots()});
-    }
-    ~CelestronScanRoots() { cel::set_celestron_scan_hooks_for_testing({}); }
-    CelestronScanRoots(const CelestronScanRoots&) = delete;
-    CelestronScanRoots& operator=(const CelestronScanRoots&) = delete;
-};
-
 // The NexStar wrapper (a process singleton) connected to a pty that answers every chunk with the reply set last.
 class NexStarWire {
 public:
@@ -4235,6 +4225,7 @@ TEST_CASE("Celestron scan - by-id and raw nodes in order with held ports listed 
     stalled.stall();
 
     tree.add_by_id_link("usb-Prolific_A-if00-port0", found_by_id.slave_path());
+    tree.add_by_id_link("usb-Prolific_Alias-if00-port0", found_by_id.slave_path());
     tree.add_by_id_link("usb-Prolific_B-if00-port0", (tree.dev() / "gone").string());
     tree.add_by_id_link("usb-Prolific_C-if00-port0", tree.add_port("notatty", "067b", "Prolific", "USB-Serial"));
     tree.add_by_id_link("usb-Prolific_D-if00-port0", no_version.slave_path());
@@ -4245,9 +4236,8 @@ TEST_CASE("Celestron scan - by-id and raw nodes in order with held ports listed 
     tree.add_by_id_link("usb-Prolific_I-if00-port0", stalled_after_echo.slave_path());
     tree.add_by_id_link("usb-1a86_USB2.0-Ser_-if00-port0", ftdi_named.slave_path());
     tree.add_linked_port("ttyUSB0", found_by_id.slave_path(), "067b", "Prolific", "USB-Serial Controller");
-    tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "067b", "Prolific", "USB-Serial Controller");
+    tree.add_linked_port("ttyACM12", found_raw.slave_path(), "067b", "Prolific", "USB-Serial Controller");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
-    CelestronScanRoots roots(tree);
 
     auto& holder = cel::CelestronProtocolWrapper::instance();
     holder.disconnect();
@@ -4259,7 +4249,7 @@ TEST_CASE("Celestron scan - by-id and raw nodes in order with held ports listed 
                                                             "Other device");
     REQUIRE(claim.held());
 
-    const auto ports = cel::enumerate_celestron_ports();
+    const auto ports = cel::enumerate_celestron_ports(tree.roots());
     holder.disconnect();
 
     REQUIRE(ports.size() == 4);
@@ -4287,9 +4277,8 @@ TEST_CASE("Celestron scan - a firmware byte that reads as the terminator is stil
     alpacacore::test::FakeUsbSerialTree tree;
     ProbeHandset handset(std::string{'\x05', '#', '#'});  // HC firmware 5.35: the minor byte is 0x23, '#'
     tree.add_by_id_link("usb-Prolific_A-if00-port0", handset.slave_path());
-    CelestronScanRoots roots(tree);
 
-    const auto ports = cel::enumerate_celestron_ports();
+    const auto ports = cel::enumerate_celestron_ports(tree.roots());
 
     REQUIRE(ports.size() == 1);
     CHECK(ports[0].firmware_version == "5.35");
@@ -4298,7 +4287,8 @@ TEST_CASE("Celestron scan - a firmware byte that reads as the terminator is stil
 TEST_CASE("Celestron auto-detect - resolves the mount at its index and refuses none and an index past the scan",
           "[celestron][telescope][unit][fake][scan]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    CelestronScanRoots roots(tree);
+    alpacacore::test::ScopedSerialScan scan(cel::set_celestron_scan_for_testing,
+                                            [roots = tree.roots()] { return cel::enumerate_celestron_ports(roots); });
     try {
         (void)cel::resolve_celestron_serial_auto(0);
         FAIL("an empty scan resolved a mount");
@@ -4322,7 +4312,8 @@ TEST_CASE("Celestron auto-detect - resolves the mount at its index and refuses n
 
 TEST_CASE("Celestron auto factory - Connect scans for the configured NexStar index", "[celestron][telescope][scan]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    CelestronScanRoots roots(tree);
+    alpacacore::test::ScopedSerialScan scan(cel::set_celestron_scan_for_testing,
+                                            [roots = tree.roots()] { return cel::enumerate_celestron_ports(roots); });
     ProbeHandset handset;
     tree.add_by_id_link("usb-Prolific_A-if00-port0", handset.slave_path());
 
