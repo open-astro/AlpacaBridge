@@ -10,8 +10,8 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
-// util::RateOffsetModel and util::rate_offset_position() (#2241, #2923), the rate-offset model the OnStep and
-// remotealpaca telescopes share. Clock-free: the cases pass the time themselves.
+// util::RateOffsetModel and util::rate_offset_position() (#2241, #2923), the rate-offset model the remotealpaca
+// telescope uses (OnStep dropped it in #3614). Clock-free: the cases pass the time themselves.
 
 #include <alpacacore/util/rate_offset_model.h>
 
