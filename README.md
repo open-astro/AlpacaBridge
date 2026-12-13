@@ -24,7 +24,7 @@ Flash it. Plug in your gear. Image from anywhere on your network with N.I.N.A., 
 - **114 validated devices. Twenty brands. One server.** Altair, Astroasis, Celestron, Deep Sky Dad, Gemini, iOptron, Canon and Nikon DSLRs, Jackery, OnStep, OpenWeather, Player One Astronomy, PrimaLuceLab, QHY, Sky-Watcher, SVBONY, ToupTek Astro, Unihedron SQM-LE (WeeWX plugin), WandererAstro, WeeWX, and ZWO.
 - **Plug in and go.** Vendor SDKs and udev rules come bundled. USB and Wi-Fi devices are auto-detected. No port hunting.
 - **Manage it from a browser.** Configure every device from the built-in web UI, from any machine on your network.
-- **Set it and forget it.** Installs from the OpenAstro APT repository, runs as a systemd service, starts on boot, updates with `apt upgrade`.
+- **Set it and forget it.** Installs from the OpenAstro APT repository, runs as a systemd service, starts on boot, updates from the web UI or APT.
 - **Built with the manufacturers.** iOptron, Player One Astronomy, QHY, and ToupTek Astro supply hardware directly for driver development.
 
 ## Supported hardware
@@ -59,7 +59,7 @@ Other Rockchip and Orange Pi arm64 boards running Debian 13 work with the standa
 
 ## Installation
 
-Three commands from the [OpenAstro APT repository](https://apt.openastro.net), and it stays current with `apt upgrade`.
+Install AlpacaBridge from the [OpenAstro APT repository](https://apt.openastro.net) with these three steps.
 
 AlpacaBridge is built for a single-purpose appliance: its udev rules let any member of the `plugdev` group open a supported USB device, and other software that uses the same cameras must run as a `plugdev` member. Do not install it on a shared machine. See [the LAN surface threat model](docs/decisions/0007-lan-surface-threat-model.md).
 
@@ -91,11 +91,11 @@ The service starts automatically and runs as the `alpacabridge` system user. The
 <summary>Updating and uninstalling</summary>
 
 ```sh
-sudo apt update && sudo apt upgrade alpacabridge   # update
-sudo apt remove alpacabridge                       # uninstall
+sudo apt update && sudo apt install --only-upgrade alpacabridge   # update
+sudo apt remove alpacabridge                                      # uninstall
 ```
 
-Or from the web UI: **Server Info** > **Software Update** > **Check for Updates**, then **Install Update**. It runs the same apt upgrade and restarts the service; see [docs/software-update.md](docs/software-update.md).
+Or from the web UI: **Server Info** > **Software Update** > **Check for Updates**, then **Install Update**. It updates AlpacaBridge and restarts the service. See [docs/software-update.md](docs/software-update.md).
 
 </details>
 
