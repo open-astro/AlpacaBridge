@@ -192,13 +192,24 @@ public:
             port_ = port;
         }
         state_.reset();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            last_probe_error_.clear();
+        }
         if (!state_.start()) {
             const bool lost = !link_.link_alive();
             state_.stop_and_join();
             state_.reset();
             link_.disconnect();
-            throw AlpacaException(lost ? "PrimaLuceLab ALTO link lost during connect"
-                                       : "PrimaLuceLab ALTO did not answer the first status poll",
+            // The poll's own reason, so an ALTO without 12 V says so instead of reading as a dead link (#3601).
+            std::string why = "PrimaLuceLab ALTO did not answer the first status poll";
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!last_probe_error_.empty()) {
+                    why = "PrimaLuceLab ALTO's first status poll failed: " + last_probe_error_;
+                }
+            }
+            throw AlpacaException(lost ? "PrimaLuceLab ALTO link lost during connect" : why,
                                   lost ? AlpacaError::NotConnected : AlpacaError::DriverException);
         }
         {
@@ -390,8 +401,17 @@ private:
             const auto asked_at = clock_.now();
             AltoStatus s = link_.status();
             note_settled(s, asked_at);
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                last_probe_error_.clear();  // a good poll leaves no stale reason behind
+            }
             return s;
-        } catch (...) {
+        } catch (const std::exception& e) {
+            // Every throw on the link is an std::exception; a catch (...) arm would be a line no test can reach.
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                last_probe_error_ = e.what();
+            }
             if (!link_.link_alive()) {
                 link_lost_at_.note(clock_.now());
                 state_.lose_link();
@@ -436,6 +456,7 @@ private:
     util::TaskClock::clock::time_point cover_command_at_{};
     bool cover_halted_ = false;
     mutable std::optional<std::string> cover_failure_;  // set by the first read that sees the failure
+    std::string last_probe_error_;  // the last failed state poll's reason, for the Connect error (#3601)
 
     mutable std::mutex identity_mutex_;  // leaf
     AltoInfo info_;
