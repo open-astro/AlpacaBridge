@@ -18,6 +18,7 @@
 #include <alpacacore/util/serial_port_registry.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <exception>
 #include <filesystem>
 #include <functional>
@@ -50,10 +51,12 @@ struct SerialScanResult {
 };
 
 /// By-id names first, then ttyUSB and ttyACM in numeric order within each family.
+/// If any ports are free, before_probes receives their count once, before the first probe starts.
 /// Each probe takes its own SerialLink probe claim. Driver code picks the auto-detect index.
 template <typename Info>
 std::vector<SerialScanResult<Info>> scan_serial_ports(const catalog::AttachedDeviceRoots& roots,
-                                                      const SerialScanSpec<Info>& spec) {
+                                                      const SerialScanSpec<Info>& spec,
+                                                      void (*before_probes)(std::size_t) = nullptr) {
     const char* tag = spec.log_tag ? spec.log_tag : spec.owner;
     std::set<std::string> seen;
     struct Candidate {
@@ -92,6 +95,11 @@ std::vector<SerialScanResult<Info>> scan_serial_ports(const catalog::AttachedDev
     std::ranges::sort(nodes, {}, order);
     for (const auto& node : nodes) add(node, "");
 
+    // Some devices reset on open. Warn once before launching any workers.
+    if (before_probes) {
+        const auto count = std::ranges::count(candidates, false, &Candidate::sibling);
+        if (count > 0) before_probes(static_cast<std::size_t>(count));
+    }
     for (auto& candidate : candidates) {
         if (candidate.sibling) continue;
         ALPACA_LOG_INFO(tag, "Probing " + candidate.path + (candidate.name.empty() ? "" : " (" + candidate.name + ")") +
