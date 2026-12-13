@@ -1,119 +1,119 @@
-23:07:26.007 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
-23:07:26.007                                              
-23:07:26.008 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
-23:07:26.008                                              
-23:07:26.009 Alpaca device:  (127.0.0.1:11112 CoverCalibrator/0)          
-23:07:26.009                                              
-23:07:26.011 CreateDevice                        INFO     Creating Alpaca device: IP address: 127.0.0.1, IP Port: 11112, Alpaca device number: 0
-23:07:26.048 CreateDevice                        INFO     Alpaca device created OK
-23:07:26.048 CreateDevice                        INFO     Successfully created driver
-23:07:27.386 CreateDevice                        OK       Found a valid interface version: 2
-23:07:27.386 CreateDevice                        OK       Driver instance created successfully
-23:07:27.386                                              
-23:07:27.387 Pre-connect checks                           
-23:07:27.387                                              
-23:07:27.387 Connect to device                            
-23:07:27.729 Connected                           OK       Connected to device successfully using Connected = True
-23:07:28.287 Connected                           OK       Disconnected from device successfully using Connected = False
-23:07:28.807 Connect                             OK       Connected to device successfully using Connect()
-23:07:28.807                                              
-23:07:28.812 Common Driver Methods                        
-23:07:28.813 InterfaceVersion                    OK       2
-23:07:28.816 Connected                           OK       True
-23:07:28.832 Description                         OK       Deep Sky Dad flat panel (motorized flap and LED panel)
-23:07:28.836 DriverInfo                          OK       AlpacaCore Deep Sky Dad CoverCalibrator Driver
-23:07:28.839 DriverVersion                       OK       5.0.2
-23:07:28.842 Name                                OK       Deep Sky Dad FP2
-23:07:28.842                                              
-23:07:28.857 SupportedActions                    OK       Driver returned an empty action list
-23:07:28.857 Action                              INFO     Conform cannot test the Action method
-23:07:28.857                                              
-23:07:28.879 DeviceState                         OK       Received 6 operational state properties.
-23:07:28.881 DeviceState                         OK         Brightness = 0
-23:07:28.882 DeviceState                         OK         CalibratorState = Off
-23:07:28.882 DeviceState                         OK         CoverState = Closed
-23:07:28.883 DeviceState                         OK         CalibratorChanging = False
-23:07:28.883 DeviceState                         OK         CoverMoving = False
-23:07:28.883 DeviceState                         OK         TimeStamp = 12/04/2026 23:07:28
-23:07:28.900 DeviceState                         OK       Found all expected operational properties
-23:07:28.900                                              
-23:07:28.900 Properties                                   
-23:07:28.910 CalibratorState                     OK       Off
-23:07:28.913 CoverState                          OK       Closed
-23:07:28.920 MaxBrightness                       OK       4096
-23:07:28.925 Brightness                          OK       0
-23:07:28.928 CalibratorChanging                  OK       False
-23:07:28.931 CoverMoving                         OK       False
-23:07:28.932                                              
-23:07:28.932 Methods                                      
-23:07:39.963 OpenCover                           OK       OpenCover was successful. The asynchronous open took 11.0 seconds
-23:07:50.483 CloseCover                          OK       CloseCover was successful. The asynchronous close took 10.5 seconds
-23:07:50.486 HaltCover                           OK       HaltCover completed successfully when called while the cover is stationary
-23:07:56.018 HaltCover                           OK       Cover is no longer moving after issuing the HaltCover command
-23:07:56.079 CalibratorOn                        OK       CalibratorOn with brightness -1 threw an InvalidValueException as expected
-23:07:56.088 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
-23:07:56.090 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-23:07:56.092 CalibratorOn                        OK       The Brightness property does return the value that was set
-23:07:56.099 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
-23:07:56.101 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-23:07:56.103 CalibratorOn                        OK       The Brightness property does return the value that was set
-23:07:56.111 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
-23:07:56.113 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-23:07:56.115 CalibratorOn                        OK       The Brightness property does return the value that was set
-23:07:56.123 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
-23:07:56.125 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-23:07:56.127 CalibratorOn                        OK       The Brightness property does return the value that was set
-23:07:56.134 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
-23:07:56.136 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-23:07:56.138 CalibratorOn                        OK       The Brightness property does return the value that was set
-23:07:56.141 CalibratorOn                        OK       CalibratorOn with brightness 4097 threw an InvalidValueException as expected
-23:07:56.147 CalibratorOff                       OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
-23:07:56.149 CalibratorOff                       OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
-23:07:56.149                                              
-23:07:56.150 Post-run Checks                              
-23:07:56.152 PostRunCheck                        INFO     Closing the cover...
-23:08:02.664 PostRunCheck                        INFO     Cover closed.
-23:08:02.666 PostRunCheck                        INFO     Turning off the calibrator...
-23:08:02.677 PostRunCheck                        INFO     Calibrator off.
-23:08:02.677                                              
-23:08:02.677 Disconnect from device                       
-23:08:03.198 Disconnect                          OK       Disconnected from device successfully using Disconnect()
-23:08:03.198                                              
-23:08:03.198 Conformance test has finished                
-23:08:03.198                                              
-23:08:03.198 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
-23:08:03.198                                     
-23:08:03.198 Timing Summary                               See Help for further information.
-23:08:03.198 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
-23:08:03.199 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
-23:08:03.199 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
-23:08:03.199 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
-23:08:03.199                                              
-23:08:03.199 Connect                                      At 23:07:28.297 Connect              0.008 seconds. ✓ (STANDARD)
-23:08:03.199 InterfaceVersion                             At 23:07:28.812 InterfaceVersion     0.000 seconds. ✓ (FAST)
-23:08:03.199 Connected                                    At 23:07:28.816 Connected            0.003 seconds. ✓ (FAST)
-23:08:03.200 Description                                  At 23:07:28.832 Description          0.013 seconds. ✓ (FAST)
-23:08:03.200 DriverInfo                                   At 23:07:28.836 DriverInfo           0.003 seconds. ✓ (FAST)
-23:08:03.200 DriverVersion                                At 23:07:28.839 DriverVersion        0.003 seconds. ✓ (FAST)
-23:08:03.200 Name                                         At 23:07:28.842 Name                 0.003 seconds. ✓ (FAST)
-23:08:03.200 SupportedActions                             At 23:07:28.857 SupportedActions     0.014 seconds. ✓ (FAST)
-23:08:03.200 DeviceState                                  At 23:07:28.879 DeviceState          0.021 seconds. ✓ (FAST)
-23:08:03.200 CalibratorState                              At 23:07:28.910 CalibratorState      0.008 seconds. ✓ (FAST)
-23:08:03.200 CoverState                                   At 23:07:28.913 CoverState           0.003 seconds. ✓ (FAST)
-23:08:03.200 MaxBrightness                                At 23:07:28.917 MaxBrightness        0.003 seconds. ✓ (FAST)
-23:08:03.200 Brightness                                   At 23:07:28.922 Brightness           0.002 seconds. ✓ (FAST)
-23:08:03.200 CalibratorChanging                           At 23:07:28.928 CalibratorChanging   0.003 seconds. ✓ (FAST)
-23:08:03.200 CoverMoving                                  At 23:07:28.931 CoverMoving          0.003 seconds. ✓ (FAST)
-23:08:03.200 OpenCover                                    At 23:07:28.939 OpenCover            0.004 seconds. ✓ (STANDARD)
-23:08:03.200 CloseCover                                   At 23:07:39.970 CloseCover           0.007 seconds. ✓ (STANDARD)
-23:08:03.200 HaltCover                                    At 23:07:50.486 HaltCover            0.003 seconds. ✓ (STANDARD)
-23:08:03.200 HaltCover                                    At 23:07:56.013 HaltCover            0.002 seconds. ✓ (STANDARD)
-23:08:03.201 CalibratorOn                                 At 23:07:56.082 CalibratorOn         0.003 seconds. ✓ (STANDARD)
-23:08:03.201 CalibratorOn                                 At 23:07:56.095 CalibratorOn         0.003 seconds. ✓ (STANDARD)
-23:08:03.201 CalibratorOn                                 At 23:07:56.106 CalibratorOn         0.003 seconds. ✓ (STANDARD)
-23:08:03.201 CalibratorOn                                 At 23:07:56.118 CalibratorOn         0.003 seconds. ✓ (STANDARD)
-23:08:03.201 CalibratorOn                                 At 23:07:56.130 CalibratorOn         0.003 seconds. ✓ (STANDARD)
-23:08:03.201 CalibratorOff                                At 23:07:56.144 CalibratorOff        0.002 seconds. ✓ (STANDARD)
-23:08:03.201 Disconnect                                   At 23:08:02.684 Disconnect           0.004 seconds. ✓ (STANDARD)
-23:08:03.201                                              
-23:08:03.201 Congratulations, all members returned within their target response times!!          
+22:11:44.191 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+22:11:44.192                                              
+22:11:44.193 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+22:11:44.193                                              
+22:11:44.193 Alpaca device:  (localhost:6800 CoverCalibrator/0)          
+22:11:44.194                                              
+22:11:44.195 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 0
+22:11:44.314 CreateDevice                        INFO     Alpaca device created OK
+22:11:44.314 CreateDevice                        INFO     Successfully created driver
+22:11:45.725 CreateDevice                        OK       Found a valid interface version: 2
+22:11:45.725 CreateDevice                        OK       Driver instance created successfully
+22:11:45.725                                              
+22:11:45.726 Pre-connect checks                           
+22:11:45.726                                              
+22:11:45.726 Connect to device                            
+22:11:46.080 Connected                           OK       Connected to device successfully using Connected = True
+22:11:46.638 Connected                           OK       Disconnected from device successfully using Connected = False
+22:11:47.156 Connect                             OK       Connected to device successfully using Connect()
+22:11:47.156                                              
+22:11:47.159 Common Driver Methods                        
+22:11:47.160 InterfaceVersion                    OK       2
+22:11:47.163 Connected                           OK       True
+22:11:47.178 Description                         OK       Deep Sky Dad flat panel (motorized flap and LED panel)
+22:11:47.182 DriverInfo                          OK       AlpacaCore Deep Sky Dad CoverCalibrator Driver
+22:11:47.185 DriverVersion                       OK       7.0.0~beta2
+22:11:47.188 Name                                OK       Deep Sky Dad FP2
+22:11:47.188                                              
+22:11:47.203 SupportedActions                    OK       Driver returned an empty action list
+22:11:47.203 Action                              INFO     Conform cannot test the Action method
+22:11:47.203                                              
+22:11:47.226 DeviceState                         OK       Received 6 operational state properties.
+22:11:47.228 DeviceState                         OK         Brightness = 0
+22:11:47.228 DeviceState                         OK         CalibratorState = Off
+22:11:47.228 DeviceState                         OK         CoverState = Closed
+22:11:47.228 DeviceState                         OK         CalibratorChanging = False
+22:11:47.229 DeviceState                         OK         CoverMoving = False
+22:11:47.229 DeviceState                         OK         TimeStamp = 12/12/2026 22:11:47
+22:11:47.245 DeviceState                         OK       Found all expected operational properties
+22:11:47.245                                              
+22:11:47.246 Properties                                   
+22:11:47.254 CalibratorState                     OK       Off
+22:11:47.259 CoverState                          OK       Closed
+22:11:47.265 MaxBrightness                       OK       4096
+22:11:47.271 Brightness                          OK       0
+22:11:47.274 CalibratorChanging                  OK       False
+22:11:47.277 CoverMoving                         OK       False
+22:11:47.277                                              
+22:11:47.277 Methods                                      
+22:11:58.311 OpenCover                           OK       OpenCover was successful. The asynchronous open took 11.0 seconds
+22:12:08.338 CloseCover                          OK       CloseCover was successful. The asynchronous close took 10.0 seconds
+22:12:08.341 HaltCover                           OK       HaltCover completed successfully when called while the cover is stationary
+22:12:13.875 HaltCover                           OK       Cover is no longer moving after issuing the HaltCover command
+22:12:13.981 CalibratorOn                        OK       CalibratorOn with brightness -1 threw an InvalidValueException as expected
+22:12:13.992 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
+22:12:13.995 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:12:13.998 CalibratorOn                        OK       The Brightness property does return the value that was set
+22:12:14.013 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
+22:12:14.015 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:12:14.018 CalibratorOn                        OK       The Brightness property does return the value that was set
+22:12:14.031 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
+22:12:14.033 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:12:14.036 CalibratorOn                        OK       The Brightness property does return the value that was set
+22:12:14.049 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
+22:12:14.052 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:12:14.054 CalibratorOn                        OK       The Brightness property does return the value that was set
+22:12:14.067 CalibratorOn                        OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
+22:12:14.069 CalibratorOn                        OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:12:14.072 CalibratorOn                        OK       The Brightness property does return the value that was set
+22:12:14.076 CalibratorOn                        OK       CalibratorOn with brightness 4097 threw an InvalidValueException as expected
+22:12:14.086 CalibratorOff                       OK       Synchronous operation: CalibratorState was 'Ready' when the method completed: the call took 0.0 seconds
+22:12:14.089 CalibratorOff                       OK       The CalibratorChanging property returned false when CalibratorState returned CalibratorStatus.Ready.
+22:12:14.089                                              
+22:12:14.090 Post-run Checks                              
+22:12:14.094 PostRunCheck                        INFO     Closing the cover...
+22:12:20.619 PostRunCheck                        INFO     Cover closed.
+22:12:20.623 PostRunCheck                        INFO     Turning off the calibrator...
+22:12:20.642 PostRunCheck                        INFO     Calibrator off.
+22:12:20.642                                              
+22:12:20.643 Disconnect from device                       
+22:12:21.156 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+22:12:21.156                                              
+22:12:21.157 Conformance test has finished                
+22:12:21.157                                              
+22:12:21.157 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+22:12:21.157                                     
+22:12:21.157 Timing Summary                               See Help for further information.
+22:12:21.157 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+22:12:21.157 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+22:12:21.157 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+22:12:21.157 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+22:12:21.157                                              
+22:12:21.158 Connect                                      At 22:11:46.644 Connect              0.003 seconds. ✓ (STANDARD)
+22:12:21.158 InterfaceVersion                             At 22:11:47.159 InterfaceVersion     0.000 seconds. ✓ (FAST)
+22:12:21.158 Connected                                    At 22:11:47.163 Connected            0.003 seconds. ✓ (FAST)
+22:12:21.158 Description                                  At 22:11:47.178 Description          0.013 seconds. ✓ (FAST)
+22:12:21.158 DriverInfo                                   At 22:11:47.182 DriverInfo           0.003 seconds. ✓ (FAST)
+22:12:21.158 DriverVersion                                At 22:11:47.185 DriverVersion        0.003 seconds. ✓ (FAST)
+22:12:21.158 Name                                         At 22:11:47.188 Name                 0.003 seconds. ✓ (FAST)
+22:12:21.158 SupportedActions                             At 22:11:47.203 SupportedActions     0.014 seconds. ✓ (FAST)
+22:12:21.158 DeviceState                                  At 22:11:47.226 DeviceState          0.022 seconds. ✓ (FAST)
+22:12:21.158 CalibratorState                              At 22:11:47.254 CalibratorState      0.008 seconds. ✓ (FAST)
+22:12:21.158 CoverState                                   At 22:11:47.258 CoverState           0.004 seconds. ✓ (FAST)
+22:12:21.158 MaxBrightness                                At 22:11:47.262 MaxBrightness        0.003 seconds. ✓ (FAST)
+22:12:21.158 Brightness                                   At 22:11:47.268 Brightness           0.003 seconds. ✓ (FAST)
+22:12:21.158 CalibratorChanging                           At 22:11:47.274 CalibratorChanging   0.003 seconds. ✓ (FAST)
+22:12:21.158 CoverMoving                                  At 22:11:47.277 CoverMoving          0.003 seconds. ✓ (FAST)
+22:12:21.158 OpenCover                                    At 22:11:47.286 OpenCover            0.006 seconds. ✓ (STANDARD)
+22:12:21.158 CloseCover                                   At 22:11:58.321 CloseCover           0.010 seconds. ✓ (STANDARD)
+22:12:21.159 HaltCover                                    At 22:12:08.341 HaltCover            0.003 seconds. ✓ (STANDARD)
+22:12:21.159 HaltCover                                    At 22:12:13.869 HaltCover            0.003 seconds. ✓ (STANDARD)
+22:12:21.159 CalibratorOn                                 At 22:12:13.985 CalibratorOn         0.004 seconds. ✓ (STANDARD)
+22:12:21.159 CalibratorOn                                 At 22:12:14.005 CalibratorOn         0.007 seconds. ✓ (STANDARD)
+22:12:21.159 CalibratorOn                                 At 22:12:14.024 CalibratorOn         0.006 seconds. ✓ (STANDARD)
+22:12:21.159 CalibratorOn                                 At 22:12:14.042 CalibratorOn         0.006 seconds. ✓ (STANDARD)
+22:12:21.159 CalibratorOn                                 At 22:12:14.060 CalibratorOn         0.005 seconds. ✓ (STANDARD)
+22:12:21.159 CalibratorOff                                At 22:12:14.081 CalibratorOff        0.004 seconds. ✓ (STANDARD)
+22:12:21.159 Disconnect                                   At 22:12:20.648 Disconnect           0.003 seconds. ✓ (STANDARD)
+22:12:21.159                                              
+22:12:21.159 Congratulations, all members returned within their target response times!!          
