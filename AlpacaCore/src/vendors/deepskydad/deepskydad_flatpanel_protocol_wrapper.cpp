@@ -12,16 +12,15 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/vendor/deepskydad/deepskydad_flatpanel_protocol_wrapper.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
-#include <filesystem>
 #include <mutex>
-#include <set>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -133,13 +132,6 @@ bool probe_link(util::SerialLink& link, std::string& firmware) {
     return false;
 }
 
-bool raw_port_is_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    // A raw node has no by-id name to filter on: read its sysfs USB descriptor, so the
-    // scan never opens (and DTR-resets) an unrelated CDC device.
-    const auto descriptor = util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    return descriptor && util::usb_tty_descriptor_matches(*descriptor, deepskydad_flatpanel_usb_tokens());
-}
-
 }  // namespace
 #endif
 
@@ -171,74 +163,22 @@ void set_deepskydad_flatpanel_scan_hooks_for_testing(DeepSkyDadFlatPanelScanHook
     scan_hooks() = std::move(hooks);
 }
 
-std::vector<FlatPanelPortInfo> enumerate_deepskydad_flatpanel_ports() {
+std::vector<FlatPanelPortInfo> enumerate_deepskydad_flatpanel_ports(const catalog::AttachedDeviceRoots& roots) {
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
     std::vector<FlatPanelPortInfo> results;
-#ifndef _WIN32
-    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
-    struct Candidate {
-        std::string path;
-        bool sibling = false;
+    const auto raw = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, deepskydad_flatpanel_usb_tokens());
     };
-    std::vector<Candidate> candidates;
-    std::set<std::string> seen;
-    auto add_candidate = [&](const std::string& path) {
-        if (!seen.insert(path).second) return;
-        switch (util::serial_candidate_use(path, kSerialOwner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                candidates.push_back({path, true});
-                return;
-            case util::SerialCandidateUse::Free:
-                candidates.push_back({path, false});
-                return;
-        }
+    const auto identify = [](const std::string& path) -> std::optional<std::string> {
+        std::string firmware;
+        if (!probe_deepskydad_flatpanel_port(path, firmware)) return std::nullopt;
+        return firmware;
     };
-
-    if (util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : util::list_serial_by_id(roots.serial_by_id)) {
-            bool match = false;
-            for (const auto& token : deepskydad_flatpanel_usb_tokens()) {
-                if (sym.name.find(token) != std::string::npos) match = true;
-            }
-            if (!match) continue;
-            std::error_code ec;
-            const std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (!ec) add_candidate(resolved);
-        }
+    for (auto& port : util::scan_serial_ports<std::string>(
+             roots, {kSerialOwner, deepskydad_flatpanel_usb_tokens(), raw, "a Deep Sky Dad flat panel", identify})) {
+        if (port.info) ALPACA_LOG_INFO("DeepSkyDad", "Found flat panel on " + port.path);
+        results.push_back({std::move(port.path), std::move(port.info).value_or("")});
     }
-    // Raw fallback, filtered by descriptor and deduped against the by-id pass.
-    for (int i = 0; i < 10; ++i) {
-        const std::string port = (roots.dev / ("ttyACM" + std::to_string(i))).string();
-        if (!util::path_exists(port)) continue;
-        std::error_code ec;
-        const std::string resolved = std::filesystem::canonical(port, ec).string();
-        if (ec || seen.count(resolved) != 0) continue;
-        if (!raw_port_is_candidate(resolved, roots.tty_class)) continue;
-        add_candidate(resolved);
-    }
-
-    // Probe concurrently (issue #218), emit in candidate order.
-    std::vector<std::string> firmware(candidates.size());
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (candidates[i].sibling) continue;
-        workers.emplace_back(
-            [&, i] { found[i] = probe_deepskydad_flatpanel_port(candidates[i].path, firmware[i]) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (candidates[i].sibling) {
-            results.push_back({candidates[i].path, std::string()});
-        } else if (found[i]) {
-            ALPACA_LOG_INFO("DeepSkyDad", "Found flat panel on " + candidates[i].path);
-            results.push_back({candidates[i].path, firmware[i]});
-        }
-    }
-#endif
     return results;
 }
 

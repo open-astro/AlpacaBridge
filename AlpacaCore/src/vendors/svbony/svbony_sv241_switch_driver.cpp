@@ -17,8 +17,8 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/vendor/svbony/svbony_sv241_protocol_wrapper.h>
 #include <alpacacore/vendor/svbony/svbony_sv241_switch_driver.h>
 #include <alpacacore/version.h>
@@ -36,7 +36,6 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -152,11 +151,6 @@ std::optional<double> dew_point_c(double temperature_c, double humidity) {
     return b * gamma / (a - gamma);
 }
 
-bool raw_port_looks_like_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    auto descriptor = util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    return descriptor && util::usb_tty_descriptor_matches(*descriptor, sv241_usb_tokens());
-}
-
 // The restarts the auto-detect probe caused, by port, kept for the Connect that follows the scan: the probe has no
 // driver to tell, and that Connect then opens a parked port quietly. Each scan starts a new set, so a record no Connect
 // took lasts until the next scan, not for the life of the process. On the rig (2026-12-09) the probe's restart came
@@ -248,75 +242,23 @@ bool probe_sv241_port(const std::string& port_path, util::TaskClock& clock) {
 
 std::vector<Sv241PortInfo> enumerate_sv241_ports(const catalog::AttachedDeviceRoots& roots, util::TaskClock& clock) {
     clear_probe_restarts();
-    struct Candidate {
-        std::string path;
-        std::string name;
-        bool held = false;
+    const auto raw = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, sv241_usb_tokens());
     };
-    std::vector<Candidate> candidates;
-    std::set<std::string> seen;
-    auto add_candidate = [&candidates](const std::string& path, const std::string& name) {
-        switch (util::serial_candidate_use(path, kSv241SerialOwner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                ALPACA_LOG_DEBUG(kLog, "Scan skipped " + path + ": another connected device holds it");
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                candidates.push_back({path, name, true});
-                return;
-            case util::SerialCandidateUse::Free:
-                candidates.push_back({path, name, false});
-                return;
-        }
+    const auto identify = [&clock](const std::string& path) -> std::optional<bool> {
+        if (!probe_sv241_port(path, clock)) return std::nullopt;
+        return true;
     };
-    const auto& tokens = sv241_usb_tokens();
-    if (util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : util::list_serial_by_id(roots.serial_by_id)) {
-            const bool is_candidate = std::any_of(tokens.begin(), tokens.end(), [&sym](const std::string& t) {
-                return sym.name.find(t) != std::string::npos;
-            });
-            if (!is_candidate) continue;
-            std::error_code ec;
-            const std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec || !seen.insert(resolved).second) continue;
-            add_candidate(resolved, sym.name);
-        }
-    }
-    for (const char* prefix : {"ttyUSB", "ttyACM"}) {
-        for (int i = 0; i < 10; ++i) {
-            const std::filesystem::path port = roots.dev / (prefix + std::to_string(i));
-            if (!util::path_exists(port)) continue;
-            std::error_code ec;
-            const std::string resolved = std::filesystem::canonical(port, ec).string();
-            if (ec || seen.count(resolved) != 0) continue;
-            if (!raw_port_looks_like_candidate(resolved, roots.tty_class)) continue;
-            seen.insert(resolved);
-            add_candidate(resolved, "");
-        }
-    }
-
-    // Probe concurrently (issue #218): a port that is not an SV241 costs the whole reply wait.
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (candidates[i].held) continue;
-        ALPACA_LOG_INFO(kLog, "Probing " + candidates[i].path + " for an SVBONY SV241...");
-        workers.emplace_back(
-            [&found, &candidates, &clock, i] { found[i] = probe_sv241_port(candidates[i].path, clock) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-
     std::vector<Sv241PortInfo> results;
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.held) {
-            ALPACA_LOG_INFO(kLog, "Counted " + c.path + " without probing: a connected SV241 holds it");
-            results.push_back({c.path, c.name, true});
-            continue;
+    for (auto& port : util::scan_serial_ports<bool>(
+             roots, {kSv241SerialOwner, sv241_usb_tokens(), raw, "an SVBONY SV241", identify})) {
+        const bool held = !port.info.has_value();
+        if (held) {
+            ALPACA_LOG_INFO(kLog, "Counted " + port.path + " without probing: a connected SV241 holds it");
+        } else {
+            ALPACA_LOG_INFO(kLog, "Found an SVBONY SV241 on " + port.path);
         }
-        if (!found[i]) continue;
-        ALPACA_LOG_INFO(kLog, "Found an SVBONY SV241 on " + c.path);
-        results.push_back({c.path, c.name, false});
+        results.push_back({std::move(port.path), std::move(port.by_id_name), held});
     }
     return results;
 }

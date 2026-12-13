@@ -910,10 +910,12 @@ struct DewScanTree {
         cgx.act_as_cgx(true);
         tree.add_by_id_link("usb-Celestron_USB__CGX_v1-if00", cgx.slave_path());
         tree.add_by_id_link("usb-Celestron_USB__CGX_v1-if00-port1", real.slave_path());
+        // A serial number containing the controller's VID is not a Celestron by-id name.
+        tree.add_by_id_link("usb-1a86_USB_Serial_15a2-if00-port0", unrelated.slave_path());
         tree.add_linked_port("ttyACM3", unrelated.slave_path(), "1a86", "", "USB Serial");
         celestron::CelestronDewHeaterScanHooks hooks;
         hooks.on_probe = [this](const std::string& path) { probes.add(path); };
-        hooks.roots = tree.roots();
+        hooks.enumerate = [this] { return celestron::enumerate_celestron_dew_heater_ports(tree.roots()); };
         celestron::set_celestron_dew_heater_scan_hooks_for_testing(std::move(hooks));
     }
 };
@@ -1209,8 +1211,11 @@ TEST_CASE("Celestron Dew Heater scan - an unaliased raw controller is listed onc
     FakeCelestronDewHeater fake;
     REQUIRE(fake.ok());
     alpacacore::test::FakeUsbSerialTree tree;
-    tree.add_linked_port("ttyACM2", fake.slave_path(), "15a2", "Celestron", "Dew heater");
-    const auto ports = celestron::enumerate_celestron_dew_heater_ports(tree.roots());
+    SECTION("native CDC") { tree.add_linked_port("ttyACM2", fake.slave_path(), "15a2", "Celestron", "Dew heater"); }
+    SECTION("usbserial without a by-id link") {
+        tree.add_linked_port("ttyUSB12", fake.slave_path(), "15a2", "", "Dew heater");
+    }
+    const auto ports = celestron::scan_celestron_dew_heater_ports(tree.roots());
     REQUIRE(ports.size() == 1);
     CHECK(ports.front() == canonical(fake.slave_path()));
 }

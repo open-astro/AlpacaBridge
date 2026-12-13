@@ -869,12 +869,12 @@ TEST_CASE("SVBONY SV241 scan - finds the box among CH340 ports and never probes 
 TEST_CASE("SVBONY SV241 scan - skips held and silent ports, counts a connected box, finds raw nodes",
           "[svbony][sv241][autodetect][fake]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    FakeSvbonySv241 raw;      // no by-id name: found through /dev/ttyUSB1
+    FakeSvbonySv241 raw;      // no by-id name: found through /dev/ttyUSB12
     FakeSvbonySv241 held;     // another device's link: never opened
     FakeSvbonySv241 mute;     // never answers
     FakeSvbonySv241 session;  // a connected SV241 holds it: counted, never probed
     mute.set_muted(true);
-    tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB12", raw.slave_path(), "1a86", "", "USB Serial");
     tree.add_by_id_link("usb-1a86_USB_Serial_HELD-if00-port0", held.slave_path());
     tree.add_by_id_link("usb-1a86_USB_Serial_MUTE-if00-port0", mute.slave_path());
     tree.add_by_id_link("usb-1a86_USB_Serial_SESS-if00-port0", session.slave_path());
