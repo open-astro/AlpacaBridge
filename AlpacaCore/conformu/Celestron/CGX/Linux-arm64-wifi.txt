@@ -382,7 +382,7 @@
 18:23:42.294
 18:23:42.294 Congratulations, all members returned within their target response times!!
 Publication note (separate from ConformU output)
-The report masks the site, derived coordinates, UTC timestamps and time zone. It retains the test outcomes, guide differences, timing rows and local log timestamps. Trailing whitespace was removed.
+The report masks the site, derived coordinates, UTCDate, TimeStamp and the time zone. It retains test outcomes, guide differences, timing rows and log timestamps. Trailing whitespace was removed.
 Tested on 2026-12-13 with the official arm64 v7.0.0-beta.2 package at dce3971d4c401d66fa7afe01dd90e729d194f52d. The SHA-256 of the server binary was 655739a08f4b9fc761ac6898a990f573c8ac81a8f2b037a4e45117bc6c11c793.
 The bare northern CGX ran motor firmware 7.18.2214 on both axes. Both guide rates were 0.5x sidereal. ConformU ran on the same OPi6-class board as AlpacaBridge. Chrony synchronized the host clock. This run does not qualify CGX-L hardware, southern operation or optical accuracy.
 The SkyPortal adapter (Telit WE310G4) was a station on the board’s hotspot. ConformU used the direct IPv4 connection to the adapter over TCP port 2000. A setup client held the connection after FindHome so the driver retained its home reference while ConformU tested client connections. This was the second attempt. The first stopped when a Tracking write after two idle AbortSlew calls failed (issue #3621).
