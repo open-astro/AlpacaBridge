@@ -39,7 +39,7 @@ Connection types: Serial (RS-232 on hand control base) and Network (WiFi bridge 
 ### CGX / CGX-L direct USB backend
 
 The [published ConformU report](../../AlpacaCore/conformu/Celestron/CGX/Linux-arm64-usb.txt)
-records the 2026-12-13 pass on the bare northern CGX with 7.0.0-beta.2 (`dce3971d4`), motor firmware
+records the 2026-12-13 pass on the bare northern CGX with 7.0.0-beta.2 (`dce3971d4`, binary `655739a0`), motor firmware
 7.18.2214 on both axes and both guide rates at 0.5x sidereal. The first attempt on each transport
 stopped at the Tracking write after two idle AbortSlew calls (#3621). Both repeat runs passed all 97
 timing checks with ConformU 4.6.0.56430. The USB report replaces the 2026-11-24 run on `f170a7cb`
