@@ -145,17 +145,8 @@ TEST_CASE("Serial scan logs held, sibling and found ports under the vendor tag",
     REQUIRE(other_claim.held());
     std::mutex mutex;
     std::vector<std::string> lines;
-    // CaseLogSink drops the tag, and the tag is what this case checks.
-    struct TaggedSink {
-        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
-        alpacacore::logging::LogLevel level = alpacacore::logging::get_log_level();
-        ~TaggedSink() {
-            alpacacore::logging::set_log_sink(previous);
-            alpacacore::logging::set_log_level(level);
-        }
-    } restore;
-    alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Debug);
-    alpacacore::logging::set_log_sink(
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Debug,
         [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
             std::lock_guard lock(mutex);
             lines.push_back("[" + std::string(tag) + "] " + std::string(message));
