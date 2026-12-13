@@ -695,6 +695,24 @@ TEST_CASE("PrimaLuceLab Focuser Driver - temperature and halt failures keep thei
         fake.unplug();
         clock.advance(std::chrono::seconds(3));  // past the reading Connect took (#3620)
         require_alpaca_error([&] { (void)driver->get_temperature(); }, AlpacaError::NotConnected);
+    }
+    SECTION("a pulled cable with an external probe plugged in") {
+        // EXT_T is read on every reading, so the pulled cable shows on EXT_T, not NTC_T.
+        FakePrimaLuceLab fake;
+        fake.set_external_temperature("-3.50");
+        auto driver = connected_focuser(fake, clock);
+        fake.unplug();
+        clock.advance(std::chrono::seconds(3));  // past the reading Connect took (#3620)
+        require_alpaca_error([&] { (void)driver->get_temperature(); }, AlpacaError::NotConnected);
+    }
+    SECTION("a refused EXT_T falls back to the motor's NTC_T") {
+        FakePrimaLuceLab fake;
+        fake.set_motor_temperature("18.25");
+        fake.refuse_key("EXT_T");
+        auto driver = connected_focuser(fake, clock);
+        CHECK(driver->get_temperature() == Catch::Approx(18.25));
+    }
+    SECTION("a pulled cable during halt") {
         FakePrimaLuceLab fake2;
         auto driver2 = connected_focuser(fake2, clock);
         fake2.unplug();
