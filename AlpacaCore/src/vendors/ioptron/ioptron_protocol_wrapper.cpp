@@ -340,13 +340,13 @@ std::vector<iOptronPortInfo> enumerate_ioptron_ports(const catalog::AttachedDevi
         auto code = probe_ioptron_port(path);
         if (code.empty()) return std::nullopt;
         const auto model = model_code_to_name(code);
-        ALPACA_LOG_INFO("iOptron", "Found iOptron mount on " + path + " (model " + code +
-                                       (model.empty() ? "" : " / " + model) + ")");
+        ALPACA_LOG_DEBUG("iOptron", "Found iOptron mount on " + path + " (model " + code +
+                                        (model.empty() ? "" : " / " + model) + ")");
         return code;
     };
     std::vector<iOptronPortInfo> results;
     for (auto& port : util::scan_serial_ports<std::string>(
-             roots, {kSerialOwner, ioptron_mount_usb_tokens(), raw, kSerialOwner, probe})) {
+             roots, {kSerialOwner, ioptron_mount_usb_tokens(), raw, kSerialOwner, probe, "iOptron"})) {
         results.push_back({std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or("")});
     }
     return results;

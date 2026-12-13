@@ -165,12 +165,12 @@ std::vector<IfrPortInfo> enumerate_ifr_ports(const catalog::AttachedDeviceRoots&
     const auto probe = [](const std::string& path) -> std::optional<IfrDeviceInfo> {
         IfrDeviceInfo info;
         if (!probe_ifr_port(path, info)) return std::nullopt;
-        ALPACA_LOG_INFO("iOptron", "Found iFR on " + path + " (model " + std::to_string(info.model) + ")");
+        ALPACA_LOG_DEBUG("iOptron", "Found iFR on " + path + " (model " + std::to_string(info.model) + ")");
         return info;
     };
     std::vector<IfrPortInfo> results;
-    for (auto& port :
-         util::scan_serial_ports<IfrDeviceInfo>(roots, {kSerialOwner, ifr_usb_tokens(), raw, "iFR", probe})) {
+    for (auto& port : util::scan_serial_ports<IfrDeviceInfo>(
+             roots, {kSerialOwner, ifr_usb_tokens(), raw, "iFR", probe, "iOptron"})) {
         results.push_back({std::move(port.path), std::move(port.by_id_name), port.info.value_or(IfrDeviceInfo{})});
     }
     return results;

@@ -24,6 +24,7 @@
 #include <alpacacore/version.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -740,7 +741,18 @@ TEST_CASE("PrimaLuceLab GIOTTO scan - finds GIOTTO units only; each scan skips t
     const int handshakes = connected_giotto.count("\"MODNAME\"");
     const auto canonical = [](const std::string& path) { return std::filesystem::canonical(path).string(); };
 
+    std::atomic<int> probing_lines{0};
+    std::atomic<bool> other_tag{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info,
+        [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
+            if (!message.starts_with("Probing ")) return;
+            ++probing_lines;
+            if (tag != "PrimaLuceLab") other_tag.store(true);
+        });
     const auto giottos = pll::enumerate_primalucelab_giotto_ports(tree.roots());
+    CHECK(probing_lines.load() > 0);
+    CHECK_FALSE(other_tag.load());  // under the vendor tag, not the owner name "PrimaLuceLab GIOTTO"
     std::vector<std::string> found;
     for (const auto& p : giottos) found.push_back(p.port_path);
     CHECK(giottos.size() == 2);

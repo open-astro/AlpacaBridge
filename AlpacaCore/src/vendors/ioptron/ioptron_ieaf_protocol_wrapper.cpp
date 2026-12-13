@@ -135,13 +135,13 @@ std::vector<IeafPortInfo> enumerate_ieaf_ports(const catalog::AttachedDeviceRoot
     const auto probe = [](const std::string& path) -> std::optional<IeafDeviceInfo> {
         IeafDeviceInfo info;
         if (!probe_ieaf_port(path, info)) return std::nullopt;
-        ALPACA_LOG_INFO("iOptron", "Found iEAF on " + path + " (model " + std::to_string(info.model) + ", firmware " +
-                                       std::to_string(info.firmware) + ")");
+        ALPACA_LOG_DEBUG("iOptron", "Found iEAF on " + path + " (model " + std::to_string(info.model) + ", firmware " +
+                                        std::to_string(info.firmware) + ")");
         return info;
     };
     std::vector<IeafPortInfo> results;
-    for (auto& port :
-         util::scan_serial_ports<IeafDeviceInfo>(roots, {kSerialOwner, ieaf_usb_tokens(), raw, "iEAF", probe})) {
+    for (auto& port : util::scan_serial_ports<IeafDeviceInfo>(
+             roots, {kSerialOwner, ieaf_usb_tokens(), raw, "iEAF", probe, "iOptron"})) {
         results.push_back({std::move(port.path), std::move(port.by_id_name), port.info.value_or(IeafDeviceInfo{})});
     }
     return results;

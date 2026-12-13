@@ -17,10 +17,13 @@
 #include <condition_variable>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_usb_serial_tree.h"
 
 namespace {
@@ -95,4 +98,85 @@ TEST_CASE("Serial scan starts all probes within one probe wait", "[serial-scan]"
     REQUIRE(ports.size() == 2);
     CHECK(ports[0].info == first);
     CHECK(ports[1].info == second);
+}
+
+// Falsified by: serial_scan.h letting a probe's exception escape candidate.probe.get(), so one failed probe ends the
+// scan.
+TEST_CASE("Serial scan counts a probe that throws as not found and still reports the other ports", "[serial-scan]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const auto failing = tree.add_port("ttyUSB0", "1234", "", "");
+    const auto good = tree.add_port("ttyUSB1", "1234", "", "");
+    const auto odd = tree.add_port("ttyUSB2", "1234", "", "");
+    std::mutex mutex;
+    std::vector<std::string> warnings;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           std::lock_guard lock(mutex);
+                                           warnings.emplace_back(message);
+                                       });
+    const auto probe = [&](const std::string& path) -> std::optional<std::string> {
+        if (path == failing) throw std::runtime_error("port vanished");
+        if (path == odd) throw 42;  // not a std::exception
+        return path;
+    };
+    std::vector<util::SerialScanResult<std::string>> ports;
+    REQUIRE_NOTHROW(
+        ports = util::scan_serial_ports<std::string>(tree.roots(), {"Device", kTokens, matches, "device", probe}));
+    REQUIRE(ports.size() == 1);
+    CHECK(ports[0].path == good);
+    std::lock_guard lock(mutex);
+    CHECK(std::any_of(warnings.begin(), warnings.end(), [&](const std::string& line) {
+        return line == "Probe of " + failing + " failed: port vanished";
+    }));
+    CHECK(std::any_of(warnings.begin(), warnings.end(),
+                      [&](const std::string& line) { return line == "Probe of " + odd + " failed"; }));
+}
+
+// Falsified by: serial_scan.h dropping the held-port, sibling or found log line, or logging under the owner name
+// when the spec gives a log tag.
+TEST_CASE("Serial scan logs held, sibling and found ports under the vendor tag", "[serial-scan]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const auto found = tree.add_port("ttyUSB0", "1234", "", "");
+    const auto sibling = tree.add_port("ttyUSB1", "1234", "", "");
+    const auto other = tree.add_port("ttyUSB2", "1234", "", "");
+    const auto sibling_claim = util::SerialPortClaim::acquire(sibling, util::SerialClaimKind::Link, "Device");
+    const auto other_claim = util::SerialPortClaim::acquire(other, util::SerialClaimKind::Link, "Other");
+    REQUIRE(sibling_claim.held());
+    REQUIRE(other_claim.held());
+    std::mutex mutex;
+    std::vector<std::string> lines;
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Debug,
+        [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
+            std::lock_guard lock(mutex);
+            lines.push_back("[" + std::string(tag) + "] " + std::string(message));
+        });
+    const auto probe = [](const std::string& path) -> std::optional<std::string> { return path; };
+    const auto ports =
+        util::scan_serial_ports<std::string>(tree.roots(), {"Device", kTokens, matches, "a device", probe, "Vendor"});
+    REQUIRE(ports.size() == 2);
+    std::lock_guard lock(mutex);
+    const auto logged = [&](const std::string& text) {
+        return std::any_of(lines.begin(), lines.end(), [&](const std::string& line) { return line == text; });
+    };
+    CHECK(logged("[Vendor] Device scan skipped " + other + ": another connected device holds it"));
+    CHECK(logged("[Vendor] Counted " + sibling + " without probing: a connected Device link holds it"));
+    CHECK(logged("[Vendor] Found a device on " + found));
+}
+
+// Falsified by: serial_by_id_scan.h raw_tty_nodes() opening a missing /dev root with the throwing directory_iterator.
+TEST_CASE("Serial scan finds nothing and throws nothing when its roots are missing", "[serial-scan]") {
+    alpacacore::catalog::AttachedDeviceRoots roots;
+    roots.serial_by_id = "/nonexistent/serial/by-id";
+    roots.dev = "/nonexistent/dev";
+    roots.tty_class = "/nonexistent/sys/class/tty";
+    int probes = 0;
+    const auto probe = [&](const std::string&) -> std::optional<std::string> {
+        ++probes;
+        return std::nullopt;
+    };
+    std::vector<util::SerialScanResult<std::string>> ports;
+    REQUIRE_NOTHROW(ports = util::scan_serial_ports<std::string>(roots, {"Device", kTokens, matches, "device", probe}));
+    CHECK(ports.empty());
+    CHECK(probes == 0);
 }

@@ -143,13 +143,13 @@ std::vector<IefwPortInfo> enumerate_iefw_ports(const catalog::AttachedDeviceRoot
     const auto probe = [](const std::string& path) -> std::optional<IefwDeviceInfo> {
         IefwDeviceInfo info;
         if (!probe_iefw_port(path, info)) return std::nullopt;
-        ALPACA_LOG_INFO("iOptron", "Found " + iefw_model_name(info.model) + " on " + path + " (firmware " +
-                                       std::to_string(info.firmware) + ")");
+        ALPACA_LOG_DEBUG("iOptron", "Found " + iefw_model_name(info.model) + " on " + path + " (firmware " +
+                                        std::to_string(info.firmware) + ")");
         return info;
     };
     std::vector<IefwPortInfo> results;
-    for (auto& port :
-         util::scan_serial_ports<IefwDeviceInfo>(roots, {kSerialOwner, iefw_usb_tokens(), raw, "iEFW", probe})) {
+    for (auto& port : util::scan_serial_ports<IefwDeviceInfo>(
+             roots, {kSerialOwner, iefw_usb_tokens(), raw, "iEFW", probe, "iOptron"})) {
         results.push_back({std::move(port.path), std::move(port.by_id_name), port.info.value_or(IefwDeviceInfo{})});
     }
     return results;
