@@ -2088,7 +2088,7 @@ public:
             frame.dec_degrees = dec;
             frame.equatorial_known = true;
         });
-        publish_measurement_locked();
+        publish_measurement_locked("After-sync");
     }
 
     void unpark() override {
@@ -4652,11 +4652,12 @@ private:
         return frame;
     }
 
-    // Where a control path ends a motion (the synchronous slew): reads the mount now and publishes a full frame
-    // through the module (PolledState::begin_poll() and publish()), so Slewing false is never served beside a
-    // position from mid-motion. A failed read keeps the last values served and feeds no fault latch (#2495): the
-    // poll's probes judge the link. Only a lost link is reported. Caller holds the operation lock.
-    void publish_measurement_locked() const {
+    // Where a control path ends a motion (the synchronous slew) or a sync moved the pointing (#3624): reads the mount
+    // now and publishes a full frame through the module (PolledState::begin_poll() and publish()), so Slewing false is
+    // never served beside a position from mid-motion, and Alt/Az follow a sync at once. A failed read keeps the last
+    // values served and feeds no fault latch (#2495): the poll's probes judge the link. Only a lost link is reported.
+    // `what` names the read in the log. Caller holds the operation lock.
+    void publish_measurement_locked(const char* what = "End-of-slew") const {
         const auto token = polled_.begin_poll();
         const auto previous = polled_.read();
         try {
@@ -4669,7 +4670,7 @@ private:
                 throw;
             }
             ALPACA_LOG_WARN("OnStep",
-                            std::string("End-of-slew read failed; the last values stay served: ") + ex.what());
+                            std::string(what) + " read failed; the last values stay served: " + ex.what());
         }
     }
 
