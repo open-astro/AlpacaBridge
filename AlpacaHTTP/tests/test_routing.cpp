@@ -9387,7 +9387,8 @@ int main() {
 
         // Issue #776: the completion property reports the failure. GET
         // Connecting raises the driver's reason as a DriverException, on every
-        // read, until the client's next Connect or Disconnect.
+        // read, until the client's next Connect or Disconnect, and for 30 s at
+        // most (#3619).
         const auto connecting_reply = [&router]() {
             return nlohmann::json::parse(route_request(router, "GET", "/api/v1/covercalibrator/9650/connecting").body(),
                                          nullptr, false);

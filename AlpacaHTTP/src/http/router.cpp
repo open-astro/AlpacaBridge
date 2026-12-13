@@ -2800,7 +2800,8 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
             if (request.method() == HttpMethod::GET) {
                 // Issue #776: Connecting is the completion property of
                 // Connect(), so a connect that failed raises its error here,
-                // on every read, until the next Connect or Disconnect. Read
+                // on every read, until the next Connect or Disconnect, and for
+                // 30 s at most (#3619: a later client is not turned away). Read
                 // after get_connecting(): the base stores the error before it
                 // publishes the task as finished.
                 const bool connecting = device->get_connecting();
