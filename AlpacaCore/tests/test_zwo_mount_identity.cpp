@@ -42,6 +42,10 @@ using alpacacore::test::require_alpaca_error;
 
 using alpacacore::test::wait_until;
 
+// The response timeout of a case whose replies never terminate: each such reply costs it on the wire, in real time
+// (#3274). The reply is refused as it was at 500 ms; the timeout's length is not what these cases check.
+constexpr int kUnterminatedTimeoutMs = 200;
+
 struct ProbeGate {
     std::mutex mutex;
     std::condition_variable cv;
@@ -131,12 +135,12 @@ struct IdentityRig {
         return reply;
     }
 
-    ConnectionInfo info() const {
+    ConnectionInfo info(int response_timeout_ms = 500) const {
         ConnectionInfo info;
         info.type = ConnectionType::Network;
         info.host = "127.0.0.1";
         info.tcp_port = server.port();
-        info.response_timeout_ms = 500;
+        info.response_timeout_ms = response_timeout_ms;
         return info;
     }
     void make_driver(const ConnectionInfo& info, bool sync_time = false) {
@@ -209,7 +213,7 @@ TEST_CASE("ZWO mount identity rejects empty, error and unterminated replies", "[
         CAPTURE(reply);
         rig.set_identity(reply);
         ZWOMountProtocolWrapper protocol;
-        REQUIRE(protocol.connect(rig.info()));
+        REQUIRE(protocol.connect(rig.info(kUnterminatedTimeoutMs)));
         require_alpaca_error([&] { (void)protocol.get_mount_info(); }, AlpacaError::DriverException);
         protocol.disconnect();
     }
@@ -617,7 +621,7 @@ TEST_CASE("ZWO mount serial identity requires a fresh normalized twelve-hex repl
     IdentityRig rig;
     REQUIRE(rig.server.ok());
     ZWOMountProtocolWrapper protocol;
-    REQUIRE(protocol.connect(rig.info()));
+    REQUIRE(protocol.connect(rig.info(kUnterminatedTimeoutMs)));
     for (const auto* reply : {"012345ABCDEF#", "012345abcdef#", " \t012345aBcDeF \r\n#"}) {
         rig.set_serial(reply);
         CHECK(protocol.get_mount_serial_number() == "012345ABCDEF");
