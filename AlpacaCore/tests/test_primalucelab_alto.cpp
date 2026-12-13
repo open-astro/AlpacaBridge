@@ -506,6 +506,22 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Connect without 12 V names
     CHECK_FALSE(driver->get_connected());
 }
 
+// An ALTO that answers the handshake and then leaves the MOT1 status get unanswered (hung firmware) fails Connect with
+// the transport's own "did not answer" reason, not the bare "did not answer the first status poll" (#3601).
+// Falsified by: primalucelab_alto_driver.cpp probe() not recording a silent poll's reason for set_connected(true).
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Connect to an ALTO that never answers the status poll says so",
+          "[primalucelab][covercalibrator][fake]") {
+    FakePrimaLuceAlto alto;
+    alto.silence("\"MOT1\"");
+    auto driver = pll::create_primalucelab_alto(0, alto.slave_path());
+    const auto why =
+        alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::DriverException);
+    CHECK(contains(why, "first status poll failed"));
+    CHECK(contains(why, "did not answer"));
+    CHECK(contains(why, "MOT1"));
+    CHECK_FALSE(driver->get_connected());
+}
+
 // Falsified by: primalucelab_alto_link.cpp connect() refusing a unit that does not answer SN or SWVERS.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A unit that answers no SN or firmware still connects",
           "[primalucelab][covercalibrator][fake]") {

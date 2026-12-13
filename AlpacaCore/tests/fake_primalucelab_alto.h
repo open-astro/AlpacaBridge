@@ -90,6 +90,12 @@ public:
     void hold_next_reply(std::chrono::milliseconds delay) { hold_ms_.store(static_cast<int>(delay.count())); }
     /// While true every request is recorded and left unanswered, as a hung firmware with the port open.
     void set_silent(bool silent) { silent_.store(silent); }
+    /// Requests containing @p needle (as sent, e.g. "\"MOT1\"") are recorded and left unanswered; every other
+    /// request is answered, so the handshake completes and only the status poll hangs.
+    void silence(const std::string& needle) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        silenced_.push_back(needle);
+    }
     /// Requests containing @p needle (as sent, e.g. "\"MOT_STOP\"" or "\"POSITION\":100") are refused:
     /// {"ERROR":"<why>"}, or a bare "Error: <why>" line with set_text_errors(true). An ALTO without its 12 V supply
     /// answers every MOT1 get with "12V_PowerSupply_Error" (fork rig, 2026-12-12, #3601).
@@ -186,6 +192,12 @@ private:
             requests_.push_back(req);
         }
         if (silent_.load()) return;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            for (const auto& needle : silenced_) {
+                if (req.find(needle) != std::string::npos) return;
+            }
+        }
         if (hang_up_.exchange(false)) {
             stop_.store(true);  // the reader loop ends; the destructor's join finds it done
             pty_.sever();
@@ -316,6 +328,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<std::string> requests_;
     std::vector<std::pair<std::string, std::string>> refused_;  // needle, reason
+    std::vector<std::string> silenced_;
     std::vector<std::pair<std::string, std::string>> overrides_;
     std::string modname_ = "ALTO2";  // as the rig's ALTO-2 answers
     std::string firmware_ = "1.03.11";
