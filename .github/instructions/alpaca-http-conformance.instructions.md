@@ -93,7 +93,10 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   failed Platform 7 `Connect()`, `GET connecting` raises the stored failure
   (`AlpacaDriver::get_connecting_error()`, kept by `AsyncConnectable`) as a
   `DriverException` on every read until the client's next accepted Connect or
-  Disconnect; `LastConnectError` on the management API is separate and keeps
+  Disconnect, and for 30 s at most (`AsyncConnectable::kConnectingErrorHold`,
+  issue #3619: a client that reads `Connecting` before it connects, as
+  ConformU does, must not be turned away by an earlier attempt's failure);
+  `LastConnectError` on the management API is separate and keeps
   the reason across a Disconnect.
   **Known gap (narrow, code review on PR #3):** `get_connecting()` and
   `get_connected()` are two separate calls, not one atomic snapshot — if a
