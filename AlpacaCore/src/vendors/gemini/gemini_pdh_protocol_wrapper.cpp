@@ -13,9 +13,9 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/vendor/gemini/gemini_pdh_protocol_wrapper.h>
 #include <errno.h>
 #include <termios.h>
@@ -29,10 +29,8 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
-#include <filesystem>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -245,14 +243,6 @@ bool probe_pdh_port(const std::string& port_path) {
     return found;
 }
 
-// The raw /dev/ttyUSBn fallback has no by-id name to filter on, so without
-// this check it would open (and DTR-reset) EVERY serial device on the box.
-bool raw_port_looks_like_pdh_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, gemini_pdh_usb_tokens());
-}
-
 }  // namespace
 
 bool is_pdh_handshake_reply(const std::string& reply) {
@@ -362,89 +352,25 @@ bool probe_gemini_pdh_port(const std::string& port_path) {
     return probe_pdh_port(port_path);
 }
 
-std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports() {
+std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports(const catalog::AttachedDeviceRoots& roots) {
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
-    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
+    auto ports = util::scan_serial_ports<bool>(
+        roots, {kSerialOwner, gemini_pdh_usb_tokens(),
+                [](const std::string&, const auto& descriptor) {
+                    return descriptor && util::usb_tty_descriptor_matches(*descriptor, gemini_pdh_usb_tokens());
+                },
+                "a Power & Data Hubs Advanced 3",
+                [](const std::string& path) -> std::optional<bool> {
+                    if (!probe_pdh_port(path)) return std::nullopt;
+                    return true;
+                }});
     std::vector<GeminiPdhPortInfo> results;
-
-    // Canonical paths already queued from by-id, so the raw-node pass never
-    // re-opens (and DTR-resets) a port the by-id pass already claimed.
-    std::set<std::string> probed;
-
-    struct Candidate {
-        std::string path;
-        std::string name;  // by-id symlink name, empty for raw nodes
-    };
-    std::vector<Candidate> candidates;
-
-    const std::filesystem::path& serial_by_id = roots.serial_by_id;
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            const std::string& name = sym.name;
-            // The hub uses a CH340/CH341 USB-serial bridge (vendor 1a86): the
-            // vendor's ReadMe requires the CH341 driver on Windows.
-            const bool is_candidate =
-                (name.find("USB_Serial") != std::string::npos) || (name.find("CH340") != std::string::npos) ||
-                (name.find("CH341") != std::string::npos) || (name.find("1a86") != std::string::npos);
-            if (!is_candidate) continue;
-
-            std::error_code ec;
-            std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec) continue;  // unplugged mid-scan -- skip, don't abort the enumeration
-            probed.insert(resolved);
-            candidates.push_back({resolved, name});
+    for (auto& port : ports) {
+        if (port.info) {
+            ALPACA_LOG_INFO("Gemini", "Found Power & Data Hubs Advanced 3 on " + port.path);
         }
+        results.push_back({std::move(port.path), std::move(port.by_id_name)});
     }
-
-    // Also probe raw /dev/ttyUSB* nodes: generic CH340 adapters report identical
-    // descriptor strings with no serial number, so udev's by-id naming collides
-    // when two are plugged in and only ONE gets a symlink.
-    for (int i = 0; i < 10; ++i) {
-        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
-        if (!alpacacore::util::path_exists(port)) continue;
-        std::error_code ec;
-        std::string resolved = std::filesystem::canonical(port, ec).string();
-        if (ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_pdh_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        candidates.push_back({resolved, ""});
-    }
-
-    // Probe every candidate concurrently: a non-responsive port costs the full
-    // handshake timeout, so one thread per port bounds the scan to one port's
-    // worst case (issue #218 lesson).
-    //
-    // A port a connected device holds is never opened (#1202). Another kind's
-    // port is skipped; a connected hub's port keeps its place in the results
-    // unprobed, so the auto-detect index stays stable while it is connected.
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        const auto use = util::serial_candidate_use(c.path, kSerialOwner);
-        if (use == util::SerialCandidateUse::HeldByOther) {
-            ALPACA_LOG_DEBUG("Gemini", "Skipping " + c.path + ": held by another connected device");
-            continue;
-        }
-        if (use == util::SerialCandidateUse::HeldBySibling) {
-            found[i] = 1;
-            ALPACA_LOG_DEBUG("Gemini", "Counting " + c.path + " without probing it: a connected power hub holds it");
-            continue;
-        }
-        ALPACA_LOG_INFO("Gemini", "Probing " + c.path + (c.name.empty() ? "" : " (" + c.name + ")") +
-                                      " for a Power & Data Hubs Advanced 3...");
-        workers.emplace_back([&, i] { found[i] = probe_pdh_port(candidates[i].path) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (!found[i]) continue;
-        ALPACA_LOG_INFO("Gemini", "Found Power & Data Hubs Advanced 3 on " + candidates[i].path);
-        results.push_back({candidates[i].path, candidates[i].name});
-    }
-
     return results;
 }
 

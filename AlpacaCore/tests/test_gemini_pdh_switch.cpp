@@ -1878,10 +1878,6 @@ TEST_CASE("Gemini PDH wire - opening the hub flushes only its own tty input", "[
 
 TEST_CASE("Gemini PDH scan - counts every held hub in a large by-id list", "[gemini][switch][unit][fake][scan]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    gemini::GeminiPdhScanHooks hooks;
-    hooks.roots = tree.roots();
-    gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
-    PdhScanReset reset;
 
     std::vector<alpacacore::util::SerialPortClaim> claims;
     std::set<std::string> expected;
@@ -1895,7 +1891,7 @@ TEST_CASE("Gemini PDH scan - counts every held hub in a large by-id list", "[gem
         expected.insert(path);
     }
 
-    const auto ports = gemini::enumerate_gemini_pdh_ports();
+    const auto ports = gemini::enumerate_gemini_pdh_ports(tree.roots());
     REQUIRE(ports.size() == expected.size());
     for (const auto& port : ports) {
         CHECK(expected.erase(port.port_path) == 1);
@@ -1913,11 +1909,13 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     FakeGeminiPdh other;          // another kind of device holds it
     FakeGeminiPdh pulled;         // unplugged while the probe waits for its reply
     FakeGeminiPdh not_candidate;  // a raw node with no USB descriptor
-    FakeGeminiPdh out_of_range;
+    FakeGeminiPdh high_port;
     std::atomic<int> rejected_box_warnings{0};
+    std::atomic<int> logged_devices{0};
     std::atomic<bool> probed_dangling_link{false};
     using alpacacore::logging::LogLevel;
     CaseLogSink sink(LogLevel::Info, [&](LogLevel level, std::string_view message) {
+        if (message.starts_with("Found Power & Data Hubs Advanced 3 on ")) ++logged_devices;
         if (level == LogLevel::Warn && message.find("not the Advanced 3") != std::string_view::npos) {
             ++rejected_box_warnings;
         }
@@ -1940,11 +1938,7 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     tree.add_linked_port("ttyUSB0", found_raw.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB1", found_by_id.slave_path(), "1a86", "", "USB Serial");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
-    tree.add_linked_port("ttyUSB10", out_of_range.slave_path(), "1a86", "", "USB Serial");
-    gemini::GeminiPdhScanHooks hooks;
-    hooks.roots = tree.roots();
-    gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
-    PdhScanReset reset;
+    tree.add_linked_port("ttyUSB10", high_port.slave_path(), "1a86", "", "USB Serial");
 
     gemini::GeminiPdhProtocolWrapper holder(alpacacore::util::default_task_clock());
     REQUIRE(holder.connect(hub_config(sibling)) == 308);
@@ -1956,11 +1950,12 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
         // The probe's >H# reached the muted hub and it reads for the reply: the hangup ends each read at once.
         if (wait_until([&] { return pulled.received(">H#"); }, std::chrono::seconds(10))) pulled.sever_link();
     });
-    const auto ports = gemini::enumerate_gemini_pdh_ports();
+    const auto ports = gemini::enumerate_gemini_pdh_ports(tree.roots());
     pull.join();
 
+    CHECK(logged_devices.load() == 3);
     CHECK_FALSE(probed_dangling_link.load());
-    REQUIRE(ports.size() == 3);
+    REQUIRE(ports.size() == 4);
     CHECK(ports[0].port_path == found_by_id.slave_path());
     CHECK(ports[0].device_id == "usb-1a86_USB_Serial_A-if00-port0");
     CHECK(ports[1].port_path == sibling.slave_path());  // counted, never probed
@@ -1969,7 +1964,8 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     CHECK(found_by_id.count(">H#") == 1);  // the raw node of the same port was not probed again
     CHECK(found_raw.count(">H#") == 1);    // not through its FTDI-named by-id link
     CHECK(other_box.count(">H#") == 2);    // two attempts, each refused as another power box
-    CHECK(out_of_range.count(">H#") == 0);
+    CHECK(ports[3].port_path == high_port.slave_path());
+    CHECK(high_port.count(">H#") == 1);
     CHECK(rejected_box_warnings.load() == 2);
     CHECK(sibling.count(">H#") == 1);      // the holder's own handshake only
     CHECK(other.count(">H#") == 0);

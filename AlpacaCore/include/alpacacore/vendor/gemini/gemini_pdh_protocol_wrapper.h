@@ -124,14 +124,14 @@ struct GeminiPdhPortInfo {
  * @brief Enumerate serial ports that host a Power & Data Hubs Advanced 3.
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86)
- * plus the raw /dev/ttyUSB0..9 nodes, probes each with the >H# handshake at
+ * plus the raw ttyUSB and ttyACM nodes, probes each with the >H# handshake at
  * 19200 baud and accepts only ports whose reply passes
  * is_pdh_handshake_reply() -- so the Gemini focuser and flat panels (which share
  * the same adapter chip and by-id naming) can never be mistaken for a hub.
  *
  * @return Vector of detected hub ports
  */
-std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports();
+std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Gemini PDH adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
@@ -149,12 +149,11 @@ bool probe_gemini_pdh_port(const std::string& port_path);
 
 /// Test seam for the driver's port search: @p on_probe sees every
 /// probe_gemini_pdh_port() call; @p enumerate, when set, replaces
-/// enumerate_gemini_pdh_ports(). @p roots is where the real scan looks.
+/// enumerate_gemini_pdh_ports().
 /// Default members restore the real behaviour.
 struct GeminiPdhScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<GeminiPdhPortInfo>()> enumerate;
-    catalog::AttachedDeviceRoots roots;
 };
 void set_gemini_pdh_scan_hooks_for_testing(GeminiPdhScanHooks hooks);
 
