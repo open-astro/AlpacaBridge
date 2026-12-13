@@ -139,6 +139,37 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Temperature prefers the external probe"
     CHECK(driver->get_temperature() == Catch::Approx(18.25));
 }
 
+TEST_CASE("PrimaLuceLab Focuser Driver - DeviceState after Connect uses the reading Connect took",
+          "[primalucelab][focuser][unit]") {
+    // A SESTO SENSO 3 SC answers each get in about 35 ms: a cold DeviceState's status frame, EXT_T and NTC_T took
+    // 0.10-0.135 s, past ConformU's 0.1 s target (#3620). Connect reads the temperature, so the probe check is behind.
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
+    fake.set_modname("SESTOSENSO3");
+    auto driver = connected_focuser(fake, clock);
+    const int ext_t = fake.count("\"EXT_T\"");
+    const int ntc_t = fake.count("\"NTC_T\"");
+
+    SECTION("right after Connect: all of it from the frame and the reading Connect took") {
+        const auto before = fake.requests().size();
+        CHECK_FALSE(driver->get_device_state().empty());
+        CHECK(fake.requests().size() == before);
+    }
+    SECTION("past the status cache: the status frame, no temperature exchange") {
+        next_poll(clock);
+        CHECK_FALSE(driver->get_device_state().empty());
+        CHECK(fake.count("\"EXT_T\"") == ext_t);
+        CHECK(fake.count("\"NTC_T\"") == ntc_t);
+    }
+    SECTION("past the temperature cache too: the motor sensor only, no EXT_T") {
+        clock.advance(std::chrono::seconds(3));
+        CHECK_FALSE(driver->get_device_state().empty());
+        CHECK(fake.count("\"EXT_T\"") == ext_t);
+        CHECK(fake.count("\"NTC_T\"") == ntc_t + 1);
+    }
+}
+
 TEST_CASE("PrimaLuceLab Focuser Driver - StepSize only where the vendor publishes one",
           "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
@@ -567,7 +598,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - no external probe is looked for on ever
         CHECK(driver->get_temperature() == Catch::Approx(18.25));
     }
     CHECK(fake.count("\"EXT_T\"") == 1);
-    CHECK(fake.count("\"NTC_T\"") == 5);
+    CHECK(fake.count("\"NTC_T\"") == 6);  // the reading Connect takes (#3620), then one a refill
 }
 
 // ESATTO 2 on the fork rig (2026-12-06): a status get came back with its first 65 bytes missing, the read failed and
@@ -662,7 +693,26 @@ TEST_CASE("PrimaLuceLab Focuser Driver - temperature and halt failures keep thei
         FakePrimaLuceLab fake;
         auto driver = connected_focuser(fake, clock);
         fake.unplug();
+        clock.advance(std::chrono::seconds(3));  // past the reading Connect took (#3620)
         require_alpaca_error([&] { (void)driver->get_temperature(); }, AlpacaError::NotConnected);
+    }
+    SECTION("a pulled cable with an external probe plugged in") {
+        // EXT_T is read on every reading, so the pulled cable shows on EXT_T, not NTC_T.
+        FakePrimaLuceLab fake;
+        fake.set_external_temperature("-3.50");
+        auto driver = connected_focuser(fake, clock);
+        fake.unplug();
+        clock.advance(std::chrono::seconds(3));  // past the reading Connect took (#3620)
+        require_alpaca_error([&] { (void)driver->get_temperature(); }, AlpacaError::NotConnected);
+    }
+    SECTION("a refused EXT_T falls back to the motor's NTC_T") {
+        FakePrimaLuceLab fake;
+        fake.set_motor_temperature("18.25");
+        fake.refuse_key("EXT_T");
+        auto driver = connected_focuser(fake, clock);
+        CHECK(driver->get_temperature() == Catch::Approx(18.25));
+    }
+    SECTION("a pulled cable during halt") {
         FakePrimaLuceLab fake2;
         auto driver2 = connected_focuser(fake2, clock);
         fake2.unplug();
