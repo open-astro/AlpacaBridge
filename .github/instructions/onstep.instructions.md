@@ -65,8 +65,8 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 | `:Te#` | tracking on (OnStepX; `:ST` sets the rate back to sidereal there) | `0`/`1` | as `:ST` above; `0` is `CE_PARKED` |
 | `:TQ#` / `:TL#` / `:TS#` / `:TK#` | tracking rate sidereal / lunar / solar / King (`TrackingRate` write, OnStepX, #2214) | none | blind; changes neither tracking on/off nor the rate offsets |
 | `:GT#` | tracking rate in Hz (`60.16427` sidereal, `57.90000` lunar, `60.00000` solar, `60.13600` King), `0` when not tracking (OnStepX, #2214) | `n.nnnnn#` | `#`-terminated; read at connect and on the slow tick while compensation hides the `:GU#` letter and the mount tracks; matched within 0.01 Hz, else the last rate stays |
-| `:SXTR,n.n#` / `:SXTD,n.n#` | RA / Dec rate offset, arcseconds per sidereal second (`RightAscensionRate` x 15, `DeclinationRate` x 0.9972695663; OnStepX, #2214) | `0`/`1` | bare digit; `0` throws with the `:GE#` reason; the firmware clamps silently at +/-1800, so the driver refuses a larger request first |
-| `:GXTR#` / `:GXTD#` | RA / Dec rate offset read back (OnStepX, #2214) | `n.nnnnnnnn#` | `#`-terminated; needs a decimal point (an unknown command answers `0`), else the previous value stays |
+| `:SXTR,0.000000#` / `:SXTD,0.000000#` | zero the RA / Dec rate offset, sent only before a `TrackingRate` change while a stored offset is non-zero (OnStepX; #2214, #3614). The driver sends no other value: the `RightAscensionRate` and `DeclinationRate` setters are not implemented | `0`/`1` | bare digit; `0` throws with the `:GE#` reason |
+| `:GXTR#` / `:GXTD#` | RA / Dec rate offset in arcseconds per sidereal second: the mount's actual offsets, which `RightAscensionRate` and `DeclinationRate` report (OnStepX, #2214) | `n.nnnnnnnn#` | `#`-terminated; needs a decimal point (an unknown command answers `0`), else the previous value stays |
 | `:GX90#` | pulse-guide rate as a multiple of sidereal (`GuideRate`, both firmwares, #2214) | `n.nn#` | `#`-terminated; a positive decimal, else `GuideRate` keeps its informational value |
 | `:hP#` | park | `0`/`1` | bare digit; then `:GE#` for the reason |
 | `:hC#` | find home | none | blind; then `:GE#` for the reason |
@@ -119,7 +119,7 @@ standalone `OnStepProtocolWrapper` and calls `connect()`/`disconnect()` on it, a
 `detail::registered_link_for_testing(info)` returns the registered link, if any.
 
 - **Wire turns**: every exchange holds the link's wire lock for its command and reply, as before. A command whose
-  error code is read next with `:GE#` (the telescope's `:hP#`/`:hC#`, `:ST`/`:Te#`, `:hQ#`, `:hR#`, `:SXTR`/`:SXTD`;
+  error code is read next with `:GE#` (the telescope's `:hP#`/`:hC#`, `:ST`/`:Te#`, `:hQ#`, `:hR#`, the `:SXTR`/`:SXTD` zeroing before a `TrackingRate` change;
   the focuser's `:F<n>s` and `:F<n>c0`/`c1`; the rotator's `:rT#` check and `:rS`, #2221; the switch's `:SXX`, #2222) holds the link's sequence lock (`hold_sequence()`, a recursive mutex
   above the wire lock) across both, because OnStep keeps one code per channel and a sibling's command in between
   would replace it. The telescope takes it through `Wire::hold_sequence()`, with `mutex_` released. Nothing else
@@ -277,8 +277,8 @@ column is from the source, not from hardware.
   (`CE_MOUNT_IN_MOTION`); OnStepX does not start tracking while parked (no error, `Mount.command.cpp`).
   The client's `Tracking` write reads the reply, so a 4.x refusal during a GOTO throws (#1379).
 - **Tracking rates, rate offsets and the guide rate** (#2214): OnStepX only for `:TQ#`/`:TL#`/`:TS#`/`:TK#`, `:Te#`, `:GT#`,
-  `:SXTR`/`:SXTD` and `:GXTR#`/`:GXTD#` (OnStepX `Mount.command.cpp` at `af1d26bf`; OnStep 4.x `Command.ino` not read for
-  them, so it keeps `TrackingRates` sidereal, `CanSet*Rate` false and `:ST60.164275#`). `:GX90#` is on both
+  `:SXTR`/`:SXTD` (the zeroing only, #3614) and `:GXTR#`/`:GXTD#` (OnStepX `Mount.command.cpp` at `af1d26bf`; OnStep 4.x `Command.ino` not read for
+  them, so it keeps `TrackingRates` sidereal, `CanSet*Rate` false (as on OnStepX, #3614) and `:ST60.164275#`). `:GX90#` is on both
   (OnStepX `Guide.command.cpp`, OnStep 4.x `Command.ino:922`), so the guide rate is not gated on the firmware.
 - **A GOTO during a GOTO** (#1379): both stop the running one and refuse the new one (OnStepX
   `Goto.cpp` `CE_SLEW_IN_SLEW`; OnStep 4.x `Goto.ino` `CE_GOTO_ERR_GOTO`, unless built with
@@ -847,7 +847,7 @@ command channel. Nothing scans the network; the host is typed in.
   `kSlowPollEvery`-th (2nd) tick `:GA#`/`:GZ#` and, while the site is not known, `:Gt#`/`:Gg#` (every
   `kSiteInfoRetryDelay` at most). The tick is the module's probe: it takes its token with
   `PolledState::begin_poll()` before it samples, publishes the frame itself with `PolledState::publish()` and
-  returns `std::nullopt`, so the status note and the rate-offset model take only a frame whose publish took. A
+  returns `std::nullopt`, so the status note takes only a frame whose publish took. A
   `PulseGuide` adds one tick, in a one-shot measurement slot of its own, that measures the pulse's end (see the
   pulse guiding bullet). The tick holds
   the operation lock for its exchanges, so it never lands inside a command's sequence, drops `mutex_`
@@ -858,7 +858,7 @@ command channel. Nothing scans the network; the host is typed in.
   included, so `IsPulseGuiding` could stay true about 1 s longer and Alt/Az be 2 s older). A tick ends at its first failed
   exchange of `:GU#` or the position, so a Disconnect waits for one reply timeout. Served from the
   frame, stale or not (`kSnapshotMaxAge` 3 s is the freshness bound; stale never refuses, decision 0010
-  rule 6): `RightAscension`, `Declination` (through the rate-offset model while an offset runs, see "Rates"),
+  rule 6): `RightAscension`, `Declination`,
   `Altitude`, `Azimuth`, `Tracking`, `AtPark`, `AtHome`,
   `Slewing` (with the driver's own MoveAxis flags, slew grace and pending Park/FindHome), `SideOfPier`
   (on an OnStepX German mount the frame's `:GU#` pier-side letter; otherwise, or when there is none, the hour-angle
@@ -1057,56 +1057,37 @@ command channel. Nothing scans the network; the host is typed in.
     setter is `InvalidValue` for a value outside 0-3 (before the connection check), then connected, a latched fault,
     and `InvalidValue` for a rate the firmware does not offer (1-3 on 4.x; sidereal is accepted and sends nothing there).
     On OnStepX it sends `:TQ#`/`:TL#`/`:TS#`/`:TK#`, writes the rate through (the next read sees it before the next
-    poll) and reads the offsets again. It does not change Tracking. A change of rate while either stored offset is
+    poll) and reads the offsets again (#3614: the zeroing below is the only offset write). It does not change Tracking. A change of rate while either stored offset is
     non-zero first sends `:SXTR,0.000000#` and `:SXTD,0.000000#` (OnStepX keeps applying the offsets on a lunar, solar or
     King rate while the getters read 0 and writes are refused; as the Sky-Watcher driver, ITelescopeV4 does not require
     it); a refusal throws with the `:GE#` reason.
-  - **`RightAscensionRate` / `DeclinationRate`** (OnStepX; `CanSet*` false on 4.x and while disconnected, where the
-    setters throw `PropertyNotImplemented` after the connection check): the firmware's offsets in arcseconds per
-    sidereal second, read at connect, after each write, after a `TrackingRate` write, and by the poll when the frame's
-    rate, compensation, tracking, parked or at-home flags differ from the previous frame's (OnStepX zeroes both on every
-    home reset: a find home, the boot, the unpark path; `Home.cpp` `reset()`). A read that does not parse keeps the
-    previous values and does not fail the tick. The getters divide back (RA by 15, Dec by 0.9972695663) and return
-    0 unless `TrackingRate` (as served) is sidereal (ITelescopeV4). A write is `InvalidValue` when the value in the
-    firmware's units is beyond +/-1800 (the firmware clamps there silently), before the connection check, then
-    connected, a latched fault, `InvalidOperation` when `TrackingRate` is not sidereal, then `:SXTR,n.n#`/`:SXTD,n.n#`
-    (six decimals) with the reply read: `0` throws `InvalidOperation` with the `:GE#` reason (#1379).
-  - **`RightAscension` / `Declination` while an offset runs** (#2241, decision 0010 OnStep row). The frame is up to
-    one poll period old, so at 40 arcsec/s it lagged the mount by up to 40 arcsec, and at 0.05 arcsec/s the HM-17's
-    0.5 arcsec steps (`:GXA1#`/`:GXA2#` 7182.222 steps per degree) land about every 10 s, so a 10 s window saw 0 or
-    0.5 arcsec by luck: ConformU's extended `RightAscensionRate`/`DeclinationRate` tests, which read the position twice
-    10 s apart, reported ISSUEs. The getters, and `DeviceState` with them, now serve a commanded model while an offset
-    runs: an anchor (position, task-clock time) plus the offsets times the sidereal seconds since it
-    (`offset_model_position()`: SI seconds / 0.9972695663; RA offsets in RA-axis arcseconds, 54000 per hour), RA
-    wrapped into [0, 24) and Dec clamped to +/-90. No traffic: the model is driver state under `mutex_` built from
-    the snapshot and the stored offsets. It runs only on OnStepX, with a non-zero offset at `TrackingRate` sidereal,
-    while the frame says tracking and not slewing (`N` absent), pulse guiding (`G`), moving an axis (`g`), homing
-    (`h`), parking (`I`) or parked (`P`), and no MoveAxis, slew grace, pending Park/FindHome or pulse of the driver's
-    own runs (`offset_model_allowed_locked()`); otherwise the frame is served as read. Each published frame is the
-    guard (`adopt_offset_model_frame_locked()`): the first frame in such a state anchors the model (not one sampled
-    before a pulse's end plus 50 ms), one within 2 arcsec of the model at its `:GRa#`/`:GDe#` read
-    (`PolledFrame::position_at`) on both axes keeps the anchor, one beyond either re-anchors on the measurement, and
-    one 30 minutes (`kOffsetModelHold`) or more after the anchor re-anchors on it anyway. A stalled axis therefore
-    shows within one poll at 40 arcsec/s and within about 40 s at 0.05 arcsec/s. 2 arcsec is four HM-17 steps; a
-    mount with larger steps needs at least four of its own (reading `:GXA1#`/`:GXA2#` for it is a possible
-    follow-up). Before any stored offset changes, the model re-anchors under the old offsets
-    (`reanchor_offset_model_locked()`): a rate write before its send, each of the `TrackingRate` change's zeroing
-    writes, and an offset change the poll reads (`set_rate_offsets_locked()`); with both offsets zero the last anchor
-    holds until a frame measured after the change publishes, so the position does not jump back to an older frame.
-    A sync anchors at the synced position; a GOTO, park, home, MoveAxis start, a MoveAxis stop that ends a move or a
-    pulse, a pulse guide, the stops and a `Tracking` write drop the anchor. A frame whose `:GRa#`/`:GDe#` read is
-    older than the model's last driver-side change (a re-anchor, a sync or a drop, the model's floor) changes
-    nothing: a tick that sampled before the change and publishes after it (the poll publishes under `mutex_` alone,
-    so it can land inside a command's exchange) neither ends that hold nor anchors the model.
-    Extrapolation stops `kSnapshotMaxAge` (3 s) after the last publish: the stale frame is served as it is (decision
-    0010 rule 6), never refused. `DeviceState`'s `TimeStamp` stays the frame's `measured_at`. An offset changed at
-    the handset while the poll sees no flag change is not read again; the guard re-anchors on the measurement each
-    time the model drifts 2 arcsec from it. Tests: the `[offset-model]` cases in `test_onstep_telescope_snapshot.cpp`,
-    whose fake moves `:GRa#`/`:GDe#` with the virtual clock in 0.5 arcsec steps at the `:SXTR`/`:SXTD` offsets
-    (`SnapshotMount::offsets_move`). Fake evidence only; the bare-mount ConformU run on the HM-17 is still owed.
-    The anchor, the extrapolation, the re-anchor, the drop and the floor are the shared `util::RateOffsetModel`
-    (`util/rate_offset_model.h`, #2923), which the remotealpaca telescope uses too; the 2 arcsec guard,
-    `kOffsetModelHold`, the allowed states and the unit conversion stay here.
+  - **`RightAscensionRate` / `DeclinationRate`** are read-only (#3614): `CanSetRightAscensionRate` and
+    `CanSetDeclinationRate` are false on every firmware, and the setters throw `NotConnected` while disconnected, then
+    `PropertyNotImplemented`, with nothing sent (`util::check_rate_offset_arguments` is not called; the contract sweep
+    lists both as not implemented, like Celestron and SynScan). The getters report the mount's actual offsets in
+    arcseconds per sidereal second on OnStepX (`:GXTR#`/`:GXTD#`, RA divided by 15, Dec by 0.9972695663), read at
+    connect, after a `TrackingRate` write, and by the poll when the frame's rate, compensation, tracking, parked or
+    at-home flags differ from the previous frame's (OnStepX zeroes both on every home reset: a find home, the boot, the
+    unpark path; `Home.cpp` `reset()`). A read that does not parse keeps the previous values and does not fail the
+    tick. They return 0 unless `TrackingRate` (as served) is sidereal (ITelescopeV4), and always 0 on OnStep 4.x.
+  - **Why the offsets are read-only, and `RightAscension` / `Declination` serve the frame** (#3614, replacing the
+    #2241/#2285 rate-offset position model). OnStepX eases a tracking-rate change of 0.005x sidereal (about 0.075
+    arcsec/s) or less: each 1 s rate update moves 10% of the way, `trackingRate = (trackingRate*9 + target)/10`, and a
+    bigger change snaps (`src/telescope/mount/Mount.cpp` lines 392 and 397 at 10.23a, `1b6a020f`; the same code is in
+    `Mount::calculateTrackingRates()`, lines 616 and 621, at main `16ad58d8`). So the mount does not follow a small
+    client offset by the amount asked. Measured on the TeSeek HM-17 (OnStepX 10.23a) with ConformU's procedure (read,
+    set, wait 10 s, read), the mount covers about 41% of the expected motion at +/-0.05 arcsec/s, so ConformU's 5%
+    tolerance cannot be met honestly. The removed model passed those 0.05 cases only by over-reporting, RA -0.003 at HA
+    -3 was 91% off, and the +/-40 cases were 2.7-5.2% short (RA +40 at HA -9 an ISSUE; main `c9ef5a2e`, 2026-12-05,
+    ConformU 4.6.0-rc.1, USB). A workaround (cancelling the rate steps plus a 650 ms setter wait) passed on the rig but
+    depends on the firmware's tick phase and leaves little headroom under ConformU's 1 s write target, so it was not
+    adopted. An offset set at the handset is reported at the next read event (a rate, compensation, tracking, parked
+    or at-home flag change in the poll, or a connect); a `TrackingRate` change zeroes a non-zero offset first
+    (`:SXTR,0.000000#`/`:SXTD,0.000000#`, then `:GE#` on a refusal). `RightAscension`, `Declination` and `DeviceState`
+    always serve the polled frame, stale or not (decision 0010 rule 6); `DeviceState`'s `TimeStamp` is the
+    frame's `measured_at`. `util/rate_offset_model.h` stays: the remotealpaca telescope uses it. Tests:
+    `test_onstep_telescope_snapshot.cpp` (`[rates]`, the setters' `PropertyNotImplemented`) and the contract sweep's
+    exemption rows.
   - **`GuideRate`** is the mount's pulse-guide rate: `:GX90#` (a multiple of sidereal) times 15.0410686 arcseconds per
     second, in degrees per second, on both axes. It is read at connect (any firmware) and again when the pulse-guide
     digit of `:GU#` changes. A mount that does not answer it, or answers something that is not a positive decimal,
