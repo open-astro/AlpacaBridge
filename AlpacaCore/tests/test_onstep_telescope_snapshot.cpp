@@ -106,6 +106,26 @@ double parse_dec_reply(const std::string& text) {
     return sign == '-' ? -value : value;
 }
 
+// The :Sr/:Sd target text back to hours and degrees (NaN when it does not parse).
+double parse_ra_reply(const std::string& text) {
+    int h = 0;
+    int m = 0;
+    double sec = 0.0;
+    if (std::sscanf(text.c_str(), "%d:%d:%lf", &h, &m, &sec) != 3) return std::numeric_limits<double>::quiet_NaN();
+    return h + m / 60.0 + sec / 3600.0;
+}
+double parse_dec_reply(const std::string& text) {
+    char sign = '+';
+    int d = 0;
+    int m = 0;
+    double sec = 0.0;
+    if (std::sscanf(text.c_str(), "%c%d*%d:%lf", &sign, &d, &m, &sec) != 4) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    const double value = d + m / 60.0 + sec / 3600.0;
+    return sign == '-' ? -value : value;
+}
+
 // An OnStepX that answers what the driver asks, idle and tracking unless told otherwise, and counts every exchange.
 struct SnapshotMount {
     std::atomic<int> exchanges{0};
@@ -126,8 +146,7 @@ struct SnapshotMount {
     // them with the sync_* pair (the mount's Alt/Az follow the synced position). Without a pair, :CM# changes nothing.
     std::string alt_text;
     std::string az_text;
-    // The :Sr/:Sd target, under `mutex`; a :CM# sync makes it the position :GRa#/:GDe# answer (not while the offsets
-    // move).
+    // The :Sr/:Sd target, under `mutex`; a :CM# sync makes it the position :GRa#/:GDe# answer.
     double target_ra = std::numeric_limits<double>::quiet_NaN();
     double target_dec = std::numeric_limits<double>::quiet_NaN();
     std::string sync_alt_text;
@@ -372,7 +391,7 @@ struct SnapshotMount {
         if (chunk.rfind(":hP", 0) == 0 && refuse_park.load()) return "0";
         if (chunk.rfind(":CM", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
-            if (!offsets_move.load() && !std::isnan(target_ra) && !std::isnan(target_dec)) {
+            if (!std::isnan(target_ra) && !std::isnan(target_dec)) {
                 ra_text = format_ra_reply(target_ra);
                 dec_text = format_dec_reply(target_dec);
             }
@@ -2704,8 +2723,10 @@ TEST_CASE("OnStep SyncToAltAz - syncs while tracking through :Sr, :Sd and :CM#",
     CHECK(sd < cm);
     CHECK(rig.mount->count(":MS#") == 0);  // a sync, not a slew
     // The target and the served position are the converted RA/Dec, as after SyncToCoordinates.
-    CHECK(rig.driver->get_right_ascension() == Approx(rig.driver->get_target_right_ascension()).margin(1e-9));
-    CHECK(rig.driver->get_declination() == Approx(rig.driver->get_target_declination()).margin(1e-9));
+    // The mount's own read-back now, so within the :Sr/:Sd wire resolution (whole seconds) of the target.
+    CHECK(rig.driver->get_right_ascension() ==
+          Approx(rig.driver->get_target_right_ascension()).epsilon(0).margin(0.5 / 3600.0));
+    CHECK(rig.driver->get_declination() == Approx(rig.driver->get_target_declination()).epsilon(0).margin(0.5 / 3600.0));
     // Alt/Az too, with no tick in between (ConformU read them back right after the sync).
     CHECK(rig.driver->get_altitude() == Approx(45.0).margin(0.01));
     CHECK(rig.driver->get_azimuth() == Approx(135.0).margin(0.01));
@@ -2731,6 +2752,21 @@ TEST_CASE("OnStep SyncToCoordinates - the served Alt/Az follow the sync without 
     CHECK_NOTHROW(rig.driver->sync_to_coordinates(12.0, 45.0));
     CHECK(rig.driver->get_altitude() == Approx(45.0).margin(0.01));
     CHECK(rig.driver->get_azimuth() == Approx(135.0).margin(0.01));
+}
+
+// #3624: the read-back after a sync reports a lost link, as the synchronous slew's end read does, although the mount
+// took :CM#. The next call finds the driver disconnected either way; NotConnected says why at once.
+// Falsified by: catching every exception in publish_measurement_locked() (the sync would return as if the read had
+// worked).
+TEST_CASE("OnStep SyncToCoordinates - a link lost during the read-back throws NotConnected",
+          "[onstep][telescope][rates][network]") {
+    Rig rig;
+    rig.connect();
+    rig.pause();
+    rig.server.hang_up_on(":GA");  // only the read-back reads Alt/Az while the poll is paused
+    CHECK(error_code_of([&] { rig.driver->sync_to_coordinates(12.0, 45.0); }) == alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.mount->count(":CM#") == 1);  // the mount took the sync first
+    CHECK_FALSE(rig.driver->get_connected());
 }
 
 // The order SlewToAltAz uses: the arguments (even disconnected), connected, parked, a latched fault, the site, then

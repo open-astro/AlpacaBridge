@@ -851,8 +851,8 @@ command channel. Nothing scans the network; the host is typed in.
   pulse guiding bullet). The tick holds
   the operation lock for its exchanges, so it never lands inside a command's sequence, drops `mutex_`
   for each, and publishes under `mutex_` alone. Publishes are ordered by sample
-  (`PolledFrame::sample_seq`, numbered under the operation lock): a tick, the pulse-end tick or the
-  synchronous slew's end read whose sample is older than the held frame's is skipped, and a newer one in
+  (`PolledFrame::sample_seq`, numbered under the operation lock): a tick, the pulse-end tick, the
+  synchronous slew's end read or a sync's read-back whose sample is older than the held frame's is skipped, and a newer one in
   flight is left to publish (before #1835 a publish dropped every other sample in flight, newer ones
   included, so `IsPulseGuiding` could stay true about 1 s longer and Alt/Az be 2 s older). A tick ends at its first failed
   exchange of `:GU#` or the position, so a Disconnect waits for one reply timeout. Served from the
@@ -880,7 +880,9 @@ command channel. Nothing scans the network; the host is typed in.
   that re-reads `:GU#` does not drop every tick): the slews' and syncs' GOTO check (their Tracking
   check reads the frame, as the getter does), Park and FindHome and their
   body, the synchronous slew's wait (which publishes a full measurement where the slew ends; a failed one
-  keeps the last values and feeds no fault latch, #2495), AbortSlew's
+  keeps the last values and feeds no fault latch, #2495), a sync after the mount took `:CM#` (the same full
+  measurement, so Altitude and Azimuth follow the sync at once, #3624; a lost link still throws `NotConnected`,
+  although the mount took the sync), AbortSlew's
   tracking decision and the MoveAxis re-send tick. The tracking restore a coordinate slew owes (#1230)
   is sent by the tick that first reads the GOTO ended in a frame sampled after the `:MS#` answer (not during a MoveAxis or
   while a Park or FindHome is pending), under the same operation lock as its `:GU#`. Test seams:
@@ -1034,7 +1036,8 @@ command channel. Nothing scans the network; the host is typed in.
   `MethodNotImplemented`, #775) — this works regardless of the physical mount's mechanical
   alignment, so it does not require native AltAz mount support. `SyncToAltAz` is implemented the same way
   (`CanSyncAltAz=true`, #2214): the same Alt/Az to RA/Dec conversion, then the `SyncToCoordinates` path
-  (`:Sr#`/`:Sd#`/`:CM#`, the refusal handling and the write-through; OnStep has no native Alt/Az sync command). Its
+  (`:Sr#`/`:Sd#`/`:CM#`, the refusal handling, the write-through and the full read-back of #3624; OnStep has no
+  native Alt/Az sync command). Its
   order is `SlewToAltAz`'s: the arguments (`InvalidValue`, also while disconnected), connected, parked, a latched
   fault, the site, then a GOTO running (`InvalidOperation`). It does not refuse while Tracking is true: ITelescopeV4
   only says it "may", and plate-solve syncs run on a tracking mount.
