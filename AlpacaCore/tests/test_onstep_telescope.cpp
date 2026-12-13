@@ -2057,16 +2057,15 @@ struct ScriptedOnStep {
         if (chunk.rfind(":CM", 0) == 0) {
             // A synced mount answers the target from here on (a refusal leaves the position as it was).
             if (cm_reply.rfind("N/A", 0) == 0 && !std::isnan(target_ra) && !std::isnan(target_dec)) {
+                // Rounded once to the printed precision, then split, so seconds that round up to 60 carry.
                 char out[40];
-                const double ra = target_ra;
-                const double dec = std::fabs(target_dec);
-                std::snprintf(out, sizeof(out), "%02d:%02d:%07.4f#", static_cast<int>(ra),
-                              static_cast<int>(std::fmod(ra, 1.0) * 60.0 + 1e-9),
-                              std::fmod(std::fmod(ra, 1.0) * 3600.0 + 1e-6, 60.0));
+                const long long ra = std::llround(target_ra * 3600.0 * 1e4);               // 1e-4 s
+                const long long dec = std::llround(std::fabs(target_dec) * 3600.0 * 1e3);  // 1e-3 arcsec
+                std::snprintf(out, sizeof(out), "%02lld:%02lld:%07.4f#", ra / 36000000, (ra / 600000) % 60,
+                              static_cast<double>(ra % 600000) / 1e4);
                 ra_reply = out;
-                std::snprintf(out, sizeof(out), "%c%02d*%02d:%06.3f#", target_dec < 0 ? '-' : '+',
-                              static_cast<int>(dec), static_cast<int>(std::fmod(dec, 1.0) * 60.0 + 1e-9),
-                              std::fmod(std::fmod(dec, 1.0) * 3600.0 + 1e-6, 60.0));
+                std::snprintf(out, sizeof(out), "%c%02lld*%02lld:%06.3f#", target_dec < 0 ? '-' : '+', dec / 3600000,
+                              (dec / 60000) % 60, static_cast<double>(dec % 60000) / 1e3);
                 dec_reply = out;
             }
             return cm_reply;
