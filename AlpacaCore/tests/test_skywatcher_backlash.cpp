@@ -181,15 +181,16 @@ struct HomeRun {
 };
 
 // One fresh mount and driver: the axes jumped to `start_deg`, then FindHome
-// (no index sensors on this profile: a goto to the count origin).
+// (no index sensors on this profile: a goto to the count origin). The driver
+// is on the fake's clock and stepped until Slewing clears (#3274).
 HomeRun home_run(const FakeMountProfile& profile, const sw::BacklashSettings& backlash, Site site,
                  const double (&start_deg)[2]) {
-    Rig rig(backlash, profile, site);
+    Rig rig(backlash, profile, site, /*shared_clock=*/true);
     rig.mount.jump_axis_degrees(1, start_deg[0]);
     rig.mount.jump_axis_degrees(2, start_deg[1]);
     rig.mount.clear_motion_log();
     rig.driver->find_home();
-    pump_until_landed(rig.clock, *rig.driver, rig.mount);
+    REQUIRE(step_until(rig.clock, [&] { return !rig.driver->get_slewing(); }));
     HomeRun r;
     for (int axis = 1; axis <= 2; ++axis) {
         r.frames[axis - 1] = axis_frames(rig.mount.motion_log(), axis);
@@ -395,9 +396,9 @@ TEST_CASE("SkyWatcher backlash - without a site the RA axis is not compensated (
         FakeTaskClock clock;
         FakeSkyWatcherMount mount(profile, clock);
         REQUIRE(mount.ok());
+        // On the fake's clock, stepped until Slewing clears (#3274).
         auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), std::nullopt, std::nullopt, std::nullopt, {},
-                                                      {}, alpacacore::util::default_task_clock(),
-                                                      sw::DecAxisSenseSetting::Auto, backlash);
+                                                      {}, clock, sw::DecAxisSenseSetting::Auto, backlash);
         driver->set_connected(true);
         // Both axes start at +4 degrees: the goto home moves against the north
         // approach side (counts up) that an unset latitude would pick for RA.
@@ -405,7 +406,7 @@ TEST_CASE("SkyWatcher backlash - without a site the RA axis is not compensated (
         mount.jump_axis_degrees(2, 4.0);
         mount.clear_motion_log();
         driver->find_home();
-        pump_until_landed(clock, *driver, mount);
+        REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }));
         HomeRun r;
         for (int axis = 1; axis <= 2; ++axis) {
             r.frames[axis - 1] = axis_frames(mount.motion_log(), axis);
