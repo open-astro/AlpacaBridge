@@ -3732,10 +3732,13 @@ TEST_CASE("Builtin catalog - Gemini focuser connects to the configured serial pa
     CAPTURE(route);
     alpacacore::test::FakeGeminiFocuser first;
     alpacacore::test::FakeGeminiFocuser second;
-    alpacacore::test::FakeUsbSerialTree tree;
-    tree.add_by_id_link("usb-1a86_USB_Serial_A-if00-port0", first.slave_path());
-    if (route == 1) tree.add_by_id_link("usb-1a86_USB_Serial_B-if00-port0", second.slave_path());
-    gemini::set_gemini_focuser_scan_hooks_for_testing({tree.roots()});
+    gemini::GeminiFocuserScanHooks hooks;
+    hooks.enumerate = [&] {
+        std::vector<gemini::GeminiPortInfo> ports{{first.slave_path(), ""}};
+        if (route == 1) ports.push_back({second.slave_path(), ""});
+        return ports;
+    };
+    gemini::set_gemini_focuser_scan_hooks_for_testing(std::move(hooks));
     struct ResetScan {
         ~ResetScan() { gemini::set_gemini_focuser_scan_hooks_for_testing({}); }
     } reset_scan;

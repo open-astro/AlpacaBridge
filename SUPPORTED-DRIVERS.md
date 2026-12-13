@@ -295,7 +295,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrato
 <summary><strong>Gemini CoverCalibrator Driver Notes</strong></summary>
 
 - **Protocol**: reverse-engineered from the vendor's Windows control app (no SDK or published spec). ASCII commands `">X#"`/`">Xnnn#"`, 9600 baud 8N1. Replies are `"*"` + echoed command letter + payload + `"#"` (e.g. `>V#` → `*V206#`); `>S#` is the exception, replying three single-digit flags (`*S111#`) rather than one combined number.
-- **Connection**: USB. The panel's controller is an ESP32-class board using Espressif's native USB-serial/JTAG stack (by-id name `usb-Espressif_USB_JTAG_serial_debug_unit_...`), not a CH340/CH341 adapter. Auto-detection scans `/dev/serial/by-id/` for CH340/CH341/generic USB-serial names as well as `Espressif`, then probes with the `>H#` identity handshake. Falls back to `/dev/ttyUSB0`–`/dev/ttyUSB9`.
+- **Connection**: USB. The panel's controller is an ESP32-class board using Espressif's native USB-serial/JTAG stack (by-id name `usb-Espressif_USB_JTAG_serial_debug_unit_...`), not a CH340/CH341 adapter. Auto-detection scans `/dev/serial/by-id/` for CH340/CH341/generic USB-serial names as well as `Espressif`, then probes with the `>H#` identity handshake. The scan also checks all numbered `ttyUSB` and `ttyACM` ports whose USB descriptors match.
 - **Cover**: no motorized cover on this model — `OpenCover`/`CloseCover`/`HaltCover` check the connection first (`NotConnected` while disconnected), then throw `MethodNotImplemented`, and `CoverState` always reports `NotPresent`.
 - **Tested model**: Gemini Astro Flat Panel Cover Lite (firmware 206) on Linux arm64.
 - **ConformU**: 4.4.0 — 0 errors, 0 issues, 0 timing issues.
@@ -364,7 +364,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the CoverCalibrato
 
 - **Protocol**: WandererCover V4 ASCII serial protocol, firmware ≥ 20250405 (no SDK required). Docs in `AlpacaCore/external/WandererAstro/`.
 - **Connection**: USB/Serial (CH340 adapter, fixed **19200 baud, 8N1**). Auto-detection supported.
-- **Auto-detection**: Scans `/dev/serial/by-id/` for CH340/CH341 USB-serial devices (vendor `1a86`) and listens for the continuously-streamed status frame identifying a `WandererCover` model (another version connects under a generic name, unvalidated). Falls back to `/dev/ttyUSB0`–`/dev/ttyUSB9`.
+- **Auto-detection**: Scans `/dev/serial/by-id/` for CH340/CH341 USB-serial devices (vendor `1a86`) and listens for the continuously-streamed status frame identifying a `WandererCover` model (another version connects under a generic name, unvalidated). The scan also checks all numbered `ttyUSB` and `ttyACM` ports whose USB descriptors match.
 - **Cover + calibrator**: motorized dust cover (`OpenCover`/`CloseCover`) plus EL flat panel (`CalibratorOn`/`CalibratorOff`, brightness 0–255).
 - **HaltCover**: the protocol has no hardware halt command; `HaltCover` stops the driver's move-tracking so `CoverState`/`CoverMoving` immediately stop reporting `Moving` while the cover completes its current travel mechanically.
 - **Tested model**: WandererCover V4 Pro (firmware 20250504) on Linux arm64 (Debian 13).
@@ -397,7 +397,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel de
 - **Protocol**: iEFW serial protocol (`:DeviceInfo#`, `:FW1#`, `:WP#`, `:WMnn#`), no SDK required. Reference: INDI `drivers/filter_wheel/ioptron_wheel.cpp`.
 - **Connection**: USB/Serial via the built-in Prolific PL2303 bridge (067b:23a3), fixed 115200 baud. Auto-detection supported.
 - **Tested models**: iEFW-15 (model code 99, 5 slots) and iEFW-18 (model code 98, 8 slots), firmware 100 / `:FW1#` 241010241010, on Raspberry Pi, Linux arm64, ConformU 4.5.0: 0 errors, 0 issues, all members within timing targets for both
-- **Auto-detection**: Scans `/dev/serial/by-id/` and `/dev/ttyUSB*` for Prolific adapters and probes with the `:DeviceInfo#` handshake; a code naming another iOptron product is refused and any other connects (an unlisted code under a generic name, unvalidated, with the slot count of the configured model), so an iOptron mount or iEAF/iAFS focuser on the same chip class is skipped.
+- **Auto-detection**: Scans `/dev/serial/by-id/` and raw serial ports for Prolific adapters and probes with the `:DeviceInfo#` handshake; a code naming another iOptron product is refused and any other connects (an unlisted code under a generic name, unvalidated, with the slot count of the configured model), so an iOptron mount or iEAF/iAFS focuser on the same chip class is skipped.
 - **Model / slot count**: the web UI Model selector (iEFW-15 / iEFW-18) sets the reported device name and pre-selects the slot picker; the slot count actually used is read from the wheel's model code at connect (a mismatch is logged as a warning).
 - **Filter names / focus offsets**: stored in the AlpacaBridge config (ZWO EFW conventions). Offsets stored on the wheel (`:WF`, set via iOptron's own software) seed `FocusOffsets` at connect when the config supplies none; config overrides and nothing is written back (Player One convention).
 - **Position**: reports `-1` while the wheel is moving, per the ASCOM IFilterWheel contract.
@@ -559,7 +559,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 
 - **Protocol**: MyFocuserPro2 serial protocol (no SDK required)
 - **Connection**: USB/Serial (CH340/CH341 adapter). Auto-detection supported.
-- **Auto-detection**: Scans `/dev/serial/by-id/` for CH340/CH341 USB-serial devices and probes with firmware handshake. Falls back to `/dev/ttyUSB0`–`/dev/ttyUSB9`.
+- **Auto-detection**: Scans `/dev/serial/by-id/` for CH340/CH341 USB-serial devices and probes with firmware handshake. The scan also checks all numbered `ttyUSB` and `ttyACM` ports whose USB descriptors match.
 
 </details>
 
@@ -576,7 +576,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 
 - **Protocol**: iEAF serial protocol (`:DeviceInfo#`, `:FI#`, `:FM`, `:FQ`, `:FZ`), no SDK required. The iAFS2/3 speaks the identical protocol and is served by the same driver; the web UI Model selector (iEAF / iAFS2/3) sets the reported device name. The `:DeviceInfo#` handshake accepts both model codes (2 = iEAF, 3 = iAFS2/3).
 - **Connection**: USB/Serial via the built-in Prolific PL2303 bridge (iEAF 067b:23d3, iAFS2/3 067b:23a3 "ATEN Serial Bridge"), fixed 115200 baud. Auto-detection supported.
-- **Auto-detection**: Scans `/dev/serial/by-id/` and `/dev/ttyUSB*` for Prolific adapters and probes with the `:DeviceInfo#` handshake (a code naming another iOptron product is refused; an unlisted code connects under a generic name, unvalidated), which also distinguishes the iEAF from an iOptron mount on the same chip class.
+- **Auto-detection**: Scans `/dev/serial/by-id/` and raw serial ports for Prolific adapters and probes with the `:DeviceInfo#` handshake (a code naming another iOptron product is refused; an unlisted code connects under a generic name, unvalidated), which also distinguishes the iEAF from an iOptron mount on the same chip class.
 - **Tested models**: iEAF (model code 2, firmware 100) and iAFS2 (model code 3) on Raspberry Pi, Linux arm64, ConformU 4.5.0: 0 errors, 0 issues, all members within timing targets for both
 - **Not supported**: `StepSize` (hardware does not expose microns), temperature compensation
 - **Protocol quirks**: `:FM`/`:FQ`/`:FZ` reply with a single `1` ack byte (no `#`), which the wrapper consumes so it cannot prefix the next `:FI#` frame. Status reads are served from a 100 ms cache so `DeviceState` costs one serial round trip.
@@ -619,7 +619,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 
 - **Protocol**: Q-Focuser JSON serial protocol (`{"cmd_id":N,...}` / `{"idx":N,...}`), no SDK required. The QHY camera SDK is not involved; the driver only shares the `qhy` vendor group.
 - **Connection**: USB CDC-ACM via the focuser's GigaDevice GD32 MCU (`28e9:018a`, `/dev/ttyACMn`), fixed 9600 baud. Auto-detection supported.
-- **Auto-detection**: Scans `/dev/serial/by-id/` for the GigaDevice interface and falls back to `/dev/ttyACM0`-`/dev/ttyACM9` filtered by USB descriptor, probing with the version handshake.
+- **Auto-detection**: Scans `/dev/serial/by-id/` for the GigaDevice interface and checks raw serial ports by USB descriptor. The version handshake identifies the focuser.
 - **Configuration**: `maxStep` (default 64000), `reverse`, `speed` (1 fastest to 8 slowest), `temperatureSource` (external probe or controller board), and the 12 V hold settings `holdForce`, `holdIhold` (0-16), `holdIrun` (0-30). `reverse` and `speed` are sent to the firmware at connect, and the hold settings too but only when the focuser reports a supply above 11.5 V. `maxStep` and `temperatureSource` are driver-side: `maxStep` bounds the ASCOM `Move` range (the firmware is not told a limit), and `temperatureSource` selects which sensor `Temperature` reports.
 - **Tested model**: Q-Focuser High Precision (firmware 20231207, board 208) on Linux arm64. The committed report is from the released ConformU 4.6.0-rc.1 (build 56430) on the StellaVita, 2026-12-09, on 6.0.0-beta.8 with issue #3244: 0 errors, 0 issues, 0 timing issues, with no external probe attached (`Temperature` not implemented, which ConformU accepts). `Halt` took 0.008 s; before #3244 it took 1.24 s (#2137 rig check, 2026-12-05). The released build runs no range sweep and no halt-while-moving; those passed in the 2026-11-04 run of a ConformU `main` build (`4.6.0-rc.1+56718.f9ae65c`, Raspberry Pi, after issues #2028 and #2031), which this report replaces. The earlier 4.5.1 report, made with the probe attached, proved one short move and Halt. The hardware checks passed: `Position` read cleanly for 45 s through the post-move telemetry silence (#2031), a reconnect 0.4 s after a move connected in 225-280 ms (#2041), and moves beyond MaxStep and below 0 stopped at 64000 and 0 (#2028).
 - **Link loss**: if the USB cable is pulled mid-session, the next read fails with `NotConnected`, `Connected` reads false, and the port is released so a replugged focuser re-enumerates under the same name. Set `Connected` true again to reconnect.
@@ -794,7 +794,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device
 
 - **Protocol**: WandererRotator ASCII serial protocol, firmware ≥ 20240226 required (no SDK; protocol reference: INDI `wanderer_rotator_mini`). No published docs — V2 firmware report formats verified against real hardware.
 - **Connection**: USB (CH340 adapter, fixed **19200 baud, 8N1**). The motor needs the separate DC power input; the serial link works without it, but moves silently do nothing.
-- **Auto-detection**: Scans `/dev/serial/by-id/` for CH340/CH341 USB-serial devices (vendor `1a86`) and probes each with the rotator identity handshake. Falls back to `/dev/ttyUSB0`–`/dev/ttyUSB9`.
+- **Auto-detection**: Scans `/dev/serial/by-id/` for CH340/CH341 USB-serial devices (vendor `1a86`) and probes each with the rotator identity handshake. The scan also checks all numbered `ttyUSB` and `ttyACM` ports whose USB descriptors match.
 - **Capabilities**: absolute/relative/mechanical moves, halt, hardware reverse, IRotatorV4 Sync (driver-side offset). StepSize is 1/1142°.
 - **Tested model**: WandererRotator Mini V2 (firmware 20250222) on Linux arm64 (Debian 13).
 - **ConformU**: validated with ConformU 4.4.0. The committed report is from ConformU 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against the `v6.0.0-beta.8` release `.deb`, 2026-12-05: 0 errors, 0 issues, 0 timing issues.
@@ -1043,7 +1043,7 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
 
 - **Protocol**: iOptron Mount RS-232 Command Language Version 3.10 (January 4th, 2021)
 - **Connection**: USB/Serial or Wi-Fi (TCP). Auto-detection supported for both, chosen by the connection type: `connectionType: "auto"` scans serial ports only, and `"network"` with a blank host runs network discovery. `auto` does not fall back to the network.
-- **Serial auto-detection**: Scans `/dev/serial/by-id/` for Prolific, FTDI, CP210x, Silicon Labs, and generic USB-serial devices and probes each with an iOptron `:MountInfo#` query at 115200 baud. Falls back to `/dev/ttyUSB0`–`/dev/ttyUSB9`. The 4-byte model code response (no `#` terminator) is mapped to a human-readable mount name (e.g., `0025` → HEM27) using the current INDI v3 model table.
+- **Serial auto-detection**: Scans `/dev/serial/by-id/` for Prolific, FTDI, CP210x, Silicon Labs, and generic USB-serial devices and probes each with an iOptron `:MountInfo#` query at 115200 baud. The scan also checks raw ports by USB descriptor. The 4-byte model code response (no `#` terminator) is mapped to a human-readable mount name (e.g., `0025` → HEM27) using the current INDI v3 model table.
 - **Network auto-detection**: When the connection type is Network and the host is blank, the driver runs a multi-phase discovery: (1) probes well-known iOptron Wi-Fi module addresses (`10.10.100.254`, `10.10.100.1`, `192.168.100.1`) on ports 8899 and 4030; (2) if no mount found, queries the default gateway on each local interface (iOptron mounts act as the AP gateway); (3) if still not found, scans all hosts on each local subnet (up to /24) with parallel non-blocking TCP connect probes. Each candidate is verified with a `:MountInfo#` query before being accepted.
 - **GPS status**: `Action("gps_status")` (listed in `SupportedActions` while connected) returns `{"fix":<bool>,"latitude":<deg|null>,"longitude":<deg|null>,"elevation":null}`. The fix and the receiver's site come from the `:GLS#` GPS digit (2 = valid GPS data) with no extra command; without a fix the stored site is not reported. Covered on the fake mount only (no rig run).
 - **Mount identification**: On connect, the driver queries `:MountInfo#` and maps the model code to a name displayed in `Name` (e.g., "iOptron HEM27") and server logs. The `UniqueID` is the ID stored with the configured device (a minted GUID or a kept ID; decision 0018), not the model. 60+ models supported including CEM, GEM, HEM, HAE, HAZ, and SkyHunter series.

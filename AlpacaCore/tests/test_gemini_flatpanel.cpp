@@ -1607,6 +1607,7 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     alpacacore::test::FakeGeminiFlatPanel other;        // another kind of device holds it
     alpacacore::test::FakeGeminiFlatPanel pulled;       // unplugged while the probe waits for the boot
     alpacacore::test::FakeGeminiFlatPanel not_candidate;
+    alpacacore::test::FakeGeminiFlatPanel other_vendor;
     garbage.set_reply_override(">H#", "*XNotAPanel#");
 
     tree.add_by_id_link("usb-1a86_USB_Serial_B-if00-port0", (tree.dev() / "gone").string());
@@ -1617,12 +1618,9 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     tree.add_by_id_link("usb-Espressif_USB_JTAG_serial_debug_unit_A-if00", found_by_id.slave_path());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00-port0", found_raw.slave_path());  // not a candidate name
     tree.add_linked_port("ttyACM0", found_by_id.slave_path(), "303a", "", "USB JTAG/serial debug unit");
-    const std::string raw = tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "1a86", "", "USB Serial");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
-    gemini::GeminiFlatPanelScanHooks hooks;
-    hooks.roots = tree.roots();
-    gemini::set_gemini_flatpanel_scan_hooks_for_testing(std::move(hooks));
-    PanelScanReset reset;
+    tree.add_linked_port("ttyACM1", other_vendor.slave_path(), "2341", "Arduino", "Mega 2560");
 
     gemini::GeminiFlatPanelProtocolWrapper holder;
     REQUIRE(holder.connect(panel_config(sibling.slave_path(), gemini::FlatPanelModel::Pro)) == "107");
@@ -1639,22 +1637,30 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
             pulled.unplug();
         }
     });
+    std::atomic<bool> wrong_tag{false};
+    std::atomic<int> logged_devices{0};
     std::atomic<bool> probed_dangling_link{false};
     using Level = alpacacore::logging::LogLevel;
-    alpacacore::test::CaseLogSink sink(Level::Info, [&](Level level, std::string_view message) {
+    alpacacore::test::CaseLogSink sink(Level::Info, [&](Level level, std::string_view tag, std::string_view message) {
+        if (message.starts_with("Found ")) {
+            if (tag != "Gemini") wrong_tag = true;
+            ++logged_devices;
+        }
         if (level == Level::Info && message.starts_with("Probing ") && message.find("USB_Serial_B") != message.npos) {
             probed_dangling_link.store(true);
         }
     });
-    const auto ports = gemini::enumerate_gemini_flatpanel_ports();
+    const auto ports = gemini::enumerate_gemini_flatpanel_ports(tree.roots());
     pull.join();
 
+    CHECK_FALSE(wrong_tag.load());
+    CHECK(logged_devices.load() == 2);
     CHECK_FALSE(probed_dangling_link.load());
     REQUIRE(ports.size() == 3);
     CHECK(ports[0].port_path == sibling.slave_path());  // counted, never probed
     CHECK(ports[1].port_path == found_by_id.slave_path());
     CHECK(ports[1].device_id == "usb-Espressif_USB_JTAG_serial_debug_unit_A-if00");
-    CHECK(ports[2].port_path == raw);  // a raw node keeps its own name
+    CHECK(ports[2].port_path == found_raw.slave_path());
     CHECK(ports[2].device_id.empty());
     CHECK(found_by_id.count(">H#") == 1);  // the raw node of the same port was not probed again
     CHECK(found_raw.count(">H#") == 1);    // not through its FTDI-named by-id link
@@ -1662,6 +1668,7 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     CHECK(sibling.count(">H#") == 1);      // the holder's own handshake only
     CHECK(other.count(">H#") == 0);
     CHECK(not_candidate.count(">H#") == 0);
+    CHECK(other_vendor.count(">H#") == 0);
     holder.disconnect();
 }
 
@@ -1741,35 +1748,26 @@ TEST_CASE("Gemini flat panel scan - consumes the terminator of a full-length ide
     CHECK(waiting == 0);
 }
 
-TEST_CASE("Gemini flat panel scan - includes raw port zero and excludes port ten",
-          "[gemini][flatpanel][unit][fake][scan]") {
+TEST_CASE("Gemini flat panel scan - includes raw port zero and port ten", "[gemini][flatpanel][unit][fake][scan]") {
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::FakeGeminiFlatPanel first;
-    alpacacore::test::FakeGeminiFlatPanel outside_range;
-    const auto path = tree.add_linked_port("ttyUSB0", first.slave_path(), "1a86", "", "USB Serial");
-    tree.add_linked_port("ttyUSB10", outside_range.slave_path(), "1a86", "", "USB Serial");
-    gemini::GeminiFlatPanelScanHooks hooks;
-    hooks.roots = tree.roots();
-    gemini::set_gemini_flatpanel_scan_hooks_for_testing(std::move(hooks));
-    PanelScanReset reset;
+    alpacacore::test::FakeGeminiFlatPanel high_port;
+    tree.add_linked_port("ttyUSB0", first.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB10", high_port.slave_path(), "1a86", "", "USB Serial");
 
-    const auto ports = gemini::enumerate_gemini_flatpanel_ports();
-    REQUIRE(ports.size() == 1);
-    CHECK(ports.front().port_path == path);
+    const auto ports = gemini::enumerate_gemini_flatpanel_ports(tree.roots());
+    REQUIRE(ports.size() == 2);
+    CHECK(ports.front().port_path == first.slave_path());
     CHECK(first.count(">H#") == 1);
-    CHECK(outside_range.count(">H#") == 0);
+    CHECK(ports[1].port_path == high_port.slave_path());
+    CHECK(high_port.count(">H#") == 1);
 }
 
 TEST_CASE("Gemini flat panel scan - counts every held panel in a large by-id list",
           "[gemini][flatpanel][unit][fake][scan]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    gemini::GeminiFlatPanelScanHooks hooks;
-    hooks.roots = tree.roots();
-    gemini::set_gemini_flatpanel_scan_hooks_for_testing(std::move(hooks));
-    PanelScanReset reset;
 
-    // By-id entries have no ten-node limit. A held sibling is counted
-    // without opening or probing its serial port.
+    // A held sibling is counted without opening or probing its serial port.
     std::vector<alpacacore::util::SerialPortClaim> claims;
     std::set<std::string> expected;
     for (int i = 0; i < 64; ++i) {
@@ -1782,7 +1780,7 @@ TEST_CASE("Gemini flat panel scan - counts every held panel in a large by-id lis
         expected.insert(path);
     }
 
-    const auto ports = gemini::enumerate_gemini_flatpanel_ports();
+    const auto ports = gemini::enumerate_gemini_flatpanel_ports(tree.roots());
     REQUIRE(ports.size() == expected.size());
     for (const auto& port : ports) {
         CHECK(expected.erase(port.port_path) == 1);
