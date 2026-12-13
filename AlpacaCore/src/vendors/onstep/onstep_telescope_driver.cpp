@@ -2081,12 +2081,14 @@ public:
         synced_this_session_ = true;
         store_target_locked(ra, dec, targets);
         // Write-through (decision 0010): the mount now reports the synced position; a tick that sampled before
-        // the sync is dropped.
+        // the sync is dropped. Alt/Az move with it, so the frame is then read afresh (as the synchronous slew's end
+        // does), not left to the next full tick; a failed read keeps the RA/Dec above as the fallback.
         polled_.write([ra, dec](PolledFrame& frame) {
             frame.ra_hours = ra;
             frame.dec_degrees = dec;
             frame.equatorial_known = true;
         });
+        publish_measurement_locked();
     }
 
     void unpark() override {
