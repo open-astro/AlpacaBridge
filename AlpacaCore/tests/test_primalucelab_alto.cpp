@@ -490,6 +490,22 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A first status with no usa
     CHECK(alto.count("\"set\"") == 0);
 }
 
+// An ALTO without its 12 V supply answers every MOT1 get with {"ERROR":"12V_PowerSupply_Error"}. Connect said only
+// "did not answer the first status poll", which reads as a dead link (fork rig, 2026-12-12, #3601).
+// Falsified by: primalucelab_alto_driver.cpp set_connected(true) refusing without the last failed poll's reason.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Connect without 12 V names the missing supply",
+          "[primalucelab][covercalibrator][fake]") {
+    FakePrimaLuceAlto alto;
+    alto.refuse("\"MOT1\"", "12V_PowerSupply_Error");
+    auto driver = pll::create_primalucelab_alto(0, alto.slave_path());
+    const auto why =
+        alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::DriverException);
+    CHECK(contains(why, "first status poll"));
+    CHECK(contains(why, "no 12 V power"));
+    CHECK(contains(why, "plug in its 12 V supply"));
+    CHECK_FALSE(driver->get_connected());
+}
+
 // Falsified by: primalucelab_alto_link.cpp connect() refusing a unit that does not answer SN or SWVERS.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A unit that answers no SN or firmware still connects",
           "[primalucelab][covercalibrator][fake]") {
