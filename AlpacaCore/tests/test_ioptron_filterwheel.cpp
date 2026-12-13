@@ -1421,28 +1421,29 @@ TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and sk
     CHECK(other.commands().empty());
 }
 
-// Falsified by: ioptron_iefw_protocol_wrapper.cpp scanning ttyUSB10 or probing a raw node without a USB descriptor.
-TEST_CASE("iOptron iEFW scan - raw nodes require a descriptor and stop at ttyUSB9", "[ioptron][filterwheel][unit]") {
+// Falsified by: dropping high raw ports or probing a node without a USB descriptor.
+TEST_CASE("iOptron iEFW scan requires raw descriptors on ttyUSB10 and ttyACM0", "[ioptron][filterwheel][unit]") {
     // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
     // case can bound it (#3149).
     alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
-    alpacacore::test::FakeIoptronIeaf last_supported;
-    alpacacore::test::FakeIoptronIeaf beyond_limit;
+    alpacacore::test::FakeIoptronIeaf acm;
+    alpacacore::test::FakeIoptronIeaf usb;
     alpacacore::test::FakeIoptronIeaf missing_descriptor;
-    last_supported.set_model(99);
-    beyond_limit.set_model(98);
+    acm.set_model(99);
+    usb.set_model(98);
     missing_descriptor.set_model(99);
-    add_iefw_port(tree, "ttyUSB9", last_supported);
-    add_iefw_port(tree, "ttyUSB10", beyond_limit);
+    add_iefw_port(tree, "ttyACM0", acm);
+    add_iefw_port(tree, "ttyUSB10", usb);
     std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB0");
 
     const auto ports = alpacacore::vendor::ioptron::enumerate_iefw_ports(tree.roots());
 
-    REQUIRE(ports.size() == 1);
-    CHECK(ports.front().port_path == canonical_path(last_supported.slave_path()));
-    CHECK(last_supported.connects() == 1);
-    CHECK(beyond_limit.commands().empty());
+    REQUIRE(ports.size() == 2);
+    CHECK(ports.front().port_path == canonical_path(usb.slave_path()));
+    CHECK(ports.back().port_path == canonical_path(acm.slave_path()));
+    CHECK(acm.connects() == 1);
+    CHECK(usb.connects() == 1);
     CHECK(missing_descriptor.commands().empty());
 }
 
