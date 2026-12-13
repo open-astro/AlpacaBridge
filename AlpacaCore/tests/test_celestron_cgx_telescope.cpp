@@ -3996,6 +3996,46 @@ TEST_CASE("Celestron CGX USB Telescope Driver - Tracking waits for an idle stop 
     }
 }
 
+// TrackingRate reaches the same wait through MotionTransition as Tracking (#3621): it writes nothing until the idle
+// stop publishes, then succeeds.
+TEST_CASE("Celestron CGX USB Telescope Driver - TrackingRate waits for an idle stop to publish completion",
+          "[celestron][cgx][telescope][integration][3621]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::Latch stopped;
+    alpacacore::test::FakeCelestronCgxMount mount;
+    REQUIRE(mount.ok());
+    mount.set_auto_complete_motions(true);
+    auto info = test_info();
+    info.port_path = mount.slave_path();
+    alpacacore::test::FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    auto driver = alpacacore::test::create_cgx_telescope_poll_held(0, info, clock);
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    driver->set_connected(true);
+    driver->find_home();
+    REQUIRE(wait_until([&] { return !driver->get_slewing(); }));
+    alpacacore::vendor::celestron::set_stop_completion_hook_for_testing(*driver, [&] { stopped.block(); });
+    mount.fragment_next_reply(std::pair<std::uint8_t, std::uint8_t>{0x10, 0x24});
+    driver->abort_slew();
+    const bool stopping = mount.wait_for_reply_fragment(2s);
+    driver->abort_slew();
+    mount.release_reply_tail();
+    REQUIRE(stopping);
+    REQUIRE(stopped.wait_entered());
+
+    const auto writes = mount.count_command(0x10, 0x06);
+    auto rate = std::async(std::launch::async, [&] { driver->set_tracking_rate(0); });
+    const bool waiting = clock.wait_for_waiters(1, 2s);
+    const auto early_writes = mount.count_command(0x10, 0x06) - writes;
+    stopped.release();
+    alpacacore::test::drain_cgx_clock_task(rate, clock);
+    CHECK(waiting);
+    CHECK(early_writes == 0);
+    CHECK_NOTHROW(rate.get());
+    CHECK(driver->get_tracking_rate() == 0);
+    alpacacore::vendor::celestron::set_stop_completion_hook_for_testing(*driver, {});
+}
+
 TEST_CASE("Celestron CGX USB Telescope Driver - FindHome refuses a stop whose slot is still returning",
           "[celestron][cgx][telescope][integration]") {
     using namespace std::chrono_literals;

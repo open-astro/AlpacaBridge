@@ -813,6 +813,7 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
     if (driver_.stop_slot_.running()) {
         // The motion_transition_ check above excludes a stop still waiting for transition_mutex_.
         // Only publication remains. Sync, Tracking and TrackingRate may wait, never a new motion (#3621).
+        // The wait holds motion_start_mutex_, so an AbortSlew or Unpark arriving meanwhile waits up to 100 ms too.
         if (supersede_motion || !driver_.stop_slot_.wait_for_return(std::chrono::milliseconds(100)))
             throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
     }
