@@ -274,29 +274,33 @@ TEST_CASE("iOptron wrapper - every model code in the v3 table maps to its own na
     }
 }
 
-// --- The serial scan's raw /dev/ttyUSBn pass ----------------------------------------------------------------------
-
-// Falsified by: ioptron_protocol_wrapper.cpp:425 the raw-node loop starting at ttyUSB1 or running to ttyUSB10; :441
-// a raw port whose probe found no mount kept with an empty code; :218 a node with no USB descriptor read as one (an
-// empty optional dereferenced); :450 the found raw mount not kept
-TEST_CASE("iOptron mount serial scan - raw nodes ttyUSB0 to ttyUSB9 are probed and only an answering one is kept",
+// Falsified by: rejecting a valid mount code or accepting a raw port without a matching descriptor.
+TEST_CASE("iOptron mount serial scan keeps answering USB and ACM mounts with matching descriptors",
           "[ioptron][serial][unit][mutation]") {
     alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::PtyIoptronMount first("0036");
     alpacacore::test::PtyIoptronMount eleventh("0012");
+    alpacacore::test::PtyIoptronMount acm("0045");
+    alpacacore::test::PtyIoptronMount missing_descriptor;
     tree.add_linked_port("ttyUSB0", first.slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
     tree.add_linked_port("ttyUSB10", eleventh.slave_path(), "067b", "Prolific Technology Inc.",
                          "USB-Serial Controller");
-    std::ofstream(tree.dev() / "ttyUSB5").put('\0');  // a node with no sysfs descriptor: not a candidate
+    tree.add_linked_port("ttyACM0", acm.slave_path(), "0403", "FTDI", "FT232R USB UART");
+    std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB5");
     tree.add_port("ttyUSB7", "067b", "Prolific Technology Inc.", "USB-Serial Controller");  // a plain file: no mount
 
     const auto ports = ioptron::enumerate_ioptron_ports(tree.roots());
 
-    REQUIRE(ports.size() == 1);
+    REQUIRE(ports.size() == 3);
     CHECK(ports[0].port_path == std::filesystem::canonical(first.slave_path()).string());
     CHECK(ports[0].device_id.empty());
     CHECK(ports[0].model_code == "0036");
+    CHECK(ports[1].port_path == std::filesystem::canonical(eleventh.slave_path()).string());
+    CHECK(ports[1].model_code == "0012");
+    CHECK(ports[2].port_path == std::filesystem::canonical(acm.slave_path()).string());
+    CHECK(ports[2].model_code == "0045");
+    CHECK(missing_descriptor.model().commands().empty());
 }
 
 // --- The network sweep ---------------------------------------------------------------------------------------------
