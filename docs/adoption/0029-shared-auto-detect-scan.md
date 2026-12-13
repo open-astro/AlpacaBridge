@@ -23,10 +23,10 @@ Symbol: `scan_serial_ports`
 | Gemini focuser |  | `AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp` | planned | #3580 |  |
 | Gemini flat panel |  | `AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp` | planned | #3580 |  |
 | Gemini PDH |  | `AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp` | planned | #3580 |  |
-| iOptron iEAF |  | `AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp` | planned | #3580 |  |
-| iOptron iEFW |  | `AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp` | planned | #3580 |  |
-| iOptron iFR |  | `AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp` | planned | #3580 |  |
-| iOptron mount |  | `AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp` | planned | #3580 |  |
+| iOptron iEAF |  | `AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp` | adopted | #3580 |  |
+| iOptron iEFW |  | `AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp` | adopted | #3580 |  |
+| iOptron iFR |  | `AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp` | adopted | #3580 |  |
+| iOptron mount |  | `AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp` | adopted | #3580 |  |
 | QHY CFW3 |  | `AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp` | planned | #3580 |  |
 | QHY Q-Focuser |  | `AlpacaCore/src/vendors/qhy/qhy_qfocuser_protocol_wrapper.cpp` | planned | #3580 |  |
 | SVBONY SV241 |  | `AlpacaCore/src/vendors/svbony/svbony_sv241_switch_driver.cpp` | planned | #3580 |  |

@@ -86,7 +86,7 @@ struct IfrPortInfo {
     IfrDeviceInfo info;     // empty when the port was counted without a probe (held by a connected iFR)
 };
 
-/// The auto-detect scan: Prolific candidates from /dev/serial/by-id and raw /dev/ttyUSB*, each probed with
+/// The auto-detect scan: Prolific candidates from /dev/serial/by-id and raw ttyUSB and ttyACM nodes. Probe with
 /// :DeviceInfo# under a probe claim. A port held by a connected iFR session keeps its place without a probe
 /// (decision 0017 rule 3). A unit with both cables plugged in shows as two ports here; the drivers pick by index,
 /// so the focuser and the rotator of one unit land on the same port.
