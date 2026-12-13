@@ -32,8 +32,8 @@ Symbol: `scan_serial_ports`
 | SVBONY SV241 |  | `AlpacaCore/src/vendors/svbony/svbony_sv241_switch_driver.cpp` | planned | #3580 |  |
 | Celestron dew heater |  | `AlpacaCore/src/vendors/celestron/celestron_dew_heater_scan.cpp` | planned | #3580 |  |
 | Deep Sky Dad flat panel |  | `AlpacaCore/src/vendors/deepskydad/deepskydad_flatpanel_protocol_wrapper.cpp` | planned | #3580 |  |
-| Celestron NexStar |  | `AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp` | planned | #3580 |  |
-| SynScan |  | `AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp` | planned | #3580 |  |
-| OnStep |  | `AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp` | planned | #3580 |  |
+| Celestron NexStar |  | `AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp` | adopted | #3580 |  |
+| SynScan |  | `AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp` | adopted | #3580 |  |
+| OnStep |  | `AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp` | adopted | #3580 |  |
 | Sky-Watcher |  | `AlpacaCore/src/vendors/skywatcher/skywatcher_protocol_wrapper.cpp` | planned | #3582 |  |
 | ZWO mount |  | `AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp` | planned | #3583 |  |

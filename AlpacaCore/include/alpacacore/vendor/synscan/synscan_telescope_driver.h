@@ -127,6 +127,9 @@ std::unique_ptr<TelescopeDriver> create_synscan_telescope_deferred(
 /// come from the SynScan factories (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(TelescopeDriver& driver);
 
+/// Replace the resolver's whole scan. Install and clear only while no connect is running.
+void set_synscan_scan_for_testing(std::function<std::vector<SynScanPortInfo>()> scan);
+
 /// The serial scan behind create_synscan_telescope_auto(); throws when nothing answers.
 ConnectionInfo resolve_synscan_serial_auto(int mount_index);
 

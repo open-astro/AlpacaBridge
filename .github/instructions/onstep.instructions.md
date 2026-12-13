@@ -332,10 +332,9 @@ command channel. Nothing scans the network; the host is typed in.
   against a loopback `FakeMountServer` (`hang_up_on()` hangs up mid-exchange, `drop_connections()` at
   once).
 
-- **Auto-detection**: probes `/dev/serial/by-id/` (Prolific/FTDI/CP210x/Silicon Labs/CH340/
-  CH341 substrings, plus `Arduino`/`Teensy`) falling back to `/dev/ttyUSB0-9` **and**
-  `/dev/ttyACM0-9` — OnStep boards commonly enumerate as ttyACM (native USB-CDC) rather than
-  ttyUSB, unlike the RS-232-based mounts (iOptron/Celestron) this project supported first.
+- **Auto-detection** uses the [shared serial scan](serial-autodetect.instructions.md#serial-auto-detect-scan-utilserial_scanh).
+  OnStep boards often use ttyACM (native USB-CDC). Keep the extra `USB-Serial` spelling for by-id
+  names only. The raw probe requires a match against `onstep_usb_tokens()`.
 - **Identity probe**: `:GVP#` (get product name) must return `"OnStep"` or `"On-Step"` (both
   firmwares); `:GVN#` is read for the firmware string only. Which firmware it is matters in one
   place, see "OnStep 4.x and OnStepX" below.

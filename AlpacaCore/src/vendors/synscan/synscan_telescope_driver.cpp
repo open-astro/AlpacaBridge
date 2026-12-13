@@ -5806,8 +5806,16 @@ std::unique_ptr<TelescopeDriver> create_synscan_telescope_deferred(
                                                     alignment, std::move(connection_resolver), clock);
 }
 
+namespace {
+std::function<std::vector<SynScanPortInfo>()> scan_for_testing;
+}  // namespace
+
+void set_synscan_scan_for_testing(std::function<std::vector<SynScanPortInfo>()> scan) {
+    scan_for_testing = std::move(scan);
+}
+
 ConnectionInfo resolve_synscan_serial_auto(int mount_index) {
-    auto ports = enumerate_synscan_ports();
+    auto ports = scan_for_testing ? scan_for_testing() : enumerate_synscan_ports();
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("SynScan mount"));
     }

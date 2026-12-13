@@ -49,7 +49,6 @@
 #include <cmath>
 #include <condition_variable>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -68,6 +67,7 @@
 #include "fake_mount_server.h"
 #include "fake_pty_write.h"
 #include "fake_task_clock.h"
+#include "fake_usb_serial_tree.h"
 
 namespace {
 
@@ -2004,8 +2004,6 @@ TEST_CASE(
 
 namespace {
 
-using alpacacore::vendor::onstep::detail::SerialScanForTesting;
-
 // A loopback controller that answers each command from a table (exact command -> reply, "0#" for anything else) and
 // logs what it got.
 class WireFake {
@@ -2651,62 +2649,7 @@ TEST_CASE("OnStep link loss - acquire closes a lost link an exchange kept open b
 
 namespace {
 
-class ScanTree {
-public:
-    ScanTree() {
-        static std::atomic<int> counter{0};
-        root_ = std::filesystem::temp_directory_path() /
-                ("alpacacore-onstep-scan-" + std::to_string(::getpid()) + "-" + std::to_string(counter++));
-        std::filesystem::remove_all(root_);
-        std::filesystem::create_directories(root_ / "by-id");
-        std::filesystem::create_directories(root_ / "dev");
-        std::filesystem::create_directories(root_ / "sys" / "class" / "tty");
-        SerialScanForTesting scan;
-        scan.by_id_dir = (root_ / "by-id").string();
-        scan.dev_dir = (root_ / "dev").string();
-        scan.tty_class_dir = (root_ / "sys" / "class" / "tty").string();
-        scan.boot_wait = std::chrono::milliseconds(0);
-        scan.retry_wait = std::chrono::milliseconds(0);
-        alpacacore::vendor::onstep::detail::set_serial_scan_for_testing(scan);
-    }
-    ~ScanTree() {
-        alpacacore::vendor::onstep::detail::set_serial_scan_for_testing(std::nullopt);
-        std::error_code ec;
-        std::filesystem::remove_all(root_, ec);
-    }
-    ScanTree(const ScanTree&) = delete;
-    ScanTree& operator=(const ScanTree&) = delete;
-
-    void by_id(const std::string& name, const std::string& target) {
-        std::filesystem::create_symlink(target, root_ / "by-id" / name);
-    }
-    void dev(const std::string& name, const std::string& target) {
-        std::filesystem::create_symlink(target, root_ / "dev" / name);
-    }
-    // The sysfs layout of a USB-serial adapter for the node `target` resolves to (its filename): the tty class entry's
-    // device link to the port directory under the USB interface, and the USB device two levels up with its descriptor.
-    void usb_descriptor(const std::string& target, const std::string& vendor_id, const std::string& product) {
-        const std::string node = std::filesystem::path(target).filename().string();
-        const auto usb_device = root_ / "sys" / "devices" / "usb1" / ("1-" + node);
-        const auto port_dir = usb_device / ("1-" + node + ":1.0") / node;
-        std::filesystem::create_directories(port_dir);
-        std::ofstream(usb_device / "idVendor") << vendor_id << "\n";
-        std::ofstream(usb_device / "product") << product << "\n";
-        const auto class_dir = root_ / "sys" / "class" / "tty" / node;
-        std::filesystem::create_directories(class_dir);
-        std::filesystem::create_directory_symlink(port_dir, class_dir / "device");
-    }
-    std::string missing() const { return (root_ / "gone").string(); }
-
-private:
-    std::filesystem::path root_;
-};
-
-bool has_port(const std::vector<alpacacore::vendor::onstep::OnStepPortInfo>& ports, const std::string& path,
-              const std::string& version) {
-    return std::any_of(ports.begin(), ports.end(),
-                       [&](const auto& p) { return p.port_path == path && p.version_string == version; });
-}
+constexpr alpacacore::vendor::onstep::OnStepProbeWaits kNoResetWait{.boot = {}, .retry = {}};
 
 }  // namespace
 
@@ -2714,7 +2657,7 @@ bool has_port(const std::vector<alpacacore::vendor::onstep::OnStepPortInfo>& por
 // names first, then the raw /dev nodes the by-id pass did not reach.
 TEST_CASE("OnStep auto-detect - the scan probes each candidate once and lists the OnStep controllers",
           "[onstep][serial][autodetect]") {
-    ScanTree tree;
+    alpacacore::test::FakeUsbSerialTree tree;
     FakeOnStepSerialMount onstep_by_id;
     FakeOnStepSerialMount unrelated;
     FakeOnStepSerialMount lx200;
@@ -2722,6 +2665,9 @@ TEST_CASE("OnStep auto-detect - the scan probes each candidate once and lists th
     alpacacore::test::PtyPair held_by_other_pty("OnStep #2885 held by another device");
     FakeOnStepSerialMount held_by_sibling;
     FakeOnStepSerialMount onstep_raw;
+    FakeOnStepSerialMount no_version;
+    no_version.set_reply(":GVN#", "#");
+    FakeOnStepSerialMount raw_other;
     alpacacore::test::PtyPair no_descriptor_pty("OnStep #2885 raw node with no USB descriptor");
 
     // A port another kind of connected device holds, and one a connected OnStep link holds.
@@ -2737,30 +2683,37 @@ TEST_CASE("OnStep auto-detect - the scan probes each candidate once and lists th
     REQUIRE(sibling.connect(sibling_info));
     DisconnectOnExit sibling_disconnect{sibling};
 
-    tree.by_id("usb-1a86_USB_Serial-if00-port0", onstep_by_id.slave_path());
-    tree.by_id("usb-FTDI_FT232R_USB_UART-if00-port0", lx200.slave_path());
-    tree.by_id("usb-Silicon_Labs_CP2102-if00-port0", held_by_other_pty.slave_path());
-    tree.by_id("usb-Arduino__www.arduino.cc__Mega-if00", held_by_sibling.slave_path());
-    tree.by_id("usb-Prolific_PL2303-if00-port0", tree.missing());  // unplugged after the listing
-    tree.by_id("usb-1a86_CH340_not_a_tty-if00", "/dev/null");      // opens, but is no serial port
+    tree.add_by_id_link("usb-USB-Serial-if00-port0", onstep_by_id.slave_path());
+    tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00-port0", lx200.slave_path());
+    tree.add_by_id_link("usb-Silicon_Labs_CP2102-if00-port0", held_by_other_pty.slave_path());
+    tree.add_by_id_link("usb-Arduino__www.arduino.cc__Mega-if00", held_by_sibling.slave_path());
+    tree.add_by_id_link("usb-Arduino_alias-if00", held_by_sibling.slave_path());
+    tree.add_by_id_link("usb-Prolific_PL2303-if00-port0",
+                        (tree.dev() / "gone").string());                // unplugged after the listing
+    tree.add_by_id_link("usb-1a86_CH340_not_a_tty-if00", "/dev/null");  // opens, but is no serial port
     // A real tty that would answer if the name filter let a probe through.
-    tree.by_id("usb-Garmin_GPS_18x-if00", unrelated.slave_path());
-    tree.dev("ttyUSB0", onstep_by_id.slave_path());  // the by-id pass probed it
-    tree.usb_descriptor(onstep_by_id.slave_path(), "1a86", "USB Serial");
-    tree.dev("ttyACM0", onstep_raw.slave_path());
-    tree.usb_descriptor(onstep_raw.slave_path(), "1a86", "USB Serial");
-    tree.dev("ttyUSB1", no_descriptor_pty.slave_path());  // no USB descriptor: never opened
-    tree.dev("ttyUSB9", tree.missing());
-    tree.dev("console", unrelated.slave_path());  // not a ttyUSB or ttyACM name
-    tree.usb_descriptor(unrelated.slave_path(), "1a86", "USB Serial");
+    tree.add_by_id_link("usb-Garmin_GPS_18x-if00", unrelated.slave_path());
+    tree.add_linked_port("ttyUSB0", onstep_by_id.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyACM10", no_version.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyACM2", onstep_raw.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyACM1", raw_other.slave_path(), "ffff", "", "USB-Serial");  // by-id token only
+    std::filesystem::create_symlink(no_descriptor_pty.slave_path(), tree.dev() / "ttyUSB1");
+    std::filesystem::create_symlink(tree.dev() / "gone", tree.dev() / "ttyUSB9");
+    tree.add_linked_port("console", unrelated.slave_path(), "1a86", "", "USB Serial");
 
-    const auto ports = alpacacore::vendor::onstep::enumerate_onstep_ports();
-    CHECK(ports.size() == 3);
-    CHECK(has_port(ports, onstep_by_id.slave_path(), "10.23a"));
-    CHECK(has_port(ports, held_by_sibling.slave_path(), ""));  // listed in its place, not probed
-    REQUIRE_FALSE(ports.empty());
-    CHECK(ports.back().port_path == onstep_raw.slave_path());
-    CHECK(ports.back().version_string == "10.23a");
+    const auto ports = alpacacore::vendor::onstep::enumerate_onstep_ports(tree.roots(), kNoResetWait);
+    REQUIRE(ports.size() == 4);
+    CHECK(ports[0].port_path == held_by_sibling.slave_path());
+    CHECK(ports[0].version_string.empty());
+    CHECK(ports[1].port_path == onstep_by_id.slave_path());
+    CHECK(ports[1].version_string == "10.23a");
+    CHECK(ports[1].device_id == "usb-USB-Serial-if00-port0");
+    CHECK(ports[2].port_path == onstep_raw.slave_path());
+    CHECK(ports[2].version_string == "10.23a");
+    CHECK(ports[3].port_path == no_version.slave_path());
+    CHECK(ports[3].version_string.empty());
+    CHECK(no_version.commands() == std::vector<std::string>{":GVP#", ":GVN#"});
+    CHECK(raw_other.commands().empty());
     CHECK(unrelated.commands().empty());
     CHECK(lx200.commands() == std::vector<std::string>{":GVP#", ":GVP#"});  // one retry, no version query
     CHECK(onstep_by_id.commands().size() == 2);  // :GVP# and :GVN#, once: the raw pass skipped the node
@@ -2770,18 +2723,22 @@ TEST_CASE("OnStep auto-detect - the scan probes each candidate once and lists th
 // A controller unplugged at the probe's first :GVP#: that read sees the hangup and the retry's write fails, so the
 // probe gives up on the port with no identity.
 TEST_CASE("OnStep auto-detect - a port unplugged during its probe is not listed", "[onstep][serial][autodetect]") {
-    ScanTree tree;
+    alpacacore::test::FakeUsbSerialTree tree;
     FakeOnStepSerialMount mount;
     mount.sever_on(":GVP#");
-    tree.by_id("usb-1a86_USB_Serial-if00-port0", mount.slave_path());
-    const auto ports = alpacacore::vendor::onstep::enumerate_onstep_ports();
+    tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", mount.slave_path());
+    const auto ports = alpacacore::vendor::onstep::enumerate_onstep_ports(tree.roots(), kNoResetWait);
     CHECK(ports.empty());
     CHECK(mount.commands().size() == 1);  // the first :GVP#; the retry's never reached the fake
 }
 
 TEST_CASE("OnStep auto-detect - the mount index picks a found port, and a scan that finds none refuses",
           "[onstep][serial][autodetect]") {
-    ScanTree tree;
+    namespace os = alpacacore::vendor::onstep;
+    alpacacore::test::FakeUsbSerialTree tree;
+    alpacacore::test::ScopedSerialScan scan(os::set_onstep_scan_for_testing, [roots = tree.roots()] {
+        return os::enumerate_onstep_ports(roots, kNoResetWait);
+    });
     try {
         (void)alpacacore::vendor::onstep::resolve_onstep_serial_auto(0);
         FAIL("no throw");
@@ -2789,7 +2746,7 @@ TEST_CASE("OnStep auto-detect - the mount index picks a found port, and a scan t
         CHECK(std::string(e.what()) == "No OnStep mount found on any serial port.");
     }
     FakeOnStepSerialMount mount;
-    tree.by_id("usb-1a86_USB_Serial-if00-port0", mount.slave_path());
+    tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", mount.slave_path());
     const ConnectionInfo found = alpacacore::vendor::onstep::resolve_onstep_serial_auto(0);
     CHECK(found.type == ConnectionType::Serial);
     CHECK(found.port_path == mount.slave_path());
