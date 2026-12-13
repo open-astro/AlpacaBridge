@@ -12,11 +12,11 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 #include <errno.h>
 #include <termios.h>
@@ -31,7 +31,6 @@
 #include <map>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -159,90 +158,20 @@ bool probe_ifr_port(const std::string& port_path, IfrDeviceInfo& info) {
     return false;
 }
 
-namespace {
-// The raw /dev/ttyUSBn fallback has no by-id name to filter on; keep it to the Prolific PL2303-class bridge the
-// iFR carries (067b:23a3, like the iAFS2/3), so the scan does not open every serial device on the box.
-bool raw_port_looks_like_ifr_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    auto descriptor = util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    if (!descriptor) return false;
-    return util::usb_tty_descriptor_matches(*descriptor, ifr_usb_tokens());
-}
-}  // namespace
-
 std::vector<IfrPortInfo> enumerate_ifr_ports(const catalog::AttachedDeviceRoots& roots) {
+    const auto raw = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, ifr_usb_tokens());
+    };
+    const auto probe = [](const std::string& path) -> std::optional<IfrDeviceInfo> {
+        IfrDeviceInfo info;
+        if (!probe_ifr_port(path, info)) return std::nullopt;
+        ALPACA_LOG_INFO("iOptron", "Found iFR on " + path + " (model " + std::to_string(info.model) + ")");
+        return info;
+    };
     std::vector<IfrPortInfo> results;
-    std::set<std::string> seen;
-    struct Candidate {
-        std::string path;
-        std::string name;
-        bool sibling = false;  // a connected iFR session holds it: count it, never open it
-    };
-    std::vector<Candidate> candidates;
-    auto add_candidate = [&candidates](const std::string& path, const std::string& name) {
-        switch (util::serial_candidate_use(path, kSerialOwner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                ALPACA_LOG_DEBUG("iOptron", "iFR scan skipped " + path + ": another connected device holds it");
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                candidates.push_back({path, name, true});
-                return;
-            case util::SerialCandidateUse::Free:
-                candidates.push_back({path, name, false});
-                return;
-        }
-    };
-
-    // The iFR's two Type-C ports are two Prolific chips with ONE serial number, so udev gives both the same
-    // by-id name and only one symlink survives. The raw-node pass below finds the other; the dedupe set keeps
-    // a port from being probed twice.
-    if (util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : util::list_serial_by_id(roots.serial_by_id)) {
-            const std::string& name = sym.name;
-            const bool is_candidate =
-                name.find("Prolific") != std::string::npos || name.find("PL2303") != std::string::npos ||
-                name.find("067b") != std::string::npos || name.find("USB-Serial") != std::string::npos ||
-                name.find("USB_Serial") != std::string::npos;
-            if (!is_candidate) continue;
-            std::error_code ec;
-            const std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec || !seen.insert(resolved).second) continue;
-            add_candidate(resolved, name);
-        }
-    }
-    for (int i = 0; i < 10; ++i) {
-        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
-        if (!util::path_exists(port)) continue;
-        std::error_code ec;
-        const std::string resolved = std::filesystem::canonical(port, ec).string();
-        if (ec || seen.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_ifr_candidate(resolved, roots.tty_class)) continue;
-        seen.insert(resolved);
-        add_candidate(resolved, "");
-    }
-    // Candidate order is the auto-detect index order: by-id first, then raw nodes, each in listing order.
-
-    // Probe concurrently (issue #218): a port that is not an iFR costs the whole handshake timeout.
-    std::vector<IfrDeviceInfo> infos(candidates.size());
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        if (candidates[i].sibling) continue;
-        ALPACA_LOG_INFO("iOptron", "Probing " + candidates[i].path + " for an iFR...");
-        workers.emplace_back([&, i] { found[i] = probe_ifr_port(candidates[i].path, infos[i]) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) {
-            ALPACA_LOG_INFO("iOptron", "Counted " + c.path + " without probing: a connected iFR holds it");
-            results.push_back({c.path, c.name, IfrDeviceInfo{}});
-            continue;
-        }
-        if (!found[i]) continue;
-        ALPACA_LOG_INFO("iOptron", "Found iFR on " + c.path + " (model " + std::to_string(infos[i].model) + ")");
-        results.push_back({c.path, c.name, infos[i]});
+    for (auto& port :
+         util::scan_serial_ports<IfrDeviceInfo>(roots, {kSerialOwner, ifr_usb_tokens(), raw, "iFR", probe})) {
+        results.push_back({std::move(port.path), std::move(port.by_id_name), port.info.value_or(IfrDeviceInfo{})});
     }
     return results;
 }

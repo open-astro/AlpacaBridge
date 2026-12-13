@@ -961,24 +961,25 @@ TEST_CASE("iOptron iFR scan - resolve by index picks the port and refuses an ind
     CHECK(message == alpacacore::util::serial_auto_detect_failed_message("iOptron iFR"));
 }
 
-// Falsified by: scanning ttyUSB10 or treating a raw node with no USB descriptor as an iFR candidate.
-TEST_CASE("iOptron iFR scan requires raw descriptors and stops after ttyUSB9", "[ioptron][ifr][unit][fake]") {
+// Falsified by: dropping high raw ports or probing a node without a USB descriptor.
+TEST_CASE("iOptron iFR scan requires raw descriptors on ttyUSB10 and ttyACM0", "[ioptron][ifr][unit][fake]") {
     // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
     // case can bound it (#3149).
     alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
-    FakeIoptronIfr last_supported;
-    FakeIoptronIfr beyond_limit;
+    FakeIoptronIfr acm;
+    FakeIoptronIfr usb;
     FakeIoptronIfr missing_descriptor;
-    tree.add_linked_port("ttyUSB9", last_supported.slave_path(), "067b", "Prolific", "USB-Serial");
-    tree.add_linked_port("ttyUSB10", beyond_limit.slave_path(), "067b", "Prolific", "USB-Serial");
+    tree.add_linked_port("ttyACM0", acm.slave_path(), "067b", "Prolific", "USB-Serial");
+    tree.add_linked_port("ttyUSB10", usb.slave_path(), "067b", "Prolific", "USB-Serial");
     std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB0");
 
     const auto ports = ifr::enumerate_ifr_ports(tree.roots());
-    REQUIRE(ports.size() == 1);
-    CHECK(ports.front().port_path == std::filesystem::canonical(last_supported.slave_path()).string());
-    CHECK(last_supported.handshakes() == 1);
-    CHECK(beyond_limit.commands().empty());
+    REQUIRE(ports.size() == 2);
+    CHECK(ports.front().port_path == std::filesystem::canonical(usb.slave_path()).string());
+    CHECK(ports.back().port_path == std::filesystem::canonical(acm.slave_path()).string());
+    CHECK(acm.handshakes() == 1);
+    CHECK(usb.handshakes() == 1);
     CHECK(missing_descriptor.commands().empty());
 }
 
