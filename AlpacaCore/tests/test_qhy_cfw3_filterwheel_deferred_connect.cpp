@@ -192,6 +192,8 @@ TEST_CASE("QHYCFW3 auto-detect scan - probes CP210x ports by by-id name and by r
     Fake high_port;
     Fake unknown_descriptor;
     Fake ftdi;                                                 // another vendor's adapter: never opened
+    Fake other_vendor;
+    tree.add_linked_port("ttyACM1", other_vendor.slave_path(), "2341", "Silicon_Labs", "Mega 2560");
     add_cfw3_port(tree, "ttyUSB3", by_id_wheel, kCp2102ById);  // also a raw node: probed once
     add_cfw3_port(tree, "ttyUSB9", raw_wheel);                 // a raw node, without a by-id name
     add_cfw3_port(tree, "ttyUSB10", high_port);
@@ -201,16 +203,21 @@ TEST_CASE("QHYCFW3 auto-detect scan - probes CP210x ports by by-id name and by r
     std::filesystem::create_symlink(tree.dev() / "ttyUSB11", tree.by_id() / "usb-Silicon_Labs_CP2102_gone-if00-port0");
 
     std::string probe_warning;
-    std::atomic<bool> logged_identity{false};
-    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Info, [&](auto, std::string_view message) {
-        if (message.starts_with("Found QHYCFW3 on ") && message.ends_with("(7 slots, firmware 20181114)"))
-            logged_identity = true;
-        if (message.find("CP210x port(s) for a QHYCFW3") != std::string_view::npos) probe_warning = message;
-    });
+    std::atomic<bool> wrong_tag{false};
+    std::atomic<int> found{0};
+    alpacacore::test::CaseLogSink messages(
+        alpacacore::logging::LogLevel::Info, [&](auto, std::string_view tag, std::string_view message) {
+            if (message.starts_with("Found ")) {
+                if (tag != "QHY") wrong_tag = true;
+                ++found;
+            }
+            if (message.find("CP210x port(s) for a QHYCFW3") != std::string_view::npos) probe_warning = message;
+        });
     const auto ports = alpacacore::vendor::qhy::enumerate_cfw3_ports(150, tree.roots());
 
     REQUIRE(ports.size() == 3);
-    CHECK(logged_identity.load());
+    CHECK_FALSE(wrong_tag.load());
+    CHECK(found.load() == 3);
     CHECK(ports[0].port_path == canonical(by_id_wheel.slave_path()));
     CHECK(ports[0].device_id == kCp2102ById);
     CHECK(ports[0].info.slot_count == 7);
@@ -220,6 +227,7 @@ TEST_CASE("QHYCFW3 auto-detect scan - probes CP210x ports by by-id name and by r
     CHECK(ports[1].info.slot_count == 5);
     CHECK(by_id_wheel.connects() == 1);
     CHECK(ftdi.commands().empty());
+    CHECK(other_vendor.commands().empty());
     CHECK(ports[2].port_path == canonical(high_port.slave_path()));
     CHECK(high_port.connects() == 1);
     CHECK(unknown_descriptor.commands().empty());
@@ -363,9 +371,14 @@ TEST_CASE("QHYCFW3 auto-detect scan - lists a port another QHYCFW3 holds unprobe
     REQUIRE(other);
     add_cfw3_port(tree, "ttyUSB0", connected_wheel);
     add_cfw3_port(tree, "ttyUSB1", other_device);
+    std::atomic<bool> warned{false};
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.starts_with("Probing ")) warned = true;
+    });
 
     const auto ports = alpacacore::vendor::qhy::enumerate_cfw3_ports(150, tree.roots());
 
+    CHECK_FALSE(warned.load());
     REQUIRE(ports.size() == 1);  // the held sibling keeps its index; the other device's port is not listed
     CHECK(ports[0].port_path == canonical(connected_wheel.slave_path()));
     CHECK(ports[0].info.slot_count == 0);  // listed with no I/O

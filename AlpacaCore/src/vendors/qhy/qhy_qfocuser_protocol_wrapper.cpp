@@ -314,23 +314,24 @@ bool probe_qfocuser_port(const std::string& port_path, QFocuserDeviceInfo& info)
 }
 
 std::vector<QFocuserPortInfo> enumerate_qfocuser_ports(const catalog::AttachedDeviceRoots& roots) {
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, qfocuser_usb_tokens());
+    };
+    const auto identify = [](const std::string& path) -> std::optional<QFocuserDeviceInfo> {
+        QFocuserDeviceInfo info;
+        if (!probe_qfocuser_port(path, info)) return std::nullopt;
+        return info;
+    };
     auto ports = util::scan_serial_ports<QFocuserDeviceInfo>(
-        roots, {kSerialOwner, qfocuser_usb_tokens(),
-                [](const std::string&, const auto& descriptor) {
-                    return descriptor && util::usb_tty_descriptor_matches(*descriptor, qfocuser_usb_tokens());
-                },
-                "Q-Focuser",
-                [](const std::string& path) -> std::optional<QFocuserDeviceInfo> {
-                    QFocuserDeviceInfo info;
-                    if (!probe_qfocuser_port(path, info)) return std::nullopt;
-                    return info;
-                }});
+        roots, {kSerialOwner, qfocuser_usb_tokens(), matches, "Q-Focuser", identify, kLogTag});
     std::vector<QFocuserPortInfo> results;
+    results.reserve(ports.size());
     for (auto& port : ports) {
         if (port.info) {
             const auto& info = *port.info;
-            ALPACA_LOG_INFO(kLogTag, "Found Q-Focuser on " + port.path + " (firmware " + std::to_string(info.firmware) +
-                                         ", board " + std::to_string(info.board_version) + ")");
+            ALPACA_LOG_DEBUG(kLogTag, "Found Q-Focuser on " + port.path + " (firmware " +
+                                          std::to_string(info.firmware) + ", board " +
+                                          std::to_string(info.board_version) + ")");
         }
         results.push_back(
             {std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or(QFocuserDeviceInfo{})});

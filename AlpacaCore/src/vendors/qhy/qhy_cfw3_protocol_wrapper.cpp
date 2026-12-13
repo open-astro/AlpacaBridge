@@ -194,31 +194,32 @@ static bool probe_port(const std::string& port_path, int boot_timeout_ms, Cfw3De
 }
 
 std::vector<Cfw3PortInfo> enumerate_cfw3_ports(int boot_timeout_ms, const catalog::AttachedDeviceRoots& roots) {
-    static const std::vector<std::string> by_id{"Silicon_Labs", "CP210", "10c4"};
+    // Only by-id names use Silicon_Labs. A literal underscore on an unrelated raw device must not trigger a reset.
+    auto by_id = cfw3_usb_tokens();
+    for (auto& token : by_id) std::ranges::replace(token, ' ', '_');
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, cfw3_usb_tokens());
+    };
+    const auto identify = [boot_timeout_ms](const std::string& path) -> std::optional<Cfw3DeviceInfo> {
+        Cfw3DeviceInfo info;
+        if (!probe_port(path, boot_timeout_ms, info)) return std::nullopt;
+        return info;
+    };
+    const auto warn = [](std::size_t count) {
+        ALPACA_LOG_WARN(kLogTag, "Probing " + std::to_string(count) +
+                                     " CP210x port(s) for a QHYCFW3; opening a port resets the device behind "
+                                     "it and a wheel takes ~17 s to home");
+    };
     auto ports = util::scan_serial_ports<Cfw3DeviceInfo>(
-        roots,
-        {kSerialOwner, by_id,
-         [](const std::string&, const auto& descriptor) {
-             return descriptor && util::usb_tty_descriptor_matches(*descriptor, cfw3_usb_tokens());
-         },
-         "QHYCFW3",
-         [boot_timeout_ms](const std::string& path) -> std::optional<Cfw3DeviceInfo> {
-             Cfw3DeviceInfo info;
-             if (!probe_port(path, boot_timeout_ms, info)) return std::nullopt;
-             return info;
-         }},
-        [](std::size_t count) {
-            ALPACA_LOG_WARN(kLogTag, "Probing " + std::to_string(count) +
-                                         " CP210x port(s) for a QHYCFW3; opening a port resets the device behind "
-                                         "it and a wheel takes ~17 s to home");
-        });
+        roots, {kSerialOwner, by_id, matches, "QHYCFW3", identify, kLogTag}, warn);
     std::vector<Cfw3PortInfo> results;
+    results.reserve(ports.size());
     for (auto& port : ports) {
         if (port.info) {
             const auto& info = *port.info;
-            ALPACA_LOG_INFO(kLogTag, "Found QHYCFW3 on " + port.path + " (" + std::to_string(info.slot_count) +
-                                         " slots, firmware " + (info.firmware.empty() ? "unknown" : info.firmware) +
-                                         ")");
+            ALPACA_LOG_DEBUG(kLogTag, "Found QHYCFW3 on " + port.path + " (" + std::to_string(info.slot_count) +
+                                          " slots, firmware " + (info.firmware.empty() ? "unknown" : info.firmware) +
+                                          ")");
         }
         results.push_back(
             {std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or(Cfw3DeviceInfo{})});

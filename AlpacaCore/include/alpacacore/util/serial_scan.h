@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -39,6 +40,7 @@ struct SerialScanSpec {
     std::function<bool(const std::string&, const std::optional<UsbTtyDescriptor>&)> raw_node_matches;
     const char* what = "";
     std::function<std::optional<Info>(const std::string&)> probe;
+    const char* log_tag = nullptr;  // log lines go under owner when unset
 };
 
 template <typename Info>
@@ -49,11 +51,13 @@ struct SerialScanResult {
 };
 
 /// By-id names first, then ttyUSB and ttyACM in numeric order within each family.
+/// If any ports are free, before_probes receives their count once, before the first probe starts.
 /// Each probe takes its own SerialLink probe claim. Driver code picks the auto-detect index.
 template <typename Info>
 std::vector<SerialScanResult<Info>> scan_serial_ports(const catalog::AttachedDeviceRoots& roots,
                                                       const SerialScanSpec<Info>& spec,
                                                       void (*before_probes)(std::size_t) = nullptr) {
+    const char* tag = spec.log_tag ? spec.log_tag : spec.owner;
     std::set<std::string> seen;
     struct Candidate {
         std::string path;
@@ -70,7 +74,11 @@ std::vector<SerialScanResult<Info>> scan_serial_ports(const catalog::AttachedDev
             return;
         }
         const auto use = serial_candidate_use(resolved, spec.owner);
-        if (use == SerialCandidateUse::HeldByOther) return;
+        if (use == SerialCandidateUse::HeldByOther) {
+            ALPACA_LOG_DEBUG(
+                tag, std::string(spec.owner) + " scan skipped " + resolved + ": another connected device holds it");
+            return;
+        }
         candidates.push_back({std::move(resolved), name, use == SerialCandidateUse::HeldBySibling, {}});
     };
     for (const auto& entry : list_serial_by_id(roots.serial_by_id)) {
@@ -94,17 +102,30 @@ std::vector<SerialScanResult<Info>> scan_serial_ports(const catalog::AttachedDev
     }
     for (auto& candidate : candidates) {
         if (candidate.sibling) continue;
-        ALPACA_LOG_INFO(spec.owner, "Probing " + candidate.path +
-                                        (candidate.name.empty() ? "" : " (" + candidate.name + ")") + " for " +
-                                        spec.what + "...");
-        candidate.probe = std::async(std::launch::async, spec.probe, candidate.path);
+        ALPACA_LOG_INFO(tag, "Probing " + candidate.path + (candidate.name.empty() ? "" : " (" + candidate.name + ")") +
+                                 " for " + spec.what + "...");
+        // A probe that throws counts as not found, so one bad port does not end the whole scan.
+        candidate.probe = std::async(std::launch::async, [&spec, tag, path = candidate.path]() -> std::optional<Info> {
+            try {
+                return spec.probe(path);
+            } catch (const std::exception& e) {
+                ALPACA_LOG_WARN(tag, "Probe of " + path + " failed: " + e.what());
+            } catch (...) {
+                ALPACA_LOG_WARN(tag, "Probe of " + path + " failed");
+            }
+            return std::nullopt;
+        });
     }
     std::vector<SerialScanResult<Info>> results;
     for (auto& candidate : candidates) {
         std::optional<Info> info;
-        if (!candidate.sibling) {
+        if (candidate.sibling) {
+            ALPACA_LOG_INFO(tag, "Counted " + candidate.path + " without probing: a connected " +
+                                     std::string(spec.owner) + " link holds it");
+        } else {
             info = candidate.probe.get();
             if (!info) continue;
+            ALPACA_LOG_INFO(tag, std::string("Found ") + spec.what + " on " + candidate.path);
         }
         results.push_back({std::move(candidate.path), std::move(candidate.name), std::move(info)});
     }
