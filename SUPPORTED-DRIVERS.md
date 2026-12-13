@@ -1025,7 +1025,7 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
 - **Adapter modes**: both work. Either this board joins the adapter's own network (`Celestron-XXXX`), or the adapter is in station mode on this board's own AlpacaBridge hotspot (2.4 GHz). ConformU ran on the board's hotspot on 2026-12-13 and on the adapter's own network on 2026-11-22 with an earlier development build.
 - **Reconnect**: the last client's Disconnect closes the socket and drops the home reference. Run FindHome again when opening a new connection ([decision 0011](docs/decisions/0011-cgx-logical-reference-continuity.md): the encoder reference is not trusted across a session).
 - **Lost replies**: the adapter sometimes drops a request. Over WiFi only, a lost reply is re-sent for reads and absolute tracking-rate writes, never for a GOTO or other motion; a lost motion reply is checked against the axis status instead.
-- **Qualification limits**: ConformU did not test closing and reopening the Wi-Fi socket. Coverage was limited to a northern CGX. CGX-L motors (model `0x18xx`) are accepted, over WiFi and USB, but not qualified on hardware.
+- **Qualification limits**: ConformU did not test closing and reopening the Wi-Fi socket. This pass covers this CGX at a northern site, not southern operation. CGX-L motors (model `0x18xx`) are accepted, over WiFi and USB, but not qualified on hardware.
 
 </details>
 
