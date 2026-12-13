@@ -251,14 +251,8 @@ std::vector<Sv241PortInfo> enumerate_sv241_ports(const catalog::AttachedDeviceRo
     };
     std::vector<Sv241PortInfo> results;
     for (auto& port : util::scan_serial_ports<bool>(
-             roots, {kSv241SerialOwner, sv241_usb_tokens(), raw, "an SVBONY SV241", identify})) {
-        const bool held = !port.info.has_value();
-        if (held) {
-            ALPACA_LOG_INFO(kLog, "Counted " + port.path + " without probing: a connected SV241 holds it");
-        } else {
-            ALPACA_LOG_INFO(kLog, "Found an SVBONY SV241 on " + port.path);
-        }
-        results.push_back({std::move(port.path), std::move(port.by_id_name), held});
+             roots, {kSv241SerialOwner, sv241_usb_tokens(), raw, "an SVBONY SV241", identify, kLog})) {
+        results.push_back({std::move(port.path), std::move(port.by_id_name), !port.info.has_value()});
     }
     return results;
 }

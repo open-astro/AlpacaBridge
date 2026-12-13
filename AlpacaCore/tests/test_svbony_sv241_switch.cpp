@@ -33,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -888,7 +889,22 @@ TEST_CASE("SVBONY SV241 scan - skips held and silent ports, counts a connected b
     REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
     const auto session_requests = session.requests().size();
 
+    std::atomic<int> found_lines{0};
+    std::atomic<bool> wrong_tag{false};
+    std::atomic<int> counted_lines{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info,
+        [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
+            if (message.starts_with("Found ")) {
+                ++found_lines;
+                if (tag != "SVBONY SV241") wrong_tag = true;
+            }
+            if (message.starts_with("Counted ")) ++counted_lines;
+        });
     const auto ports = sv::enumerate_sv241_ports(tree.roots());
+    CHECK(found_lines.load() == 1);
+    CHECK_FALSE(wrong_tag.load());
+    CHECK(counted_lines.load() == 1);
     CHECK(ports.size() == 2);
     CHECK(std::count_if(ports.begin(), ports.end(),
                         [&](const auto& p) { return p.port_path == canonical(raw.slave_path()) && !p.held; }) == 1);

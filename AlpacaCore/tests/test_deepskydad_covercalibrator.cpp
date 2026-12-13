@@ -21,12 +21,14 @@
 #include <alpacacore/vendor/deepskydad/deepskydad_flatpanel_protocol_wrapper.h>
 #include <alpacacore/version.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -692,7 +694,19 @@ TEST_CASE("Deep Sky Dad flat panel scan - By-id and raw nodes, a held port count
                                                             "Other device");
     REQUIRE(claim.held());
 
+    std::atomic<int> found_lines{0};
+    std::atomic<bool> wrong_tag{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info,
+        [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
+            if (message.starts_with("Found ")) {
+                ++found_lines;
+                if (tag != "DeepSkyDad") wrong_tag = true;
+            }
+        });
     const auto ports = dsd::enumerate_deepskydad_flatpanel_ports(tree.roots());
+    CHECK(found_lines.load() == 3);
+    CHECK_FALSE(wrong_tag.load());
     REQUIRE(ports.size() == 4);
     CHECK(ports[0].port_path == by_id_panel.slave_path());
     CHECK(ports[0].firmware.find("DeepSkyDad.FP2") != std::string::npos);

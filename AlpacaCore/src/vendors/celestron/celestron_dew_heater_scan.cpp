@@ -155,16 +155,13 @@ std::vector<std::string> enumerate_celestron_dew_heater_ports(const catalog::Att
     const auto identify = [](const std::string& path) -> std::optional<CelestronDewHeaterInfo> {
         CelestronDewHeaterInfo info;
         if (!probe_celestron_dew_heater_port(path, info)) return std::nullopt;
+        ALPACA_LOG_DEBUG(kTag, "Dew heater firmware on " + path + ": " +
+                                   (info.firmware.empty() ? std::string("unknown") : info.firmware));
         return info;
     };
     std::vector<std::string> results;
     for (auto& port : util::scan_serial_ports<CelestronDewHeaterInfo>(
-             roots, {kSerialOwner, by_id, raw, "a Celestron Smart DewHeater Controller", identify})) {
-        if (port.info) {
-            const auto& firmware = port.info->firmware;
-            ALPACA_LOG_INFO(kTag, "Found Celestron Smart DewHeater Controller on " + port.path + " (firmware " +
-                                      (firmware.empty() ? std::string("unknown") : firmware) + ")");
-        }
+             roots, {kSerialOwner, by_id, raw, "a Celestron Smart DewHeater Controller", identify, kTag})) {
         results.push_back(std::move(port.path));
     }
     return results;

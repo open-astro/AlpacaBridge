@@ -174,9 +174,9 @@ std::vector<FlatPanelPortInfo> enumerate_deepskydad_flatpanel_ports(const catalo
         if (!probe_deepskydad_flatpanel_port(path, firmware)) return std::nullopt;
         return firmware;
     };
-    for (auto& port : util::scan_serial_ports<std::string>(
-             roots, {kSerialOwner, deepskydad_flatpanel_usb_tokens(), raw, "a Deep Sky Dad flat panel", identify})) {
-        if (port.info) ALPACA_LOG_INFO("DeepSkyDad", "Found flat panel on " + port.path);
+    for (auto& port :
+         util::scan_serial_ports<std::string>(roots, {kSerialOwner, deepskydad_flatpanel_usb_tokens(), raw,
+                                                      "a Deep Sky Dad flat panel", identify, "DeepSkyDad"})) {
         results.push_back({std::move(port.path), std::move(port.info).value_or("")});
     }
     return results;
