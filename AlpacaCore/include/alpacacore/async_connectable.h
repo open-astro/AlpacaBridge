@@ -152,7 +152,8 @@ protected:
     /// How long GET Connecting raises a failed connect's error (#3619).
     static constexpr std::chrono::seconds kConnectingErrorHold{30};
 
-    /// Test hook: the clock connecting_error() ages the stored failure by.
+    /// Test hook: the clock connecting_error() ages the stored failure by. It is called with
+    /// connect_error_mutex_ held, so it must not take a driver lock.
     void set_connecting_error_clock_for_testing(std::function<std::chrono::steady_clock::time_point()> now) {
         std::lock_guard<std::mutex> lock(connect_error_mutex_);
         connecting_error_now_ = std::move(now);
