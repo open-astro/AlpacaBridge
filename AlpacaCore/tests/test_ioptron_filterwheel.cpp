@@ -854,6 +854,9 @@ TEST_CASE("iEFW Link - a Connect over a lost link mid-move reopens without a Dis
 // handshake's hangup keeps a loss reason after the failed Connect).
 TEST_CASE("iEFW Link - a cable pulled during the connect handshake fails the Connect and latches nothing",
           "[ioptron][filterwheel][unit][fake][link-lost]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_model(99);
     alpacacore::test::FakeIoptronIeaf replugged;
@@ -1372,6 +1375,9 @@ TEST_CASE("iOptron iEFW identity retry sends the exact request after settling an
 
 TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and skips focusers and other adapters",
           "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::FakeIoptronIeaf by_id_wheel;
     by_id_wheel.set_model(99);
@@ -1417,6 +1423,9 @@ TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and sk
 
 // Falsified by: ioptron_iefw_protocol_wrapper.cpp scanning ttyUSB10 or probing a raw node without a USB descriptor.
 TEST_CASE("iOptron iEFW scan - raw nodes require a descriptor and stop at ttyUSB9", "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::FakeIoptronIeaf last_supported;
     alpacacore::test::FakeIoptronIeaf beyond_limit;
@@ -1439,6 +1448,9 @@ TEST_CASE("iOptron iEFW scan - raw nodes require a descriptor and stop at ttyUSB
 
 // Falsified by: ioptron_iefw_protocol_wrapper.cpp probing when canonicalizing a raw node failed.
 TEST_CASE("iOptron iEFW scan - a vanished raw node never becomes a probe candidate", "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     const auto gone = tree.dev() / "gone";
     struct OpenFile {
@@ -1472,6 +1484,9 @@ TEST_CASE("iOptron iEFW scan - a vanished raw node never becomes a probe candida
 
 // Falsified by: ioptron_iefw_protocol_wrapper.cpp sizing either probe-result vector to a fixed 42 entries.
 TEST_CASE("iOptron iEFW scan - probes the wheel after 42 held ports", "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     std::vector<alpacacore::util::SerialPortClaim> claims;
     // Held siblings are counted without opening them. Keep them distinct so the last probe uses index 42.
@@ -1499,6 +1514,9 @@ TEST_CASE("iOptron iEFW scan - probes the wheel after 42 held ports", "[ioptron]
 
 TEST_CASE("iOptron iEFW scan - a held port and a plain file are skipped and a sibling wheel's port is counted unprobed",
           "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::FakeIoptronIeaf sibling;  // a connected wheel: counted, never probed
     sibling.set_model(99);
@@ -1530,6 +1548,9 @@ TEST_CASE("iOptron iEFW scan - a held port and a plain file are skipped and a si
 
 TEST_CASE("iOptron iEFW scan - auto mode connects to the wheel at its index and refuses an index or a tree with none",
           "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::FakeIoptronIeaf wheel;

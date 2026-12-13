@@ -546,6 +546,201 @@ jobs:
             test_target: alpacacore_iguider_v4l2_tests
             mutant_timeout_ms: 30000
             minutes: 30
+          # iOptron (#3149): 3861 mutants outside the catalog and iGuider V4L2 shards. A full run on two arm64 boards
+          # at 64 workers took 337 min (telescope driver, 1753) and 438 min (the rest, 2108), about 12 to 13 board
+          # worker-minutes a mutant, or about 17 on the runner by SynScan's ratio: about 230 minutes for a row of 220
+          # at 16 workers. The driver is split in eight line spans of about 220. The wrapper's spans 800-1139 and
+          # 1140-1499 are smaller because they hold its five timeouts (each runs to Mull's ten-times bound).
+          - vendor: ioptron
+            shard: driver-1
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:1-846"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-2
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:847-1514"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-3
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:1515-2140"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-4
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:2141-2791"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-5
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:2792-3370"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-6
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:3371-4061"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-7
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:4062-4585"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-8
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:4586-999999"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wrapper-1
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_protocol_wrapper.cpp:1-399"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wrapper-2
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_protocol_wrapper.cpp:400-799"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wrapper-3
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_protocol_wrapper.cpp:800-1139"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wrapper-4
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_protocol_wrapper.cpp:1140-1499"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wrapper-5
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_protocol_wrapper.cpp:1500-999999"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: iguider-camera
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_iguider_camera_driver.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: ifr-wire
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_ifr_protocol_wrapper.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: ifr-devices
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_ifr_session.h ioptron_ifr_focuser_driver.cpp ioptron_ifr_rotator_driver.cpp ioptron_switch_driver.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: iefw-wire
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_iefw_protocol_wrapper.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wheel-ieaf
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_filterwheel_driver.cpp ioptron_ieaf_focuser_driver.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: ieaf-wire
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_ieaf_protocol_wrapper.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
           # OnStep (#3546). The measured split reserves ten clean runs of wall time in each row with
           # a timeout (telescope-5 and controller-3). Library assertions check array and string indices.
           - vendor: onstep

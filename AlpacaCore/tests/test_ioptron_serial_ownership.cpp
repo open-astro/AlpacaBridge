@@ -581,6 +581,9 @@ TEST_CASE("iOptron iEFW serial - a position read on a port retuned to VMIN=1 tim
 
 TEST_CASE("iOptron accessory probes release the port when the USB cable is pulled before a retry",
           "[ioptron][serial][fake]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeIoptronIeaf fake;
     const std::string path = fake.slave_path();
     fake.set_silent(true);
@@ -605,6 +608,9 @@ TEST_CASE("iOptron accessory probes release the port when the USB cable is pulle
 
 TEST_CASE("iOptron serial probes - a mount scan and an iEFW scan probing the same ports at once each find their own",
           "[ioptron][serial][issue1202]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     FakeIoptronSerial mount("0036", 0);
     FakeIoptronSerial wheel("", 99);
 
@@ -776,6 +782,9 @@ TEST_CASE("iOptron serial auto-detect - a changed mount index ignores the port r
 
 TEST_CASE("iOptron mount serial scan - finds mounts by by-id name and raw node and counts the connected mount's port",
           "[ioptron][serial][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     FakeIoptronSerial by_id_mount("0036", 0);
     FakeIoptronSerial raw_mount("0012", 0);

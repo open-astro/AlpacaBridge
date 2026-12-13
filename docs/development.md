@@ -449,10 +449,14 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   syscalls with a fake that tracks descriptor, stream, and buffer ownership. Its weekly shard builds
   with `_GLIBCXX_ASSERTIONS` to detect out-of-bounds access when a frame's buffer index or length
   check is mutated.
-  The weekly comparator uses `scripts/mutation_baselines/ioptron.json` for the catalog and
-  iGuider V4L2 shards. Use `scripts/mutation_baselines/manual/ioptron.json` for local comparisons of
-  the other iOptron sources. Move entries for a new weekly scope into the weekly baseline when its
-  shard is added.
+  The other iOptron sources (3861 mutants) have nineteen weekly rows at 16 workers with a 768M cap per
+  test run (#3149): the telescope driver in eight line spans of about 220 mutants, the protocol wrapper in five spans
+  (the two that hold its five timeouts are smaller), and six rows of the accessory and iGuider camera files.
+  A full run on two arm64 boards at 64 workers took 337 and 438 minutes, about 12 to 13 board worker-minutes
+  a mutant. `scripts/mutation_baselines/ioptron.json` covers every iOptron row; the local-only
+  `manual/ioptron.json` is gone. Each entry was checked on the Mull binary with its mutant switched on. Mutants
+  a flaky case killed in one run but not another stay in the baseline (a kill only prints a prune hint, while a
+  missing survivor fails the run), so check a prune hint against two runs before removing the entry.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 

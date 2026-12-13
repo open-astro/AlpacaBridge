@@ -70,6 +70,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #include <termios.h>
 
+#include "device_location_test_dir.h"
 #include "fake_ioptron_ieaf.h"
 #include "fake_ioptron_mount.h"
 #endif
@@ -5075,6 +5076,9 @@ bool ioptron_discovery_bus_is_empty() {
 }  // namespace
 
 TEST_CASE("Builtin catalog - iOptron iEAF defers an empty serial path to discovery", "[catalog][ioptron][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     if (!ioptron_discovery_bus_is_empty()) {
         WARN("An empty USB serial bus is required for this discovery test");
         return;
@@ -5094,6 +5098,9 @@ TEST_CASE("Builtin catalog - iOptron iEAF defers an empty serial path to discove
 // Falsified by: ioptron_filterwheel_driver.cpp treating an empty path as a serial device.
 TEST_CASE("iOptron iEFW Filter Wheel Driver - an empty serial path falls back to discovery",
           "[catalog][ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     if (!ioptron_discovery_bus_is_empty()) {
         WARN("An empty USB serial bus is required for this discovery test");
         return;
@@ -5181,6 +5188,10 @@ TEST_CASE("Builtin catalog - iOptron telescope connects through its configured s
 TEST_CASE("Builtin catalog - iOptron telescope discovers an omitted serial or network endpoint",
           "[catalog][ioptron][unit]") {
     namespace ioptron = alpacacore::vendor::ioptron;
+    // A connect saves the found endpoint (#1452), and the next connect tries it before the scan. The default store is
+    // config/device_locations.json in the working directory, shared by every test binary started there: another
+    // copy's saved fake port then answered this connect, and that fake went away under it (#3149).
+    alpacacore::test::TempLocationDir store;
     const DeviceCatalog catalog = builtin_catalog();
     DeviceConfig config;
     config.set("mountIndex", std::int64_t{1});

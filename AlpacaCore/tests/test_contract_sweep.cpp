@@ -1586,6 +1586,9 @@ Hosted connected_host(const Tier2Host& h) { return connected(h.connectable(false
 // their disconnect() joined the connect thread and tore down before returning, so it blocked for the rest of the hold
 // and Connecting already read false on return.
 [[maybe_unused]] void case_t2_disconnect_during_connect(const Tier2Host& h) {
+    // A driver worker that never ends (a stream loop that never sees its stop, #3149) leaves the Disconnect's join
+    // blocked: the case fails in 120 s instead of hanging the run. A passing host ends in seconds.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     INFO(h.id << " over " << h.fake_header);
     if (!h.can_hold_connect) {
         INFO(h.id << " cannot hold a connect open: "

@@ -223,6 +223,12 @@ if(TARGET alpacacore_ioptron)
     list(APPEND TEST_SOURCES test_ioptron_polled_state.cpp)
     # AbortSlew fences the async dispatch thread (issue #768).
     list(APPEND TEST_SOURCES test_ioptron_abort_slew.cpp)
+    # Mull survivors of the telescope driver, lines 387-2181 (issue #3149, group T1).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_t1.cpp)
+    # Mull survivors of the telescope driver's MoveAxis cap, clock sync and conversions (issue #3149, group T3).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_t3.cpp)
+    # Mull survivors of the telescope driver, lines 2187-3834 (issue #3149).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_t2.cpp)
     # Auto-detect resolves at connect time (issue #659): mount and iEAF.
     list(APPEND TEST_SOURCES test_ioptron_telescope_deferred_connect.cpp
         test_ioptron_ieaf_focuser_deferred_connect.cpp)
@@ -231,6 +237,16 @@ if(TARGET alpacacore_ioptron)
     # iGuider guide camera (UVC over V4L2) and its [stress] registration, over
     # FakeIGuiderV4L2.
     list(APPEND TEST_SOURCES test_ioptron_iguider_camera.cpp test_ioptron_iguider_concurrency_stress.cpp)
+    # Mutation-survivor cases for the mount protocol wrapper (#3149).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_w.cpp)
+    # The iGuider frame handoff between the stream worker and the exposure body (#3149 group X).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_x.cpp)
+    # iOptron Mull survivors that only flaky cases had killed (#3149 group F).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_f.cpp)
+    # Mull survivors of the final full telescope driver run (#3149 group H).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_h.cpp)
+    # Mull survivors of the final full run on the merged head: wrapper parsers and the iEFW connect gate (#3149 group I).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_i.cpp)
     # The PowerBox Switch test only builds when its driver was compiled in
     # (i.e. libgpiod >= 2.0 was available).
     if(ALPACACORE_IOPTRON_POWERBOX)
@@ -491,6 +507,8 @@ if(TARGET alpacacore_ioptron)
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZNK10alpacacore6vendor7ioptron7IfrLink10link_aliveEv")
     # The AbortSlew test pauses the caller just after it releases its operation lock.
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZN10alpacacore4util9StateLockD1Ev")
+    # It also holds a FindHome counted as a waiting initiator just before it takes the operation lock (#3149).
+    target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZN10alpacacore4util9StateLockC1ERKNS0_8LockGateENS1_4ModeE")
 endif()
 if(TARGET alpacacore_onstep)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_onstep)

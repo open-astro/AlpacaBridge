@@ -891,6 +891,9 @@ TEST_CASE("iOptron iFR catalog - auto builds the focuser by index and serial bui
 
 TEST_CASE("iOptron iFR scan - finds units by by-id name and raw node and counts a session's port without a probe",
           "[ioptron][ifr][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     FakeIoptronIfr by_id_unit;
     FakeIoptronIfr raw_unit;
@@ -939,6 +942,9 @@ TEST_CASE("iOptron iFR scan - finds units by by-id name and raw node and counts 
 
 TEST_CASE("iOptron iFR scan - resolve by index picks the port and refuses an index or a tree with none",
           "[ioptron][ifr][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     FakeIoptronIfr unit;
     tree.add_linked_port("ttyUSB0", unit.slave_path(), "067b", "Prolific Technology Inc.", "ATEN Serial Bridge");
@@ -957,6 +963,9 @@ TEST_CASE("iOptron iFR scan - resolve by index picks the port and refuses an ind
 
 // Falsified by: scanning ttyUSB10 or treating a raw node with no USB descriptor as an iFR candidate.
 TEST_CASE("iOptron iFR scan requires raw descriptors and stops after ttyUSB9", "[ioptron][ifr][unit][fake]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     FakeIoptronIfr last_supported;
     FakeIoptronIfr beyond_limit;
@@ -975,6 +984,9 @@ TEST_CASE("iOptron iFR scan requires raw descriptors and stops after ttyUSB9", "
 
 // Falsified by: storing probe results in a fixed-size vector instead of one entry per candidate.
 TEST_CASE("iOptron iFR scan retains the result after 42 connected siblings", "[ioptron][ifr][unit][fake]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     std::vector<alpacacore::util::SerialPortClaim> claims;
     for (int i = 0; i < 42; ++i) {
@@ -998,6 +1010,9 @@ TEST_CASE("iOptron iFR scan retains the result after 42 connected siblings", "[i
 
 // Falsified by: ignoring a canonicalization error and adding the failed path to the probe queue.
 TEST_CASE("iOptron iFR skips serial paths that vanish during discovery", "[ioptron][ifr][unit][fake]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     const bool by_id = GENERATE(false, true);
     CAPTURE(by_id);
     alpacacore::test::FakeUsbSerialTree tree;
@@ -1314,6 +1329,9 @@ TEST_CASE("iOptron iFR session - a garbled handshake is retried and an unreadabl
 
 TEST_CASE("iOptron iFR session - a silent unit fails the open after its retries and an ack it never sends is Silent",
           "[ioptron][ifr][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     FakeIoptronIfr silent;
     silent.set_silent(true);
     std::string message;
