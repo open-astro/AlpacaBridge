@@ -170,6 +170,27 @@ TEST_CASE("PrimaLuceLab link - refused reads report none, commands report how th
     CHECK(link->focuser_stop() == PrimaLuceAck::Refused);
 }
 
+// The ARCO answers MOVE_ABS {"DEG":d} with {"MOT2":{"DEG":"done"}}, one level short of the request (fork rig,
+// 2026-12-12). That is its answer, not a late one to another request: read as late, every move and sync waited out
+// the whole reply timeout and came back Silent (#3598). A real late answer to another command is still skipped.
+// Falsified by: primalucelab_transport.cpp names_match() matching only along the request's own path, so the reply
+// without the MOVE_ABS level reads as another request's (rotator_move() then Silent after kReplyTimeoutMs).
+TEST_CASE("PrimaLuceLab link - the ARCO's move answer without the MOVE_ABS level is accepted at once",
+          "[primalucelab][link][unit]") {
+    RegistryReset reset;
+    FakePrimaLuceLab fake;
+    fake.set_arco_enabled(true);
+    auto link = open_link(fake);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK(link->rotator_move(12.5) == PrimaLuceAck::Accepted);
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500));  // half the 1000 ms reply timeout
+
+    fake.prepend_next_reply(R"({"res":{"cmd":{"MOT1":{"GOTO":"done"}}}})");  // a late answer to a focuser move
+    CHECK(link->rotator_move(-20.0) == PrimaLuceAck::Accepted);
+    CHECK(link->link_alive());
+}
+
 // Falsified by: primalucelab_protocol_wrapper.cpp exchange_or_silence_locked() treating a write the port refused
 // with a non-loss errno as a lost link, or ensure_open_locked() letting a call through after the link was lost.
 TEST_CASE("PrimaLuceLab link - a failed write, and every call after a loss", "[primalucelab][link][unit]") {

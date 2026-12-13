@@ -66,11 +66,16 @@ std::string upper(std::string_view s) {
 
 // Some member @p asked names is in @p got, under the same path while both sides are objects ({"MOT1":{"GOTO":5}}
 // answered by {"MOT1":{"GOTO":"done"}}; {"MOVE_ABS":{"STEP":5}} by {"MOVE_ABS":"done"}). One key of a two-key get
-// counts: a unit that answers only the first is answering this request (get_pair() falls back on it).
+// counts: a unit that answers only the first is answering this request (get_pair() falls back on it). A reply may
+// also leave out a level the request has: the ARCO answers {"MOT2":{"MOVE_ABS":{"DEG":5}}} with {"MOT2":{"DEG":
+// "done"}} (fork rig 2026-12-12, #3598), so a key named only inside an asked object still counts.
 bool names_match(const json::Value& asked, const json::Value& got) {
     for (const auto& [key, value] : asked.members()) {
         const json::Value* g = got.find(key);
-        if (!g) continue;
+        if (!g) {
+            if (value.is_object() && !value.members().empty() && names_match(value, got)) return true;
+            continue;
+        }
         if (!value.is_object() || !g->is_object() || value.members().empty() || names_match(value, *g)) return true;
     }
     return false;
