@@ -1139,16 +1139,18 @@ TEST_CASE("Celestron Telescope Driver - PulseGuide supersedes the previous pulse
     info.host = "127.0.0.1";
     info.tcp_port = server.port();
     info.response_timeout_ms = 1000;  // above the 300 ms delay
-    auto driver = cel::create_celestron_telescope(0, info);
+    // The chain waits for its second chunk on the task clock (#3274): the case steps it instead of waiting 2.55 s.
+    FakeTaskClock clock;
+    auto driver = cel::create_celestron_telescope_with_site(0, info, std::nullopt, std::nullopt, std::nullopt,
+                                                            std::nullopt, cel::CelestronAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     REQUIRE(driver->get_can_pulse_guide());
 
-    driver->pulse_guide(2, 5000);  // East, RA: 255 cs now, 245 cs chained at ~2.55 s
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!chunk_in_flight->load() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    REQUIRE(chunk_in_flight->load());
+    driver->pulse_guide(2, 5000);  // East, RA: 255 cs now, 245 cs chained at 2.55 s of the task clock
+    // The chain parks on the clock with the status poll; one 2.55 s step lets the chained chunk go out.
+    REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
+    clock.advance(std::chrono::milliseconds(2550));
+    REQUIRE(alpacacore::test::wait_until([&] { return chunk_in_flight->load(); }, std::chrono::seconds(10)));
 
     std::atomic<bool> stop{false};
     std::atomic<long long> max_blocked_ms{0};
@@ -2147,7 +2149,7 @@ namespace {
 
 // Runs `op` on its own thread with every mount exchange slowed to kSlowExchange (under the 300 ms exchange timeout, so
 // each succeeds), waits until its first exchange is on the wire and checks the getters meanwhile. A getter that waited
-// behind the exchange would pay the whole of kSlowExchange.
+// behind the exchange would pay the whole of kSlowExchange. Once they are checked the mount answers at full speed.
 constexpr int kSlowExchangeMs = 150;
 
 // The driver runs on the fake task clock, so an op that waits on it (the blocking slew) gets virtual seconds from the
@@ -2166,6 +2168,7 @@ void check_getters_during(FakeTaskClock& clock, SnapshotMount& st, alpacacore::T
     });
     REQUIRE(snapshot_wait_for([&] { return st.transactions.load() > before; }));
     check_getters_do_not_wait(driver);
+    st.latency_ms = 0;  // the getters are checked: the op's later exchanges need not pay the latency (#3274)
     while (!done.load()) {
         clock.advance(std::chrono::seconds(1));
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -2211,8 +2214,8 @@ TEST_CASE("Celestron connect - a slow handshake does not hold Connected or Name"
     CHECK(timed([&] { CHECK_FALSE(driver->get_connected()); }) < kSnapshotGetterBudget);
     CHECK(timed([&] { (void)driver->get_name(); }) < kSnapshotGetterBudget);
     CHECK(timed([&] { (void)driver->get_can_find_home(); }) < kSnapshotGetterBudget);
+    st->latency_ms = 0;  // the getters are checked: the rest of the handshake need not pay the latency (#3274)
     connecting.join();
-    st->latency_ms = 0;
     CHECK(driver->get_connected());
     cel::set_status_poll_paused_for_testing(*driver, true);
     driver->set_connected(false);
