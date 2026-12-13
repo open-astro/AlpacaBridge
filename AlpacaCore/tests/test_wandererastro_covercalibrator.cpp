@@ -615,14 +615,18 @@ TEST_CASE("WandererAstro Cover scan - lists covers by-id and by raw node and ski
     REQUIRE(connected->get_connected());
 
     std::atomic<bool> probed_dangling{false};
+    std::atomic<int> found_lines{0};
     alpacacore::test::CaseLogSink sink(
         alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
             if (message.starts_with("Probing ") && message.find("USB_Serial_gone") != std::string_view::npos) {
                 probed_dangling.store(true);
             }
+            if (message.starts_with("Found ")) ++found_lines;
         });
     const auto found = wanderer::enumerate_wanderer_ports(tree.roots());
     CHECK_FALSE(probed_dangling.load());
+    // One INFO "Found" line per found cover (three; the sibling is counted, not found).
+    CHECK(found_lines.load() == 3);
     REQUIRE(found.size() == 4);
     CHECK(found[3].port_path == unnamed.slave_path());
     CHECK(found[3].device_id.empty());

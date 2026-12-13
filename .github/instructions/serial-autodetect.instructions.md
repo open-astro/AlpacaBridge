@@ -252,7 +252,8 @@ replace a whole scan. Leave index selection and the out-of-range error in the
 driver's connection resolver.
 
 - Supply the link's owner name, by-id tokens, raw-node filter, log noun and a
-  bounded probe. The probe takes a `SerialLink` probe claim, returns
+  bounded probe, and set `log_tag` to the vendor name (the scan's lines otherwise
+  go under the owner name). The probe takes a `SerialLink` probe claim, returns
   `std::optional<Info>` (empty on a miss) and can capture extra handshake inputs.
   Probes run concurrently on distinct ports so silent adapters cost one wait
   (#218). Keep mutable handshake state local to each probe.
