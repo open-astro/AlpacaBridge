@@ -72,17 +72,16 @@ struct FlatPanelPortInfo {
 };
 
 /// Ports that answer [GFRM] as a Deep Sky Dad flat panel, in scan order.
-std::vector<FlatPanelPortInfo> enumerate_deepskydad_flatpanel_ports();
+std::vector<FlatPanelPortInfo> enumerate_deepskydad_flatpanel_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The [GFRM] handshake on one port under a probe claim.
 bool probe_deepskydad_flatpanel_port(const std::string& port_path, std::string& firmware);
 
 /// Test seam for the port search: @p enumerate, when set, replaces
-/// enumerate_deepskydad_flatpanel_ports(); @p roots is where the real scan looks.
+/// enumerate_deepskydad_flatpanel_ports().
 /// Default members restore the real behaviour.
 struct DeepSkyDadFlatPanelScanHooks {
     std::function<std::vector<FlatPanelPortInfo>()> enumerate;
-    catalog::AttachedDeviceRoots roots;
 };
 void set_deepskydad_flatpanel_scan_hooks_for_testing(DeepSkyDadFlatPanelScanHooks hooks);
 
