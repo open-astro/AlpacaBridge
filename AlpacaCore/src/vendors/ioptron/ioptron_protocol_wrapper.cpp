@@ -12,11 +12,11 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/util/units.h>
 #include <alpacacore/vendor/ioptron/ioptron_protocol_wrapper.h>
@@ -40,10 +40,10 @@
 #include <cmath>
 #include <cstring>
 #include <ctime>
-#include <filesystem>
 #include <iomanip>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <unordered_set>
@@ -208,17 +208,6 @@ uint32_t get_interface_gateway(const std::string& iface_name, const std::string&
     return 0;
 }
 
-// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
-// on, so without this check it would open EVERY serial device on the box --
-// unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
-// ttyUSB namespace -- not just iOptron-shaped USB-serial hardware. Filters
-// the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_ioptron_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, ioptron_mount_usb_tokens());
-}
-
 } // anonymous namespace
 
 void ioptron_subnets_from_interfaces(const struct ifaddrs* list, std::vector<iOptronScanSubnet>& subnets) {
@@ -324,30 +313,6 @@ std::string model_code_to_name(const std::string& code) {
 }
 
 namespace {
-// A port another connected device holds is never opened. One the connected
-// iOptron mount holds keeps its place in the list (no probe, model unknown),
-// so a mount index stays stable; a connect that picks it is refused by the
-// link claim, which names the holder. Returns true when the caller must not
-// probe @p resolved.
-bool skip_or_count_held_port(const std::string& resolved, const std::string& name,
-                             std::vector<iOptronPortInfo>& results) {
-    switch (util::serial_candidate_use(resolved, kSerialOwner)) {
-        case util::SerialCandidateUse::HeldByOther:
-            ALPACA_LOG_DEBUG("iOptron", "Mount scan skipped " + resolved + ": another connected device holds it");
-            return true;
-        case util::SerialCandidateUse::HeldBySibling:
-            ALPACA_LOG_INFO("iOptron",
-                            "Counted " + resolved + " without probing: the connected iOptron mount holds it");
-            results.push_back({resolved, name, ""});
-            return true;
-        case util::SerialCandidateUse::Free:
-            break;
-    }
-    return false;
-}
-}  // namespace
-
-namespace {
 iOptronScanHooks& scan_hooks() {
     static iOptronScanHooks hooks;
     return hooks;
@@ -368,89 +333,22 @@ std::string probe_ioptron_network_host(const std::string& host, int tcp_port) {
 
 std::vector<iOptronPortInfo> enumerate_ioptron_ports(const catalog::AttachedDeviceRoots& roots) {
     if (const auto& enumerate = scan_hooks().enumerate_ports) return enumerate();
+    const auto raw = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, ioptron_mount_usb_tokens());
+    };
+    const auto probe = [](const std::string& path) -> std::optional<std::string> {
+        auto code = probe_ioptron_port(path);
+        if (code.empty()) return std::nullopt;
+        const auto model = model_code_to_name(code);
+        ALPACA_LOG_DEBUG("iOptron", "Found iOptron mount on " + path + " (model " + code +
+                                        (model.empty() ? "" : " / " + model) + ")");
+        return code;
+    };
     std::vector<iOptronPortInfo> results;
-
-    // Resolved (canonical) paths already probed via by-id, so the raw-node
-    // pass below never re-opens a port the by-id pass already tried.
-    std::unordered_set<std::string> probed;
-
-    if (alpacacore::util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
-            const std::string& name = sym.name;
-
-            bool is_candidate =
-                (name.find("Prolific") != std::string::npos) || (name.find("PL2303") != std::string::npos) ||
-                (name.find("067b") != std::string::npos) || (name.find("FTDI") != std::string::npos) ||
-                (name.find("CP210") != std::string::npos) || (name.find("Silicon_Labs") != std::string::npos) ||
-                (name.find("USB_Serial") != std::string::npos) || (name.find("USB-Serial") != std::string::npos);
-            if (!is_candidate) continue;
-
-            // error_code overload: a device unplugged after the directory scan
-            // leaves a dangling symlink; skip it instead of aborting the
-            // enumeration.
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            probed.insert(resolved);
-            if (skip_or_count_held_port(resolved, name, results)) continue;
-            std::string probe_message = "Probing ";
-            probe_message.append(resolved).append(" (").append(name).append(")...");
-            ALPACA_LOG_INFO("iOptron", probe_message);
-
-            std::string code = probe_ioptron_port(resolved);
-            if (!code.empty()) {
-                std::string model = model_code_to_name(code);
-                std::string found_message = "Found iOptron mount on ";
-                found_message.append(resolved)
-                    .append(" (model ")
-                    .append(code)
-                    .append(model.empty() ? "" : " / " + model)
-                    .append(")");
-                ALPACA_LOG_INFO("iOptron", found_message);
-                results.push_back({resolved, name, code});
-            }
-        }
+    for (auto& port : util::scan_serial_ports<std::string>(
+             roots, {kSerialOwner, ioptron_mount_usb_tokens(), raw, kSerialOwner, probe, "iOptron"})) {
+        results.push_back({std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or("")});
     }
-
-    // Always also probe raw /dev/ttyUSB* nodes directly, not only when
-    // /dev/serial/by-id is absent. Generic Prolific/FTDI/CP210x adapters
-    // (used by iOptron's serial cable, and commonly also by other devices on
-    // the same box) can report identical descriptor strings with no
-    // per-device serial number, so when two such adapters are plugged in at
-    // once, udev's by-id naming collides and only ONE of them gets a symlink
-    // -- the other is silently absent from by-id even though the directory
-    // itself exists, so the loop above never sees it. Deduplicated by
-    // resolved canonical path so a port already tried via by-id isn't opened
-    // a second time.
-    for (int i = 0; i < 10; ++i) {
-        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
-        if (!alpacacore::util::path_exists(port)) continue;
-
-        std::error_code canon_ec;
-        std::string resolved = std::filesystem::canonical(port, canon_ec).string();
-        if (canon_ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_ioptron_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        if (skip_or_count_held_port(resolved, "", results)) continue;
-
-        std::string probe_message = "Probing ";
-        probe_message.append(resolved).append("...");
-        ALPACA_LOG_INFO("iOptron", probe_message);
-        std::string code = probe_ioptron_port(resolved);
-        if (!code.empty()) {
-            std::string model = model_code_to_name(code);
-            std::string found_message = "Found iOptron mount on ";
-            found_message.append(resolved)
-                .append(" (model ")
-                .append(code)
-                .append(model.empty() ? "" : " / " + model)
-                .append(")");
-            ALPACA_LOG_INFO("iOptron", found_message);
-            results.push_back({resolved, "", code});
-        }
-    }
-
     return results;
 }
 
