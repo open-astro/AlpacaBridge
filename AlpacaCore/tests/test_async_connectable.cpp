@@ -479,6 +479,7 @@ TEST_CASE("AsyncConnectable - a failed connect is raised for a limited time only
 
     advance(TestConnectable::kConnectingErrorHold - 1s);
     CHECK(d.connecting_error() == reason);  // the client that sent the Connect still sees it
+    CHECK(d.connecting_error() == reason);  // on every read inside the window, not just the first
 
     advance(1s);
     CHECK(d.connecting_error().empty());  // a later client is not turned away by it
