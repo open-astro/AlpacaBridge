@@ -142,6 +142,8 @@ public:
             port_ = link->port();
         }
         std::int32_t max_step = 0;
+        PrimaLuceFocuserStatus status{};
+        std::optional<double> temperature;
         try {
             // The travel from the unit's last calibration: the vendor driver's MaxStep and MaxIncrement.
             max_step = link->focuser_max_position();
@@ -152,7 +154,12 @@ public:
                                       AlpacaError::NotConnected);
             }
             // One frame before Connected is published, so every getter has an answer.
-            const PrimaLuceFocuserStatus status = link->focuser_status();
+            status = link->focuser_status();
+            // The temperature too, which also settles whether an external probe is plugged in: the first
+            // DeviceState after Connect then serves it from the cache, and a later reading costs one exchange,
+            // not two. A SESTO SENSO 3 SC answers each get in about 35 ms, and a cold DeviceState's three
+            // exchanges took 0.10-0.135 s, past ConformU's 0.1 s target (fork rig 2026-12-13, #3620).
+            temperature = link->focuser_temperature();
             ALPACA_LOG_INFO(kLog, link->info().modname + " focuser connected on " + link->port() + " at step " +
                                       std::to_string(status.position) + " of " + std::to_string(max_step));
         } catch (...) {
@@ -164,6 +171,8 @@ public:
         step_size_.store(primalucelab_step_size_microns(link->info().modname).value_or(0.0));
         status_cache_.reset();
         temperature_cache_.reset();
+        (void)status_cache_.get([&status] { return status; });
+        (void)temperature_cache_.get([&temperature] { return temperature; });
         session_.publish(std::move(link));
         connected_.store(true);
     }
