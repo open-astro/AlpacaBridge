@@ -401,17 +401,29 @@ private:
             const auto asked_at = clock_.now();
             AltoStatus s = link_.status();
             note_settled(s, asked_at);
-            return s;
-        } catch (const std::exception& e) {
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                last_probe_error_ = e.what();
+                last_probe_error_.clear();  // a good poll leaves no stale reason behind
             }
-            if (!link_.link_alive()) {
-                link_lost_at_.note(clock_.now());
-                state_.lose_link();
-            }
+            return s;
+        } catch (const std::exception& e) {
+            probe_failed(e.what());
             throw;
+        } catch (...) {
+            probe_failed("an unknown error");
+            throw;
+        }
+    }
+
+    // Records a failed poll's reason for the Connect error (#3601) and notes a link the exchange saw gone.
+    void probe_failed(std::string why) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            last_probe_error_ = std::move(why);
+        }
+        if (!link_.link_alive()) {
+            link_lost_at_.note(clock_.now());
+            state_.lose_link();
         }
     }
 
