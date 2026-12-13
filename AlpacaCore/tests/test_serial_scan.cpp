@@ -106,6 +106,7 @@ TEST_CASE("Serial scan counts a probe that throws as not found and still reports
     alpacacore::test::FakeUsbSerialTree tree;
     const auto failing = tree.add_port("ttyUSB0", "1234", "", "");
     const auto good = tree.add_port("ttyUSB1", "1234", "", "");
+    const auto odd = tree.add_port("ttyUSB2", "1234", "", "");
     std::mutex mutex;
     std::vector<std::string> warnings;
     alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
@@ -115,6 +116,7 @@ TEST_CASE("Serial scan counts a probe that throws as not found and still reports
                                        });
     const auto probe = [&](const std::string& path) -> std::optional<std::string> {
         if (path == failing) throw std::runtime_error("port vanished");
+        if (path == odd) throw 42;  // not a std::exception
         return path;
     };
     std::vector<util::SerialScanResult<std::string>> ports;
@@ -126,6 +128,8 @@ TEST_CASE("Serial scan counts a probe that throws as not found and still reports
     CHECK(std::any_of(warnings.begin(), warnings.end(), [&](const std::string& line) {
         return line == "Probe of " + failing + " failed: port vanished";
     }));
+    CHECK(std::any_of(warnings.begin(), warnings.end(),
+                      [&](const std::string& line) { return line == "Probe of " + odd + " failed"; }));
 }
 
 // Falsified by: serial_scan.h dropping the held-port, sibling or found log line, or logging under the owner name
