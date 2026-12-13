@@ -40,7 +40,7 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 | `:GX94#` | meridian flips switch (OnStepX, #2179) | `<n>#` flips on, `<n> N#` off (n 0 none, 1 east, 2 west) | `#`-terminated; strict, else unknown |
 | `:GXE9#` / `:GXEA#` | meridian limit east / west (OnStepX, #2179) | whole minutes past the meridian `#`, may be 0 or negative | `#`-terminated; whole number, else unknown |
 | `:GXEe#` / `:GXEw#` | RA-axis limit min / max (OnStepX, #2179) | whole degrees `#` | `#`-terminated; whole number, else unknown |
-| `:GXEF#` / `:GXEG#` | tangent arm / sector gear (FindHome, #2296; 4.x answers `:GXEF#` only, and is not asked `:GXEG#` once its version reads) | `1`/`0` bare digit | read at the first FindHome of a session that is not a no-op, also when the home is then refused; an unknown command answers `0`; a reply that is neither digit is read again at the next |
+| `:GXEF#` / `:GXEG#` | tangent arm / sector gear (FindHome, #2296; 4.x answers `:GXEF#` only, and is not asked `:GXEG#` once its version reads) | `1`/`0` bare digit | read at connect (#3630: each bare read waits out its timeout, and over Wi-Fi two of them put the first FindHome at 1.19 s against ConformU's 1 s target); FindHome reads them only as the fallback when the connect read left them unknown (a reply that is neither digit, or a read that threw; a lost link fails the connect like the other connect reads); an unknown command answers `0` |
 | `:GX93#` / `:GXE4#` | base slew period in us/step / axis 1 steps per degree (park and home bound, #2296) | `n.nnn#` / `n#` | `#`-terminated, at connect; a reply that does not parse, or `0`, keeps 20 minutes |
 | `:MNe#` / `:MNw#` | GOTO the current RA/Dec on the east / west side of the pier (the flip, #2179; OnStepX) | one digit, codes as `:MS#` | bare digit, no `#` (suppressFrame, like `:MS#`); `0` accepted; with the flips off the firmware answers the unknown-command `0`, so only a `CanSetPierSide` mount sends it |
 | `:GRa#` / `:GDe#` | RA / Dec | `HH:MM:SS.SSSS#` / `sDD*MM:SS.SSS#` | `#`-terminated. Not in the reference: aliases of `:GRH#`/`:GDH#` (OnStepX `Mount.command.cpp`, the `'a'`/`'e'` parameter) |
@@ -794,7 +794,7 @@ command channel. Nothing scans the network; the host is typed in.
     does not set `atHome` (`Home.ino` `checkHome()`), so the bound fails it. On a mount built with a tangent arm or a
     sector gear (`:GXEF#`/`:GXEG#` answer `1`), FindHome centres that axis and neither firmware then reports `H`
     (OnStep 4.x `MoveTo.ino` sets `atHome` only without a tangent arm; OnStepX `Home::request()` moves the axis with no
-    home state). So that home is not watched: `AtHome` stays false and no failure is kept.
+    home state). So that home is not watched: `AtHome` stays false and no failure is kept. The flags are read at connect, so FindHome sends no bare-digit read of its own; it reads them again only when the connect left them unknown.
   - **The bound**: a park or home not ended within its bound after the command fails ("the mount did not finish the
     park within N minutes"), checked on every status read and by the getters, on the task clock (decision 0005). The
     bound is 2160 s divided by the base slew rate in deg/s (`:GX93#` us/step and `:GXE4#` steps per degree, read at
