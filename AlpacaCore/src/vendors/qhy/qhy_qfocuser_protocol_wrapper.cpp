@@ -16,10 +16,10 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/vendor/qhy/qhy_qfocuser_protocol_wrapper.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -33,12 +33,11 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
-#include <filesystem>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace alpacacore::vendor::qhy {
@@ -314,110 +313,28 @@ bool probe_qfocuser_port(const std::string& port_path, QFocuserDeviceInfo& info)
     return false;
 }
 
-namespace {
-// The raw /dev/ttyACMn fallback has no by-id symlink name to filter on;
-// restrict it to the GigaDevice GD32 CDC-ACM interface the Q-Focuser ships
-// with so the scan never opens an unrelated ACM device (a mount hand
-// controller, a GPS puck) just to send it JSON.
-bool raw_port_looks_like_qfocuser_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, qfocuser_usb_tokens());
-}
-}  // namespace
-
 std::vector<QFocuserPortInfo> enumerate_qfocuser_ports(const catalog::AttachedDeviceRoots& roots) {
+    auto ports = util::scan_serial_ports<QFocuserDeviceInfo>(
+        roots, {kSerialOwner, qfocuser_usb_tokens(),
+                [](const std::string&, const auto& descriptor) {
+                    return descriptor && util::usb_tty_descriptor_matches(*descriptor, qfocuser_usb_tokens());
+                },
+                "Q-Focuser",
+                [](const std::string& path) -> std::optional<QFocuserDeviceInfo> {
+                    QFocuserDeviceInfo info;
+                    if (!probe_qfocuser_port(path, info)) return std::nullopt;
+                    return info;
+                }});
     std::vector<QFocuserPortInfo> results;
-
-    std::set<std::string> probed;
-
-    struct Candidate {
-        std::string path;
-        std::string name;
-        bool sibling = false;  // held by a connected Q-Focuser: listed, never probed
-    };
-    std::vector<Candidate> candidates;
-
-    // #1202: a port another vendor's connected device holds is never opened.
-    // A port a connected Q-Focuser holds is not probed either but keeps its
-    // place in the scan order, so the auto-detect index of every other
-    // focuser stays stable; a driver that picks it is refused by its link
-    // claim, which names the holder.
-    auto add_candidate = [&candidates](const std::string& resolved, const std::string& name) {
-        switch (util::serial_candidate_use(resolved, kSerialOwner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                ALPACA_LOG_DEBUG(kLogTag, "Skipping " + resolved + ": held by another connected device");
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                candidates.push_back({resolved, name, true});
-                return;
-            case util::SerialCandidateUse::Free:
-                candidates.push_back({resolved, name, false});
-                return;
+    for (auto& port : ports) {
+        if (port.info) {
+            const auto& info = *port.info;
+            ALPACA_LOG_INFO(kLogTag, "Found Q-Focuser on " + port.path + " (firmware " + std::to_string(info.firmware) +
+                                         ", board " + std::to_string(info.board_version) + ")");
         }
-    };
-
-    if (alpacacore::util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
-            const std::string& name = sym.name;
-            // udev name seen on hardware: usb-GigaDevice_GD32-CDC_ACM_<serial>-if00
-            const bool is_candidate = (name.find("GigaDevice") != std::string::npos) ||
-                                      (name.find("GD32") != std::string::npos) ||
-                                      (name.find("28e9") != std::string::npos);
-            if (!is_candidate) continue;
-
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            probed.insert(resolved);
-            add_candidate(resolved, name);
-        }
+        results.push_back(
+            {std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or(QFocuserDeviceInfo{})});
     }
-
-    // Raw /dev/ttyACM* pass, run unconditionally (not only when by-id is
-    // empty): two identical GigaDevice adapters collide on their by-id name
-    // and only one gets a symlink, so the other is visible only here. It is
-    // filtered by USB descriptor and deduped against the by-id pass above.
-    for (int i = 0; i < 10; ++i) {
-        const std::filesystem::path port = roots.dev / ("ttyACM" + std::to_string(i));
-        if (!alpacacore::util::path_exists(port)) continue;
-        std::error_code canon_ec;
-        std::string resolved = std::filesystem::canonical(port, canon_ec).string();
-        if (canon_ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_qfocuser_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        add_candidate(resolved, "");
-    }
-
-    // Probe candidates concurrently so a silent port costs one timeout, not
-    // one per adapter (issue #218 lesson).
-    std::vector<QFocuserDeviceInfo> infos(candidates.size());
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) continue;
-        ALPACA_LOG_INFO(kLogTag,
-                        "Probing " + c.path + (c.name.empty() ? "" : " (" + c.name + ")") + " for Q-Focuser...");
-        workers.emplace_back([&, i] { found[i] = probe_qfocuser_port(candidates[i].path, infos[i]) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) {
-            ALPACA_LOG_DEBUG(kLogTag, "Not probing " + c.path + ": a connected Q-Focuser holds it");
-            results.push_back({c.path, c.name, QFocuserDeviceInfo{}});
-            continue;
-        }
-        if (!found[i]) continue;
-        ALPACA_LOG_INFO(kLogTag, "Found Q-Focuser on " + c.path + " (firmware " + std::to_string(infos[i].firmware) +
-                                     ", board " + std::to_string(infos[i].board_version) + ")");
-        results.push_back({c.path, c.name, infos[i]});
-    }
-
     return results;
 }
 
