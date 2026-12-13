@@ -1853,6 +1853,15 @@ TEST_CASE("OnStep protocol wrapper - :GU# general error is the last code charact
         return wrapper.get_status();
     };
 
+    const auto minimal = status_of("080");
+    CHECK(minimal.pulse_guide_rate_select == 0);
+    CHECK(minimal.general_error == 0);
+    CHECK(status_of("nNpEW980").pulse_guide_rate_select == 9);
+    CHECK(status_of("nNpEW:80").pulse_guide_rate_select == -1);
+    CHECK(status_of("nNpEW/80").pulse_guide_rate_select == -1);
+    CHECK(status_of("nNpEW1X0").general_error == -1);
+    CHECK(status_of("18").general_error == -1);
+    CHECK(status_of("18").pulse_guide_rate_select == -1);
     CHECK(status_of("nNpEW180").general_error == 0);
     CHECK(status_of("nNpEW182").general_error == 2);   // below the horizon limit
     CHECK(status_of("nNpET1:7").general_error == 7);   // meridian, after a guide rate of 10 (HM-17 trace shape)
@@ -5310,13 +5319,13 @@ TEST_CASE("OnStep Telescope Driver - a MoveAxis cap stop ends that MoveAxis in t
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     auto& book = driver->move_axis_leases();
     fake.guide_active->store(true);
-    fake.start_move(*driver, 0, 1.0);
-    book.note_move_axis("client-1", 0, 1.0, std::chrono::steady_clock::now(), book.generation());
+    fake.start_move(*driver, 1, 1.0);
+    book.note_move_axis("client-1", 1, 1.0, std::chrono::steady_clock::now(), book.generation());
     for (int i = 0; i < 8; ++i) {
         fake.advance(std::chrono::seconds(7));
     }
     fake.advance(std::chrono::seconds(4));  // 60 s from the start
-    REQUIRE(fake.count(":Qe#") == 1);
+    REQUIRE(fake.count(":Qn#") == 1);
     CHECK(book.move_axis_running());
     fake.guide_active->store(false);  // the mount obeys the stop; the cap verifies it
     for (int i = 0; i < 6; ++i) {
@@ -5347,6 +5356,7 @@ TEST_CASE("OnStep Telescope Driver - a renewal that lands as the cap fires is no
     });
     fake.start_move(*driver, 0, 1.0);
     alpacacore::vendor::onstep::set_move_axis_send_hook_for_testing(*driver, nullptr);
+    CHECK(fired.load());
     fake.advance(std::chrono::seconds(7));
     CHECK(fake.count(":Qe#") == 0);
     CHECK(fake.count(":Qw#") == 0);
