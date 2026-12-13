@@ -20,7 +20,8 @@
 //   get MOT1 ABS_POS_STEP / STATUS{BUSY,MST} / CAL_MAXPOS / NTC_T                 focuser
 //   get MOT2 POSITION_DEG / STATUS                                                ARCO, -180..+180
 //   cmd MOT1 {"GOTO":n}            -> {"res":{"cmd":{"MOT1":{"GOTO":"done"}}}}, ERROR outside 0..CAL_MAXPOS
-//   cmd MOT2 {"MOVE_ABS":{"DEG":d}} -> done, ERROR outside -180..+180
+//   cmd MOT2 {"MOVE_ABS":{"DEG":d}} -> {"res":{"cmd":{"MOT2":{"DEG":"done"}}}} (the ARCO drops the MOVE_ABS level,
+//                                     fork rig 2026-12-12, #3598), ERROR outside -180..+180
 //   cmd MOTn {"MOT_STOP":""}        -> done
 //   anything else                   -> {"res":{"<verb>":{...{"ERROR":"..."}}}}
 //
@@ -394,7 +395,7 @@ private:
             rot_polls_left_ = rot_polls_.load();
             rot_delay_left_ = start_delay_polls_.load();
             if (rot_polls_left_ <= 0 && rot_delay_left_ <= 0) rot_pos_ = settle_left_ > 0 ? rot_short_target_ : d;
-            return res(verb, node, "{\"MOVE_ABS\":{\"DEG\":\"done\"}}");
+            return res(verb, node, "{\"DEG\":\"done\"}");  // the ARCO's own shape: no MOVE_ABS level (#3598)
         }
         return error("unknown command");
     }
