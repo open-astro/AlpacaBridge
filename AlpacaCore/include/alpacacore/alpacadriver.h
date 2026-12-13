@@ -213,10 +213,11 @@ public:
      * Issue #776: after a failed Connect() the completion property must report
      * the failure, not plain false, until the client's next Connect or
      * Disconnect, and for AsyncConnectable::kConnectingErrorHold (30 s) at
-     * most, so a later client is not turned away by it (#3619). Differs from get_last_connect_error(), which the management
-     * API keeps across a Disconnect: this one is reset by every new request,
-     * and a failure the client already superseded is never stored. Forwarded
-     * by ALPACA_EXPOSE_CONNECT_ERROR(); a driver without AsyncConnectable
+     * most, so a later client is not turned away by it (#3619). Differs
+     * from get_last_connect_error(), which the management API keeps across a
+     * Disconnect: this one is reset by every new request, and a failure the
+     * client already superseded is never stored. Forwarded by
+     * ALPACA_EXPOSE_CONNECT_ERROR(); a driver without AsyncConnectable
      * connects synchronously and reports its failure from Connect() itself.
      */
     virtual std::string get_connecting_error() const { return {}; }

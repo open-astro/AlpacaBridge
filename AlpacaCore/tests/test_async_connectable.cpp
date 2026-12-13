@@ -115,8 +115,8 @@ public:
     using alpacacore::AsyncConnectable::connect_cancel_message;
     using alpacacore::AsyncConnectable::connecting_error;
     using alpacacore::AsyncConnectable::kConnectingErrorHold;
-    using alpacacore::AsyncConnectable::set_connecting_error_clock_for_testing;
     using alpacacore::AsyncConnectable::last_connect_error;
+    using alpacacore::AsyncConnectable::set_connecting_error_clock_for_testing;
     // This double holds mutex_ across its whole connect, so a sync set_connected(false) would wait for it; a case
     // calls the base's sync gate directly, as a real driver's set_connected(false) does under its own lock.
     using alpacacore::AsyncConnectable::record_disconnect_if_connect_in_flight;
@@ -453,7 +453,8 @@ TEST_CASE("AsyncConnectable - a failed connect stands until the next request", "
 }
 
 // Falsified by: async_connectable.h connecting_error() not comparing the failure's age with kConnectingErrorHold.
-TEST_CASE("AsyncConnectable - a failed connect is raised for a limited time only (#3619)", "[async_connectable][unit]") {
+TEST_CASE("AsyncConnectable - a failed connect is raised for a limited time only (#3619)",
+          "[async_connectable][unit]") {
     // A ConformU run read Connecting before it connected and got a failure from 50 minutes before, from another
     // run, so it never connected (fork rig 2026-12-13). The failure stands long enough for the client that sent the
     // Connect to poll it, then goes; LastConnectError keeps it.
