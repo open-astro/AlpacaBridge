@@ -51,6 +51,10 @@ using alpacacore::test::require_alpaca_error;
 using namespace std::chrono_literals;
 
 constexpr auto kReal = 5s;  // real-time bound on a rendezvous, never a driver timer
+// The response timeout of a case whose ":Gps#" goes silent: each silent query costs it on the wire, in real time
+// (#3274). It stays under the wrapper's 600 ms owed-reply bound, so the ":GU#" after a silent ":Gps#" still spends its
+// whole timeout inside the owed window, as with the default 500 ms.
+constexpr int kSilentTimeoutMs = 200;
 
 struct Rig {
     FakeTaskClock clock;
@@ -58,12 +62,13 @@ struct Rig {
     std::unique_ptr<TelescopeDriver> driver;
     std::list<std::future<void>> calls;  // callers started with call(); finished before the driver is destroyed
 
-    explicit Rig(std::string model = "AM5N", bool configured_site = true) : mount(clock, std::move(model)) {
+    explicit Rig(std::string model = "AM5N", bool configured_site = true, int response_timeout_ms = 500)
+        : mount(clock, std::move(model)) {
         alpacacore::vendor::zwo::ConnectionInfo info;
         info.type = alpacacore::vendor::zwo::ConnectionType::Network;
         info.host = "127.0.0.1";
         info.tcp_port = mount.port();
-        info.response_timeout_ms = 500;
+        info.response_timeout_ms = response_timeout_ms;
         if (!configured_site) {
             driver = alpacacore::vendor::zwo::create_zwo_telescope(0, info, clock);
             return;
@@ -1280,9 +1285,9 @@ TEST_CASE("ZWO telescope clock - inferred Park completion waits for the forced s
           "[zwo][telescope][unit][clock]") {
     // "e1" is the AM5N's answer to the unsupported query; "" is a mount that never answers it. Park stops tracking
     // first (#2097), so a silent ":Gps#" runs with tracking off (#2103). It goes silent after Park's own status read:
-    // with this rig's 500 ms timeout, a ":GU#" inside a silent ":Gps#"'s owed window times out.
+    // with a timeout under the 600 ms owed-reply bound, a ":GU#" inside a silent ":Gps#"'s owed window times out.
     const std::string reply = GENERATE("0", "1", "x", "e1", "");
-    Rig rig;
+    Rig rig("AM5N", true, reply.empty() ? kSilentTimeoutMs : 500);
     rig.connect();
     rig.mount.set_slew_duration(0ms);
     if (!reply.empty()) rig.mount.override_reply(":Gps", reply);  // unavailable completion indication, stationary
@@ -1305,7 +1310,7 @@ TEST_CASE("ZWO telescope clock - inferred Park completion waits for the forced s
 // timeout. With tracking off its first byte is 'n' (moving), which must not be read as the status.
 TEST_CASE("ZWO telescope clock - a silent :Gps with tracking off never reads as slewing (#2103)",
           "[zwo][telescope][unit][clock]") {
-    Rig rig;
+    Rig rig("AM5N", true, kSilentTimeoutMs);
     rig.connect();
     rig.driver->set_tracking(false);
     rig.mount.go_silent(":Gps");
@@ -1328,7 +1333,7 @@ TEST_CASE("ZWO telescope clock - a silent :Gps with tracking off never reads as 
 TEST_CASE("ZWO telescope clock - a Park the mount ignores fails instead of inferring park (#2097)",
           "[zwo][telescope][unit][clock][park]") {
     const std::string model = GENERATE("AM3", "AM3N", "AM5", "AM7", "AM9");  // #2204: AM3N and unlisted models too
-    const std::string reply = GENERATE("0", "1");  // not parked, or a stale in-progress
+    const std::string reply = GENERATE("0", "1");                            // not parked, or a stale in-progress
     Rig rig(model);
     rig.connect();
     rig.mount.set_slew_duration(0ms);  // ":hP" lands at once: ":GU" never reports motion
@@ -1401,7 +1406,7 @@ TEST_CASE("ZWO telescope clock - Park stops tracking before :hP so a tracking AM
 TEST_CASE("ZWO telescope clock - an AM5 without a usable :Gps still infers park from stillness",
           "[zwo][telescope][unit][clock][park]") {
     const std::string reply = GENERATE("x", "e1", "");  // "": never answers (#2103), from after Park's status read
-    Rig rig("AM5");
+    Rig rig("AM5", true, reply.empty() ? kSilentTimeoutMs : 500);
     rig.connect();
     rig.mount.set_slew_duration(0ms);
     if (!reply.empty()) rig.mount.override_reply(":Gps", reply);
