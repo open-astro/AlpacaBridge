@@ -678,7 +678,7 @@ command channel. Nothing scans the network; the host is typed in.
   Connect relinks (and sends the stops, #2406). A getter reads `NotConnected` once
   the frame is that old; a write throws the fault and leaves the bound to the poll, which finds it
   within a tick. Only the poll's probe feeds the latch (#2495, a behaviour change): the control-path
-  `:GU#` reads, the synchronous slew's end read, the pulse-end tick and the connect's seed neither
+  `:GU#` reads, the synchronous slew's end read, a sync's read-back (#3624), the pulse-end tick and the connect's seed neither
   count a failure nor clear the fault, and a mount that answers none of the seed's reads connects
   unfaulted, its getters refusing "not available" until a probe answers. A Connect right after that loss sends the stops too. A silent mount latches in about three poll periods plus three
   reply timeouts.
