@@ -31,6 +31,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -68,10 +69,28 @@ using namespace std::chrono_literals;
 struct Rig {
     FakeTaskClock clock;
     FakeZwoMount mount{clock, "AM5"};
+    std::atomic<int> live_caps{0};  // MoveAxis cap bodies started and not yet returned (cap_spawn())
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     explicit Rig(int response_timeout_ms = 250) {
         driver = alpacacore::vendor::zwo::create_zwo_telescope(0, endpoint(mount.port(), response_timeout_ms), clock);
+        alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*driver, cap_spawn());
+    }
+    // The cap's thread factory: a plain std::thread that counts its body in live_caps from before the thread starts
+    // until the body has returned, so tick() knows when a cap body has ended (#3274).
+    std::function<std::thread(std::function<void()>)> cap_spawn() {
+        return [this](std::function<void()> body) {
+            live_caps.fetch_add(1);
+            try {
+                return std::thread([this, body = std::move(body)] {
+                    body();
+                    live_caps.fetch_sub(1);
+                });
+            } catch (...) {
+                live_caps.fetch_sub(1);
+                throw;
+            }
+        };
     }
     ~Rig() {
         mount.release();
@@ -84,8 +103,10 @@ struct Rig {
     // One poll step: wait for the poll loop to park on the clock, advance, let the woken waiters finish.
     // A running jog adds the clock waiter of its cap body (#2651), so the poll loop is parked once that many waiters
     // are there; a jog the fake still holds with no cap body (its start failed) falls back to the one waiter.
+    // A jog whose cap body has returned (its stop failed, and the fake runs on) adds none: waiting for it cost 2 s a
+    // step (#3274).
     void tick(std::chrono::nanoseconds duration = std::chrono::milliseconds(250)) {
-        const auto parked = static_cast<std::size_t>(1 + mount.jogging_axes());
+        const auto parked = static_cast<std::size_t>(1 + std::min(mount.jogging_axes(), live_caps.load()));
         if (!clock.wait_for_waiters(parked, std::chrono::seconds(2))) {
             REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
         }
@@ -2024,8 +2045,7 @@ TEST_CASE("ZWO goto-safety - a refused MoveAxis cap start on one axis leaves Tra
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
     });
     CHECK_THROWS(rig.driver->move_axis(0, 1.0));  // the renewal's cap cannot start: RA is stopped, Dec still jogs
-    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(
-        *rig.driver, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, rig.cap_spawn());
     const int enables = rig.mount.count(":Te");
     REQUIRE_NOTHROW(rig.driver->move_axis(1, 0.0));
     CHECK(rig.mount.count(":Te") == enables + 1);
@@ -2378,11 +2398,20 @@ namespace {
 
 // Steps the poll loop and the stop check (#2966) together in 250 ms steps. Each step waits for both to park on the
 // clock (the check's slot is a clock waiter too); once the check has ended only the poll is left.
+// A settled step leaves each thread that was parked before it parked again or gone, so after a step no thread left,
+// the threads parked now are all there are: the next step waits for that many, not 500 ms for a check that has ended
+// (#3274). The first step, and the step after one a thread left (a newer check may start as the old one ends), still
+// wait for both.
 void run_stop_check(Rig& rig, std::chrono::nanoseconds total) {
+    std::size_t parked = 2;
     for (auto left = total; left > std::chrono::nanoseconds::zero(); left -= std::chrono::milliseconds(250)) {
-        if (!rig.clock.wait_for_waiters(2, 500ms)) REQUIRE(rig.clock.wait_for_waiters(1, 5s));
+        if (!rig.clock.wait_for_waiters(parked, 500ms)) REQUIRE(rig.clock.wait_for_waiters(1, 5s));
+        const auto before = rig.clock.waiter_threads();
         rig.clock.advance(std::chrono::milliseconds(250));
         REQUIRE(rig.clock.wait_for_woken_settled(5s));
+        const auto after = rig.clock.waiter_threads();
+        const bool none_left = std::includes(after.begin(), after.end(), before.begin(), before.end());
+        parked = none_left ? std::clamp<std::size_t>(after.size(), 1, 2) : 2;
     }
 }
 
