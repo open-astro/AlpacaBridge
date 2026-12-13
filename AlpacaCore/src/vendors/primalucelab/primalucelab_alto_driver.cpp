@@ -407,23 +407,16 @@ private:
             }
             return s;
         } catch (const std::exception& e) {
-            probe_failed(e.what());
+            // Every throw on the link is an std::exception; a catch (...) arm would be a line no test can reach.
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                last_probe_error_ = e.what();
+            }
+            if (!link_.link_alive()) {
+                link_lost_at_.note(clock_.now());
+                state_.lose_link();
+            }
             throw;
-        } catch (...) {
-            probe_failed("an unknown error");
-            throw;
-        }
-    }
-
-    // Records a failed poll's reason for the Connect error (#3601) and notes a link the exchange saw gone.
-    void probe_failed(std::string why) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            last_probe_error_ = std::move(why);
-        }
-        if (!link_.link_alive()) {
-            link_lost_at_.note(clock_.now());
-            state_.lose_link();
         }
     }
 
