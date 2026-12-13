@@ -2728,7 +2728,7 @@ TEST_CASE("OnStep auto-detect - a port unplugged during its probe is not listed"
     mount.sever_on(":GVP#");
     tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", mount.slave_path());
     // The fake boots immediately. Keep the real retry gap so the PTY hangup completes before the second write.
-    alpacacore::vendor::onstep::OnStepProbeWaits waits;
+    auto waits = alpacacore::vendor::onstep::kDefaultOnStepProbeWaits;
     CHECK(waits.boot == std::chrono::milliseconds(2000));
     CHECK(waits.retry == std::chrono::milliseconds(1000));
     waits.boot = {};

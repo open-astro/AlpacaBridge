@@ -34,12 +34,16 @@ struct OnStepPortInfo {
 };
 
 struct OnStepProbeWaits {
-    std::chrono::milliseconds boot{2000};  // DTR reset before the first :GVP#
-    std::chrono::milliseconds retry{1000};
+    std::chrono::milliseconds boot{};
+    std::chrono::milliseconds retry{};
 };
 
+// Opening the serial port can reset the controller before the first :GVP#.
+inline constexpr OnStepProbeWaits kDefaultOnStepProbeWaits{.boot = std::chrono::seconds(2),
+                                                           .retry = std::chrono::seconds(1)};
+
 std::vector<OnStepPortInfo> enumerate_onstep_ports(const catalog::AttachedDeviceRoots& roots = {},
-                                                   OnStepProbeWaits waits = {});
+                                                   OnStepProbeWaits waits = kDefaultOnStepProbeWaits);
 
 /// OnStepX numbers its releases from 10 (`:GVN#` "10.23a"); OnStep 4.x and older are below it.
 bool is_onstepx_version(const std::string& version);
