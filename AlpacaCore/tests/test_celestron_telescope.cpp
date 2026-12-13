@@ -88,7 +88,7 @@ struct ConnectedFakeCelestron {
     }
 };
 
-} // namespace
+}  // namespace
 
 TEST_CASE("Celestron Telescope Driver - Defaults", "[celestron][telescope][unit]") {
     alpacacore::vendor::celestron::ConnectionInfo conn;
@@ -940,13 +940,13 @@ struct SnapshotMount {
     std::atomic<bool> runaway{false};  // Dec keeps moving after an acknowledged stop
     std::atomic<int> runaway_reads{0};
     std::atomic<int> obeys_stop_at{0};  // with runaway: the goto cancel (m_count) from which Dec holds still; 0: never
-    std::atomic<bool> w_fail{false};  // the location query goes unanswered
-    std::atomic<int> w_delay_ms{0};   // the location query answers after this long
-    std::atomic<int> w_count{0};      // location queries received
-    std::atomic<bool> l_fail{false};  // the slewing query goes unanswered
-    std::atomic<bool> z_fail{false};  // the alt-az query goes unanswered
+    std::atomic<bool> w_fail{false};    // the location query goes unanswered
+    std::atomic<int> w_delay_ms{0};     // the location query answers after this long
+    std::atomic<int> w_count{0};        // location queries received
+    std::atomic<bool> l_fail{false};    // the slewing query goes unanswered
+    std::atomic<bool> z_fail{false};    // the alt-az query goes unanswered
     std::atomic<bool> tracking_read_fails{false};
-    std::atomic<int> slow_count{0};   // pier-side and tracking-mode queries received
+    std::atomic<int> slow_count{0};       // pier-side and tracking-mode queries received
     std::atomic<bool> level_mute{false};  // the FindHome level-done query goes unanswered
     std::atomic<int> level_count{0};      // level-done queries received
     std::atomic<int> m_delay_ms{0};       // the goto cancel (a stop exchange) answers after this long
@@ -960,9 +960,12 @@ struct SnapshotMount {
     std::atomic<int> p_count{0};          // pier-side queries received
     std::atomic<int> s_count{0};          // sync and time commands received
     std::atomic<bool> gps_absent{false};
-    std::atomic<bool> home_switches{false};  // the RA and Dec home switch devices (AUX 0x30, 0x31) are on the bus
-    std::atomic<int> model_id{24};           // the 'm' reply: CGX-L  //
-                                             // no GPS module on the AUX bus: its version probe goes unanswered
+    // The RA and Dec home switch devices (AUX 0x30, 0x31) are on the bus. On by default (#3274): an absent switch's
+    // version probe waits out its 1 s GET_VER timeout, twice per connect, and only findhomeissensorsearch reads the
+    // switches; the case about that action sets this both ways.
+    std::atomic<bool> home_switches{true};
+    std::atomic<int> model_id{24};        // the 'm' reply: CGX-L  //
+                                          // no GPS module on the AUX bus: its version probe goes unanswered
     std::atomic<bool> gps_linked{false};  // GPS_LINKED (0x37) answer
     std::atomic<int> gps_lat_raw{0};      // GPS_GET_LAT: 24-bit signed fraction of 360 degrees
     std::atomic<int> gps_long_raw{0};     // GPS_GET_LONG: the same encoding
@@ -1072,15 +1075,15 @@ std::string snapshot_reply(SnapshotMount& st, const std::string& chunk) {
                 // carry one, which the probe reads as no device.
                 return st.home_switches.load() ? std::string("\x01\x00#", 3) : std::string("#");
             }
-            if (op == 0xFE) return std::string("\x00\x00#", 3);                    // absent bus devices
+            if (op == 0xFE) return std::string("\x00\x00#", 3);  // absent bus devices
             if (op == 0x13) return st.slewing.load() ? std::string("\x00#", 2) : std::string("\xFF#");  // MC_SLEW_DONE
-            if (op == 0x26) return "#";                                            // MC_AUX_GUIDE
+            if (op == 0x26) return "#";                                                                 // MC_AUX_GUIDE
             // Record direct motor GOTO commands independently of the handset GOTO.
             if (op == 0x02) {
                 st.goto_last.store(st.order.fetch_add(1) + 1);
                 return "#";
             }
-            if (op == 0x12) {                                                      // MC_LEVEL_DONE
+            if (op == 0x12) {  // MC_LEVEL_DONE
                 st.level_count.fetch_add(1);
                 if (st.level_mute.load()) return "";
             }
@@ -3185,7 +3188,7 @@ TEST_CASE("Celestron Link - a hangup in a fire-and-forget command's reply drain 
     SerialLinkRig rig;
     auto& driver = *rig.driver;
     rig.connect();
-    rig.mount->unplug_on(on_command('M'));  // the drain after the write hangs up instead of going quiet
+    rig.mount->unplug_on(on_command('M'));       // the drain after the write hangs up instead of going quiet
     driver.set_allow_raw_motion_commands(true);  // #2818: M is a motion command, refused without the override
     require_alpaca_error([&] { (void)driver.command_blind("M", true); }, err::NotConnected);
     check_lost(driver);
@@ -3438,6 +3441,11 @@ TEST_CASE("Celestron spec audit - UTCDate throws InvalidOperation when the mount
     alpacacore::test::FakeMountServer server([&clock_reads](const std::string& command) {
         if (const auto idle = pulse_mount_idle_reply(command)) return *idle;
         if (command == "e" || command == "z") return std::string("00000000,00000000#");
+        // The connect's AUX bus probe (GET_VER, 0xFE) gets a version, a whole reply with nothing left over: a bare
+        // terminator would leave each of its 14 devices to wait out the probe's 1 s timeout (#3274).
+        if (command.size() > 3 && command[0] == 'P' && static_cast<unsigned char>(command[3]) == 0xFE) {
+            return std::string("\x01\x00#", 3);
+        }
         if (command == "h") ++clock_reads;
         return std::string("#");
     });
