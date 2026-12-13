@@ -551,6 +551,14 @@ const std::vector<ProbeExemption> kProbeExemptions = {
     {"onstep_telescope", kOn, "set_guide_rate_declination(-1)", kPermanent, "guide rate is read-only on OnStep"},
     {"onstep_telescope", kParked, "set_guide_rate_declination(-1)", kPermanent, "guide rate is read-only on OnStep"},
 
+    // OnStep: RightAscensionRate / DeclinationRate are read-only (#3614): not implemented, so the NaN is never judged.
+    {"onstep_telescope", kOff, "set_right_ascension_rate(NaN)", kPermanent, "the rate offsets are read-only on OnStep (#3614)"},
+    {"onstep_telescope", kOn, "set_right_ascension_rate(NaN)", kPermanent, "the rate offsets are read-only on OnStep (#3614)"},
+    {"onstep_telescope", kParked, "set_right_ascension_rate(NaN)", kPermanent, "the rate offsets are read-only on OnStep (#3614)"},
+    {"onstep_telescope", kOff, "set_declination_rate(NaN)", kPermanent, "the rate offsets are read-only on OnStep (#3614)"},
+    {"onstep_telescope", kOn, "set_declination_rate(NaN)", kPermanent, "the rate offsets are read-only on OnStep (#3614)"},
+    {"onstep_telescope", kParked, "set_declination_rate(NaN)", kPermanent, "the rate offsets are read-only on OnStep (#3614)"},
+
     // Celestron CGX: CanSlew is false (only the async slew) and MoveAxis is not implemented; both check the axis first.
     {"celestron_telescope_cgx", kOff, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
     {"celestron_telescope_cgx_tcp", kOff, "move_axis(0, NaN)", kPermanent, "MoveAxis is not implemented on the CGX"},
