@@ -1,161 +1,159 @@
-
-01:48:20.291 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
-01:48:20.297                                              
-01:48:20.297 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
-01:48:20.297                                              
-01:48:20.298 Alpaca device:  (localhost:6800 Rotator/1)          
-01:48:20.298                                              
-01:48:20.300 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 1
-01:48:20.422 CreateDevice                        INFO     Alpaca device created OK
-01:48:20.422 CreateDevice                        INFO     Successfully created driver
-01:48:21.836 CreateDevice                        OK       Found a valid interface version: 4
-01:48:21.836 CreateDevice                        OK       Driver instance created successfully
-01:48:21.837                                              
-01:48:21.837 Connect to device                            
-01:48:22.039 Connected                           OK       Connected to device successfully using Connected = True
-01:48:22.547 Connected                           OK       Disconnected from device successfully using Connected = False
-01:48:22.562 Connect                             OK       Connected to device successfully using Connect()
-01:48:22.562                                              
-01:48:22.565 Common Driver Methods                        
-01:48:22.566 InterfaceVersion                    OK       4
-01:48:22.569 Connected                           OK       True
-01:48:22.584 Description                         OK       PrimaLuceLab ARCO rotator plugged into the ESATTO (/dev/ttyUSB0), SN ARCO20001
-01:48:22.587 DriverInfo                          OK       AlpacaCore PrimaLuceLab ARCO Rotator Driver
-01:48:22.590 DriverVersion                       OK       6.0.0~beta8
-01:48:22.593 Name                                OK       PrimaLuceLab ARCO
-01:48:22.594                                              
-01:48:22.609 SupportedActions                    OK       Driver returned an empty action list
-01:48:22.609 Action                              INFO     Conform cannot test the Action method
-01:48:22.609                                              
-01:48:22.657 DeviceState                         OK       Received 4 operational state properties.
-01:48:22.659 DeviceState                         OK         IsMoving = False
-01:48:22.660 DeviceState                         OK         MechanicalPosition = 246.057
-01:48:22.660 DeviceState                         OK         Position = 246.057
-01:48:22.660 DeviceState                         OK         TimeStamp = 12/05/2026 01:48:22
-01:48:22.676 DeviceState                         OK       Found all expected operational properties
-01:48:22.677                                              
-01:48:22.677 Can Properties                               
-01:48:22.680 CanReverse                          OK       True
-01:48:22.680                                              
-01:48:22.681 Pre-run Checks                               
-01:48:22.745 Pre-run Check                       OK       Rotator is stationary
-01:48:22.756 Pre-run Check                       OK       Rotator initial position: 246.057
-01:48:22.760 Pre-run Check                       OK       Rotator initial mechanical position: 246.057, Initial sync offset: 0
-01:48:22.761                                              
-01:48:22.761 Properties                                   
-01:48:22.764 IsMoving                            OK       False
-01:48:22.769 Position                            OK       246.057
-01:48:22.772 TargetPosition                      OK       0
-01:48:22.775 StepSize                            OK       0.00027777778
-01:48:22.779 Reverse Read                        OK       False
-01:48:22.785 Reverse Write                       OK       Reverse state successfully changed and restored
-01:48:22.788 MechanicalPosition                  OK       246.057
-01:48:22.789 MechanicalPosition                  INFO     Rotator sync offset: 0
-01:48:22.789                                              
-01:48:22.789 Methods                                      
-01:48:22.809 Halt                                OK       Halt command successful
-01:50:25.059 MoveAbsolute 45                     OK       Rotator is at the expected position: 45
-01:51:34.700 MoveAbsolute 135                    OK       Rotator is at the expected position: 135
-01:55:01.336 MoveAbsolute 225                    OK       Rotator is within 0.000)  degree of the expected position: 225.00018
-01:56:10.981 MoveAbsolute 315                    OK       Rotator is at the expected position: 315
-01:56:11.077 MoveAbsolute -405                   OK       Rotator is at the expected position: 315
-01:57:20.718 MoveAbsolute 405                    OK       Rotator is at the expected position: 45
-01:57:29.387 Move -10                            OK       Rotator is within 0.000)  degree of the expected position: 34.99998
-01:57:38.078 Move 10                             OK       Rotator is within 0.000)  degree of the expected position: 45
-01:58:09.270 Move -40                            OK       Rotator is within 0.000)  degree of the expected position: 4.99992
-01:58:40.457 Move 40                             OK       Rotator is within 0.000)  degree of the expected position: 44.99982
-02:00:20.649 Move 130                            OK       Rotator is within 0.000)  degree of the expected position: 174.99973
-02:02:00.828 Move -130                           OK       Rotator is within 0.000)  degree of the expected position: 44.99965
-02:02:13.507 Move -375                           OK       Rotator is within 0.000)  degree of the expected position: 29.99953
-02:02:26.192 Move 375                            OK       Rotator is within 0.000)  degree of the expected position: 44.99947
-02:02:26.282 MoveMechanical 45                   INFO     Rotator is 0.001 degrees from expected position: 44.99947
-02:03:35.917 MoveMechanical 135                  OK       Rotator is at the expected position: 135
-02:07:02.557 MoveMechanical 225                  OK       Rotator is at the expected position: 225
-02:08:12.197 MoveMechanical 315                  OK       Rotator is at the expected position: 315
-02:08:12.278 MoveMechanical -405                 OK       Rotator is at the expected position: 315
-02:09:21.916 MoveMechanical 405                  OK       Rotator is at the expected position: 45
-02:09:57.551 Sync 90                             OK       Rotator is at the expected position: 90
-02:09:57.605 Sync                                OK       Synced OK
-02:09:57.610 Sync                                OK       Rotator Position has synced to 90 OK.
-02:09:57.695 Sync 90                             OK       Rotator is at the expected position: 90
-02:09:57.745 Sync                                OK       Synced OK
-02:09:57.747 Sync                                OK       Rotator Position has synced to 120 OK.
-02:09:57.832 Sync 90                             OK       Rotator is at the expected position: 90
-02:09:57.887 Sync                                OK       Synced OK
-02:09:57.892 Sync                                OK       Rotator Position has synced to 60 OK.
-02:11:07.527 Sync 0                              OK       Rotator is at the expected position: 0
-02:11:07.572 Sync                                OK       Synced OK
-02:11:07.575 Sync                                OK       Rotator Position has synced to 0 OK.
-02:11:07.655 Sync 0                              OK       Rotator is at the expected position: 0
-02:11:07.703 Sync                                OK       Synced OK
-02:11:07.705 Sync                                OK       Rotator Position has synced to 30 OK.
-02:11:07.791 Sync 0                              OK       Rotator is at the expected position: 0
-02:11:07.845 Sync                                OK       Synced OK
-02:11:07.853 Sync                                OK       Rotator Position has synced to 330 OK.
-02:11:07.854                                              
-02:11:07.855 Post-run Checks                              
-02:11:07.859 Post-run Check                      OK       Current position: 330
-02:11:07.861 Post-run Check                      OK       Current mechanical position: 0
-02:11:07.861 Post-run Check                      OK       New sync position: 0
-02:11:07.894 Post-run Check                      OK       Completed Sync (0 degrees) from position: 330 to 0
-02:11:07.896 Post-run Check                      OK       New current position: 0
-02:12:36.093 Post-run Check                      OK       Rotator starting position successfully restored to 246.057
-02:12:36.093                                              
-02:12:36.095 Disconnect from device                       
-02:12:36.118 Disconnect                          OK       Disconnected from device successfully using Disconnect()
-02:12:36.122                                              
-02:12:36.123 Conformance test has finished                
-02:12:36.123                                              
-02:12:36.123 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
-
-02:12:36.123 Timing Summary                               See Help for further information.
-02:12:36.123 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
-02:12:36.123 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
-02:12:36.123 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
-02:12:36.123 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
-02:12:36.123                                              
-02:12:36.124 Connect                                      At 01:48:22.553 Connect                  0.004 seconds. ✓ (STANDARD)
-02:12:36.124 InterfaceVersion                             At 01:48:22.566 InterfaceVersion         0.000 seconds. ✓ (FAST)
-02:12:36.124 Connected                                    At 01:48:22.569 Connected                0.003 seconds. ✓ (FAST)
-02:12:36.124 Description                                  At 01:48:22.584 Description              0.012 seconds. ✓ (FAST)
-02:12:36.124 DriverInfo                                   At 01:48:22.587 DriverInfo               0.003 seconds. ✓ (FAST)
-02:12:36.124 DriverVersion                                At 01:48:22.590 DriverVersion            0.003 seconds. ✓ (FAST)
-02:12:36.124 Name                                         At 01:48:22.593 Name                     0.003 seconds. ✓ (FAST)
-02:12:36.124 SupportedActions                             At 01:48:22.609 SupportedActions         0.015 seconds. ✓ (FAST)
-02:12:36.124 DeviceState                                  At 01:48:22.657 DeviceState              0.047 seconds. ✓ (FAST)
-02:12:36.125 CanReverse                                   At 01:48:22.680 CanReverse               0.003 seconds. ✓ (FAST)
-02:12:36.125 Position                                     At 01:48:22.769 Position                 0.004 seconds. ✓ (FAST)
-02:12:36.125 TargetPosition                               At 01:48:22.772 TargetPosition           0.003 seconds. ✓ (FAST)
-02:12:36.125 StepSize                                     At 01:48:22.775 StepSize                 0.003 seconds. ✓ (FAST)
-02:12:36.125 Reverse                                      At 01:48:22.779 Reverse                  0.003 seconds. ✓ (FAST)
-02:12:36.125 Reverse                                      At 01:48:22.788 Reverse                  0.003 seconds. ✓ (STANDARD)
-02:12:36.125 MoveAbsolute 45                              At 01:48:22.900 MoveAbsolute 45          0.041 seconds. ✓ (STANDARD)
-02:12:36.125 MoveAbsolute 135                             At 01:50:25.096 MoveAbsolute 135         0.032 seconds. ✓ (STANDARD)
-02:12:36.126 MoveAbsolute 225                             At 01:51:34.737 MoveAbsolute 225         0.030 seconds. ✓ (STANDARD)
-02:12:36.126 MoveAbsolute 315                             At 01:55:01.391 MoveAbsolute 315         0.033 seconds. ✓ (STANDARD)
-02:12:36.126 MoveAbsolute -405                            At 01:56:11.018 MoveAbsolute -405        0.029 seconds. ✓ (STANDARD)
-02:12:36.126 MoveAbsolute 405                             At 01:56:11.113 MoveAbsolute 405         0.028 seconds. ✓ (STANDARD)
-02:12:36.126 Move -10                                     At 01:57:20.804 Move -10                 0.078 seconds. ✓ (STANDARD)
-02:12:36.126 Move 10                                      At 01:57:29.473 Move 10                  0.082 seconds. ✓ (STANDARD)
-02:12:36.126 Move -40                                     At 01:57:38.171 Move -40                 0.086 seconds. ✓ (STANDARD)
-02:12:36.127 Move 40                                      At 01:58:09.367 Move 40                  0.082 seconds. ✓ (STANDARD)
-02:12:36.127 Move 130                                     At 01:58:40.548 Move 130                 0.079 seconds. ✓ (STANDARD)
-02:12:36.127 Move -130                                    At 02:00:20.740 Move -130                0.082 seconds. ✓ (STANDARD)
-02:12:36.127 Move -375                                    At 02:02:00.917 Move -375                0.083 seconds. ✓ (STANDARD)
-02:12:36.127 Move 375                                     At 02:02:13.591 Move 375                 0.077 seconds. ✓ (STANDARD)
-02:12:36.127 MoveMechanical 45                            At 02:02:26.221 MoveMechanical 45        0.024 seconds. ✓ (STANDARD)
-02:12:36.127 MoveMechanical 135                           At 02:02:26.323 MoveMechanical 135       0.029 seconds. ✓ (STANDARD)
-02:12:36.127 MoveMechanical 225                           At 02:03:35.964 MoveMechanical 225       0.040 seconds. ✓ (STANDARD)
-02:12:36.127 MoveMechanical 315                           At 02:07:02.599 MoveMechanical 315       0.032 seconds. ✓ (STANDARD)
-02:12:36.127 MoveMechanical -405                          At 02:08:12.233 MoveMechanical -405      0.032 seconds. ✓ (STANDARD)
-02:12:36.127 MoveMechanical 405                           At 02:08:12.319 MoveMechanical 405       0.037 seconds. ✓ (STANDARD)
-02:12:36.127 Sync 90                                      At 02:09:21.953 Sync 90                  0.031 seconds. ✓ (STANDARD)
-02:12:36.128 Sync 90                                      At 02:09:57.645 Sync 90                  0.026 seconds. ✓ (STANDARD)
-02:12:36.128 Sync 90                                      At 02:09:57.782 Sync 90                  0.031 seconds. ✓ (STANDARD)
-02:12:36.128 Sync 0                                       At 02:09:57.926 Sync 0                   0.026 seconds. ✓ (STANDARD)
-02:12:36.128 Sync 0                                       At 02:11:07.604 Sync 0                   0.024 seconds. ✓ (STANDARD)
-02:12:36.128 Sync 0                                       At 02:11:07.741 Sync 0                   0.032 seconds. ✓ (STANDARD)
-02:12:36.128 Disconnect                                   At 02:12:36.111 Disconnect               0.010 seconds. ✓ (STANDARD)
-02:12:36.128                                              
-02:12:36.128 Congratulations, all members returned within their target response times!!          
-
+03:08:13.104 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+03:08:13.105                                              
+03:08:13.105 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+03:08:13.105                                              
+03:08:13.106 Alpaca device:  (localhost:6800 Rotator/1)          
+03:08:13.106                                              
+03:08:13.107 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 1
+03:08:13.167 CreateDevice                        INFO     Alpaca device created OK
+03:08:13.167 CreateDevice                        INFO     Successfully created driver
+03:08:14.472 CreateDevice                        OK       Found a valid interface version: 4
+03:08:14.473 CreateDevice                        OK       Driver instance created successfully
+03:08:14.473                                              
+03:08:14.473 Connect to device                            
+03:08:15.010 Connected                           OK       Connected to device successfully using Connected = True
+03:08:15.574 Connected                           OK       Disconnected from device successfully using Connected = False
+03:08:16.090 Connect                             OK       Connected to device successfully using Connect()
+03:08:16.090                                              
+03:08:16.094 Common Driver Methods                        
+03:08:16.094 InterfaceVersion                    OK       4
+03:08:16.097 Connected                           OK       True
+03:08:16.113 Description                         OK       PrimaLuceLab ARCO rotator plugged into the ESATTO (/dev/ttyUSB0), SN ARCO20001
+03:08:16.116 DriverInfo                          OK       AlpacaCore PrimaLuceLab ARCO Rotator Driver
+03:08:16.119 DriverVersion                       OK       7.0.0~beta2
+03:08:16.122 Name                                OK       PrimaLuceLab ARCO
+03:08:16.122                                              
+03:08:16.134 SupportedActions                    OK       Driver returned an empty action list
+03:08:16.135 Action                              INFO     Conform cannot test the Action method
+03:08:16.135                                              
+03:08:16.183 DeviceState                         OK       Received 4 operational state properties.
+03:08:16.185 DeviceState                         OK         IsMoving = False
+03:08:16.185 DeviceState                         OK         MechanicalPosition = 269.8504
+03:08:16.185 DeviceState                         OK         Position = 269.8504
+03:08:16.186 DeviceState                         OK         TimeStamp = 12/13/2026 03:08:16
+03:08:16.197 DeviceState                         OK       Found all expected operational properties
+03:08:16.197                                              
+03:08:16.198 Can Properties                               
+03:08:16.200 CanReverse                          OK       True
+03:08:16.201                                              
+03:08:16.201 Pre-run Checks                               
+03:08:16.285 Pre-run Check                       OK       Rotator is stationary
+03:08:16.296 Pre-run Check                       OK       Rotator initial position: 269.8504
+03:08:16.300 Pre-run Check                       OK       Rotator initial mechanical position: 269.8504, Initial sync offset: 0
+03:08:16.300                                              
+03:08:16.300 Properties                                   
+03:08:16.303 IsMoving                            OK       False
+03:08:16.307 Position                            OK       269.8504
+03:08:16.310 TargetPosition                      OK       0
+03:08:16.313 StepSize                            OK       0.00027777778
+03:08:16.316 Reverse Read                        OK       False
+03:08:16.322 Reverse Write                       OK       Reverse state successfully changed and restored
+03:08:16.325 MechanicalPosition                  OK       269.8504
+03:08:16.325 MechanicalPosition                  INFO     Rotator sync offset: 0
+03:08:16.325                                              
+03:08:16.325 Methods                                      
+03:08:16.345 Halt                                OK       Halt command successful
+03:10:00.555 MoveAbsolute 45                     OK       Rotator is at the expected position: 45
+03:11:10.189 MoveAbsolute 135                    OK       Rotator is at the expected position: 135
+03:14:36.826 MoveAbsolute 225                    OK       Rotator is at the expected position: 225
+03:15:46.474 MoveAbsolute 315                    OK       Rotator is at the expected position: 315
+03:15:46.553 MoveAbsolute -405                   OK       Rotator is at the expected position: 315
+03:16:56.206 MoveAbsolute 405                    OK       Rotator is at the expected position: 45
+03:17:04.888 Move -10                            OK       Rotator is within 0.000)  degree of the expected position: 34.99998
+03:17:13.583 Move 10                             OK       Rotator is within 0.000)  degree of the expected position: 45
+03:17:45.263 Move -40                            OK       Rotator is within 0.000)  degree of the expected position: 4.99992
+03:18:16.464 Move 40                             OK       Rotator is within 0.000)  degree of the expected position: 44.99982
+03:19:56.646 Move 130                            OK       Rotator is within 0.000)  degree of the expected position: 174.99973
+03:21:36.835 Move -130                           OK       Rotator is within 0.000)  degree of the expected position: 44.99965
+03:21:49.526 Move -375                           OK       Rotator is within 0.000)  degree of the expected position: 29.99953
+03:22:02.224 Move 375                            OK       Rotator is within 0.000)  degree of the expected position: 44.99947
+03:22:02.308 MoveMechanical 45                   INFO     Rotator is 0.001 degrees from expected position: 44.99947
+03:23:12.025 MoveMechanical 135                  OK       Rotator is at the expected position: 135
+03:26:38.665 MoveMechanical 225                  OK       Rotator is at the expected position: 225
+03:27:48.311 MoveMechanical 315                  OK       Rotator is at the expected position: 315
+03:27:48.397 MoveMechanical -405                 OK       Rotator is at the expected position: 315
+03:28:58.039 MoveMechanical 405                  OK       Rotator is at the expected position: 45
+03:29:33.673 Sync 90                             OK       Rotator is at the expected position: 90
+03:29:33.714 Sync                                OK       Synced OK
+03:29:33.716 Sync                                OK       Rotator Position has synced to 90 OK.
+03:29:33.802 Sync 90                             OK       Rotator is at the expected position: 90
+03:29:33.853 Sync                                OK       Synced OK
+03:29:33.855 Sync                                OK       Rotator Position has synced to 120 OK.
+03:29:33.940 Sync 90                             OK       Rotator is at the expected position: 90
+03:29:33.993 Sync                                OK       Synced OK
+03:29:33.996 Sync                                OK       Rotator Position has synced to 60 OK.
+03:30:43.638 Sync 0                              OK       Rotator is at the expected position: 0
+03:30:43.682 Sync                                OK       Synced OK
+03:30:43.685 Sync                                OK       Rotator Position has synced to 0 OK.
+03:30:43.764 Sync 0                              OK       Rotator is at the expected position: 0
+03:30:43.813 Sync                                OK       Synced OK
+03:30:43.814 Sync                                OK       Rotator Position has synced to 30 OK.
+03:30:43.902 Sync 0                              OK       Rotator is at the expected position: 0
+03:30:43.951 Sync                                OK       Synced OK
+03:30:43.953 Sync                                OK       Rotator Position has synced to 330 OK.
+03:30:43.953                                              
+03:30:43.953 Post-run Checks                              
+03:30:43.955 Post-run Check                      OK       Current position: 330
+03:30:43.956 Post-run Check                      OK       Current mechanical position: 0
+03:30:43.960 Post-run Check                      OK       New sync position: 0
+03:30:44.008 Post-run Check                      OK       Completed Sync (0 degrees) from position: 330 to 0
+03:30:44.014 Post-run Check                      OK       New current position: 0
+03:31:53.696 Post-run Check                      OK       Rotator starting position successfully restored to 269.8504
+03:31:53.697                                              
+03:31:53.697 Disconnect from device                       
+03:31:54.227 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+03:31:54.228                                              
+03:31:54.229 Conformance test has finished                
+03:31:54.229                                              
+03:31:54.229 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+03:31:54.229                                     
+03:31:54.229 Timing Summary                               See Help for further information.
+03:31:54.230 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+03:31:54.230 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+03:31:54.230 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+03:31:54.230 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+03:31:54.230                                              
+03:31:54.231 Connect                                      At 03:08:15.579 Connect                  0.004 seconds. ✓ (STANDARD)
+03:31:54.231 InterfaceVersion                             At 03:08:16.094 InterfaceVersion         0.000 seconds. ✓ (FAST)
+03:31:54.231 Connected                                    At 03:08:16.097 Connected                0.003 seconds. ✓ (FAST)
+03:31:54.231 Description                                  At 03:08:16.113 Description              0.013 seconds. ✓ (FAST)
+03:31:54.231 DriverInfo                                   At 03:08:16.116 DriverInfo               0.003 seconds. ✓ (FAST)
+03:31:54.231 DriverVersion                                At 03:08:16.119 DriverVersion            0.003 seconds. ✓ (FAST)
+03:31:54.232 Name                                         At 03:08:16.122 Name                     0.003 seconds. ✓ (FAST)
+03:31:54.232 SupportedActions                             At 03:08:16.134 SupportedActions         0.012 seconds. ✓ (FAST)
+03:31:54.232 DeviceState                                  At 03:08:16.183 DeviceState              0.048 seconds. ✓ (FAST)
+03:31:54.232 CanReverse                                   At 03:08:16.200 CanReverse               0.003 seconds. ✓ (FAST)
+03:31:54.232 Position                                     At 03:08:16.306 Position                 0.003 seconds. ✓ (FAST)
+03:31:54.232 TargetPosition                               At 03:08:16.310 TargetPosition           0.003 seconds. ✓ (FAST)
+03:31:54.233 StepSize                                     At 03:08:16.313 StepSize                 0.003 seconds. ✓ (FAST)
+03:31:54.233 Reverse                                      At 03:08:16.315 Reverse                  0.002 seconds. ✓ (FAST)
+03:31:54.233 Reverse                                      At 03:08:16.325 Reverse                  0.003 seconds. ✓ (STANDARD)
+03:31:54.233 MoveAbsolute 45                              At 03:08:16.439 MoveAbsolute 45          0.032 seconds. ✓ (STANDARD)
+03:31:54.233 MoveAbsolute 135                             At 03:10:00.594 MoveAbsolute 135         0.033 seconds. ✓ (STANDARD)
+03:31:54.233 MoveAbsolute 225                             At 03:11:10.225 MoveAbsolute 225         0.032 seconds. ✓ (STANDARD)
+03:31:54.234 MoveAbsolute 315                             At 03:14:36.867 MoveAbsolute 315         0.033 seconds. ✓ (STANDARD)
+03:31:54.234 MoveAbsolute -405                            At 03:15:46.511 MoveAbsolute -405        0.032 seconds. ✓ (STANDARD)
+03:31:54.234 MoveAbsolute 405                             At 03:15:46.595 MoveAbsolute 405         0.038 seconds. ✓ (STANDARD)
+03:31:54.234 Move -10                                     At 03:16:56.304 Move -10                 0.092 seconds. ✓ (STANDARD)
+03:31:54.234 Move 10                                      At 03:17:04.974 Move 10                  0.077 seconds. ✓ (STANDARD)
+03:31:54.234 Move -40                                     At 03:17:13.666 Move -40                 0.073 seconds. ✓ (STANDARD)
+03:31:54.234 Move 40                                      At 03:17:45.371 Move 40                  0.099 seconds. ✓ (STANDARD)
+03:31:54.235 Move 130                                     At 03:18:16.546 Move 130                 0.073 seconds. ✓ (STANDARD)
+03:31:54.235 Move -130                                    At 03:19:56.745 Move -130                0.087 seconds. ✓ (STANDARD)
+03:31:54.235 Move -375                                    At 03:21:36.939 Move -375                0.095 seconds. ✓ (STANDARD)
+03:31:54.235 Move 375                                     At 03:21:49.613 Move 375                 0.079 seconds. ✓ (STANDARD)
+03:31:54.235 MoveMechanical 45                            At 03:22:02.257 MoveMechanical 45        0.025 seconds. ✓ (STANDARD)
+03:31:54.235 MoveMechanical 135                           At 03:22:02.427 MoveMechanical 135       0.115 seconds. ✓ (STANDARD)
+03:31:54.236 MoveMechanical 225                           At 03:23:12.070 MoveMechanical 225       0.035 seconds. ✓ (STANDARD)
+03:31:54.236 MoveMechanical 315                           At 03:26:38.703 MoveMechanical 315       0.031 seconds. ✓ (STANDARD)
+03:31:54.236 MoveMechanical -405                          At 03:27:48.351 MoveMechanical -405      0.031 seconds. ✓ (STANDARD)
+03:31:54.236 MoveMechanical 405                           At 03:27:48.437 MoveMechanical 405       0.036 seconds. ✓ (STANDARD)
+03:31:54.236 Sync 90                                      At 03:28:58.076 Sync 90                  0.031 seconds. ✓ (STANDARD)
+03:31:54.236 Sync 90                                      At 03:29:33.752 Sync 90                  0.032 seconds. ✓ (STANDARD)
+03:31:54.236 Sync 90                                      At 03:29:33.890 Sync 90                  0.029 seconds. ✓ (STANDARD)
+03:31:54.237 Sync 0                                       At 03:29:34.028 Sync 0                   0.026 seconds. ✓ (STANDARD)
+03:31:54.237 Sync 0                                       At 03:30:43.713 Sync 0                   0.023 seconds. ✓ (STANDARD)
+03:31:54.237 Sync 0                                       At 03:30:43.852 Sync 0                   0.034 seconds. ✓ (STANDARD)
+03:31:54.237 Disconnect                                   At 03:31:53.712 Disconnect               0.009 seconds. ✓ (STANDARD)
+03:31:54.237                                              
+03:31:54.237 Congratulations, all members returned within their target response times!!          
