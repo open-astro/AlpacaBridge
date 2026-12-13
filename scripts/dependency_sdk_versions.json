@@ -21,6 +21,7 @@
     "AlpacaCore/external/Losmandy",
     "AlpacaCore/external/OnStep",
     "AlpacaCore/external/PrimaLuceLab",
+    "AlpacaCore/external/RainbowAstro",
     "AlpacaCore/external/SVBONY-SV241",
     "AlpacaCore/external/SynScan",
     "AlpacaCore/external/WandererAstro",
@@ -60,6 +61,9 @@
     {"name": "ascom-alpaca-api-reference", "check": {"provider": "hash", "url": "https://ascom-standards.org/AlpacaDeveloper/ASCOMAlpacaAPIReference.html"}, "baseline": "4e006dfd8956a2a4bf96eb63453adb70270a7b4278d2c166f37102018183299b", "path": ".claude/skills/ascom-alpaca-protocol/references/version-and-sources.md"},
     {"name": "indi-onstep", "check": {"provider": "github-file", "repo": "indilib/indi", "file": "drivers/telescope/lx200_OnStep.cpp"}, "baseline": "bf9abb7e0b34bb66bf9f48c4efc63041810a370a"},
     {"name": "onstepx-command-reference", "check": {"provider": "github-file", "repo": "hjd1964/OnStepX", "file": "docs/reference/COMMAND_REFERENCE.md"}, "baseline": "181e26dae21b7693122e745ec1f138301cf170c5", "path": "AlpacaCore/external/OnStep/COMMAND_REFERENCE.md"},
+    {"name": "rainbowastro-ascom-driver", "check": {"provider": "page", "url": "https://www.rainbowastro.com/software-2/", "pattern": "V (\\d+\\.\\d+\\.\\d+)<br"}, "baseline": "2.1.2", "path": "AlpacaCore/external/RainbowAstro/RST-protocol.md", "note": "The HUBO-i ASCOM driver the protocol summary was recovered from (V2.1.2). A new version means: review its changes against AlpacaCore/external/RainbowAstro/RST-protocol.md and the driver, then set the baseline."},
+    {"name": "rainbowastro-protocol-pdf", "check": {"provider": "github-file", "repo": "indigo-astronomy/indigo", "file": "indigo_drivers/mount_rainbow/RainbowAstro_200629.pdf"}, "baseline": "88f5d592d10aa79c6fe6dd8b23dbe09f2c83169c", "path": "AlpacaCore/external/RainbowAstro/RST-protocol.md"},
+    {"name": "indi-rainbow", "check": {"provider": "github-file", "repo": "indilib/indi", "file": "drivers/telescope/rainbow.cpp"}, "baseline": "bf9abb7e0b34bb66bf9f48c4efc63041810a370a"},
     {"name": "gphoto2-cli", "check": {"provider": "github-release", "repo": "gphoto/gphoto2"}, "baseline": "2.5.32"}
   ],
   "no_upstream": [
@@ -80,6 +84,7 @@
     "playerone": {"tracked": ["playerone-camera-sdk", "playerone-filterwheel-sdk"]},
     "primalucelab": {"tracked": ["indi-primaluca-commandset", "indi-esatto-arco", "indi-alto", "indi-giotto"]},
     "qhy": {"tracked": ["qhy-sdk"]},
+    "rainbowastro": {"tracked": ["rainbowastro-ascom-driver", "rainbowastro-protocol-pdf", "indi-rainbow"]},
     "remotealpaca": {"tracked": ["ascom-alpaca-device-api", "ascom-alpaca-api-reference"]},
     "skywatcher": {"tracked": ["skywatcher-motor-controller-command-set"]},
     "svbony": {"tracked": ["svbony-camera-sdk"]},

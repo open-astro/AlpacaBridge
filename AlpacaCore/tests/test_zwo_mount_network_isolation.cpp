@@ -565,6 +565,9 @@ TEST_CASE("ZWO mount network - waiting explicit entry refuses an Auto winner", "
     const auto start = std::chrono::steady_clock::now();
     CHECK_FALSE(explicit_link.connect(network_info("localhost", server.port())));
     CHECK(std::chrono::steady_clock::now() - start < 500ms);
+    // The holder may be another vendor's entry since the claim is shared (util/network_endpoint_claim.h).
+    CHECK(explicit_link.last_connect_error() ==
+          "ZWO mount network endpoint is held by another entry on this server or a discovery probe");
     CHECK(automatic.get_mount_info() == "AM5");
     CHECK(server.accepted_connections() == 2);
 }

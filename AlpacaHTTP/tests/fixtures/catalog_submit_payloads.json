@@ -172,6 +172,12 @@
     "filled": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "qhy", "connectionType": "auto", "focuserIndex": 27, "maxStep": 27, "speed": 1, "reverse": true, "temperatureSource": "external", "holdForce": true, "holdIhold": 27.5, "holdIrun": 27.5},
     "connectionType=serial": {"deviceType": "focuser", "deviceNumber": 2, "vendor": "qhy", "connectionType": "serial", "portPath": "  Example  ", "maxStep": 27, "speed": 1, "reverse": true, "temperatureSource": "external", "holdForce": true, "holdIhold": 27.5, "holdIrun": 27.5}
   },
+  "rainbowastro/telescope": {
+    "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "auto", "model": "RST-135"},
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "auto", "model": "RST-135", "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275},
+    "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "serial", "portPath": "Example", "model": "RST-135", "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275},
+    "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "network", "host": "Example", "tcpPort": 27, "model": "RST-135", "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275}
+  },
   "remotealpaca/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},
     "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "Example", "upstreamPort": 27.5, "upstreamDeviceNumber": 27.5, "pollPeriodSeconds": 27.5}

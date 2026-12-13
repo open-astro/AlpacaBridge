@@ -271,6 +271,7 @@ const MANUAL_FIELDS = [
     'bisque-aperture-diameter', 'bisque-focal-length',
     'celestron-aperture-diameter', 'celestron-focal-length',
     'onstep-aperture-diameter', 'onstep-focal-length',
+    'rainbowastro-aperture-diameter', 'rainbowastro-focal-length',
     'skywatcher-aperture-diameter', 'skywatcher-focal-length',
     'synscan-aperture-diameter', 'synscan-focal-length',
     'zwo-mount-aperture-diameter', 'zwo-mount-focal-length',

@@ -60,11 +60,12 @@ vendor-agnostic; do them in the driver from the start.
   50 ms, and the driver throws `connect_cancel_message("<device>")` ("<device> connection
   cancelled by Disconnect"). It reaches the lookup and the connect only: handshake reads keep
   their own timeouts. A flag, not a callback or a virtual (decision 0013 rule 5); a driver that
-  does not read it is unaffected. All seven mount drivers (Bisque, Celestron NexStar and CGX,
-  iOptron, OnStep, SynScan, ZWO) pass it.
+  does not read it is unaffected. Eight mount drivers (Bisque, Celestron NexStar and CGX,
+  iOptron, OnStep, Rainbow Astro, SynScan, ZWO) pass it; the Sky-Watcher driver and the
+  remotealpaca telescope proxy do not.
 - **Operation task threads: use the slot where a driver has adopted it.** The Celestron
   (NexStar and CGX), SynScan, Sky-Watcher and iOptron telescope drivers, the Bisque telescope's pulse guide, the OnStep
-  telescope's MoveAxis re-send (#1378), Park/FindHome tail (#1430), status poll (#1783; its slot is `util::PolledState`'s since #2495) and pulse-end tick (`pulse_measurement_`, a one-shot measurement slot that publishes through the module), the ZWO telescope's GOTO setup, pulse drain, disconnect teardown, telemetry poll (#1918) and host clock re-sync (#2419), the OnStep, Celestron NexStar and SynScan host clock re-syncs (#2419), the ZWO camera's pulse-guide turn-off (#1667), the QHY camera's temperature, telemetry, cooler-off and pulse-guide bodies (#1736), the SVBONY camera's pulse drain (#2735), and the Gemini focuser and flat panel run their operation bodies (async slew,
+  telescope's MoveAxis re-send (#1378), Park/FindHome tail (#1430), status poll (#1783; its slot is `util::PolledState`'s since #2495) and pulse-end tick (`pulse_measurement_`, a one-shot measurement slot that publishes through the module), the ZWO telescope's GOTO setup, pulse drain, disconnect teardown, telemetry poll (#1918) and host clock re-sync (#2419), the OnStep, Celestron NexStar and SynScan host clock re-syncs (#2419), the Rainbow Astro telescope's motion, pulse-end, stop-verify and host clock re-sync bodies, the ZWO camera's pulse-guide turn-off (#1667), the QHY camera's temperature, telemetry, cooler-off and pulse-guide bodies (#1736), the SVBONY camera's pulse drain (#2735), and the Gemini focuser and flat panel run their operation bodies (async slew,
   park, home, pulse-guide timer, slew-completion tail, move re-send) in a `util::AsyncOperation` slot
   (`AlpacaCore/include/alpacacore/util/async_operation.h`, [decision 0006](../../docs/decisions/0006-async-operation-ownership.md)).
   The slot owns thread start, reaping of replaced bodies, cancelled-vs-superseded stop
