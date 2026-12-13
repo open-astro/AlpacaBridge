@@ -339,6 +339,48 @@ jobs:
           path: ~/.cache/ccache
           key: ccache-nightly-sanitizers-${{ github.sha }}
 
+  mount-sequences:
+    name: Replayable ZWO AM sequences (arm64)
+    # Like fuzz-request, run even when main has not moved. This does not gate publication.
+    needs: check
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    timeout-minutes: 60
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git python3 g++ cmake ninja-build pkg-config catch2 \
+            libusb-1.0-0-dev libudev-dev libgpiod-dev nlohmann-json3-dev
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the ZWO tests
+        run: |
+          cmake -G Ninja -S AlpacaCore -B AlpacaCore/build-nightly \
+            -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_ZWO=ON -DALPACACORE_BUILD_TESTS=ON
+          cmake --build AlpacaCore/build-nightly --target alpacacore_tests --parallel 4
+
+      - name: Run 128 fresh seeds and shrink the first failure
+        timeout-minutes: 40
+        run: |
+          python3 -m doctest scripts/nightly_mount_sequences.py
+          python3 scripts/nightly_mount_sequences.py AlpacaCore/build-nightly/tests/alpacacore_tests \
+            --output "$RUNNER_TEMP/failure.json"
+
+      - name: Upload the seed and replay steps
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: zwo-am-sequence
+          path: ${{ runner.temp }}/failure.json
+          if-no-files-found: warn
+          retention-days: 14
+
   fuzz-request:
     name: Fuzz ${{ matrix.target }} (arm64)
     # Run even when the check job finds that main has not moved.

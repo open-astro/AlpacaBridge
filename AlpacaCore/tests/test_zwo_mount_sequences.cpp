@@ -18,10 +18,17 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <iterator>
+#include <optional>
 #include <random>
+#include <semaphore>
+#include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -51,19 +58,53 @@ bool moving(const State& s) { return slewing(s) || s.pulse_active; }
 // Draw from commands that make sense at each boundary, including refusals. An ignored stop is followed by a
 // working abort so the next step can read Slewing normally. Pulses alone are not slews.
 enum class Step { GoTo, Jog, Pulse, Park, Unpark, Abort, IgnoreStop, Reconnect };
-Step next_step(const State& s, bool failed_stop, std::mt19937& random) {
-    if (failed_stop || s.pulse_active) return Step::Abort;
-    if (s.parked) {
-        constexpr Step parked[] = {Step::Jog, Step::Pulse, Step::Reconnect, Step::Unpark, Step::Unpark};
-        return parked[random() % std::size(parked)];
+std::span<const Step> choices(const State& s, bool failed_stop) {
+    static constexpr Step abort[] = {Step::Abort};
+    static constexpr Step parked[] = {Step::Jog, Step::Pulse, Step::Reconnect, Step::Unpark, Step::Unpark};
+    static constexpr Step slewing[] = {Step::Pulse, Step::Abort};
+    static constexpr Step jogging[] = {Step::IgnoreStop, Step::Pulse, Step::Abort, Step::Park};
+    static constexpr Step idle[] = {Step::GoTo, Step::Jog, Step::Pulse, Step::Park, Step::Reconnect};
+    if (failed_stop || s.pulse_active) return abort;
+    if (s.parked) return parked;
+    if (s.slewing) return slewing;
+    if (s.axis_moving[0] || s.axis_moving[1]) return jogging;
+    return idle;
+}
+
+struct Command {
+    Step step;
+    int axis;
+    int direction;
+
+    std::string text() const {
+        constexpr const char* names[] = {
+            "GoTo",     "MoveAxis", "PulseGuide", "Park", "Unpark", "AbortSlew", "AbortSlew (ignored, lost status)",
+            "Reconnect"};
+        std::string name = names[static_cast<int>(step)];
+        if (step == Step::Jog) name += " axis=" + std::to_string(axis);
+        if (step == Step::Pulse) name += " direction=" + std::to_string(direction);
+        return name;
     }
-    if (s.slewing) return random() % 2 ? Step::Abort : Step::Pulse;
-    if (s.axis_moving[0] || s.axis_moving[1]) {
-        constexpr Step jogging[] = {Step::IgnoreStop, Step::Pulse, Step::Abort, Step::Park};
-        return jogging[random() % std::size(jogging)];
+};
+
+Command draw(const State& before, bool failed_stop, std::mt19937& random, const std::string& replay) {
+    const auto allowed = choices(before, failed_stop);
+    if (replay.empty()) {
+        const auto step = allowed.size() == 1 ? allowed.front() : allowed[random() % allowed.size()];
+        const int axis = before.axis_moving[0] ? 0 : before.axis_moving[1] ? 1 : static_cast<int>(random() % 2);
+        const int direction = (axis == 0 ? 2 : 0) + static_cast<int>(random() % 2);
+        return {step, axis, direction};
     }
-    constexpr Step idle[] = {Step::GoTo, Step::Jog, Step::Pulse, Step::Park, Step::Reconnect};
-    return idle[random() % std::size(idle)];
+    // A deletion can make the next command illegal. Only accept steps the generator could draw here.
+    for (auto step : allowed) {
+        for (int direction = 0; direction < 4; ++direction) {
+            const int axis = direction < 2 ? 1 : 0;
+            const Command candidate{step, axis, direction};
+            if (!before.axis_moving[1 - axis] && candidate.text() == replay) return candidate;
+        }
+    }
+    FAIL("Invalid replay step: " << replay);
+    return {};  // Catch2 does not mark FAIL as noreturn.
 }
 
 enum class Fault { Lost, Late, Cut, Repeated, Drop };
@@ -138,30 +179,59 @@ void run_sequence(unsigned seed) {
     info.host = "127.0.0.1";
     info.tcp_port = mount.port();
     info.response_timeout_ms = 800;  // Above the 600 ms late-reply fence, below the delayed reply.
+    std::binary_semaphore goto_returned{0};
     auto driver = zwo::create_zwo_telescope_with_site(0, info, config.latitude_degrees, config.longitude_degrees, 42.0,
                                                       false, clock);
+    zwo::set_goto_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&goto_returned, body = std::move(body)] {
+            body();
+            goto_returned.release();
+        });
+    });
     REQUIRE(connect_and_park(*driver, clock, kBound));
 
+    const char* steps = std::getenv("ZWO_AM_STEPS");
+    if (steps) REQUIRE(*steps != '\0');
+    std::istringstream input(steps ? steps : "");
     bool failed_stop = false;
     std::string history;
     for (std::size_t i = 0; i < 18; ++i) {
         const auto before = model.state();
-        const Step step = next_step(before, failed_stop, random);
-        const int axis = before.axis_moving[0] ? 0 : before.axis_moving[1] ? 1 : static_cast<int>(random() % 2);
-        const int direction = (axis == 0 ? 2 : 0) + static_cast<int>(random() % 2);
-        constexpr const char* names[] = {
-            "GoTo",     "MoveAxis", "PulseGuide", "Park", "Unpark", "AbortSlew", "AbortSlew (ignored, lost status)",
-            "Reconnect"};
-        history += "\n" + std::to_string(i + 1) + " " + names[static_cast<int>(step)];
-        if (step == Step::Jog) history += " axis=" + std::to_string(axis);
-        if (step == Step::Pulse) history += " direction=" + std::to_string(direction);
+        std::string line;
+        if (steps && !std::getline(input, line)) return;
+        constexpr std::string_view marker = " fault=";
+        const auto suffix = line.find(marker);
+        const auto action = line.substr(0, suffix);
+        if (steps) REQUIRE_FALSE(action.empty());
+        const auto command = draw(before, failed_stop, random, action);
+        const auto [step, axis, direction] = command;
+        history += "\n" + std::to_string(i + 1) + " " + command.text();
+        // A live pulse pauses polling. A failed stop needs its retry before another fault.
+        const bool pulse = step == Step::Pulse && !before.parked && !slewing(before);
+        const bool eligible = step != Step::IgnoreStop && !pulse;
+        std::optional<Fault> fault;
+        constexpr std::string_view labels[] = {"lost", "late", "cut", "repeated", "drop"};
+        if (suffix != std::string::npos) {
+            REQUIRE(eligible);
+            const auto name = line.substr(suffix + marker.size());
+            const auto found = std::find(std::begin(labels), std::end(labels), name);
+            REQUIRE(found != std::end(labels));
+            fault = static_cast<Fault>(found - std::begin(labels));
+        } else if (!steps && eligible && injected < std::size(faults) && i >= next_fault) {
+            fault = faults[injected++];
+            next_fault = fault_step();
+        }
+        if (fault) history += " fault=" + std::string(labels[static_cast<int>(*fault)]);
         INFO(history);
 
         switch (step) {
             case Step::GoTo:
                 // Always above the horizon at the model site and far enough away to observe motion.
                 driver->slew_to_coordinates_async(model.lst_hours(), before.dec_degrees < -60 ? -50 : -75);
-                REQUIRE(wait_until([&] { return model.slewing(); }, kBound));
+                // The model moves before the :MS reply reaches the driver. Wait for dispatch to resume polling
+                // before advancing the clock or injecting a fault into the next poll.
+                REQUIRE(goto_returned.try_acquire_for(kBound));
+                REQUIRE(model.slewing());
                 REQUIRE(driver->get_slewing());
                 break;
             case Step::Jog:
@@ -175,8 +245,13 @@ void run_sequence(unsigned seed) {
                 break;
             case Step::Pulse:
                 if (before.parked || slewing(before)) {
-                    require_alpaca_error([&] { driver->pulse_guide(direction, 500); },
-                                         before.parked ? error::InvalidWhileParked : error::InvalidOperation);
+                    // Distinct assertions keep a shrink from substituting a different refusal.
+                    const auto code = alpacacore::test::error_code_of([&] { driver->pulse_guide(direction, 500); });
+                    if (before.parked) {
+                        REQUIRE(code == error::InvalidWhileParked);
+                    } else {
+                        REQUIRE(code == error::InvalidOperation);
+                    }
                 } else {
                     driver->pulse_guide(direction, 500);
                     REQUIRE(wait_until([&] { return model.pulse_active(); }, kBound));
@@ -225,17 +300,10 @@ void run_sequence(unsigned seed) {
 
         // Let the model move and the telemetry poll run between commands.
         tick(clock, 250ms, kBound);
-        // A pulse pauses polling. Let its abort or a failed stop's retry run before the next fault.
-        if (injected < std::size(faults) && i >= next_fault && !failed_stop && !model.pulse_active()) {
-            const auto fault = faults[injected++];
-            constexpr const char* labels[] = {"lost", "late", "cut", "repeated", "drop"};
-            const auto label = labels[static_cast<int>(fault)];
-            history += " fault=" + std::string(label);
-            INFO("fault=" << label);
+        if (fault) {
             const bool reported = driver->get_slewing();  // A drop must not hide a failed retry.
             if (slewing(model.state())) REQUIRE(reported);
-            inject_fault(fault, mount, clock, *driver);
-            next_fault = fault_step();
+            inject_fault(*fault, mount, clock, *driver);
         }
         REQUIRE(clock.now().time_since_epoch() <= 3min);
         const auto after = model.state();
@@ -256,7 +324,10 @@ void run_sequence(unsigned seed) {
             if (slewing(after)) REQUIRE(reported);
         }
     }
-    REQUIRE(injected == std::size(faults));
+    if (steps)
+        REQUIRE(input.peek() == std::char_traits<char>::eof());
+    else
+        REQUIRE(injected == std::size(faults));
 }
 }  // namespace
 
