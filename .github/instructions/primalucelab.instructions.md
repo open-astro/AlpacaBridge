@@ -48,7 +48,8 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   ESATTO 3.5" LP 0.010547 microns) and is `PropertyNotImplemented` for any other model, the 2" LP and the SESTO SENSO
   3 included (the vendor driver answers 0). `Temperature` is the external probe (`EXT_T`, `NC` or below -120 is none),
   else the motor's `NTC_T`, cached 2 s. Calibration, backlash, temperature compensation and the LED dimmer are never
-  sent.
+  sent. A move that follows an arrival the driver saw goes out no sooner than 250 ms after it: a SESTO SENSO 3 SC
+  ran a `GOTO` sent 14 ms after arriving at its final-approach creep speed (#3600).
 - **ARCO**: the refusal for a disabled ARCO port (`ARCO` 0) is the rotator's; INDI enables it, this driver does not.
   `POSITION_DEG` is the ARCO's own frame, -180..+180, positive counter-clockwise from behind; `MechanicalPosition` is
   it wrapped to 0..360. **The ARCO's frame is never moved**: `SYNC_POS` is not sent (Sync is a decision 0008 offset
