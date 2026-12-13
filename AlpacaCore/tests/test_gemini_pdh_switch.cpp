@@ -1909,6 +1909,7 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     FakeGeminiPdh other;          // another kind of device holds it
     FakeGeminiPdh pulled;         // unplugged while the probe waits for its reply
     FakeGeminiPdh not_candidate;  // a raw node with no USB descriptor
+    FakeGeminiPdh other_vendor;
     FakeGeminiPdh high_port;
     std::atomic<int> rejected_box_warnings{0};
     std::atomic<bool> wrong_tag{false};
@@ -1942,6 +1943,7 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     tree.add_linked_port("ttyUSB0", found_raw.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB1", found_by_id.slave_path(), "1a86", "", "USB Serial");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
+    tree.add_linked_port("ttyACM1", other_vendor.slave_path(), "2341", "Arduino", "Mega 2560");
     tree.add_linked_port("ttyUSB10", high_port.slave_path(), "1a86", "", "USB Serial");
 
     gemini::GeminiPdhProtocolWrapper holder(alpacacore::util::default_task_clock());
@@ -1975,6 +1977,7 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     CHECK(sibling.count(">H#") == 1);      // the holder's own handshake only
     CHECK(other.count(">H#") == 0);
     CHECK(not_candidate.count(">H#") == 0);
+    CHECK(other_vendor.count(">H#") == 0);
     holder.disconnect();
 }
 

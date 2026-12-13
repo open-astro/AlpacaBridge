@@ -364,6 +364,7 @@ std::vector<GeminiPdhPortInfo> enumerate_gemini_pdh_ports(const catalog::Attache
     auto ports = util::scan_serial_ports<bool>(
         roots, {kSerialOwner, gemini_pdh_usb_tokens(), matches, "a Power & Data Hubs Advanced 3", identify, "Gemini"});
     std::vector<GeminiPdhPortInfo> results;
+    results.reserve(ports.size());
     for (auto& port : ports) {
         results.push_back({std::move(port.path), std::move(port.by_id_name)});
     }

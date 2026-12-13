@@ -966,6 +966,7 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     alpacacore::test::FakeGeminiFocuser other;          // another kind of device holds it
     alpacacore::test::FakeGeminiFocuser pulled;         // unplugged while the probe waits for the boot
     alpacacore::test::FakeGeminiFocuser not_candidate;  // a raw node with no USB descriptor
+    alpacacore::test::FakeGeminiFocuser other_vendor;
     garbage.set_reply_override(":03#", "F0#");
     found_raw.set_reply_override(":03#", "F12345#");  // The probe parses only its first five bytes.
     struct termios before_probe {};
@@ -984,6 +985,7 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     tree.add_linked_port("ttyUSB0", found_raw.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB1", found_by_id.slave_path(), "1a86", "", "USB Serial");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
+    tree.add_linked_port("ttyACM1", other_vendor.slave_path(), "2341", "Arduino", "Mega 2560");
     alpacacore::test::FakeGeminiFocuser raw_nine;
     alpacacore::test::FakeGeminiFocuser raw_ten;
     tree.add_linked_port("ttyUSB9", raw_nine.slave_path(), "1a86", "", "USB Serial");
@@ -1066,6 +1068,7 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     CHECK(sibling.count(":03#") == 1);      // the holder's own handshake only
     CHECK(other.count(":03#") == 0);
     CHECK(not_candidate.count(":03#") == 0);
+    CHECK(other_vendor.count(":03#") == 0);
     CHECK(found_raw.count(":03#") == 1);  // not through its FTDI-named by-id link
     holder.disconnect();
 }

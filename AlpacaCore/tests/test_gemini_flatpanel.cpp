@@ -1607,6 +1607,7 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     alpacacore::test::FakeGeminiFlatPanel other;        // another kind of device holds it
     alpacacore::test::FakeGeminiFlatPanel pulled;       // unplugged while the probe waits for the boot
     alpacacore::test::FakeGeminiFlatPanel not_candidate;
+    alpacacore::test::FakeGeminiFlatPanel other_vendor;
     garbage.set_reply_override(">H#", "*XNotAPanel#");
 
     tree.add_by_id_link("usb-1a86_USB_Serial_B-if00-port0", (tree.dev() / "gone").string());
@@ -1619,6 +1620,7 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     tree.add_linked_port("ttyACM0", found_by_id.slave_path(), "303a", "", "USB JTAG/serial debug unit");
     tree.add_linked_port("ttyUSB1", found_raw.slave_path(), "1a86", "", "USB Serial");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
+    tree.add_linked_port("ttyACM1", other_vendor.slave_path(), "2341", "Arduino", "Mega 2560");
 
     gemini::GeminiFlatPanelProtocolWrapper holder;
     REQUIRE(holder.connect(panel_config(sibling.slave_path(), gemini::FlatPanelModel::Pro)) == "107");
@@ -1666,6 +1668,7 @@ TEST_CASE("Gemini flat panel scan - by-id and raw nodes in order, a held port co
     CHECK(sibling.count(">H#") == 1);      // the holder's own handshake only
     CHECK(other.count(">H#") == 0);
     CHECK(not_candidate.count(">H#") == 0);
+    CHECK(other_vendor.count(">H#") == 0);
     holder.disconnect();
 }
 

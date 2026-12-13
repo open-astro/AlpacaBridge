@@ -267,6 +267,7 @@ std::vector<GeminiFlatPanelPortInfo> enumerate_gemini_flatpanel_ports(const cata
     auto ports =
         util::scan_serial_ports<bool>(roots, {kSerialOwner, by_id, matches, "a flat panel", identify, "Gemini"});
     std::vector<GeminiFlatPanelPortInfo> results;
+    results.reserve(ports.size());
     for (auto& port : ports) {
         results.push_back({std::move(port.path), std::move(port.by_id_name)});
     }

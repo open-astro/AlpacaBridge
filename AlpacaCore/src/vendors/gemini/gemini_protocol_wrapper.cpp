@@ -131,6 +131,7 @@ std::vector<GeminiPortInfo> enumerate_gemini_ports(const catalog::AttachedDevice
     auto ports = util::scan_serial_ports<int>(
         roots, {kSerialOwner, gemini_focuser_usb_tokens(), matches, "a focuser", identify, "Gemini"});
     std::vector<GeminiPortInfo> results;
+    results.reserve(ports.size());
     for (auto& port : ports) {
         if (port.info) {
             ALPACA_LOG_DEBUG("Gemini",
