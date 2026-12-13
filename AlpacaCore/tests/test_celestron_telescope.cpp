@@ -1211,7 +1211,7 @@ TEST_CASE("Celestron Telescope Driver - a refused PulseGuide chain start stops t
     info.type = cel::ConnectionType::Network;
     info.host = "127.0.0.1";
     info.tcp_port = server.port();
-    info.response_timeout_ms = 1000;
+    info.response_timeout_ms = 300;  // the unanswered stop waits it out (#3274)
     auto driver = cel::create_celestron_telescope(0, info);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
 
@@ -3955,6 +3955,9 @@ TEST_CASE("Celestron Telescope Driver - Tracking enabled with an uncached site w
     conn.type = alpacacore::vendor::celestron::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
+    // The connect's unanswered site read waits out the reply timeout: 3 s instead of the 5 s default, still well
+    // above the 2 s and 1 s holds below, which must be answered (#3274).
+    conn.response_timeout_ms = 3000;
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope_with_site(
         0, conn, std::nullopt, std::nullopt, 42.0, /*sync_time_on_connect=*/true,
         alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, rig.task_clock);
@@ -4529,9 +4532,10 @@ namespace {
 
 // A NexStar driver over the scripted FakeCelestronHandset (a CGX-L-class GEM, model 24, HC 5.35) on a fake task
 // clock nobody advances, so after the connect the status poll stays parked and only the case talks to the mount.
-// @p bus_filter returns true for a chunk the mount leaves unanswered.
+// @p bus_filter returns true for a chunk the mount leaves unanswered. A case whose filter leaves a read to its timeout
+// may pass a shorter @p response_timeout_ms, so each unanswered exchange costs less.
 struct HandsetRig {
-    explicit HandsetRig(std::function<bool(const std::string&)> bus_filter = {})
+    explicit HandsetRig(std::function<bool(const std::string&)> bus_filter = {}, int response_timeout_ms = 1000)
         : st(std::make_shared<alpacacore::test::FakeCelestronHandset>(
               clock, alpacacore::test::CelestronTracking::EqNorth, "12AB0500,20000500#")),
           server([this, filter = std::move(bus_filter)](const std::string& chunk) {
@@ -4543,7 +4547,7 @@ struct HandsetRig {
         info.type = cel::ConnectionType::Network;
         info.host = "127.0.0.1";
         info.tcp_port = server.port();
-        info.response_timeout_ms = 1000;
+        info.response_timeout_ms = response_timeout_ms;
         driver = cel::create_celestron_telescope_with_site(0, info, std::nullopt, std::nullopt, std::nullopt,
                                                            std::nullopt, cel::CelestronAlignmentSetting::Auto, clock);
     }
@@ -4655,11 +4659,13 @@ TEST_CASE("Celestron NexStar telescope - a bus with no autoguider port refuses g
 TEST_CASE("Celestron NexStar telescope - with no site from the mount the site members refuse or answer unknown",
           "[celestron][telescope][unit][fake]") {
     auto site_reads = std::make_shared<std::atomic<int>>(0);
-    HandsetRig rig([site_reads](const std::string& chunk) {
-        if (chunk != "w") return false;
-        site_reads->fetch_add(1);
-        return true;  // the site read gets no answer
-    });
+    HandsetRig rig(
+        [site_reads](const std::string& chunk) {
+            if (chunk != "w") return false;
+            site_reads->fetch_add(1);
+            return true;  // the site read gets no answer
+        },
+        300);  // two site reads wait out the reply timeout (#3274)
     rig.connect();
     REQUIRE(site_reads->load() == 1);  // the connect's read
     auto& d = *rig.driver;
@@ -4702,7 +4708,7 @@ TEST_CASE(
 
 TEST_CASE("Celestron NexStar telescope - a pier read that fails leaves the side unavailable",
           "[celestron][telescope][unit][fake]") {
-    HandsetRig rig([](const std::string& chunk) { return chunk == "p"; });
+    HandsetRig rig([](const std::string& chunk) { return chunk == "p"; }, 300);  // the pier read waits it out (#3274)
     rig.connect();
     try {
         (void)rig.driver->get_side_of_pier();
