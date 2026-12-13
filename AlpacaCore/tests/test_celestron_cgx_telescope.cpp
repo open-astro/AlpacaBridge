@@ -865,8 +865,11 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a stop retry does not wait for a
     // and never reopens the port or waits for the probe.
     auto probe = util::SerialPortClaim::acquire(path, util::SerialClaimKind::Probe, "Other probe");
     REQUIRE(probe);
-    auto release = std::async(std::launch::async, [&probe] {
-        std::this_thread::sleep_for(std::chrono::seconds(5));
+    // The probe lets go after 5 s, or as soon as the getter below has been timed (#3274): a call that waited for it
+    // still meets the whole 5 s.
+    std::promise<void> timed;
+    auto release = std::async(std::launch::async, [&probe, done = timed.get_future()] {
+        static_cast<void>(done.wait_for(std::chrono::seconds(5)));
         probe.release();
     });
     require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::NotConnected);
@@ -879,6 +882,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a stop retry does not wait for a
         // The link is gone, so the getter refuses; only its latency matters.
     }
     const auto elapsed = std::chrono::steady_clock::now() - started;
+    timed.set_value();
     CHECK(elapsed < std::chrono::seconds(2));
     release.get();
 }
@@ -910,8 +914,11 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a tracking rollback does not wai
     // port, so nothing waits for the probe.
     auto probe = util::SerialPortClaim::acquire(path, util::SerialClaimKind::Probe, "Other probe");
     REQUIRE(probe);
-    auto release = std::async(std::launch::async, [&probe] {
-        std::this_thread::sleep_for(std::chrono::seconds(5));
+    // The probe lets go after 5 s, or as soon as the getter below has been timed (#3274): a call that waited for it
+    // still meets the whole 5 s.
+    std::promise<void> timed;
+    auto release = std::async(std::launch::async, [&probe, done = timed.get_future()] {
+        static_cast<void>(done.wait_for(std::chrono::seconds(5)));
         probe.release();
     });
     auto write = std::async(std::launch::async, [&driver] {
@@ -930,6 +937,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a tracking rollback does not wai
         // The link is gone, so the getter refuses; only its latency matters.
     }
     const auto elapsed = std::chrono::steady_clock::now() - started;
+    timed.set_value();
     CHECK(elapsed < std::chrono::seconds(2));
     write.get();
     release.get();
