@@ -56,7 +56,8 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   put it), and neither is `REVERSE` (INDI: the native reverse "has some bugs"); Reverse mirrors the angle in the
   driver and is kept across a reconnect, not a restart. A move is sent as the frame angle inside -180..+180, so it
   never turns through the stop. `StepSize` is 1 arcsec (the product page).
-- **ARCO moves**: IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
+- **ARCO moves**: the ARCO answers `MOVE_ABS {"DEG":d}` with `{"MOT2":{"DEG":"done"}}`, one level short of the
+  request; the transport's late-reply filter takes a reply that leaves out a level as this request's (#3598). IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
   (INDI's start grace), and a move that stops more than 0.01 deg off target reads moving for up to 3 s more while it
   settles (INDI's settle window); past that the driver logs how far off it stopped and reports it stopped.
   Halt keeps `TargetPosition` (the halted move's target) and opens no settle window.
