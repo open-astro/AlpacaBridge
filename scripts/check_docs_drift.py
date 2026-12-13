@@ -1867,7 +1867,7 @@ HELPER_FAKES = {
     "fake_skywatcher_board.h": "transport-free Sky-Watcher axis model and command handler; the UDP fake in fake_skywatcher_mount.h is the transport the roster connects",
     "fake_synscan_handset.h": "stateful SynScan handset responder plugged into FakeMountServer for the SynScan async, slot and supersede cases; the SynScan roster row stays on fake_mount_server.h",
     "fake_celestron_handset.h": "stateful NexStar hand-controller responder plugged into FakeMountServer for the Celestron async cases; the Celestron roster row stays on fake_mount_server.h",
-    "fake_mount_motion_model.h": "protocol-neutral equatorial mount motion model (GOTO travel time, tracking, pulses, park, home) that FakeIoptronMount answers from in its ConformU mode (#2614); the fake NexStar, SynScan, Bisque, ZWO AM and OnStep rows reuse it, and the CGX rows will",
+    "fake_mount_motion_model.h": "protocol-neutral equatorial mount motion model (GOTO travel time, tracking, pulses, park, home) that FakeIoptronMount answers from in its ConformU mode (#2614); the fake NexStar, SynScan, Bisque, ZWO AM, OnStep and Rainbow Astro rows reuse it, and the CGX rows will",
     "fake_pty_write.h": "bounded pty-master write and PtyPair, shared by the pty-backed fakes",
     "fake_raw_decoder.h": "fake RawDecoder seam for the gphoto camera, used together with fake_gphoto_sdk.h",
     "fake_task_clock.h": "virtual-time TaskClock for driver wait tests",
@@ -1882,6 +1882,7 @@ HELPER_FAKES = {
     "fake_zwo_c_api.h": "fake ZWO C API (ASICamera2, EAF, EFW, CAA) that alpacacore_zwo_c_api_tests links in place of the vendor libraries to test the four SDK wrappers (#2878); no driver connects through it",
     "fake_zwo_mount.h": "stateful ZWO mount responder plugged into FakeMountServer, motion derived from the shared FakeTaskClock, or from the shared motion model in its ConformU mode (#2692); the ZWO roster row stays on fake_mount_server.h",
     "fake_onstep_mount.h": "stateful OnStepX mount responder plugged into FakeMountServer, answering from the shared motion model (#2692); the OnStep roster row stays on fake_mount_server.h",
+    "fake_rainbowastro_mount.h": "stateful Rainbow Astro RST/MC mount responder plugged into FakeMountServer (and a pty for the serial cases), with unsolicited MM/CH frames and glued '1' acks, answering from the shared motion model in its ConformU mode; the Rainbow Astro roster row stays on fake_mount_server.h",
     "fake_usb_serial_tree.h": "fake /dev, by-id and sysfs tree for the attacheddevices listing (#2312); no driver connects through it",
     "fake_alpaca_server.h": "loopback fake upstream Alpaca server for the remotealpaca client (#1753 slice 2); no driver connects through it yet",
 }

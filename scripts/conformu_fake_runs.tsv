@@ -74,3 +74,4 @@ primalucelab	observingconditions	fake_primalucelab_ecco.h	pending	6	-	not run ye
 primalucelab	covercalibrator	fake_primalucelab_alto.h	pending	6	-	not run yet: the first arm64 ConformU run of FakePrimaLuceAlto is still to be recorded; the ALTO-1 and ALTO-2 rig reports are in AlpacaCore/conformu/PrimaLuceLab
 primalucelab	covercalibrator	fake_primalucelab_giotto.h	run	6	AlpacaCore/conformu/PrimaLuceLab/Fake/Fake-covercalibrator-fake_primalucelab_giotto-Linux-arm64.txt	-
 svbony	switch	fake_svbony_sv241.h	run	6	AlpacaCore/conformu/SVBONY/Fake/Fake-switch-fake_svbony_sv241-Linux-arm64.txt	-
+rainbowastro	telescope	fake_mount_server.h	pending	6	-	not run yet: the fake rows are added with the driver, and the first arm64 ConformU run of FakeRainbowAstroMount is recorded once the fake ConformU host is wired into fake_conformu_server; no Rainbow Astro mount has run the driver

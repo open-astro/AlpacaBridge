@@ -75,6 +75,8 @@ on:
       - "AlpacaCore/include/alpacacore/vendor/jackery/**"
       - "AlpacaCore/src/vendors/primalucelab/**"
       - "AlpacaCore/include/alpacacore/vendor/primalucelab/**"
+      - "AlpacaCore/src/vendors/rainbowastro/**"
+      - "AlpacaCore/include/alpacacore/vendor/rainbowastro/**"
       # The fakes, clocks and ConformU factories that fake_conformu_server
       # includes.
       - "AlpacaCore/tests/fake_skywatcher_*.h"
@@ -95,6 +97,7 @@ on:
       - "AlpacaCore/tests/nexstar_hc_wire.h"
       - "AlpacaCore/tests/onstep_controller_model.h"
       - "AlpacaCore/tests/fake_onstep_mount.h"
+      - "AlpacaCore/tests/fake_rainbowastro_mount.h"
       - "AlpacaCore/tests/fake_zwo_mount.h"
       - "AlpacaCore/tests/conformu_telescope_factories.h"
       - "AlpacaCore/tests/fake_ioptron_mount.h"
@@ -266,7 +269,7 @@ jobs:
                          "iguider": "iOptron", "gphoto": "GPhoto", "gemini": "Gemini", "touptek": "ToupTek",
                          "altair": "Altair", "remotealpaca": "Remote Alpaca", "deepskydad": "DeepSkyDad",
                          "wandererastro": "WandererAstro", "weewx": "WeeWX", "openweather": "OpenWeather", "bisque": "Bisque",
-                         "primalucelab": "PrimaLuceLab", "jackery": "Jackery"}
+                         "primalucelab": "PrimaLuceLab", "jackery": "Jackery", "rainbowastro": "RainbowAstro"}
           # Test files that serve one vendor's rows only, beside its fake_<vendor>_*.h headers, or a few vendors' (a
           # tuple). A fake_*.h that is not named for a vendor counts as the vendor of the run row that names it:
           # fake_mount_server.h serves the ZWO, Celestron, SynScan and OnStep rows, so a change to it selects those
@@ -275,7 +278,7 @@ jobs:
                           "AlpacaCore/tests/conformu_telescope_factories.h": ("ioptron", "synscan", "celestron", "bisque", "zwo",
                                                                               "onstep", "remotealpaca"),
                           "AlpacaCore/tests/fake_mount_motion_model.h": ("ioptron", "synscan", "celestron", "bisque", "zwo",
-                                                                         "onstep", "remotealpaca"),
+                                                                         "onstep", "remotealpaca", "rainbowastro"),
                           "AlpacaCore/tests/nexstar_hc_wire.h": ("synscan", "celestron"),
                           "AlpacaCore/tests/conformu_skywatcher_factory.h": "skywatcher",
                           "AlpacaCore/tests/skywatcher_fake_clock.h": "skywatcher",
