@@ -538,6 +538,12 @@ public:
                                                                        std::string_view,
                                                                        std::string_view m) { fn(l, m); });
     }
+    /// As above, and @p on_tagged also sees each message's tag (the component it is logged under).
+    CaseLogSink(alpacacore::logging::LogLevel level, alpacacore::logging::LogSink on_tagged)
+        : previous_sink_(alpacacore::logging::get_log_sink()), previous_level_(alpacacore::logging::get_log_level()) {
+        alpacacore::logging::set_log_level(level);
+        alpacacore::logging::set_log_sink(std::move(on_tagged));
+    }
     ~CaseLogSink() {
         alpacacore::logging::set_log_sink(previous_sink_);
         alpacacore::logging::set_log_level(previous_level_);

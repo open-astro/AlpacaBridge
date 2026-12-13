@@ -31,7 +31,8 @@ std::vector<PortInfo> scan_primaluce_ports(const catalog::AttachedDeviceRoots& r
         return model;
     };
     std::vector<PortInfo> results;
-    for (auto& port : util::scan_serial_ports<std::string>(roots, {owner, tokens, raw, what, identify})) {
+    for (auto& port :
+         util::scan_serial_ports<std::string>(roots, {owner, tokens, raw, what, identify, "PrimaLuceLab"})) {
         results.push_back({std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or("")});
     }
     return results;
