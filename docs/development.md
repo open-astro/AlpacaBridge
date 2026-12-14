@@ -347,6 +347,8 @@ run is not a survivor: read the step log.
 
 Some older entries describe temporary destructors. A single mutation ID can also remove a real
 call. Keep ambiguous entries until a complete weekly run confirms which IDs no longer survive.
+If an entry still survives and its reason cites a temporary destructor, inspect the remaining variants
+and triage it again before accepting that explanation.
 
 The summary lists a baseline entry that no longer survives (a new test kills it, or its line changed or
 went away) under "baseline entries no longer survive". It does not fail the run. Delete those entries in
