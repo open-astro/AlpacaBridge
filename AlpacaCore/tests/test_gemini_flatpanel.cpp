@@ -832,6 +832,60 @@ TEST_CASE("Gemini Flat Panel Lite - a write to a pulled adapter loses the link a
     CHECK(driver->get_link_fault().empty());  // a Disconnect clears the reason
 }
 
+// Falsified by: gemini_flatpanel_protocol_wrapper.cpp link_alive() returning !link_.lost() without
+// link_.note_unplugged() (an idle panel keeps Connected true until the next command, issue #3481)
+TEST_CASE("Gemini Flat Panel Lite - an idle pull reads Connected false before any command",
+          "[gemini][flatpanel][unit][fake][link-lost][issue3481]") {
+    FakeGeminiFlatPanel panel;
+    FakeGeminiFlatPanel replugged;
+    ReplugPort port(panel);
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel(0, port.path.string(), 9600);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string old_pts = panel.slave_path();
+
+    panel.unplug();  // nothing is on the wire: only the node goes
+    // The kernel removes the node once the fake's last hold on the pty master is gone: wait for that, not for I/O.
+    REQUIRE(slot_wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    require_lost(*driver, old_pts);
+    CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+
+    // Only a client Connect reopens it, with no Disconnect first.
+    port.replug(replugged);
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: gemini_flatpanel_protocol_wrapper.cpp link_alive() returning !link_.lost() without
+// link_.note_unplugged() (the Pro/v2 driver's Connected and members, issue #3481)
+TEST_CASE("Gemini Flat Panel Slots - an idle pull reads Connected false before any command",
+          "[gemini][flatpanel][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeTaskClock clock;  // before the driver, which waits on it
+    FakeGeminiFlatPanel panel;
+    FakeGeminiFlatPanel replugged;
+    ReplugPort port(panel);
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_pro(0, port.path.string(), 9600, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string old_pts = panel.slave_path();
+
+    panel.unplug();
+    REQUIRE(slot_wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    require_lost(*driver, old_pts);
+    require_alpaca_error([&] { driver->open_cover(); }, kNotConnected);
+    require_alpaca_error([&] { driver->halt_cover(); }, kNotConnected);
+    CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_cover_state() == CoverState::Closed);
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
 TEST_CASE("Gemini Flat Panel Slots - a cable pulled during a cover move loses the link and a reconnect starts clean",
           "[gemini][flatpanel][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;  // before the driver, which waits on it

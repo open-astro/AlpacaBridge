@@ -13,6 +13,7 @@
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_protocol_wrapper.h>
@@ -499,7 +500,9 @@ TEST_CASE("iEAF Link - a cable pulled before a move's ack loses the link at once
     REQUIRE_NOTHROW(driver->set_connected(false));
 }
 
-TEST_CASE("iEAF Link - a write to a pulled focuser loses the link at once and Disconnect clears the reason",
+// Falsified by: ioptron_ieaf_protocol_wrapper.cpp link_alive() not calling link_.note_unplugged() (the idle pull is
+// never found, so Connected stays true for the whole wait, issue #3481)
+TEST_CASE("iEAF Link - an idle pulled focuser refuses a command and Disconnect clears the reason",
           "[ioptron][focuser][unit][fake][link-lost]") {
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeIoptronIeaf fake;
@@ -509,13 +512,82 @@ TEST_CASE("iEAF Link - a write to a pulled focuser loses the link at once and Di
     REQUIRE(driver->get_connected());
     const std::string old_pts = fake.slave_path();
 
-    fake.unplug();  // idle: the next command's write is what meets the dead port
+    // Idle: the node check finds the pull with no write (#3481). The kernel removes the node only once the last hold
+    // on the pty master is gone, so wait for the latch rather than race a command's write against the removal.
+    fake.unplug();
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
     require_alpaca_error([&] { driver->halt(); }, kNotConnected);
     require_lost(*driver, old_pts);
-    CHECK(driver->get_link_fault() == "iEAF serial link lost (errno 5)");
+    CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
     REQUIRE_NOTHROW(driver->set_connected(false));
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());  // a Disconnect clears the reason
+}
+
+// Falsified by: ioptron_ieaf_protocol_wrapper.cpp link_alive() not calling link_.note_unplugged() (an idle focuser
+// keeps Connected true until the next command, issue #3481); the stamp check by ioptron_ieaf_focuser_driver.cpp
+// link_up() not calling link_lost_at_.note()
+TEST_CASE("iEAF Link - an idle pull reads Connected false before any command",
+          "[ioptron][focuser][unit][fake][link-lost][issue3481]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    alpacacore::test::FakeIoptronIeaf replugged;
+    replugged.set_position(2000);
+    ReplugPort port(fake);
+    auto driver = ioptron::create_ieaf_focuser(0, port.path.string(), "ieaf", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(driver->get_device_firmware().has_value());
+    const std::string old_pts = fake.slave_path();
+    REQUIRE(alpacacore::util::is_serial_port_in_use(old_pts));
+
+    clock.advance(std::chrono::seconds(1));
+    const auto lost_at = clock.now();
+    fake.unplug();  // nothing is on the wire: only the node goes
+    // The kernel removes the node once the last hold on the pty master is gone: wait for that, not for I/O.
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    CHECK(ioptron::consume_ieaf_link_lost_at_for_testing(*driver) == lost_at);  // the Connected read stamped it
+    require_lost(*driver, old_pts);
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+    // No exchange met the dead fd: only the node check sets this text (an exchange's EIO sets the errno text).
+    CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+
+    // Only a client Connect reopens it, with no Disconnect first.
+    port.replug(replugged);
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(driver->get_position() == 2000);
+    CHECK(replugged.connects() == 1);
+    REQUIRE_NOTHROW(driver->set_connected(false));
+    CHECK(driver->get_link_fault().empty());
+}
+
+// Falsified by: ioptron_ieaf_focuser_driver.cpp get_device_firmware() not calling link_up() (the web UI's firmware
+// read keeps showing firmware over a pulled focuser and stamps nothing, issue #3481)
+TEST_CASE("iEAF Link - an idle pull found by the firmware read hides the firmware and is stamped",
+          "[ioptron][focuser][unit][fake][link-lost][issue3481]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    ReplugPort port(fake);
+    auto driver = ioptron::create_ieaf_focuser(0, port.path.string(), "ieaf", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_device_firmware().has_value());
+    const std::string old_pts = fake.slave_path();
+
+    clock.advance(std::chrono::seconds(1));
+    const auto lost_at = clock.now();
+    fake.unplug();
+    // Only the firmware getter runs: no Connected read and no member call finds the pull for it.
+    REQUIRE(wait_until([&] { return !driver->get_device_firmware().has_value(); }, milliseconds(2000)));
+    clock.advance(std::chrono::seconds(10));  // a later stamp would show
+    CHECK(ioptron::consume_ieaf_link_lost_at_for_testing(*driver) == lost_at);
+    require_lost(*driver, old_pts);
+    CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+    REQUIRE_NOTHROW(driver->set_connected(false));
 }
 
 // Issue #2262: EBADF on the focuser's own fd is a lost link, as on every serial vendor (the shared util::SerialLink
@@ -552,7 +624,7 @@ TEST_CASE("iEAF Link - a status frame cached before the loss is not served",
     REQUIRE(driver->get_position() == 1000);  // fills the status cache
 
     fake.unplug();
-    require_alpaca_error([&] { driver->halt(); }, kNotConnected);  // the write meets the dead port
+    require_alpaca_error([&] { driver->halt(); }, kNotConnected);  // its node check or its write finds the port gone
     require_alpaca_error([&] { (void)driver->get_position(); }, kNotConnected);
     require_alpaca_error([&] { (void)driver->get_is_moving(); }, kNotConnected);
     require_alpaca_error([&] { (void)driver->get_temperature(); }, kNotConnected);
@@ -1215,10 +1287,16 @@ TEST_CASE("iOptron iEAF - a lost link is stamped once on the task clock and the 
     REQUIRE_NOTHROW(driver->get_position());
     CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());  // a live link has no stamp
 
-    clock.advance(one);
+    clock.advance(one);  // no cached frame: the read goes to the wire
     const auto lost_at = clock.now();
+    const int polls = first.count(":FI#");
+    first.hold_next_reply(std::chrono::milliseconds(300));  // the :FI# reply is held while the cable goes
+    std::atomic<int> code{0};
+    std::thread caller([&] { code.store(alpacacore::test::worker_code_of([&] { (void)driver->get_position(); })); });
+    REQUIRE(wait_until([&] { return first.count(":FI#") == polls + 1; }, std::chrono::milliseconds(2000)));
     first.unplug();
-    require_alpaca_error([&] { driver->halt(); }, kNotConnected);  // the write meets the dead port
+    caller.join();  // the exchange met the dead port: its LossStamp is the only stamp so far (no getter ran)
+    CHECK(code.load() == kNotConnected);
     clock.advance(10 * one);
     require_alpaca_error([&] { driver->move(1200); }, kNotConnected);  // fails again, lost
     CHECK(ioptron::consume_ieaf_link_lost_at_for_testing(*driver) == lost_at);
@@ -1265,6 +1343,9 @@ TEST_CASE("iOptron iEAF - Halt during teardown cannot stamp the old loss",
             return code == kNotConnected && message == "Focuser not connected";
         },
         std::chrono::seconds(1)));
+    // A read that found the lost link while the flag was still up stamps it again (issue #3481: every read that finds
+    // the loss stamps, first wins): drop that, so the check below sees only what runs after the flag is down.
+    (void)ioptron::consume_ieaf_link_lost_at_for_testing(*driver);
     CHECK(disconnect.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
     CHECK_FALSE(driver->get_link_fault().empty());
     require_alpaca_error([&] { driver->halt(); }, kNotConnected);

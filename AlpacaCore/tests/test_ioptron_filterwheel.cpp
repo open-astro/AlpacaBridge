@@ -559,7 +559,7 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a refused move invalidates the cac
     wheel.fake.set_wheel_slot(3);
     REQUIRE(wheel.driver->get_position() == 3);
 
-    wheel.fake.unplug();  // the :WM write fails
+    wheel.fake.unplug();  // the node check refuses the move (issue #3481); without it the :WM write fails
     require_alpaca_error([&] { wheel.driver->set_position(4); }, alpacacore::AlpacaError::NotConnected);
     const auto clock_reads = wheel.clock.now_calls();
     require_alpaca_error([&] { (void)wheel.driver->get_position(); },
@@ -685,10 +685,10 @@ const std::string kStaleReasonStart = "iEFW Position fault stood for 30 s with n
 
 }  // namespace
 
-// Falsified by: ioptron_iefw_protocol_wrapper.cpp:496 read_response() throwing on ReadOutcome::LinkDead without
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp:520 read_response() throwing on ReadOutcome::LinkDead without
 // fail_link_locked() (the call throws DriverException, Connected stays true, the port stays claimed);
-// ioptron_filterwheel_driver.cpp:102 get_connected() without link_alive() (Connected reads true, DeviceState
-// is not empty); :91 get_device_firmware() without link_alive() (the firmware is still shown); :135 the connect
+// ioptron_filterwheel_driver.cpp:120 get_connected() without link_alive() (Connected reads true, DeviceState
+// is not empty); :102 get_device_firmware() without its link check (the firmware is still shown); :152 the connect
 // check reading the raw flag (the Connect over the lost link returns at once and Connected stays false).
 TEST_CASE("iEFW Link - a cable pulled during a Position read loses the link at once and Connect reopens",
           "[ioptron][filterwheel][unit][fake][link-lost]") {
@@ -731,7 +731,7 @@ TEST_CASE("iEFW Link - a cable pulled during a Position read loses the link at o
     CHECK_FALSE(driver->get_connected());
 }
 
-// Falsified by: ioptron_iefw_protocol_wrapper.cpp:539 send_command_ack_locked() without the LinkDead branch (the
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp:559 send_command_ack_locked() without the LinkDead branch (the
 // hangup is taken for a silent firmware: set_position() returns and Connected stays true).
 TEST_CASE("iEFW Link - a cable pulled before a move's ack loses the link at once",
           "[ioptron][filterwheel][unit][fake][link-lost]") {
@@ -756,11 +756,13 @@ TEST_CASE("iEFW Link - a cable pulled before a move's ack loses the link at once
     REQUIRE_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: ioptron_iefw_protocol_wrapper.cpp:471 write_data() without the EIO/ENXIO/ENODEV branch (the move
-// throws DriverException "Write failed", Connected stays true); ioptron_filterwheel_driver.cpp:135 the disconnect
-// check reading the link-aware value (the Disconnect returns at once and the reason is kept);
-// ioptron_iefw_protocol_wrapper.cpp:318 disconnect() without set_fault("") (the reason outlives the Disconnect).
-TEST_CASE("iEFW Link - a write to a pulled wheel loses the link at once and Disconnect clears the reason",
+// Since issue #3481 the move's connection check finds the idle pull (the node check), before any write; the write
+// path is covered by the wrapper's "keeps the loss reason" case.
+// Falsified by: ioptron_filterwheel_driver.cpp:370 ensure_connected() without its link_alive() check (the move
+// reaches the write, which keeps "iEFW serial link lost (errno 5)" as the reason); :152 the disconnect check reading
+// the link-aware value (the Disconnect returns at once and the reason is kept); ioptron_iefw_protocol_wrapper.cpp:320
+// disconnect() without set_fault("") (the reason outlives the Disconnect).
+TEST_CASE("iEFW Link - a move on a pulled wheel loses the link at once and Disconnect clears the reason",
           "[ioptron][filterwheel][unit][fake][link-lost]") {
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_model(99);
@@ -770,20 +772,85 @@ TEST_CASE("iEFW Link - a write to a pulled wheel loses the link at once and Disc
     REQUIRE(driver->get_connected());
     const std::string old_pts = fake.slave_path();
 
-    fake.unplug();  // idle: the next command's write is what meets the dead port
+    fake.unplug();  // idle: the move's connection check finds the node gone
+    // The kernel removes the pty node once the last reference to its master is gone: the move must find it gone.
+    REQUIRE(wait_until([&] { return !std::filesystem::exists(old_pts); }, milliseconds(2000)));
     require_alpaca_error([&] { driver->set_position(2); }, kNotConnected);
     require_lost(*driver, old_pts);
-    CHECK(driver->get_link_fault() == kLostReason);
+    CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
     REQUIRE_NOTHROW(driver->set_connected(false));
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());  // a Disconnect clears the reason
 }
 
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp:334 link_alive() without link_.note_unplugged() (an idle wheel
+// keeps Connected true for the whole wait, issue #3481); ioptron_filterwheel_driver.cpp:121 get_connected() without
+// stamp_lost_link() (the getter that found the pull leaves no loss stamp).
+TEST_CASE("iEFW Link - an idle pull reads Connected false before any command",
+          "[ioptron][filterwheel][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeTaskClock clock;  // before the driver, which reads it
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    alpacacore::test::FakeIoptronIeaf replugged;
+    replugged.set_model(99);
+    replugged.set_wheel_slot(2);
+    ReplugPort port(fake);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, port.path.string(), "iefw15", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string old_pts = fake.slave_path();
+    clock.advance(std::chrono::seconds(1));
+    const auto pulled_at = clock.now();
+
+    fake.unplug();  // nothing is on the wire: only the node is gone
+    // The kernel removes the pty node once the last reference to its master is gone, so wait for it.
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    // Decision 0009 rule 3: the getter that found the pull stamps it.
+    CHECK(alpacacore::vendor::ioptron::consume_iefw_link_lost_at_for_testing(*driver) == pulled_at);
+    require_lost(*driver, old_pts);
+    // Only the node check sets this text: an exchange's EIO would have set "iEFW serial link lost (errno 5)".
+    CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+
+    // Only a client Connect reopens it, with no Disconnect first.
+    port.replug(replugged);
+    CHECK_FALSE(driver->get_connected());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(driver->get_position() == 2);
+    CHECK(replugged.connects() == 1);
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
+// The web UI's firmware read is a getter too: when it is the first call to find an idle pull, it stamps the loss.
+// Falsified by: ioptron_filterwheel_driver.cpp:103 get_device_firmware() without stamp_lost_link_locked() (the
+// firmware read that found the pull leaves no loss stamp).
+TEST_CASE("iEFW Link - an idle pull found by the firmware read is stamped",
+          "[ioptron][filterwheel][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeTaskClock clock;  // before the driver, which reads it
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_device_firmware().has_value());
+    const std::string old_pts = fake.slave_path();
+    clock.advance(std::chrono::seconds(1));
+    const auto pulled_at = clock.now();
+
+    fake.unplug();
+    REQUIRE(wait_until([&] { return !driver->get_device_firmware().has_value(); }, milliseconds(2000)));
+    // No other call ran since the pull: the firmware read found it and stamped it.
+    CHECK(alpacacore::vendor::ioptron::consume_iefw_link_lost_at_for_testing(*driver) == pulled_at);
+    require_lost(*driver, old_pts);
+    CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
 // The status cache counts the read that lost the link as a failed read; after two earlier failures that one latches
 // its "communications compromised" DriverException. A lost link is NotConnected all the same, and later calls are
 // refused before the cache is read.
-// Falsified by: ioptron_filterwheel_driver.cpp:220 get_position() without the ensure_connected() in its catch
-// (the losing read throws DriverException "communications compromised"); :354 ensure_connected() without the
+// Falsified by: ioptron_filterwheel_driver.cpp:219 get_position() without the ensure_connected() in its catch
+// (the losing read throws DriverException "communications compromised"); :370 ensure_connected() without the
 // link_alive() check (the losing read throws DriverException, the later calls "iEFW not connected" from the wrapper).
 TEST_CASE("iEFW Link - a loss after failed reads is NotConnected and later calls are refused before the cache",
           "[ioptron][filterwheel][unit][fake][link-lost]") {
@@ -801,8 +868,16 @@ TEST_CASE("iEFW Link - a loss after failed reads is NotConnected and later calls
     }
     REQUIRE(driver->get_connected());
 
-    fake.unplug();  // the third read's write meets the dead port
-    require_alpaca_error([&] { (void)driver->get_position(); }, kNotConnected);
+    // The third read meets the pull in the middle of its exchange: an idle pull would be refused by the node check
+    // (issue #3481) before the cache is read.
+    const int polls = fake.count(":WP#");
+    fake.hold_next_reply(milliseconds(300));
+    std::atomic<int> code{0};
+    std::thread caller([&] { code.store(alpacacore::test::worker_code_of([&] { (void)driver->get_position(); })); });
+    REQUIRE(wait_until([&] { return fake.count(":WP#") == polls + 1; }, milliseconds(2000)));
+    fake.unplug();
+    caller.join();
+    CHECK(code.load() == kNotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault() == kLostReason);  // the loss reason, not the cache's fault text
     for (int i = 0; i < 3; ++i) {
@@ -850,7 +925,7 @@ TEST_CASE("iEFW Link - a Connect over a lost link mid-move reopens without a Dis
     REQUIRE_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: ioptron_iefw_protocol_wrapper.cpp:443 lose_link_locked() without its `if (connected_)` guard (the
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp:459 lose_link_locked() without its `if (connected_)` guard (the
 // handshake's hangup keeps a loss reason after the failed Connect).
 TEST_CASE("iEFW Link - a cable pulled during the connect handshake fails the Connect and latches nothing",
           "[ioptron][filterwheel][unit][fake][link-lost]") {
@@ -944,8 +1019,10 @@ TEST_CASE("iEFW Link - a silent wheel with the cable in latches a fault and stay
     REQUIRE_NOTHROW(driver->set_connected(false));
 }
 
-// Falsified by: ioptron_iefw_protocol_wrapper.cpp:307 connect() without link_lost_.store(false) (link_alive()
-// stays false after the reconnect); :308 connect() without set_fault("") (the old reason outlives it).
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp:300 connect() without link_lost_.store(false) (link_alive()
+// stays false after the reconnect); :301 connect() without set_fault("") (the old reason outlives it); :500
+// write_data() without the EIO/ENXIO/ENODEV branch (move_to() on the pulled port throws DriverException "Write
+// failed").
 TEST_CASE("iEFW Link - the wrapper keeps the loss reason until the next connect or disconnect",
           "[ioptron][filterwheel][unit][fake][link-lost]") {
     alpacacore::test::FakeIoptronIeaf fake;
@@ -1956,8 +2033,8 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a failed replacement move preserve
 
 // Decision 0009 rule 3 (#3251): the stamp is set at the loss, a second failure while lost does not move it, and
 // the next Connect clears it. Each Connect here gets a fresh fake behind the same path.
-// Falsified by: ioptron_filterwheel_driver.cpp:LossStamp::~LossStamp delete the link_lost_at_.note(driver.clock_.now())
-// call (no stamp at the loss); the (void)link_lost_at_.consume() call in set_connected() (the stamp survives the
+// Falsified by: ioptron_filterwheel_driver.cpp:342 LossStamp::~LossStamp() without driver.stamp_lost_link()
+// (no stamp at the loss); the (void)link_lost_at_.consume() call in set_connected() (the stamp survives the
 // Connect).
 TEST_CASE("iOptron iEFW - a lost link is stamped once on the task clock and the next Connect clears it",
           "[ioptron][filterwheel][unit][fake][link-lost]") {
@@ -2010,7 +2087,6 @@ TEST_CASE("iOptron iEFW - a Position call during teardown cannot stamp the old l
     auto driver = ioptron::create_iefw_filterwheel(0, fake.slave_path(), "iefw15", clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    fake.unplug();
 
     // Hold the failing refill after the wrapper latched the loss. Disconnect clears
     // Connected, then waits for this cache refill before it clears the old loss.
@@ -2018,8 +2094,14 @@ TEST_CASE("iOptron iEFW - a Position call during teardown cannot stamp the old l
     const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view text) {
         if (text.starts_with("iOptron iEFW status read failed:")) refill.block();
     });
+    // The refill meets the pull in the middle of its exchange: an idle pull would be refused by the node check
+    // (issue #3481) before the refill runs.
+    const int polls = fake.count(":WP#");
+    fake.hold_next_reply(300ms);
     auto read = std::async(std::launch::async,
                            [&] { return alpacacore::test::error_code_of([&] { (void)driver->get_position(); }); });
+    REQUIRE(alpacacore::test::wait_until([&] { return fake.count(":WP#") == polls + 1; }, 2s));
+    fake.unplug();
     REQUIRE(refill.wait_entered());
     REQUIRE(driver->get_link_fault() == kLostReason);
     auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });

@@ -292,7 +292,7 @@ public:
 #ifndef _WIN32
         link_.clear_loss();  // a hangup the handshake retries absorbed is not a loss
 #endif
-        opened_ = true;
+        opened_.store(true);
     }
 
     bool port_open() {
@@ -302,6 +302,38 @@ public:
 
     bool link_alive() const noexcept { return !lost_.load(); }
 
+    // Decision 0009 point 2a (issue #3481): a request/response unit with no exchange under way fails nothing when its
+    // cable is pulled, so link_alive() stayed true until the next command. util::SerialLink stat()s the node it
+    // opened, with no I/O on the fd; for the one call that latched, the link is lost here as an exchange's hangup
+    // loses it. Never waits on the I/O lock (decision 0016): when an exchange holds it, the next call that finds the
+    // lock free releases the port, so an exchange that ended without touching the dead fd leaves no port held.
+    void note_unplugged() noexcept {
+#ifndef _WIN32
+        if (release_pending_.load()) (void)release_lost_port();
+        if (!opened_.load() || lost_.load()) return;
+        if (!link_.note_unplugged()) return;
+        try {
+            const std::string reason = link_.fault();
+            if (!latch_loss(reason)) return;  // an exchange's loss got there first and logged it
+            release_pending_.store(true);
+            if (!release_lost_port()) {
+                ALPACA_LOG_ERROR(kLog, "Link lost: " + reason + " (port released when free)");
+                return;
+            }
+            ALPACA_LOG_ERROR(kLog, "Link lost on " + port_ + ": " + reason + " (port released)");
+        } catch (...) {
+            // The SerialLink latch reports a node once: link_alive() must read false, with a fault to show, whatever
+            // the copy or the log did.
+            try {
+                (void)latch_loss(util::serial_link_unplugged_text());
+            } catch (...) {
+            }
+            lost_.store(true);
+            release_pending_.store(true);
+        }
+#endif
+    }
+
     std::string link_fault() const {
         std::lock_guard<std::mutex> lock(fault_mutex_);
         return fault_;
@@ -310,10 +342,8 @@ public:
     bool lose_link_if(const std::function<bool()>& stale, const std::string& reason) {
         std::lock_guard<std::mutex> lock(io_mutex_);
         if (lost_.load()) return true;
-        if (!opened_ || !stale()) return false;
-        ALPACA_LOG_ERROR(kLog, "Link lost on " + port_ + ": " + reason + " (port released)");
-        set_fault(reason);
-        lost_.store(true);
+        if (!opened_.load() || !stale()) return false;
+        if (latch_loss(reason)) ALPACA_LOG_ERROR(kLog, "Link lost on " + port_ + ": " + reason + " (port released)");
         close_locked();
         return true;
     }
@@ -414,8 +444,11 @@ private:
 #endif
     }
 
-    void ensure_open_locked() const {
+    // A link note_unplugged() lost while an exchange held the I/O lock is released here too, should the next exchange
+    // come before a getter finds the lock free (issue #3481). close_locked() is a no-op on a closed port.
+    void ensure_open_locked() {
         if (lost_.load() || !link_open_locked()) {
+            close_locked();
             throw AlpacaException(
                 std::string("PrimaLuceLab link lost; Connect again once the ") + names_.noun + " is back",
                 AlpacaError::NotConnected);
@@ -428,18 +461,31 @@ private:
 #endif
     }
 
-    void set_fault(const std::string& text) {
+    // A loss note_unplugged() latched is released by the first call that finds the I/O lock free (issue #3481). Only
+    // try-locks it: never called with it held. True once the port is released (a no-op if an exchange already did).
+    bool release_lost_port() noexcept {
+        std::unique_lock<std::mutex> lock(io_mutex_, std::try_to_lock);
+        if (!lock.owns_lock()) return false;
+        if (lost_.load()) close_locked();
+        release_pending_.store(false);
+        return true;
+    }
+
+    // Latch the loss with @p reason; true only for the call that set it. The check and the set are one step under
+    // fault_mutex_, so a getter's node check and an exchange's hangup never both latch and log (issue #3481).
+    bool latch_loss(const std::string& reason) {
         std::lock_guard<std::mutex> lock(fault_mutex_);
-        fault_ = text;
+        if (lost_.load()) return false;
+        fault_ = reason;
+        lost_.store(true);
+        return true;
     }
 
     // The port is gone: decision 0009 rule 2 loses the link at once (for every device on it). During the handshake
     // nothing is latched: the link is never published and its port closes as it unwinds.
     [[noreturn]] void fail_link_locked(const std::string& reason) {
-        if (opened_ && !lost_.load()) {
+        if (opened_.load() && latch_loss(reason)) {
             ALPACA_LOG_ERROR(kLog, "Link lost on " + port_ + ": " + reason + " (port released)");
-            set_fault(reason);
-            lost_.store(true);
         }
         close_locked();
         throw AlpacaException(reason, AlpacaError::NotConnected);
@@ -552,10 +598,13 @@ private:
     // The per-link I/O lock: every exchange, the open and the close run under it.
     std::mutex io_mutex_;
     std::string port_;
-    bool opened_ = false;  // guarded by io_mutex_; true once mark_opened() has run
+    // Set under io_mutex_ once mark_opened() has run; atomic so note_unplugged() reads it without that lock (#3481).
+    std::atomic<bool> opened_{false};
     std::atomic<bool> lost_{false};
+    // note_unplugged() latched a loss but found the I/O lock busy: the next call that finds it free releases (#3481).
+    std::atomic<bool> release_pending_{false};
     std::map<std::string, int> combined_;  // get_pair() per node, guarded by io_mutex_: -1 untried, 0 no, 1 yes
-    mutable std::mutex fault_mutex_;       // leaf: the loss reason only, never held across an exchange
+    mutable std::mutex fault_mutex_;       // leaf: the loss reason and its latch, never held across an exchange
     std::string fault_;
 #ifndef _WIN32
     util::SerialLink link_;
@@ -576,6 +625,8 @@ void Transport::mark_opened() { io_->mark_opened(); }
 bool Transport::port_open() const { return io_->port_open(); }
 
 bool Transport::link_alive() const noexcept { return io_->link_alive(); }
+
+void Transport::note_unplugged() noexcept { io_->note_unplugged(); }
 
 std::string Transport::link_fault() const { return io_->link_fault(); }
 

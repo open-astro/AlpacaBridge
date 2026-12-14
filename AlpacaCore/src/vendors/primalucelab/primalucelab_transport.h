@@ -90,7 +90,8 @@ std::vector<PrimaLucePortInfo> scan_ports(const catalog::AttachedDeviceRoots& ro
  *
  * Every exchange runs under the transport's I/O lock, the per-link lock of decision 0016. A hangup, or a loss errno
  * on a write or read, loses the link at once (decision 0009 rule 2): the port is released, link_alive() turns false
- * and the reason is kept for link_fault(). Before mark_opened() nothing is latched: a failed handshake closes the
+ * and the reason is kept for link_fault(). A device node removed with no exchange under way is found by
+ * note_unplugged() instead (issue #3481). Before mark_opened() nothing is latched: a failed handshake closes the
  * port as its owner unwinds.
  */
 class Transport {
@@ -111,6 +112,11 @@ public:
     const std::string& port() const noexcept { return port_; }
 
     bool link_alive() const noexcept;
+    /// Decision 0009 point 2a (issue #3481): when the device node the port was opened on is gone or names another
+    /// device, lose the link as an exchange's hangup would (fault util::serial_link_unplugged_text()). No I/O on the
+    /// fd, and it only try-locks the I/O lock: the port is released now unless an exchange holds the lock, and then
+    /// by the next call that finds it free. Never call it with that lock held (from a stale() callback).
+    void note_unplugged() noexcept;
     std::string link_fault() const;
     /// Decision 0009 rule 2 for a unit that stays plugged in but stops answering: when @p stale() holds, lose the
     /// link. @p stale runs under the I/O lock and must take only leaf locks. True when the link is lost.

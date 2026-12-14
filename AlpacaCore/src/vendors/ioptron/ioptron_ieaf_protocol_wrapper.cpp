@@ -151,7 +151,7 @@ std::vector<IeafPortInfo> enumerate_ieaf_ports(const catalog::AttachedDeviceRoot
 
     struct Candidate {
         std::string path;
-        std::string name;  // by-id symlink name, empty for raw nodes
+        std::string name;      // by-id symlink name, empty for raw nodes
         bool sibling = false;  // a connected iOptron focuser holds it: count it, never open it
     };
     std::vector<Candidate> candidates;
@@ -286,6 +286,13 @@ public:
             throw AlpacaException("iEAF handshake failed after " + std::to_string(HANDSHAKE_RETRIES) + " attempts",
                                   AlpacaError::NotConnected);
         }
+        if (link_.lost()) {
+            // The node check found the node gone during the handshake (issue #3481): the focuser is not there to
+            // connect, so this Connect fails rather than report success and read Connected false at once.
+            const std::string reason = link_.fault();
+            disconnect_locked();
+            throw AlpacaException("iEAF handshake lost the port: " + reason, AlpacaError::NotConnected);
+        }
         if (ieaf_refuses_model(info.model)) {
             disconnect_locked();
             throw AlpacaException("Device on " + config_.serial_port + " reported model code " +
@@ -316,11 +323,30 @@ public:
         return connected_;
     }
 
-    bool link_alive() const noexcept { return !link_lost_.load(); }
+    // Lock-free: never waits on an exchange. The focuser has no poll, so a pull with no command under way fails
+    // nothing; the node check finds it here, so Connected reads false at once (issue #3481, decision 0009 point 2a).
+    // link_.lost() covers the time until a release under mutex_ moves the verdict into link_lost_. A loss latched while
+    // mutex_ was busy is released by the next call that finds it free, so an exchange that ended without touching the
+    // dead fd leaves no port held.
+    bool link_alive() noexcept {
+        const bool first = link_.note_unplugged();
+        if (first || (link_.lost() && !link_lost_.load())) lose_unplugged_link(first);
+        return !link_loss_latched();
+    }
+
+    // link_.lost() is read first: a release stores link_lost_ before disconnect_locked() clears link_'s verdict, so a
+    // cleared link_.lost() read here is always followed by link_lost_ reading true (issue #3481).
+    bool link_loss_latched() const noexcept {
+        const bool in_link = link_.lost();
+        return in_link || link_lost_.load();
+    }
 
     std::string link_fault() const {
+        // The link's text first, for the same reason: a release copies it into fault_ before it clears it, so one of
+        // the two reads holds it. The link's text alone is the node check's latch before any release has run.
+        const std::string latched = link_.lost() ? link_.fault() : std::string();
         std::lock_guard<std::mutex> lock(fault_mutex_);
-        return fault_;
+        return fault_.empty() ? latched : fault_;
     }
 
     IeafStatus get_status() {
@@ -397,6 +423,8 @@ private:
     void disconnect_locked() {
         connected_ = false;
         link_.close();  // releases TIOCEXCL and the registry claim
+        // The wrapper keeps its own verdict (link_lost_, fault_): the closed link's must not outlive it (issue #3481).
+        link_.clear_loss();
     }
 
     void set_fault(const std::string& text) {
@@ -410,13 +438,42 @@ private:
     // latched: the handshake retries and connect() closes the port itself.
     [[noreturn]] void fail_link_locked(const std::string& reason) {
         if (connected_) {
+            // A node-check latch that came first keeps its text (decision 0009 rule 5, issue #3481): the exchange's
+            // errno is only the dead fd that latch already reported.
+            const std::string latched = link_.fault();
+            const std::string& kept = latched == util::serial_link_unplugged_text() ? latched : reason;
+            ALPACA_LOG_ERROR("iOptron", "iEAF link lost on " + config_.serial_port + ": " + kept + " (port released)");
+            set_fault(kept);
+            link_lost_.store(true);
+            disconnect_locked();
+        }
+        throw AlpacaException(reason, AlpacaError::NotConnected);
+    }
+
+    // The node check latched the loss from a getter (issue #3481): release the port now unless an exchange holds
+    // mutex_, as fail_link_locked() would. That exchange meets the dead fd and fail_link_locked() releases it, or a
+    // later link_alive() that gets the lock does. Never waits on mutex_ (decision 0016); @p first logs once.
+    void lose_unplugged_link(bool first) noexcept {
+        try {
+            std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+            if (!lock.owns_lock()) {
+                if (first) {
+                    ALPACA_LOG_ERROR("iOptron",
+                                     "iEAF link lost: " + link_.fault() + " (port released when the I/O lock is free)");
+                }
+                return;
+            }
+            // Re-checked under the lock: a loss handler, a Connect or a Disconnect since the latch owns it now.
+            if (!connected_ || !link_.lost() || link_lost_.load()) return;
+            const std::string reason = link_.fault();
             ALPACA_LOG_ERROR("iOptron",
                              "iEAF link lost on " + config_.serial_port + ": " + reason + " (port released)");
             set_fault(reason);
             link_lost_.store(true);
             disconnect_locked();
+        } catch (...) {
+            // The verdict is already latched in link_: Connected reads false whatever the log or the lock did.
         }
-        throw AlpacaException(reason, AlpacaError::NotConnected);
     }
 
     void tcflush_port() {
@@ -499,7 +556,8 @@ private:
     mutable std::mutex mutex_;
     IeafConnectionConfig config_;
     bool connected_ = false;
-    std::atomic<bool> link_lost_{false};  // set by fail_link_locked(), cleared by the next connect
+    // Set by fail_link_locked() and lose_unplugged_link() under mutex_, cleared by the next connect.
+    std::atomic<bool> link_lost_{false};
     // The loss reason for get_link_fault(); its own mutex, never held across an exchange, so a getter cannot wait on
     // the wire while mutex_ is held by one.
     mutable std::mutex fault_mutex_;
@@ -521,6 +579,8 @@ void IeafProtocolWrapper::disconnect() { impl_->disconnect(); }
 bool IeafProtocolWrapper::is_connected() const { return impl_->is_connected(); }
 
 bool IeafProtocolWrapper::link_alive() const noexcept { return impl_->link_alive(); }
+
+bool IeafProtocolWrapper::link_loss_latched() const noexcept { return impl_->link_loss_latched(); }
 
 std::string IeafProtocolWrapper::link_fault() const { return impl_->link_fault(); }
 

@@ -18,6 +18,7 @@
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
@@ -469,6 +470,62 @@ TEST_CASE("PrimaLuceLab - a pulled cable loses the link for both devices", "[pri
 
     focuser->set_connected(false);
     CHECK(focuser->get_link_fault().empty());  // decision 0009 rule 5
+}
+
+// Falsified by: primalucelab_protocol_wrapper.cpp PrimaLuceLink::link_alive() returning impl_->io.link_alive()
+// without impl_->io.note_unplugged() (an idle unit keeps Connected true until the next command, issue #3481)
+TEST_CASE("PrimaLuceLab - an idle pull reads Connected false for both devices before any command",
+          "[primalucelab][focuser][rotator][link-lost][issue3481]") {
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
+    FakePrimaLuceLab fake;
+    FakePrimaLuceLab replugged;
+    alpacacore::test::ReplugPort port(fake);
+    auto focuser = pll::create_primalucelab_focuser(0, port.path.string(), clock);
+    auto rotator = pll::create_primalucelab_rotator(0, port.path.string(), clock);
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    REQUIRE(rotator->get_connected());
+    const std::string old_pts = fake.slave_path();
+    REQUIRE(alpacacore::util::is_serial_port_in_use(old_pts));
+    clock.advance(std::chrono::seconds(1));
+    const auto lost_at = clock.now();
+
+    fake.unplug();  // nothing is on the wire: only the node is gone
+    // devpts removes /dev/pts/N once the last reference to the master is gone, which can lag the sever a little.
+    CHECK(alpacacore::test::wait_until([&] { return !focuser->get_connected(); }, std::chrono::seconds(2)));
+    CHECK_FALSE(rotator->get_connected());  // one session: the ARCO reads the same verdict
+    // Only the node check sets this text: an exchange that met the dead fd would have kept its errno text.
+    CHECK(focuser->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+    CHECK(rotator->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+    // The getter released the port: no exchange held the I/O lock, so no claim is left on the dead node.
+    CHECK(alpacacore::test::wait_until([&] { return !alpacacore::util::is_serial_port_in_use(old_pts); },
+                                       std::chrono::milliseconds(1000)));
+    clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { focuser->move(2000); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { rotator->move_absolute(90.0); }, AlpacaError::NotConnected);
+    CHECK(focuser->get_device_state().empty());
+    CHECK(rotator->get_device_state().empty());
+    // Each device stamped the loss when its Connected read found it, not when a later member failed.
+    CHECK(pll::consume_primalucelab_focuser_link_lost_at_for_testing(*focuser) == lost_at);
+    CHECK(pll::consume_primalucelab_rotator_link_lost_at_for_testing(*rotator) == lost_at);
+
+    // Only a client Connect reopens it, with no Disconnect first; the ARCO joins the new session.
+    port.replug(replugged);
+    CHECK_FALSE(focuser->get_connected());
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    REQUIRE(rotator->get_connected());
+    CHECK(replugged.handshakes() == 1);
+    CHECK(focuser->get_link_fault().empty());
+    CHECK(rotator->get_link_fault().empty());
+    focuser->set_connected(false);
+    rotator->set_connected(false);
+    pll::reset_primalucelab_link_registry_for_testing();
 }
 
 TEST_CASE("PrimaLuceLab - a unit that stops answering faults, then loses the link for both devices",

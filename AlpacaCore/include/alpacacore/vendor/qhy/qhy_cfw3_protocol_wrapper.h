@@ -141,7 +141,11 @@ public:
      * connect(): POLLHUP, EOF, or EIO/ENXIO/ENODEV/EBADF (the #445 shape; the
      * util::SerialLink verdict since #2262).
      * The fd is released at that moment and every later command throws
-     * NotConnected until a new connect(). Lock-free.
+     * NotConnected until a new connect(). Also false once the device node the
+     * port was opened on is gone, found here with no command (issue #3481):
+     * the port is released at once, or, when a move holds it, by the move if
+     * it meets the dead fd or else by the next call that finds it free. Never
+     * waits on the wrapper's I/O lock; the caller must not hold it.
      */
     bool link_alive() const noexcept;
 

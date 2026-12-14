@@ -22,6 +22,7 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_focuser_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
@@ -589,6 +590,64 @@ TEST_CASE("iOptron iFR - a pulled cable loses the link for both devices", "[iopt
     // A Disconnect drops the kept reason (decision 0009 rule 5).
     focuser->set_connected(false);
     CHECK(focuser->get_link_fault().empty());
+}
+
+// Issue #3481: an idle iFR kept Connected true on both devices until the next command.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp:316 delete the
+// link_.note_unplugged() branch from Impl::link_alive() (Connected stays true for the whole wait).
+TEST_CASE("iOptron iFR - an idle pull reads Connected false for both devices before any command",
+          "[ioptron][ifr][focuser][link-lost][issue3481]") {
+    const bool rotator_reads_first = GENERATE(false, true);
+    CAPTURE(rotator_reads_first);
+    FakeTaskClock clock;
+    FakeIoptronIfr fake;
+    FakeIoptronIfr replugged;
+    alpacacore::test::ReplugPort port(fake);
+    auto focuser = ifr::create_ifr_focuser(0, port.path.string(), "ifr3", clock);
+    auto rotator = ifr::create_ifr_rotator(0, port.path.string(), "ifr3", clock);
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    REQUIRE(rotator->get_connected());
+    const std::string old_pts = fake.slave_path();  // the session opens the canonical node behind the link
+    REQUIRE(alpacacore::util::is_serial_port_in_use(old_pts));
+
+    // Nothing is on the wire: only the node goes. The kernel removes /dev/pts/N once the last master reference is
+    // gone, so the first Connected read waits for it (bounded); without the node check it stays true throughout.
+    fake.unplug();
+    alpacacore::AlpacaDriver& first = rotator_reads_first ? static_cast<alpacacore::AlpacaDriver&>(*rotator) : *focuser;
+    alpacacore::AlpacaDriver& second =
+        rotator_reads_first ? static_cast<alpacacore::AlpacaDriver&>(*focuser) : *rotator;
+    REQUIRE(alpacacore::test::wait_until([&] { return !first.get_connected(); }, std::chrono::seconds(2)));
+    CHECK_FALSE(second.get_connected());  // the same session, already latched
+    CHECK(alpacacore::test::wait_until([&] { return !alpacacore::util::is_serial_port_in_use(old_pts); }));
+    CHECK(focuser->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+    CHECK(rotator->get_link_fault() == focuser->get_link_fault());
+    // A Connected read stamps nothing (decision 0016 rule 3); the first operation that finds the loss does.
+    CHECK_FALSE(ifr::consume_ifr_focuser_link_lost_at_for_testing(*focuser).has_value());
+    CHECK(focuser->get_device_state().empty());
+    CHECK(rotator->get_device_state().empty());
+    require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { focuser->move(2000); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)focuser->get_step_size(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { rotator->move_absolute(90.0); }, AlpacaError::NotConnected);
+    CHECK(ifr::consume_ifr_focuser_link_lost_at_for_testing(*focuser) == clock.now());
+
+    // Only a client Connect reopens it, with no Disconnect first; the rotator joins the new session.
+    port.replug(replugged);
+    CHECK_FALSE(focuser->get_connected());
+    focuser->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    CHECK(focuser->get_link_fault().empty());
+    CHECK_FALSE(rotator->get_connected());
+    rotator->set_connected(true);
+    REQUIRE(rotator->get_connected());
+    CHECK(replugged.handshakes() == 1);
+    CHECK(focuser->get_position() == 1000);
+    REQUIRE_NOTHROW(focuser->set_connected(false));
+    REQUIRE_NOTHROW(rotator->set_connected(false));
+    ifr::reset_ifr_link_registry_for_testing();
 }
 
 // Issue #2262: EBADF on the unit's own fd is a lost link for both devices, as on every serial vendor (the shared

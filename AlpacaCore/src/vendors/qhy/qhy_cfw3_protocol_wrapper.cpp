@@ -330,9 +330,17 @@ public:
         // port skips straight to the handshake (~10 ms). A different port, a
         // link loss (which released the fd) or a failed handshake (which
         // closes it) reopens and pays the boot again.
-        const bool held = link_.is_open() && opened_port_config_ == config.serial_port;
+        bool held = link_.is_open() && opened_port_config_ == config.serial_port;
+        // A held fd whose device node is gone is a dead fd (issue #3481): a wheel pulled, or pulled and replugged,
+        // while logically disconnected reopens here rather than fail its handshake on the old fd. A by-id link that
+        // udev moved is not a loss (util::SerialLink watches the node the link resolved to at open).
+        if (held && (link_.lost() || link_.note_unplugged())) {
+            ALPACA_LOG_INFO(kLogTag, "QHYCFW3 device held open on " + config.serial_port +
+                                         " since the last session is gone; reopening");
+            held = false;
+        }
         config_ = config;
-        clear_link_loss();
+        clear_link_loss(false);  // no publish until the handshake ends: a loss in it fails the Connect instead
         if (!held) {
             close_port_locked();
             open_port_locked();
@@ -407,12 +415,14 @@ public:
         } catch (...) {
             in_connect_ = false;
             close_port_locked();
-            link_.clear_loss();  // a failed connect keeps no reason (the loss during it was not latched)
+            clear_link_loss(false);  // a failed connect keeps no reason (the loss during it was not latched)
             throw;
         }
         in_connect_ = false;
-        // A loss seen inside the handshake failed it above; a connect that got here starts with a clear verdict.
-        link_.clear_loss();
+        // A loss seen inside the handshake failed it above; a connect that got here starts with a clear verdict, and
+        // a getter's latch that landed during the handshake is dropped with it (issue #3481). Only now may a getter
+        // publish a loss.
+        clear_link_loss(true);
         connected_ = true;
         ALPACA_LOG_INFO(kLogTag, "QHYCFW3 connected on " + config_.serial_port + " (" +
                                      std::to_string(info.slot_count) + " slots, firmware " +
@@ -427,7 +437,7 @@ public:
     void disconnect() {
         std::lock_guard<std::mutex> lock(mutex_);
         connected_ = false;
-        clear_link_loss();
+        clear_link_loss(false);
         if (serial_fd_ >= 0) {
             ALPACA_LOG_INFO(kLogTag, "QHYCFW3 disconnected; " + config_.serial_port +
                                          " stays open (and reserved) so the next connect skips the wheel's "
@@ -440,7 +450,20 @@ public:
         return connected_;
     }
 
-    bool link_alive() const noexcept { return !link_lost_.load(); }
+    // The wrapper's own latch. The wheel has no poll, so a pull with no move under way fails nothing; the node
+    // check finds it here, so Connected reads false at once (issue #3481, decision 0009 point 2a). Never waits on
+    // the I/O lock; the caller must not hold it (try_lock on a mutex the thread owns is undefined).
+    bool link_alive() noexcept {
+        const std::uint64_t session = session_.load();  // before the node check: see publish_link_loss()
+        if (link_.note_unplugged()) {
+            lose_unplugged_link(session);
+        } else if (link_lost_.load() || link_.lost()) {
+            // link_.lost() alone: a latch whose publish was refused for a session that ended meanwhile. The next
+            // getter that finds the I/O lock free publishes it for the session under way, if any, and releases.
+            release_lost_port();
+        }
+        return !link_lost_.load();
+    }
 
     // Own leaf mutex: never the I/O mutex_, which a move holds for seconds (decision 0016).
     std::string link_fault() const {
@@ -545,17 +568,85 @@ private:
     // connect() nothing is latched; connect() closes the port itself.
     [[noreturn]] void fail_link_locked() {
         if (!in_connect_) {
-            ALPACA_LOG_ERROR(kLogTag, "QHYCFW3 link lost on " + config_.serial_port + " (port released)");
-            {
-                std::lock_guard<std::mutex> lock(fault_mutex_);
-                link_fault_ = "QHYCFW3 link lost on " + config_.serial_port;
+            if (publish_link_loss("QHYCFW3 link lost on " + config_.serial_port, session_.load())) {
+                ALPACA_LOG_ERROR(kLogTag, "QHYCFW3 link lost on " + config_.serial_port + " (port released)");
+            } else {
+                // The Connected getter already published this loss (a removed node while this exchange held the
+                // port, issue #3481): keep its text, stamp and log, and only release the port.
+                ALPACA_LOG_DEBUG(kLogTag, "QHYCFW3 port " + config_.serial_port + " released after the link loss");
             }
-            link_lost_at_.note(clock_.now());
-            link_lost_.store(true);
             connected_ = false;
             close_port_locked();
         }
         throw AlpacaException("QHYCFW3 link lost on " + config_.serial_port, AlpacaError::NotConnected);
+    }
+
+    // Publish a loss once: the text, the stamp and then the latch, under fault_mutex_ so a getter that reads the
+    // latch finds both and clear_link_loss() never lands between them. False, publishing nothing, when a loss is
+    // already published (the getter and an exchange both found it: one ERROR line, issue #3481), when a Connect or
+    // Disconnect has run since @p session was read, or when no connected session is live (a Disconnect, or a Connect
+    // still in its handshake): a getter that latched while a Disconnect held the I/O lock must not leave a fault text
+    // after it (decision 0009 rule 5).
+    bool publish_link_loss(std::string fault, std::uint64_t session) {
+        const auto now = clock_.now();
+        std::lock_guard<std::mutex> lock(fault_mutex_);
+        if (link_lost_.load() || !session_live_ || session_.load() != session) return false;
+        link_fault_ = std::move(fault);
+        link_lost_at_.note(now);
+        link_lost_.store(true);
+        return true;
+    }
+
+    // note_unplugged() latched the loss from a getter: publish and log it once, and release the port now unless an
+    // exchange holds the I/O lock. That exchange releases it if it meets the dead fd, and release_lost_port() does
+    // otherwise (decision 0009 rule 3); a Connect reopens a held port whose node is gone. Never waits on the I/O lock.
+    void lose_unplugged_link(std::uint64_t session) noexcept {
+        try {
+            std::string reason = link_.fault();
+            if (reason.empty()) reason = util::serial_link_unplugged_text();  // a Disconnect cleared it meanwhile
+            std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+            if (!lock.owns_lock()) {
+                if (publish_link_loss(reason, session)) {
+                    ALPACA_LOG_ERROR(
+                        kLogTag, "QHYCFW3 link lost: " + reason + " (port released when the exchange under way ends)");
+                }
+                return;
+            }
+            // Re-check under the lock: a Connect or Disconnect since the latch owns the verdict now, and a wheel
+            // logically disconnected is not a lost link (its held port is reopened by the next Connect).
+            if (!connected_ || !link_.lost()) return;
+            if (publish_link_loss(reason, session_.load())) {
+                ALPACA_LOG_ERROR(kLogTag,
+                                 "QHYCFW3 link lost on " + config_.serial_port + ": " + reason + " (port released)");
+            }
+            connected_ = false;
+            close_port_locked();
+        } catch (...) {
+            // The link's own verdict is latched; a failed stamp or log must not escape a noexcept getter.
+        }
+    }
+
+    // A loss published while an exchange held the port (above): the exchange that meets the dead fd releases it, and
+    // so does the next getter that finds the I/O lock free, so an exchange that ended without touching the fd (a move
+    // that arrived, a cancelled wait) leaves no port held (issue #3481). connected_ is false once anything released it.
+    // A link latch with no published loss (a getter's publish refused, or erased, by a session change while the latch
+    // was in flight) is published here, once, for the session under way; connected_ under mutex_ means it is live.
+    void release_lost_port() noexcept {
+        try {
+            std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+            if (!lock.owns_lock() || !connected_ || !(link_lost_.load() || link_.lost())) return;
+            std::string reason = link_.fault();
+            if (reason.empty()) reason = util::serial_link_unplugged_text();
+            if (!link_lost_.load() && publish_link_loss(reason, session_.load())) {
+                ALPACA_LOG_ERROR(kLogTag,
+                                 "QHYCFW3 link lost on " + config_.serial_port + ": " + reason + " (port released)");
+            } else {
+                ALPACA_LOG_DEBUG(kLogTag, "QHYCFW3 port " + config_.serial_port + " released after the link loss");
+            }
+            connected_ = false;
+            close_port_locked();
+        } catch (...) {
+        }
     }
 
     // A write the link judges lost (a hung-up tty, or EBADF on its fd: util::SerialLink, #2262) is a lost link;
@@ -590,11 +681,17 @@ private:
     }
 
     // A new Connect or a Disconnect ends the outage: drop the reason, the stamp (no #521 consumer yet) and the
-    // link's own verdict (decision 0009 rule 5; the link is held across a logical disconnect).
-    void clear_link_loss() {
-        link_lost_.store(false);
-        link_.clear_loss();
+    // link's own verdict (decision 0009 rule 5; the link is held across a logical disconnect). Called under mutex_;
+    // the new session refuses a getter's publish that read the old one, and @p live (true only once a Connect's
+    // handshake has passed) refuses any publish until then (publish_link_loss(), issue #3481). The link's verdict is
+    // cleared under the same lock as the session bump, so a getter's latch lands wholly before it (cleared) or after
+    // it (published for the new session, or by release_lost_port() when that publish is refused).
+    void clear_link_loss(bool live) {
         std::lock_guard<std::mutex> lock(fault_mutex_);
+        link_.clear_loss();
+        session_.fetch_add(1);
+        session_live_ = live;
+        link_lost_.store(false);
         link_fault_.clear();
         link_lost_at_.consume();
     }
@@ -603,14 +700,19 @@ private:
     // The wrapper publishes its own latch and text rather than read link_.lost() and link_.fault(): the client sees
     // the vendor text ("QHYCFW3 link lost on <port>") and a LinkLostStamp stamped before the latch, a closed port
     // (serial_fd_ < 0) is a loss with no errno, and a loss inside connect() is not latched. The errno verdict itself
-    // is the link's (util::SerialLink, #2262); this wrapper keeps no errno list.
-    mutable std::mutex fault_mutex_;  // leaf: guards link_fault_
+    // is the link's (util::SerialLink, #2262); this wrapper keeps no errno list. A removed node found by the
+    // Connected getter publishes the link's text, serial_link_unplugged_text() (issue #3481).
+    // Guards link_fault_ and session_live_; only the link's own leaf fault mutex is taken under it (clear_link_loss()).
+    mutable std::mutex fault_mutex_;
     std::string link_fault_;
     util::TaskClock& clock_;
     util::LinkLostStamp link_lost_at_;
     Cfw3ConnectionConfig config_;
     bool connected_ = false;
     std::atomic<bool> link_lost_{false};
+    // Bumped by clear_link_loss() under fault_mutex_ (each Connect and Disconnect); see publish_link_loss().
+    std::atomic<std::uint64_t> session_{0};
+    bool session_live_ = false;       // guarded by fault_mutex_: a Connect's handshake passed and no Disconnect since
     bool in_connect_ = false;         // guarded by mutex_
     util::SerialLink link_;           // held across logical disconnects (see connect())
     int serial_fd_ = -1;              // link_.fd() while the link is open, else -1
