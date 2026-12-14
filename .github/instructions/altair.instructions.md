@@ -102,5 +102,11 @@ GPCMOS01200KPF attached, ConformU 4.5.1 (build 54507) over localhost,
 2026-10-14: 0 errors, 0 issues, 0 timing issues. Re-validated at 6.0.0-beta.8
 on a USB 2 port of the ToupTek StellaVita (Raspberry Pi CM4), ConformU
 4.6.0-rc.1 (build 56430) run on the board, 2026-12-05 (#2134): 0 errors,
-0 issues, 0 timing issues; that run is the linked report
-(`AlpacaCore/conformu/Altair/ALTAIR662M2/Linux-arm64.txt`).
+0 issues, 0 timing issues. Re-validated at 7.0 on the ZWO AirPlus RK3568
+(Debian 13 arm64), ConformU 4.6.0-rc.1 (build 56430) run on the board,
+2026-12-13 (#3460): 0 errors, 0 issues, 0 timing issues; that run is the
+linked report (`AlpacaCore/conformu/Altair/ALTAIR662M2/Linux-arm64.txt`).
+The same day a cable pull at rest and one mid-exposure were each a lost link
+from the SDK's disconnect event within 3 ms of the kernel's disconnect line,
+the exposure failing with the reason; Disconnect cleared it and Connect after
+the replug relinked (decision 0009, #3254).
