@@ -99,7 +99,9 @@ public:
     void set_device_gone(bool gone) { sync_->gone = gone; }
     // A pulled device as the hardware answers it (issue #3635, rig probe 2026-12-13): the reads on the open handle
     // (AAF GETs, the wheel position, heater, fan, taillight) answer 0 with success, while writes and
-    // check_device_answers() fail with the SDK's E_GEN_FAILURE, until it is cleared.
+    // check_device_answers() fail with the SDK's E_GEN_FAILURE, until it is cleared. Only the AAF was pulled on the
+    // rig; the wheel, heater, fan and taillight reads carry the AAF's answer over as an assumption, the worst case
+    // for the check (a plausible 0), not as rig evidence for those reads.
     void set_device_pulled(bool pulled) { sync_->pulled = pulled; }
     // A model that refuses Toupcam_get_FwVersion: check_device_answers() throws NotImplemented. Set before the
     // connect that should see it.
