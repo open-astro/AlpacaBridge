@@ -1708,10 +1708,12 @@ namespace {
 
 // A tracking write: `T` and the mode byte (0 is off).
 bool is_tracking_write(const std::string& command) { return command.size() >= 2 && command[0] == 'T'; }
-// An RA landing move's start: `P` variable rate (3) on the RA motor (16) at a non-zero rate.
+// An RA landing move uses a variable rate (3) on the RA motor (16).
+bool is_ra_rate(const std::string& command) {
+    return command.size() >= 8 && command[0] == 'P' && command[1] == 3 && command[2] == 16;
+}
 bool is_ra_rate_start(const std::string& command) {
-    return command.size() >= 8 && command[0] == 'P' && command[1] == 3 && command[2] == 16 &&
-           (command[4] != 0 || command[5] != 0);
+    return is_ra_rate(command) && (command[4] != 0 || command[5] != 0);
 }
 
 }  // namespace
@@ -1851,9 +1853,9 @@ TEST_CASE(
     alpacacore::test::FakeTaskClock clock;
     auto st = std::make_shared<LandingOffsetHandset>();
     st->attach(clock);
-    st->ra_offset_counts.store(150);  // 11.6" off: the first round's RA move
-    st->sawtooth_epoch.store(st->now().time_since_epoch().count());
-    st->sawtooth.store(true);  // the hunt then takes seconds of virtual time, over which RA drifts with tracking off
+    // A ticket orders writes, but the next position read can precede T0. Keep the RA error outside tolerance
+    // so the second move is necessary even when the handset has had no time to drift (#3585).
+    st->ignore_nudges.store(true);
     alpacacore::test::FakeMountServer server(responder(st));
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
@@ -1886,7 +1888,6 @@ TEST_CASE(
     alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
     REQUIRE(ticketed.load());  // else the write was never queued behind the move
     CHECK_FALSE(driver->get_slewing());
-    // With tracking off the RA drifts east at sidereal rate, so the next round moves RA again.
     const auto wire = st->wire_log();
     std::string order;
     for (const auto& command : wire) order += command.empty() ? '?' : command[0];
@@ -1896,7 +1897,12 @@ TEST_CASE(
     REQUIRE(off != wire.end());
     const auto second_move = std::find_if(off, wire.end(), is_ra_rate_start);
     REQUIRE(second_move != wire.end());
-    CHECK(std::none_of(second_move, wire.end(), is_tracking_write));
+    REQUIRE(second_move + 1 != wire.end());
+    const auto& stop = *(second_move + 1);
+    REQUIRE(is_ra_rate(stop));
+    CHECK(stop[4] == 0);
+    CHECK(stop[5] == 0);
+    CHECK(std::none_of(off + 1, wire.end(), is_tracking_write));
     driver->set_connected(false);
 }
 
