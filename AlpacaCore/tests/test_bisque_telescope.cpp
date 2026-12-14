@@ -4573,6 +4573,30 @@ TEST_CASE("Bisque motion owner - PulseGuide on the axis a MoveAxis is driving is
     CHECK(rig.mount.guide_commands.load() == 2);
 }
 
+// The server holds the reply until PulseGuide returns. A refused start also catches premature confirmation.
+TEST_CASE("Bisque motion owner - a pending MoveAxis blocks a pulse until TheSkyX refuses the start",
+          "[bisque][telescope][motion-owner][3632]") {
+    const int axis = GENERATE(0, 1);
+    const int direction = axis == 0 ? 2 : 0;
+    std::atomic<int> code{-1};
+    ClockedBisque rig(false);
+    rig.mount.on_move_start = [&] {
+        code = alpacacore::test::worker_code_of([&] { rig.driver->pulse_guide(direction, 100); });
+    };
+    rig.set_edit([](const std::string& command, const std::string& reply) {
+        return command.find("DoCommand(9,") != std::string::npos ? "|No error. Error = 1.start refused#" : reply;
+    });
+    rig.connect();
+    REQUIRE_THROWS_AS(rig.driver->move_axis(axis, 0.5), alpacacore::AlpacaException);
+    CHECK(code.load() == alpacacore::AlpacaError::InvalidOperation);
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.mount.guide_commands.load() == 0);
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(direction, 100));
+    CHECK(wait_for_pulse_guide_end(*rig.driver, std::chrono::steady_clock::now() + std::chrono::seconds(4)) == 0);
+    CHECK(rig.mount.guide_commands.load() == 1);
+}
+
 // ── Issue #2819: the read-only motionsafety Action ───────────────────────────────────────────────────────────
 //
 // Ara and the guider run automated polar alignment only on a driver that lists motionsafety. The reply comes from

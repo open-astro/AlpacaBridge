@@ -18,6 +18,7 @@
 
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 
@@ -85,9 +86,10 @@ public:
     MotionOwner& operator=(const MotionOwner&) = delete;
 
     /// Refuse a pulse during a jog on its axis or a slew on both axes before changing any generation.
-    /// Call under the driver mutex_. Use JogStart for a MoveAxis that has not reached the mount yet.
+    /// Call under the driver mutex_. Claim a MoveAxis through JogStart::claim() instead.
     MotionClaim claim(MotionCommand command, int axis = 0,
                       const char* refused_text = "PulseGuide is not allowed while a slew, park or home is running") {
+        assert(command != MotionCommand::MoveAxis && "A MoveAxis must claim through JogStart");
         if (command == MotionCommand::PulseGuide) {
             check_pulse_axis(axis);
             if (slew_running()) {
@@ -98,14 +100,10 @@ public:
             clear_jogs(kBothAxes);
             return claim_slew_keep_jogs();
         }
-        const auto claim = take(axes_of(command, axis));
-        if (command == MotionCommand::MoveAxis && claim.axes != 0) {
-            pending_[axis] = claim.generation[axis];
-        }
-        return claim;
+        return take(axes_of(command, axis));
     }
 
-    // Arm immediately after a MoveAxis claim and confirm under the same driver state lock once sent.
+    // Claim under the driver mutex_ and confirm under that lock once sent.
     // A failed send can unwind with the lock released. Retire only this pending generation.
     class JogStart {
     public:
@@ -113,11 +111,15 @@ public:
         JogStart(const JogStart&) = delete;
         JogStart& operator=(const JogStart&) = delete;
 
-        void watch(MotionOwner& owner, const MotionClaim& claim) {
-            if (claim.axes == 0) return;
-            owner_ = &owner;
-            claim_ = claim;
-            axis_ = claim.axes == kPrimaryAxis ? 0 : 1;
+        MotionClaim claim(MotionOwner& owner, int axis) {
+            assert(!owner_);
+            claim_ = owner.take(axes_of(MotionCommand::MoveAxis, axis));
+            if (claim_.axes != 0) {
+                owner_ = &owner;
+                axis_ = axis;
+                owner.pending_[axis] = claim_.generation[axis];
+            }
+            return claim_;
         }
 
         void confirm() {
@@ -126,7 +128,9 @@ public:
             }
         }
 
-        ~JogStart() { retire(); }
+        void abandon() { retire(); }
+
+        ~JogStart() { abandon(); }
 
     private:
         bool retire() {
@@ -153,11 +157,13 @@ public:
 
     // An on-wire jog may outlive a failed stop or end without cancelling a newer motion.
     void set_jogging(int axis, bool running) {
+        assert(axis == 0 || axis == 1);
         running_[axis] = running ? observe(axes_of(MotionCommand::MoveAxis, axis)) : MotionClaim{};
     }
 
     // A cap stops the confirmed jog, never a replacement start or a newer firmware operation.
     void cancel_jog(int axis) {
+        assert(axis == 0 || axis == 1);
         const auto& jog = running_[axis];
         if (jog.axes != 0 && stop_reason(jog) == StopReason::None) {
             cancels_[axis].bump();
@@ -248,6 +254,7 @@ private:
     }
 
     std::array<std::atomic<std::uint64_t>, 2> pending_{};
+    // Only pending_ can change during unlocked unwinding. All reads and writes of running_ need the driver mutex_.
     std::array<MotionClaim, 2> running_{};
 
     static constexpr bool has(std::uint8_t axes, std::size_t i) { return (axes & (1U << i)) != 0; }

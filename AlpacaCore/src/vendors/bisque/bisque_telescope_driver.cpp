@@ -1185,7 +1185,7 @@ public:
             if (stop) {
                 motion_owner_.cancel_keep_jogs(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
             } else {
-                jog.watch(motion_owner_, motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
+                jog.claim(motion_owner_, axis);
             }
         }
 

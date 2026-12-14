@@ -51,8 +51,12 @@ vendor-agnostic; do them in the driver from the start.
   (a serial handshake, an HTTP fetch, a GPIO request) must also hold a driver-level
   `transition_mutex_` across the whole of `set_connected()`** (issue #528): the base gates
   only see an *async* connect, so a sync disconnect landing inside a sync connect saw
-  "not connected" twice and returned as a no-op while the connect stored true. Guard
-  `set_connected()` against `set_connected()` only; never take it in a getter.
+  "not connected" twice and returned as a no-op while the connect stored true. Never
+  take `transition_mutex_` in a getter. A command may also take it when its wire exchange
+  and state update must stay in one connection, as for Bisque MoveAxis and Celestron
+  NexStar's site and time writes. Such a command can wait several seconds for a connect
+  handshake or disconnect. Where the wrapper owns the I/O lock, the order is
+  `transition_mutex_` → `initiator_mutex_` → wrapper I/O lock → `mutex_` (decision 0016).
   **A pending network connect can be cancelled** (#2712): `connect_cancel()` is one atomic flag,
   cleared when a connect task starts, set when a Disconnect is recorded against it (async or
   sync gate), cleared when the task ends. A mount driver passes it to its wrapper's connect,

@@ -2133,7 +2133,7 @@ public:
         // its axis. Either ends a Park or FindHome still to be sent (#1430).
         util::MotionOwner::JogStart jog;
         if (moving) {
-            jog.watch(motion_owner_, claim_motion_locked(util::MotionCommand::MoveAxis, axis));
+            claim_motion_locked(&jog, axis);
         } else {
             cancel_motion_locked(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         }
@@ -3087,7 +3087,7 @@ private:
     void start_park_or_home_locked(StateLock& lock, const char* who, bool home) {
         // #2522: both axes, superseding whatever ran on them (an earlier Park or FindHome too, #1430). Given up on
         // the way out unless the mount took it or the body below was handed it.
-        const util::MotionClaim claim = claim_motion_locked(util::MotionCommand::Slew);
+        const util::MotionClaim claim = claim_motion_locked();
         slew_claim_ = SlewClaim{claim, home ? MotionKind::Home : MotionKind::Park, false};
         UntakenSlewClaim give_up{this, claim};
         const bool stopped = stop_motion_before_park_or_home_locked(who);
@@ -3408,10 +3408,9 @@ private:
     // finishing ends without sending anything, and its kept failure is dropped, as is the watch on a motion the
     // driver started (#1430, #2296). Each call ends the Park or FindHome: a slew, Park or FindHome owns both axes, so
     // any claim or stop reaches it. cancel() never blocks, so mutex_ may be held (rule 10).
-    util::MotionClaim claim_motion_locked(util::MotionCommand command, int axis = 0) {
+    util::MotionClaim claim_motion_locked(util::MotionOwner::JogStart* jog = nullptr, int axis = 0) {
         // A refused slew leaves any jog running. Clear it with the manual flags once the mount takes over.
-        const util::MotionClaim claim = command == util::MotionCommand::Slew ? motion_owner_.claim_slew_keep_jogs()
-                                                                             : motion_owner_.claim(command, axis);
+        const util::MotionClaim claim = jog ? jog->claim(motion_owner_, axis) : motion_owner_.claim_slew_keep_jogs();
         end_park_or_home_locked();
         return claim;
     }
@@ -4275,7 +4274,7 @@ private:
         refuse_while_goto_running_locked(context);  // before anything is cancelled or sent (#1379)
         // #2522: the GOTO claims both axes, superseding whatever ran on them (a Park or FindHome too, #1430); a GOTO
         // the mount does not take gives the claim up on the way out.
-        slew_claim_ = SlewClaim{claim_motion_locked(util::MotionCommand::Slew), MotionKind::Slew, false};
+        slew_claim_ = SlewClaim{claim_motion_locked(), MotionKind::Slew, false};
         const UntakenSlewClaim give_up{this, slew_claim_->claim};
         begin_motion_command_locked();
         const Wire protocol = wire();
