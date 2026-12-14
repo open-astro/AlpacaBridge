@@ -34,7 +34,7 @@
 namespace alpacacore::vendor::ioptron {
 
 // Shape and semantics follow the ZWO EFW driver (the project's canonical
-// filter wheel): names/offsets live in config, are sized to the slot count
+// filter wheel): names live in config, offsets in memory, both sized to the slot count
 // learned at connect, and single-token shorthand ("LRGB") expands per slot.
 class IefwFilterWheelDriver : public FilterWheelDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -430,7 +430,7 @@ private:
         }
         std::string firmware = read_firmware_string(info);
         // Offsets stored on the wheel (set via iOptron's own software)
-        // seed FocusOffsets when the config supplies none; config
+        // seed FocusOffsets when no client has written any; a client's
         // values override and nothing is written back (Player One
         // convention).
         bool offsets_configured = false;

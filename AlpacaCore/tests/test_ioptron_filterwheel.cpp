@@ -1168,7 +1168,7 @@ TEST_CASE("iOptron iEFW - names and offsets follow the slot count only until a D
     CHECK(wheel.driver->get_focus_offsets() == std::vector<int>{1});
 }
 
-// #1991: offsets stored on the wheel fill FocusOffsets at connect when the config gives none.
+// #1991: offsets stored on the wheel fill FocusOffsets at connect when no client has written any.
 // Falsified by: ioptron_filterwheel_driver.cpp publish_connect_state() without slots_.seed_offsets() (the offsets
 // read back as five zeros).
 TEST_CASE("iOptron iEFW - offsets stored on the wheel seed FocusOffsets at connect (#1991)",
