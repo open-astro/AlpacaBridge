@@ -36,7 +36,7 @@ using Fake = alpacacore::test::FakeMountServer;
 // pair, alignment complete, not slewing, every binary read at its own length
 // (the clock, the site and the firmware bytes of each AUX bus probe),
 // and an ack for everything else. A binary read answered short waits out its
-// read timeout, 1 s for each of the fourteen bus probes a connect (#3274).
+// read timeout, 1 s for each of the fourteen bus probes of a connect (#3274).
 std::string celestron_responder(const std::string& chunk) {
     if (chunk.empty()) return "0#";
     switch (chunk[0]) {
