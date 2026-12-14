@@ -1,0 +1,2 @@
+### Fixed
+- **OnStep Sync refreshes the served Altitude and Azimuth** (OnStep telescope driver): after a successful `:CM#`, SyncToCoordinates, SyncToTarget and SyncToAltAz wrote through only RA/Dec, so Altitude and Azimuth stayed at their pre-sync values until the next full poll tick (up to 2 s); ConformU's SyncToAltAz read back an altitude and azimuth that had barely moved. The sync now reads the mount once and publishes a full frame, as the synchronous slew does; a failed read keeps the RA/Dec write-through.
