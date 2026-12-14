@@ -207,6 +207,9 @@ public:
     std::string get_hw_version(HToupcam h) override {
         return locked([&] { return inner_.get_hw_version(h); });
     }
+    void check_device_answers(HToupcam h) override {
+        locked([&] { inner_.check_device_answers(h); });
+    }
     std::string get_fpga_version(HToupcam h) override {
         return locked([&] { return inner_.get_fpga_version(h); });
     }

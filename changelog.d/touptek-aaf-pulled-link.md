@@ -1,0 +1,5 @@
+### Fixed
+- **ToupTek AAF, AFW and thermal switch: a pulled device is found lost** (AlpacaCore, issue #3635): with the USB cable out, the ToupTek SDK answers the AAF's reads from the open handle with success and 0, so the focuser read Position 0, Temperature 0.0 and Connected true for as long as the cable was out, and the 30 s lost-link bound never started. Each status read now also asks the device for its firmware version, which fails while it is out; the fault latches after three such reads, and 30 s later the device is lost (Connected false) until the client connects again. A model that refuses the firmware read at connect is read as before. The AFW filter wheel and the cooled-camera thermal switch read the same way and get the same check.
+
+### Added (tests)
+- **ToupTek pulled-device cases** (issue #3635): a pulled focuser, wheel and camera latch the fault and are lost after the bound; a model that refuses the device check is never checked; the Toupcam and Altaircam wrappers fail the check on a pulled unit, whose AAF reads now answer 0 with success in the C API fake, as on the rig.

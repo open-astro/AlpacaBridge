@@ -655,6 +655,14 @@ public:
         return std::string(fw);
     }
 
+    // Issue #3635: the firmware read is a device exchange (the reads of a pulled AAF are not), so its HRESULT says
+    // whether the device still answers. The text is not used.
+    void check_device_answers(HToupcam handle) override {
+        std::lock_guard<std::mutex> lock(mutex_);
+        char fw[17] = {};
+        check(Api::get_FwVersion(handle, fw), "get_FwVersion");
+    }
+
     std::string get_hw_version(HToupcam handle) override {
         std::lock_guard<std::mutex> lock(mutex_);
         char text[17] = {};

@@ -97,6 +97,13 @@ public:
     // A pulled camera (issue #3254): every SDK call that takes a handle throws NotConnected, as the real wrapper does
     // for a removed device, until it is cleared. close_camera is not such a call (the wrapper's close never throws).
     void set_device_gone(bool gone) { sync_->gone = gone; }
+    // A pulled device as the hardware answers it (issue #3635, rig probe 2026-12-13): the reads on the open handle
+    // (AAF GETs, the wheel position, heater, fan, taillight) answer 0 with success, while writes and
+    // check_device_answers() fail with the SDK's E_GEN_FAILURE, until it is cleared.
+    void set_device_pulled(bool pulled) { sync_->pulled = pulled; }
+    // A model that refuses Toupcam_get_FwVersion: check_device_answers() throws NotImplemented. Set before the
+    // connect that should see it.
+    bool refuses_device_check = false;
     // The SDK's own event thread calling back with @p event (TOUPCAM_EVENT_DISCONNECTED, say). A no-op when no
     // stream is running, as on hardware.
     void raise_event(unsigned event) {
@@ -553,21 +560,25 @@ public:
     int get_heat(HToupcam h) override {
         hit("get_heat");
         require_open(h);
+        if (sync_->pulled) return 0;
         return heat_;
     }
     void put_heat(HToupcam h, int v) override {
         hit("put_heat");
         require_open(h);
+        require_not_pulled("put_heat");
         heat_ = v;
     }
     int get_fan(HToupcam h) override {
         hit("get_fan");
         require_open(h);
+        if (sync_->pulled) return 0;
         return fan_;
     }
     void put_fan(HToupcam h, int v) override {
         hit("put_fan");
         require_open(h);
+        require_not_pulled("put_fan");
         fan_ = v;
         // ATR2600M (issue #1993): the firmware stops the cooler when the fan stops, and a fan restart leaves it off.
         if (v == 0) tec_on_ = false;
@@ -575,6 +586,7 @@ public:
     int get_taillight(HToupcam h) override {
         hit("get_taillight");
         require_open(h);
+        if (sync_->pulled) return 0;
         if (!taillight_supported) {
             throw AlpacaException("fake: taillight unsupported", AlpacaError::DriverException);
         }
@@ -583,6 +595,7 @@ public:
     void put_taillight(HToupcam h, bool v) override {
         hit("put_taillight");
         require_open(h);
+        require_not_pulled("put_taillight");
         taillight_ = v ? 1 : 0;
     }
 
@@ -595,6 +608,14 @@ public:
         hit("get_firmware_version");
         require_open(h);
         return firmware_version;
+    }
+    void check_device_answers(HToupcam h) override {
+        hit("check_device_answers");
+        require_open(h);
+        if (refuses_device_check) {
+            throw AlpacaException("fake: Toupcam_get_FwVersion: E_NOTIMPL", AlpacaError::NotImplemented);
+        }
+        require_not_pulled("Toupcam_get_FwVersion");
     }
     std::string get_hw_version(HToupcam h) override {
         hit("get_hw_version");
@@ -646,6 +667,7 @@ public:
     void aaf_set(HToupcam h, int action, int value, const char*) override {
         hit("aaf_set");
         require_open(h);
+        require_not_pulled("aaf_set");
         require_aaf_direction(action, /*write=*/true);
         // SETZERO makes its value the current position (INDI's toupaaf SyncFocuser); nothing moves.
         if (action == vendor::touptek::ToupAAF::SetZero) {
@@ -667,6 +689,7 @@ public:
         hit("aaf_get");
         require_open(h);
         require_aaf_direction(action, /*write=*/false);
+        if (sync_->pulled) return 0;
         if (auto fault = aaf_get_fault.find(action); fault != aaf_get_fault.end()) fault->second();
         // The move lands on the ISMOVING read that ends it, so the GETPOSITION after a "moving" answer still reads
         // the start: the two reads of one status frame agree.
@@ -722,6 +745,7 @@ public:
     int get_filter_wheel_position(HToupcam h) override {
         hit("get_filter_wheel_position");
         require_open(h);
+        if (sync_->pulled) return 0;
         if (wheel_moving_left_ > 0) {
             --wheel_moving_left_;
             return -1;
@@ -742,6 +766,7 @@ public:
     void set_filter_wheel_position(HToupcam h, int position) override {
         hit("set_filter_wheel_position");
         require_open(h);
+        require_not_pulled("set_filter_wheel_position");
         if (wheel_dropped_target_ == position) return;  // S_FALSE: the SDK's target already, nothing is sent
         wheel_dropped_target_.reset();
         wheel_position_script.clear();
@@ -777,7 +802,8 @@ private:
         bool hold_next_wait = false;
         bool held_wait_entered = false;
         bool frame_pending = false;  // a trigger's event the hold kept back
-        std::atomic<bool> gone{false};  // set_device_gone()
+        std::atomic<bool> gone{false};    // set_device_gone()
+        std::atomic<bool> pulled{false};  // set_device_pulled()
         void (*event_callback)(unsigned, void*) = nullptr;
         void* event_ctx = nullptr;
         // real_time_exposure: one thread per trigger, each waiting for its deadline. A stop() or the
@@ -945,6 +971,13 @@ private:
                     sync_->event_callback = nullptr;  // the driver that registered it may be gone
                 }
                 break;
+        }
+    }
+
+    // The wrapper's text and code for the SDK's E_GEN_FAILURE ("device not functioning").
+    void require_not_pulled(const char* fn) const {
+        if (sync_->pulled) {
+            throw AlpacaException(std::string("fake: ") + fn + ": E_GEN_FAILURE", AlpacaError::DriverException);
         }
     }
 

@@ -248,6 +248,13 @@ public:
     virtual std::string get_production_date(HToupcam handle) = 0;
     virtual void get_pixel_size(HToupcam handle, unsigned resolution_index, float& x, float& y) = 0;
 
+    // Throws AlpacaException (the mapped HRESULT) when the device behind @p handle does not answer a device read
+    // (Toupcam_get_FwVersion). Issue #3635: the SDK keeps answering the AAF reads (and possibly others) of a pulled
+    // device from the open handle with S_OK and 0, so a status read alone never fails; this one fails with
+    // E_GEN_FAILURE while the cable is out and stays failing on that handle after a replug. A model that refuses
+    // the read throws too, so a caller checks it once at connect before relying on it.
+    virtual void check_device_answers(HToupcam handle) = 0;
+
     // ST4 pulse guide
     virtual void pulse_guide(HToupcam handle, ToupGuideDirection direction, unsigned duration_ms) = 0;
     virtual bool is_guiding(HToupcam handle) = 0;
