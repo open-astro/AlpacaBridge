@@ -79,6 +79,11 @@ std::shared_ptr<FakeCelestronHandset> make_handset(
     return std::make_shared<FakeCelestronHandset>(clock, CelestronTracking::EqNorth, "12AB0500,20000500#");
 }
 
+// The reply timeout of the cases whose handset leaves an exchange unanswered (silent, a rejected GOTO, tracking write,
+// position or stop): each such exchange costs it in real time, and none of those cases is about its length (#3274).
+// The fake answers every other exchange at once.
+constexpr int kUnansweredTimeoutMs = 300;
+
 alpacacore::vendor::celestron::ConnectionInfo endpoint(int port, int timeout_ms = 1000) {
     alpacacore::vendor::celestron::ConnectionInfo info;
     info.type = alpacacore::vendor::celestron::ConnectionType::Network;
@@ -88,9 +93,10 @@ alpacacore::vendor::celestron::ConnectionInfo endpoint(int port, int timeout_ms 
     return info;
 }
 
-std::unique_ptr<alpacacore::TelescopeDriver> make_driver(int port, alpacacore::util::TaskClock& clock) {
+std::unique_ptr<alpacacore::TelescopeDriver> make_driver(int port, alpacacore::util::TaskClock& clock,
+                                                         int timeout_ms = 1000) {
     return alpacacore::vendor::celestron::create_celestron_telescope_with_site(
-        0, endpoint(port), std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+        0, endpoint(port, timeout_ms), std::nullopt, std::nullopt, std::nullopt, std::nullopt,
         alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, clock);
 }
 
@@ -224,7 +230,8 @@ TEST_CASE("Celestron async - a GOTO the hand controller never acknowledges surfa
     auto st = make_handset();
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    auto driver =
+        alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port(), kUnansweredTimeoutMs));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     st->reject_goto.store(true);
@@ -256,7 +263,8 @@ TEST_CASE("Celestron MoveAxis - failed dispatch preserves a stored slew error",
     auto st = make_handset();
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    auto driver =
+        alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port(), kUnansweredTimeoutMs));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     st->reject_goto.store(true);
@@ -282,7 +290,8 @@ TEST_CASE("Celestron MoveAxis - successful dispatch clears a stored slew error",
     auto st = make_handset();
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    auto driver =
+        alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port(), kUnansweredTimeoutMs));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     st->reject_goto.store(true);
@@ -332,7 +341,8 @@ TEST_CASE("Celestron Unpark - a no-op Unpark clears a stored slew error",
     auto st = make_handset();
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    auto driver =
+        alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port(), kUnansweredTimeoutMs));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     st->reject_goto.store(true);
@@ -351,7 +361,8 @@ TEST_CASE("Celestron async - HC completion-poll failure persists through Slewing
     auto st = make_handset();
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    auto driver =
+        alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port(), kUnansweredTimeoutMs));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
@@ -453,7 +464,7 @@ TEST_CASE("Celestron sync slew - three status-poll failures abort the wait",
     st->goto_never_ends.store(true);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     // The status poll's own L reads would add to the count this case pins: pause its ticks. It still parks on the
     // clock, so the slew's completion loop is the second waiter.
@@ -515,7 +526,7 @@ TEST_CASE("Celestron sync slew - tracking restoration failure is propagated",
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     REQUIRE_NOTHROW(driver->set_tracking(true));
 
@@ -558,7 +569,8 @@ TEST_CASE("Celestron async - motor-controller completion-poll failure persists t
     st->firmware_minor.store(0);  // no usable HC: use MC_GOTO_FAST and MC_SLEW_DONE
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    auto driver =
+        alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port(), kUnansweredTimeoutMs));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
@@ -643,7 +655,7 @@ TEST_CASE("Celestron async - tracking restoration failure is retained", "[celest
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     REQUIRE_NOTHROW(driver->set_tracking(true));
 
@@ -664,7 +676,7 @@ TEST_CASE("Celestron async - post-slew position-read failure is retained",
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     REQUIRE_NOTHROW(driver->set_tracking(true));
 
@@ -684,7 +696,8 @@ TEST_CASE("Celestron async - AbortSlew clears a stored slew failure (#575)",
     auto st = make_handset();
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port()));
+    auto driver =
+        alpacacore::vendor::celestron::create_celestron_telescope(0, endpoint(server.port(), kUnansweredTimeoutMs));
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     st->reject_goto.store(true);
@@ -761,8 +774,8 @@ void refused_slot_start_stops_mount(const std::function<void(alpacacore::Telesco
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope_with_site(
-        0, endpoint(server.port()), std::nullopt, std::nullopt, std::nullopt, std::nullopt,
-        alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, clock);
+        0, endpoint(server.port(), reject_stop ? kUnansweredTimeoutMs : 1000), std::nullopt, std::nullopt, std::nullopt,
+        std::nullopt, alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
@@ -1125,7 +1138,7 @@ TEST_CASE("Celestron pulse state refuses a latched link fault and recovers",
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     REQUIRE_NOTHROW(driver->set_tracking(true));
     if (guiding) REQUIRE_NOTHROW(driver->pulse_guide(0, 25000));
@@ -1166,7 +1179,7 @@ TEST_CASE("Celestron commanded state refuses a latched fault while safety stops 
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     driver->set_tracking(true);
     driver->set_utc_date(std::chrono::system_clock::now());  // UTCDate is not served before the clock is set
@@ -1242,7 +1255,7 @@ TEST_CASE("Celestron position - stale cache faults after repeated failed polls a
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope_with_site(
-        0, endpoint(server.port()), std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+        0, endpoint(server.port(), kUnansweredTimeoutMs), std::nullopt, std::nullopt, std::nullopt, std::nullopt,
         alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     // The status poll reads the mount (the getters serve its frame): pause its own ticks and drive it.
@@ -1662,7 +1675,7 @@ TEST_CASE("Celestron MoveAxis - a cap stop that keeps failing is sent 3 times an
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     // The status poll would fail against the silent mount too, and on a loaded host enough of its failures reach the
     // link-loss threshold before the third stop: the driver closes the transport, so that stop finds no link.
@@ -1671,7 +1684,7 @@ TEST_CASE("Celestron MoveAxis - a cap stop that keeps failing is sent 3 times an
     start_cap(clock, [&] { REQUIRE_NOTHROW(driver->move_axis(0, 1.0)); });
     step_virtual(clock, std::chrono::seconds(59));
     st->silent.store(true);  // every stop from here on goes unanswered
-    // Each exchange of the cap body with the silent mount waits out the 1 s serial timeout in real time, so a round's
+    // Each exchange of the cap body with the silent mount waits out the reply timeout in real time, so a round's
     // reads and resend take longer than the steps above wait for a woken body. Step one stop round (1 s) at a time,
     // each once the body is parked again beside the paused poll, until the WARN: it comes after the third stop, so the
     // count is final by then.
@@ -1721,7 +1734,7 @@ TEST_CASE("Celestron MoveAxis - a rate command that throws still leaves the jog 
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     st->silent.store(true);  // the rate command goes unanswered
@@ -1742,7 +1755,7 @@ TEST_CASE("Celestron MoveAxis - a cap the slot cannot start stops the axis and f
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const bool jog_answered = GENERATE(false, true);
     const bool stop_answered = GENERATE(false, true);
@@ -2132,7 +2145,7 @@ TEST_CASE("Celestron hold window - a failed guide write leaves IsPulseGuiding fa
         return inner(chunk);
     });
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     REQUIRE(driver->get_can_pulse_guide());
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
@@ -2166,7 +2179,7 @@ TEST_CASE("Celestron hold window - a blocking SlewToCoordinates whose GOTO send 
             return reply;
         });
         REQUIRE(server.ok());
-        auto driver = make_driver(server.port(), clock);
+        auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
         REQUIRE(read_slewing(*driver) == SlewingRead::False);
@@ -2208,7 +2221,7 @@ TEST_CASE("Celestron hold window - a blocking SlewToCoordinates whose pier read 
         return inner(chunk);
     });
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
     REQUIRE(read_slewing(*driver) == SlewingRead::False);
@@ -2240,7 +2253,7 @@ TEST_CASE("Celestron hold window - a failed pier read keeps the polled Slewing o
         return inner(chunk);
     });
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
     REQUIRE(read_slewing(*driver) == SlewingRead::False);
@@ -2314,7 +2327,7 @@ TEST_CASE("Celestron hold window - a failed pier read keeps a stored AbortSlew s
         return inner(chunk);
     });
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
 
@@ -2462,7 +2475,7 @@ TEST_CASE("Celestron hold window - a failed FindHome dispatch ends a superseded 
     auto bodies_returned = std::make_shared<std::atomic<int>>(0);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
     alpacacore::vendor::celestron::set_slew_spawn_for_testing(*driver, [bodies_returned](std::function<void()> body) {
@@ -2536,7 +2549,7 @@ TEST_CASE("Celestron hold window - a failed guide write leaves no position hold 
         return inner(chunk);
     });
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     REQUIRE(driver->get_can_pulse_guide());
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*driver, true);
@@ -2699,7 +2712,7 @@ TEST_CASE("Celestron GOTO - a GOTO that comes to rest far from its target fails 
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const bool reject_stop = GENERATE(false, true);
     st->miss_landing.store(true);
@@ -2822,7 +2835,7 @@ TEST_CASE("Celestron AbortSlew - a stop the mount ignores is sent three times an
     st->goto_never_ends.store(true);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
@@ -3333,7 +3346,7 @@ TEST_CASE("Celestron sync slew - a failed landing read fails the slew and Slewin
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
-    auto driver = make_driver(server.port(), clock);
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const bool transport_error = GENERATE(false, true);
     std::atomic<bool> inject_read_error{false};

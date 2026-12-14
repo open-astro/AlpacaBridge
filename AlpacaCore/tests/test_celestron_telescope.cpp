@@ -88,7 +88,7 @@ struct ConnectedFakeCelestron {
     }
 };
 
-} // namespace
+}  // namespace
 
 TEST_CASE("Celestron Telescope Driver - Defaults", "[celestron][telescope][unit]") {
     alpacacore::vendor::celestron::ConnectionInfo conn;
@@ -940,13 +940,13 @@ struct SnapshotMount {
     std::atomic<bool> runaway{false};  // Dec keeps moving after an acknowledged stop
     std::atomic<int> runaway_reads{0};
     std::atomic<int> obeys_stop_at{0};  // with runaway: the goto cancel (m_count) from which Dec holds still; 0: never
-    std::atomic<bool> w_fail{false};  // the location query goes unanswered
-    std::atomic<int> w_delay_ms{0};   // the location query answers after this long
-    std::atomic<int> w_count{0};      // location queries received
-    std::atomic<bool> l_fail{false};  // the slewing query goes unanswered
-    std::atomic<bool> z_fail{false};  // the alt-az query goes unanswered
+    std::atomic<bool> w_fail{false};    // the location query goes unanswered
+    std::atomic<int> w_delay_ms{0};     // the location query answers after this long
+    std::atomic<int> w_count{0};        // location queries received
+    std::atomic<bool> l_fail{false};    // the slewing query goes unanswered
+    std::atomic<bool> z_fail{false};    // the alt-az query goes unanswered
     std::atomic<bool> tracking_read_fails{false};
-    std::atomic<int> slow_count{0};   // pier-side and tracking-mode queries received
+    std::atomic<int> slow_count{0};       // pier-side and tracking-mode queries received
     std::atomic<bool> level_mute{false};  // the FindHome level-done query goes unanswered
     std::atomic<int> level_count{0};      // level-done queries received
     std::atomic<int> m_delay_ms{0};       // the goto cancel (a stop exchange) answers after this long
@@ -960,9 +960,12 @@ struct SnapshotMount {
     std::atomic<int> p_count{0};          // pier-side queries received
     std::atomic<int> s_count{0};          // sync and time commands received
     std::atomic<bool> gps_absent{false};
-    std::atomic<bool> home_switches{false};  // the RA and Dec home switch devices (AUX 0x30, 0x31) are on the bus
-    std::atomic<int> model_id{24};           // the 'm' reply: CGX-L  //
-                                             // no GPS module on the AUX bus: its version probe goes unanswered
+    // The RA and Dec home switch devices (AUX 0x30, 0x31) are on the bus. On by default (#3274): an absent switch's
+    // version probe waits out its 1 s GET_VER timeout, twice per connect, and only findhomeissensorsearch reads the
+    // switches; the case about that action sets this both ways.
+    std::atomic<bool> home_switches{true};
+    std::atomic<int> model_id{24};        // the 'm' reply: CGX-L  //
+                                          // no GPS module on the AUX bus: its version probe goes unanswered
     std::atomic<bool> gps_linked{false};  // GPS_LINKED (0x37) answer
     std::atomic<int> gps_lat_raw{0};      // GPS_GET_LAT: 24-bit signed fraction of 360 degrees
     std::atomic<int> gps_long_raw{0};     // GPS_GET_LONG: the same encoding
@@ -1072,15 +1075,15 @@ std::string snapshot_reply(SnapshotMount& st, const std::string& chunk) {
                 // carry one, which the probe reads as no device.
                 return st.home_switches.load() ? std::string("\x01\x00#", 3) : std::string("#");
             }
-            if (op == 0xFE) return std::string("\x00\x00#", 3);                    // absent bus devices
+            if (op == 0xFE) return std::string("\x00\x00#", 3);  // absent bus devices
             if (op == 0x13) return st.slewing.load() ? std::string("\x00#", 2) : std::string("\xFF#");  // MC_SLEW_DONE
-            if (op == 0x26) return "#";                                            // MC_AUX_GUIDE
+            if (op == 0x26) return "#";                                                                 // MC_AUX_GUIDE
             // Record direct motor GOTO commands independently of the handset GOTO.
             if (op == 0x02) {
                 st.goto_last.store(st.order.fetch_add(1) + 1);
                 return "#";
             }
-            if (op == 0x12) {                                                      // MC_LEVEL_DONE
+            if (op == 0x12) {  // MC_LEVEL_DONE
                 st.level_count.fetch_add(1);
                 if (st.level_mute.load()) return "";
             }
@@ -1136,16 +1139,18 @@ TEST_CASE("Celestron Telescope Driver - PulseGuide supersedes the previous pulse
     info.host = "127.0.0.1";
     info.tcp_port = server.port();
     info.response_timeout_ms = 1000;  // above the 300 ms delay
-    auto driver = cel::create_celestron_telescope(0, info);
+    // The chain waits for its second chunk on the task clock (#3274): the case steps it instead of waiting 2.55 s.
+    FakeTaskClock clock;
+    auto driver = cel::create_celestron_telescope_with_site(0, info, std::nullopt, std::nullopt, std::nullopt,
+                                                            std::nullopt, cel::CelestronAlignmentSetting::Auto, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     REQUIRE(driver->get_can_pulse_guide());
 
-    driver->pulse_guide(2, 5000);  // East, RA: 255 cs now, 245 cs chained at ~2.55 s
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!chunk_in_flight->load() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    REQUIRE(chunk_in_flight->load());
+    driver->pulse_guide(2, 5000);  // East, RA: 255 cs now, 245 cs chained at 2.55 s of the task clock
+    // The chain parks on the clock with the status poll; one 2.55 s step lets the chained chunk go out.
+    REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
+    clock.advance(std::chrono::milliseconds(2550));
+    REQUIRE(alpacacore::test::wait_until([&] { return chunk_in_flight->load(); }, std::chrono::seconds(10)));
 
     std::atomic<bool> stop{false};
     std::atomic<long long> max_blocked_ms{0};
@@ -1206,7 +1211,7 @@ TEST_CASE("Celestron Telescope Driver - a refused PulseGuide chain start stops t
     info.type = cel::ConnectionType::Network;
     info.host = "127.0.0.1";
     info.tcp_port = server.port();
-    info.response_timeout_ms = 1000;
+    info.response_timeout_ms = 300;  // the unanswered stop waits it out (#3274)
     auto driver = cel::create_celestron_telescope(0, info);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
 
@@ -2144,7 +2149,7 @@ namespace {
 
 // Runs `op` on its own thread with every mount exchange slowed to kSlowExchange (under the 300 ms exchange timeout, so
 // each succeeds), waits until its first exchange is on the wire and checks the getters meanwhile. A getter that waited
-// behind the exchange would pay the whole of kSlowExchange.
+// behind the exchange would pay the whole of kSlowExchange. Once they are checked the mount answers at full speed.
 constexpr int kSlowExchangeMs = 150;
 
 // The driver runs on the fake task clock, so an op that waits on it (the blocking slew) gets virtual seconds from the
@@ -2163,6 +2168,7 @@ void check_getters_during(FakeTaskClock& clock, SnapshotMount& st, alpacacore::T
     });
     REQUIRE(snapshot_wait_for([&] { return st.transactions.load() > before; }));
     check_getters_do_not_wait(driver);
+    st.latency_ms = 0;  // the getters are checked: the op's later exchanges need not pay the latency (#3274)
     while (!done.load()) {
         clock.advance(std::chrono::seconds(1));
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -2208,8 +2214,8 @@ TEST_CASE("Celestron connect - a slow handshake does not hold Connected or Name"
     CHECK(timed([&] { CHECK_FALSE(driver->get_connected()); }) < kSnapshotGetterBudget);
     CHECK(timed([&] { (void)driver->get_name(); }) < kSnapshotGetterBudget);
     CHECK(timed([&] { (void)driver->get_can_find_home(); }) < kSnapshotGetterBudget);
+    st->latency_ms = 0;  // the getters are checked: the rest of the handshake need not pay the latency (#3274)
     connecting.join();
-    st->latency_ms = 0;
     CHECK(driver->get_connected());
     cel::set_status_poll_paused_for_testing(*driver, true);
     driver->set_connected(false);
@@ -3185,7 +3191,7 @@ TEST_CASE("Celestron Link - a hangup in a fire-and-forget command's reply drain 
     SerialLinkRig rig;
     auto& driver = *rig.driver;
     rig.connect();
-    rig.mount->unplug_on(on_command('M'));  // the drain after the write hangs up instead of going quiet
+    rig.mount->unplug_on(on_command('M'));       // the drain after the write hangs up instead of going quiet
     driver.set_allow_raw_motion_commands(true);  // #2818: M is a motion command, refused without the override
     require_alpaca_error([&] { (void)driver.command_blind("M", true); }, err::NotConnected);
     check_lost(driver);
@@ -3438,6 +3444,11 @@ TEST_CASE("Celestron spec audit - UTCDate throws InvalidOperation when the mount
     alpacacore::test::FakeMountServer server([&clock_reads](const std::string& command) {
         if (const auto idle = pulse_mount_idle_reply(command)) return *idle;
         if (command == "e" || command == "z") return std::string("00000000,00000000#");
+        // The connect's AUX bus probe (GET_VER, 0xFE) gets a version, a whole reply with nothing left over: a bare
+        // terminator would leave each of its 14 devices to wait out the probe's 1 s timeout (#3274).
+        if (command.size() > 3 && command[0] == 'P' && static_cast<unsigned char>(command[3]) == 0xFE) {
+            return std::string("\x01\x00#", 3);
+        }
         if (command == "h") ++clock_reads;
         return std::string("#");
     });
@@ -3944,6 +3955,9 @@ TEST_CASE("Celestron Telescope Driver - Tracking enabled with an uncached site w
     conn.type = alpacacore::vendor::celestron::ConnectionType::Network;
     conn.host = "127.0.0.1";
     conn.tcp_port = server.port();
+    // The connect's unanswered site read waits out the reply timeout: 3 s instead of the 5 s default, still well
+    // above the 2 s and 1 s holds below, which must be answered (#3274).
+    conn.response_timeout_ms = 3000;
     auto driver = alpacacore::vendor::celestron::create_celestron_telescope_with_site(
         0, conn, std::nullopt, std::nullopt, 42.0, /*sync_time_on_connect=*/true,
         alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, rig.task_clock);
@@ -4518,9 +4532,10 @@ namespace {
 
 // A NexStar driver over the scripted FakeCelestronHandset (a CGX-L-class GEM, model 24, HC 5.35) on a fake task
 // clock nobody advances, so after the connect the status poll stays parked and only the case talks to the mount.
-// @p bus_filter returns true for a chunk the mount leaves unanswered.
+// @p bus_filter returns true for a chunk the mount leaves unanswered. A case whose filter leaves a read to its timeout
+// may pass a shorter @p response_timeout_ms, so each unanswered exchange costs less.
 struct HandsetRig {
-    explicit HandsetRig(std::function<bool(const std::string&)> bus_filter = {})
+    explicit HandsetRig(std::function<bool(const std::string&)> bus_filter = {}, int response_timeout_ms = 1000)
         : st(std::make_shared<alpacacore::test::FakeCelestronHandset>(
               clock, alpacacore::test::CelestronTracking::EqNorth, "12AB0500,20000500#")),
           server([this, filter = std::move(bus_filter)](const std::string& chunk) {
@@ -4532,7 +4547,7 @@ struct HandsetRig {
         info.type = cel::ConnectionType::Network;
         info.host = "127.0.0.1";
         info.tcp_port = server.port();
-        info.response_timeout_ms = 1000;
+        info.response_timeout_ms = response_timeout_ms;
         driver = cel::create_celestron_telescope_with_site(0, info, std::nullopt, std::nullopt, std::nullopt,
                                                            std::nullopt, cel::CelestronAlignmentSetting::Auto, clock);
     }
@@ -4644,11 +4659,13 @@ TEST_CASE("Celestron NexStar telescope - a bus with no autoguider port refuses g
 TEST_CASE("Celestron NexStar telescope - with no site from the mount the site members refuse or answer unknown",
           "[celestron][telescope][unit][fake]") {
     auto site_reads = std::make_shared<std::atomic<int>>(0);
-    HandsetRig rig([site_reads](const std::string& chunk) {
-        if (chunk != "w") return false;
-        site_reads->fetch_add(1);
-        return true;  // the site read gets no answer
-    });
+    HandsetRig rig(
+        [site_reads](const std::string& chunk) {
+            if (chunk != "w") return false;
+            site_reads->fetch_add(1);
+            return true;  // the site read gets no answer
+        },
+        300);  // two site reads wait out the reply timeout (#3274)
     rig.connect();
     REQUIRE(site_reads->load() == 1);  // the connect's read
     auto& d = *rig.driver;
@@ -4691,7 +4708,7 @@ TEST_CASE(
 
 TEST_CASE("Celestron NexStar telescope - a pier read that fails leaves the side unavailable",
           "[celestron][telescope][unit][fake]") {
-    HandsetRig rig([](const std::string& chunk) { return chunk == "p"; });
+    HandsetRig rig([](const std::string& chunk) { return chunk == "p"; }, 300);  // the pier read waits it out (#3274)
     rig.connect();
     try {
         (void)rig.driver->get_side_of_pier();
