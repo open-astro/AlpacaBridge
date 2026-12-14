@@ -18,7 +18,9 @@ allsky camera by day, or before it has compared two frames) or when there is no 
   is seen at the next read. Not through the remote-alpaca driver: its self-loop guard refuses this bridge's own
   address.
 - Getters read the sources' getters, which answer from their own caches (decision 0016); no lock of this driver is
-  held across a source read, and `mutex_` (the verdict) stays the leaf.
+  held across a source read, and `mutex_` (the verdict) stays the leaf. So every ObservingConditions driver that can
+  be a source must be a decision 0016 adopter (`docs/adoption/0016-getters-never-wait-on-device-io.md`): one whose
+  getters waited on device I/O would make this IsSafe wait on it too.
 - Unsafe at once when: rain > 0; wind, gusts, humidity or clouds above their limits; a source is not registered or
   not connected; the weather device's newest reading (TimeSinceLastUpdate("")) is older than `maxWeatherAgeMinutes`
   or never came; the cloud device's CloudCover is older than `maxCloudAgeMinutes`; or a sensor read fails with any
