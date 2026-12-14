@@ -43,7 +43,8 @@ namespace alpacacore::test {
 // two possible answers). set_one_way/get_one_way and reset_wheel only store
 // state. The Phoenix lineup is 5, 7 or 8 slots (set_slot_count refuses other
 // counts); set_raw_slot_count bypasses that to drive the driver's
-// "no filter positions" refusal.
+// "no filter positions" refusal. set_removed() answers every open-wheel call with the wrapper's NotConnected, whatever
+// the call: the real wrapper names the SDK function it refused.
 class FakePlayerOnePWSDK final : public vendor::playerone::PlayerOnePWSDK {
 public:
     using Info = vendor::playerone::PlayerOnePWInfo;
@@ -238,6 +239,9 @@ public:
     }
     // get_position() throws on every read while set (a dead link); unlike fail_next it is not spent by the first read.
     void set_fail_reads(bool fail) { fail_reads_.store(fail); }
+    // Every call on an open wheel throws NotConnected while set, as the real wrapper's USB presence check does once
+    // the wheel has left the bus (issue #3644). The wrapper checks before the SDK call, so the fake changes no state.
+    void set_removed(bool removed) { removed_.store(removed); }
     void fail_next(const std::string& call) {
         std::lock_guard<std::mutex> lock(mutex_);
         fail_next_ = call;
@@ -282,6 +286,9 @@ private:
     }
     void check_open_locked(int handle) const {
         check_handle_locked(handle);
+        if (removed_.load()) {
+            throw AlpacaException("POAGetPWState: the Phoenix Wheel is no longer on USB", AlpacaError::NotConnected);
+        }
         if (open_count_ <= 0) {
             throw AlpacaException("PlayerOnePW: wheel not opened", AlpacaError::NotConnected);
         }
@@ -309,6 +316,7 @@ private:
     std::string fail_next_;
     bool fail_non_alpaca_{false};
     std::atomic<bool> fail_reads_{false};
+    std::atomic<bool> removed_{false};
     std::chrono::milliseconds open_delay_{0};
     std::chrono::milliseconds position_delay_{0};
     int open_count_{0};

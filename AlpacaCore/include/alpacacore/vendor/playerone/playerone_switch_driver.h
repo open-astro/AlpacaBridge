@@ -85,6 +85,9 @@ public:
     virtual int get_fan_power_percent(int camera_id) = 0;
     virtual void set_heater_power_percent(int camera_id, int percent) = 0;
     virtual void set_fan_power_percent(int camera_id, int percent) = 0;
+    // POA_TEMPERATURE in degrees C. Read as the device check only (issue #3639): the SDK answers the heater and fan
+    // of a pulled camera with their last values and POA_OK, and this read with -300.
+    virtual double get_temperature_c(int camera_id) = 0;
 
 protected:
     ~PlayerOneThermalSdk() = default;
