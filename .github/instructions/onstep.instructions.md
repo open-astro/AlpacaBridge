@@ -40,7 +40,7 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 | `:GX94#` | meridian flips switch (OnStepX, #2179) | `<n>#` flips on, `<n> N#` off (n 0 none, 1 east, 2 west) | `#`-terminated; strict, else unknown |
 | `:GXE9#` / `:GXEA#` | meridian limit east / west (OnStepX, #2179) | whole minutes past the meridian `#`, may be 0 or negative | `#`-terminated; whole number, else unknown |
 | `:GXEe#` / `:GXEw#` | RA-axis limit min / max (OnStepX, #2179) | whole degrees `#` | `#`-terminated; whole number, else unknown |
-| `:GXEF#` / `:GXEG#` | tangent arm / sector gear (FindHome, #2296; 4.x answers `:GXEF#` only, and is not asked `:GXEG#` once its version reads) | `1`/`0` bare digit | read at the first FindHome of a session that is not a no-op, also when the home is then refused; an unknown command answers `0`; a reply that is neither digit is read again at the next |
+| `:GXEF#` / `:GXEG#` | tangent arm / sector gear (FindHome, #2296; 4.x answers `:GXEF#` only, and is not asked `:GXEG#` once its version reads) | `1`/`0` bare digit | read at connect (#3630: each bare read waits out its timeout, and over Wi-Fi two of them put the first FindHome at 1.19 s against ConformU's 1 s target); FindHome reads them only as the fallback when the connect read left them unknown (a reply that is neither digit, or a read that threw; a lost link fails the connect like the other connect reads); an unknown command answers `0` |
 | `:GX93#` / `:GXE4#` | base slew period in us/step / axis 1 steps per degree (park and home bound, #2296) | `n.nnn#` / `n#` | `#`-terminated, at connect; a reply that does not parse, or `0`, keeps 20 minutes |
 | `:MNe#` / `:MNw#` | GOTO the current RA/Dec on the east / west side of the pier (the flip, #2179; OnStepX) | one digit, codes as `:MS#` | bare digit, no `#` (suppressFrame, like `:MS#`); `0` accepted; with the flips off the firmware answers the unknown-command `0`, so only a `CanSetPierSide` mount sends it |
 | `:GRa#` / `:GDe#` | RA / Dec | `HH:MM:SS.SSSS#` / `sDD*MM:SS.SSS#` | `#`-terminated. Not in the reference: aliases of `:GRH#`/`:GDH#` (OnStepX `Mount.command.cpp`, the `'a'`/`'e'` parameter) |
@@ -678,7 +678,7 @@ command channel. Nothing scans the network; the host is typed in.
   Connect relinks (and sends the stops, #2406). A getter reads `NotConnected` once
   the frame is that old; a write throws the fault and leaves the bound to the poll, which finds it
   within a tick. Only the poll's probe feeds the latch (#2495, a behaviour change): the control-path
-  `:GU#` reads, the synchronous slew's end read, the pulse-end tick and the connect's seed neither
+  `:GU#` reads, the synchronous slew's end read, a sync's read-back (#3624), the pulse-end tick and the connect's seed neither
   count a failure nor clear the fault, and a mount that answers none of the seed's reads connects
   unfaulted, its getters refusing "not available" until a probe answers. A Connect right after that loss sends the stops too. A silent mount latches in about three poll periods plus three
   reply timeouts.
@@ -793,7 +793,7 @@ command channel. Nothing scans the network; the host is typed in.
     does not set `atHome` (`Home.ino` `checkHome()`), so the bound fails it. On a mount built with a tangent arm or a
     sector gear (`:GXEF#`/`:GXEG#` answer `1`), FindHome centres that axis and neither firmware then reports `H`
     (OnStep 4.x `MoveTo.ino` sets `atHome` only without a tangent arm; OnStepX `Home::request()` moves the axis with no
-    home state). So that home is not watched: `AtHome` stays false and no failure is kept.
+    home state). So that home is not watched: `AtHome` stays false and no failure is kept. The flags are read at connect, so FindHome sends no bare-digit read of its own; it reads them again only when the connect left them unknown.
   - **The bound**: a park or home not ended within its bound after the command fails ("the mount did not finish the
     park within N minutes"), checked on every status read and by the getters, on the task clock (decision 0005). The
     bound is 2160 s divided by the base slew rate in deg/s (`:GX93#` us/step and `:GXE4#` steps per degree, read at
@@ -851,8 +851,8 @@ command channel. Nothing scans the network; the host is typed in.
   pulse guiding bullet). The tick holds
   the operation lock for its exchanges, so it never lands inside a command's sequence, drops `mutex_`
   for each, and publishes under `mutex_` alone. Publishes are ordered by sample
-  (`PolledFrame::sample_seq`, numbered under the operation lock): a tick, the pulse-end tick or the
-  synchronous slew's end read whose sample is older than the held frame's is skipped, and a newer one in
+  (`PolledFrame::sample_seq`, numbered under the operation lock): a tick, the pulse-end tick, the
+  synchronous slew's end read or a sync's read-back whose sample is older than the held frame's is skipped, and a newer one in
   flight is left to publish (before #1835 a publish dropped every other sample in flight, newer ones
   included, so `IsPulseGuiding` could stay true about 1 s longer and Alt/Az be 2 s older). A tick ends at its first failed
   exchange of `:GU#` or the position, so a Disconnect waits for one reply timeout. Served from the
@@ -880,7 +880,9 @@ command channel. Nothing scans the network; the host is typed in.
   that re-reads `:GU#` does not drop every tick): the slews' and syncs' GOTO check (their Tracking
   check reads the frame, as the getter does), Park and FindHome and their
   body, the synchronous slew's wait (which publishes a full measurement where the slew ends; a failed one
-  keeps the last values and feeds no fault latch, #2495), AbortSlew's
+  keeps the last values and feeds no fault latch, #2495), a sync after the mount took `:CM#` (the same full
+  measurement, so Altitude and Azimuth follow the sync at once, #3624; a lost link still throws `NotConnected`,
+  although the mount took the sync), AbortSlew's
   tracking decision and the MoveAxis re-send tick. The tracking restore a coordinate slew owes (#1230)
   is sent by the tick that first reads the GOTO ended in a frame sampled after the `:MS#` answer (not during a MoveAxis or
   while a Park or FindHome is pending), under the same operation lock as its `:GU#`. Test seams:
@@ -1034,7 +1036,8 @@ command channel. Nothing scans the network; the host is typed in.
   `MethodNotImplemented`, #775) — this works regardless of the physical mount's mechanical
   alignment, so it does not require native AltAz mount support. `SyncToAltAz` is implemented the same way
   (`CanSyncAltAz=true`, #2214): the same Alt/Az to RA/Dec conversion, then the `SyncToCoordinates` path
-  (`:Sr#`/`:Sd#`/`:CM#`, the refusal handling and the write-through; OnStep has no native Alt/Az sync command). Its
+  (`:Sr#`/`:Sd#`/`:CM#`, the refusal handling, the write-through and the full read-back of #3624; OnStep has no
+  native Alt/Az sync command). Its
   order is `SlewToAltAz`'s: the arguments (`InvalidValue`, also while disconnected), connected, parked, a latched
   fault, the site, then a GOTO running (`InvalidOperation`). It does not refuse while Tracking is true: ITelescopeV4
   only says it "may", and plate-solve syncs run on a tracking mount.
