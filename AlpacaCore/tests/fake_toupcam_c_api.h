@@ -22,8 +22,9 @@
 // The units sit in slot order, plus the values the calls read and write. A handle is the unit's slot, encoded as an
 // opaque pointer the binding only stores and passes back. The fake answers the SDK's HRESULTs and takes the harsher
 // side where the header leaves room (decision 0015 rule 4): a per-device call on a handle that is not open answers
-// E_INVALIDARG (the real library would act on a freed handle), on a pulled unit E_GEN_FAILURE (no ToupTek pull is
-// recorded on the rig), and on an option the unit does not have E_NOTIMPL (never a plausible 0). Open of an unknown,
+// E_INVALIDARG (the real library would act on a freed handle), on a pulled unit E_GEN_FAILURE, except an AAF read,
+// which answers S_OK and 0 as a pulled AAF did on the rig (issue #3635), and on an option the unit does not have
+// E_NOTIMPL (never a plausible 0). Open of an unknown,
 // pulled or already open id answers null, since the SDK allows one handle per device. script() makes the next calls
 // of one function return the given codes without doing the work. Every entry point appends to the call ledger.
 //
@@ -94,7 +95,7 @@ struct Unit {
     float ypixsz = 2.9F;
     unsigned width = 3008;
     unsigned height = 3008;
-    bool listed = true;  // false: pulled, no longer enumerated; per-device calls answer E_GEN_FAILURE
+    bool listed = true;  // false: pulled, no longer enumerated; per-device calls answer E_GEN_FAILURE (AAF reads 0)
     bool open = false;
     std::map<unsigned, int> options;  // get_Option / put_Option; an option not here answers E_NOTIMPL
     unsigned expo_min = 100;
@@ -552,7 +553,15 @@ inline int st4_plus_guide_state(const void* h) {
 
 inline int aaf(const void* h, int action, int out_val, int* in_val) {
     Unit* unit = nullptr;
-    if (const int hr = detail::enter("AAF", h, unit, action, out_val); hr != kS_OK) return hr;
+    if (const int hr = detail::enter("AAF", h, unit, action, out_val); hr != kS_OK) {
+        // Issue #3635, the rig probe of 2026-12-13: with the cable out the SDK answers every AAF read from the open
+        // handle with S_OK and 0 (ISMOVING, GETPOSITION, GETTEMP); a write fails.
+        if (hr == kE_GEN_FAILURE && unit != nullptr && in_val != nullptr) {
+            *in_val = 0;
+            return kS_OK;
+        }
+        return hr;
+    }
     if (in_val == nullptr) {
         unit->aaf_writes.emplace_back(action, out_val);
         return kS_OK;
