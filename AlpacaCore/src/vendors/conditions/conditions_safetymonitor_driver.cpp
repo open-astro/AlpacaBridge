@@ -315,11 +315,14 @@ private:
         if (cover) covers.emplace_back(cover_from, SensorRead{cover, {}});
         if (weather_ok) covers.emplace_back(wn, read_sensor([&] { return weather->get_cloud_cover(); }));
         const std::pair<int, SensorRead>* worst = nullptr;
+        double worst_cover = 0.0;
         for (const auto& c : covers) {
+            const std::optional<double>& value = c.second.value;
             if (!c.second.error.empty()) {
                 check(f, c.first, "clouds", " %", "%.0f", c.second, config_.max_cloud_cover);
-            } else if (c.second.value && (worst == nullptr || *c.second.value > *worst->second.value)) {
+            } else if (value && (worst == nullptr || *value > worst_cover)) {
                 worst = &c;
+                worst_cover = *value;
             }
         }
         if (worst != nullptr) {
