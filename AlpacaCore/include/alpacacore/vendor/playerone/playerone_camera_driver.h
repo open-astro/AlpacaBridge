@@ -50,6 +50,10 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
 /// Test seam (issue #3571): runs `before_stop` and `after_stop` on a disconnect just before and just after its SDK
 /// exposure stop, on the disconnecting thread with `mutex_` not held but the transition lock held, so a hook must not
 /// connect or disconnect. Set before the disconnect.
+/// Test seam (issue #3639): runs between PulseGuide's connection check and its locked section, so a case can lose the
+/// link there. Call before the first PulseGuide.
+void set_pulse_gap_for_testing(CameraDriver& driver, std::function<void()> gap);
+
 void set_disconnect_stop_gaps_for_testing(CameraDriver& driver, std::function<void()> before_stop,
                                           std::function<void()> after_stop);
 

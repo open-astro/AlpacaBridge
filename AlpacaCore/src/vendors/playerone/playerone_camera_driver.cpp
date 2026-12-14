@@ -280,6 +280,9 @@ public:
             session_.disconnect_and_join();
             pulse_lifecycle_lock.lock();
             pulse_slot_.cancel_all_and_join();
+            // Not held across the handshake below: a PulseGuide that passed its connection check before the loss
+            // waits only for the join.
+            pulse_lifecycle_lock.unlock();
         }
         std::unique_lock<std::mutex> lock(mutex_);
         // Base gates BEFORE the idempotency check: a sync disconnect during an
@@ -970,8 +973,16 @@ public:
                 session_.set_stopping(true);  // a download the stop breaks is not a failure (#1745)
                 try {
                     on_camera_locked([this](int id) { sdk_.stop_exposure(id); });
-                } catch (...) {
+                } catch (const std::exception& e) {
                     session_.set_stopping(false);  // the exposure runs on, or the loss failed it
+                    // A stop that found the camera gone needs no readiness read: it would only fail the same way.
+                    if (!util::is_link_loss(e) && ready()) {
+                        throw AlpacaException("AbortExposure is no longer possible because image readout has begun",
+                                              AlpacaError::InvalidOperation);
+                    }
+                    throw;
+                } catch (...) {
+                    session_.set_stopping(false);
                     if (ready()) {
                         throw AlpacaException("AbortExposure is no longer possible because image readout has begun",
                                               AlpacaError::InvalidOperation);
@@ -997,6 +1008,7 @@ public:
                                   AlpacaError::InvalidValue);
         }
         ensure_connected();
+        if (pulse_gap_for_testing_) pulse_gap_for_testing_();
         if (!get_can_pulse_guide()) {
             throw AlpacaException("Pulse guide not supported", AlpacaError::NotImplemented);
         }
@@ -1033,6 +1045,9 @@ public:
             }
             const int id = camera_info_.camera_id;
             pulse_word = link_.load();
+            if (!util::LostLinkLatch::is_open(pulse_word)) {
+                link_.throw_not_connected("Camera not connected");  // lost since the check above (#3639)
+            }
             pulse_link_ = pulse_word;  // the running pulse's session, for the Disconnect's retried turn-off
             on_camera_locked([&](int camera_id) { sdk_.pulse_guide_on(camera_id, dir); });
             pulse_guide_failure_.clear();
@@ -1379,6 +1394,8 @@ public:
         pulse_slot_.set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_pulse_gap_for_testing(std::function<void()> gap) { pulse_gap_for_testing_ = std::move(gap); }
+
     void set_disconnect_stop_gaps_for_testing(std::function<void()> before_stop, std::function<void()> after_stop) {
         disconnect_stop_gaps_for_testing_ = {std::move(before_stop), std::move(after_stop)};
     }
@@ -1426,6 +1443,7 @@ private:
 
     // Run by a disconnect just before and just after its SDK stop (issue #3571).
     std::pair<std::function<void()>, std::function<void()>> disconnect_stop_gaps_for_testing_;
+    std::function<void()> pulse_gap_for_testing_;  // set before the first PulseGuide; see the free function
 
     mutable std::atomic<bool> pulse_guiding_{false};
     std::string pulse_guide_failure_;
@@ -1853,6 +1871,10 @@ void set_pulse_spawn_for_testing(CameraDriver& driver, std::function<std::thread
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver) {
     return dynamic_cast<PlayerOneCameraDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_pulse_gap_for_testing(CameraDriver& driver, std::function<void()> gap) {
+    dynamic_cast<PlayerOneCameraDriver&>(driver).set_pulse_gap_for_testing(std::move(gap));
 }
 
 void set_disconnect_stop_gaps_for_testing(CameraDriver& driver, std::function<void()> before_stop,

@@ -4034,7 +4034,8 @@ TEST_CASE("Player One Camera Driver - a StartExposure whose stop retry meets a f
 
 // AbortExposure's SDK stop meets the gone camera (its readiness read still answered): the link is lost at once.
 // Falsified by: playerone_camera_driver.cpp abort_exposure() calling sdk_.stop_exposure() directly again instead of
-// through on_camera_locked() (NotConnected while Connected still reads true).
+// through on_camera_locked() (NotConnected while Connected still reads true), or its stop catch losing the
+// `!util::is_link_loss(e) &&` guard (a readiness read on the gone camera after the stop).
 TEST_CASE("Player One Camera Driver - an AbortExposure whose stop meets a gone camera loses the link (#3639)",
           "[playerone][camera][unit][link][issue3639]") {
     alpacacore::test::FakePlayerOneSDK sdk;
@@ -4044,13 +4045,19 @@ TEST_CASE("Player One Camera Driver - an AbortExposure whose stop meets a gone c
     driver->start_exposure(8.0, true);
     REQUIRE(wait_until([&] { return sdk.image_ready_polls() > 0; }));
 
-    sdk.before_call = [](const std::string& call) {
+    const auto caller = std::this_thread::get_id();
+    std::atomic<bool> stopped{false};
+    std::atomic<int> reads_after_stop{0};
+    sdk.before_call = [&](const std::string& call) {
         if (call == "stop_exposure") {
+            stopped = true;
             throw alpacacore::AlpacaException("POAStopExposure: invalid camera id",
                                               alpacacore::AlpacaError::NotConnected);
         }
+        if (call == "image_ready" && stopped && std::this_thread::get_id() == caller) ++reads_after_stop;
     };
     const std::string reason = not_connected_text([&] { driver->abort_exposure(); });
+    CHECK(reads_after_stop.load() == 0);  // a stop that found the camera gone needs no readiness read
     CHECK(driver->get_link_fault().find("POAStopExposure: invalid camera id") != std::string::npos);
     CHECK(reason == driver->get_link_fault());
     CHECK_FALSE(driver->get_connected());
@@ -4086,6 +4093,41 @@ TEST_CASE("Player One Camera Driver - a pulse whose timer cannot start on a forg
 
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// A loss that lands between PulseGuide's connection check and its locked section: the pulse never starts on the lost
+// session's camera id, and no pulse state is left behind (the relink branch no longer holds the lifecycle lock across
+// its handshake, so this check is what keeps a waiting pulse off the old id).
+// Falsified by: playerone_camera_driver.cpp pulse_guide() losing its `if (!util::LostLinkLatch::is_open(pulse_word))`
+// check (pulse_guide_on runs on the lost camera's id).
+TEST_CASE("Player One Camera Driver - a pulse whose link is lost after its connection check never starts (#3639)",
+          "[playerone][camera][unit][link][issue3639]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    alpacacore::vendor::playerone::set_pulse_gap_for_testing(*driver, [&] {
+        sdk.set_temperature(-300.0);
+        (void)not_connected_text([&] { (void)driver->get_ccd_temperature(); });  // the camera is lost here
+    });
+    std::atomic<int> turn_ons{0};
+    sdk.before_call = [&turn_ons](const std::string& call) {
+        if (call == "pulse_guide_on") ++turn_ons;
+    };
+
+    const std::string reason = not_connected_text([&] { driver->pulse_guide(0, 100); });
+    CHECK(reason == driver->get_link_fault());
+    CHECK(turn_ons.load() == 0);
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    sdk.before_call = nullptr;
+
+    alpacacore::vendor::playerone::set_pulse_gap_for_testing(*driver, nullptr);
+    sdk.set_temperature(-5.0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->pulse_guide(1, 100);
+    CHECK(driver->get_is_pulse_guiding());
+    driver->set_connected(false);
 }
 
 // A relink joins the lost session's pulse timer before it opens the camera again, so the old timer's turn-off (on an
