@@ -320,6 +320,9 @@ has triaged and accepted, each with a `classification` and a one-line `reason`:
 - `skipped-gap`: a real gap that was left on purpose, with the reason (a seam that does not exist yet,
   a build mode CI does not use).
 
+An empty baseline (`[]`, as Altair's is) is valid: every survivor is a new one, so the comparison fails on any
+survivor at all.
+
 The script keys a survivor by its file, its Mull mutator and the text of its source line, not by line
 number. New entries can record the occurrence, edit range, and replacement to distinguish mutants
 that share a key. Inserting an identical line earlier in the file changes the occurrence in these
