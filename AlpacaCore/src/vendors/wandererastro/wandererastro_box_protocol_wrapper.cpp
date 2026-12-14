@@ -195,6 +195,7 @@ bool probe_box_port(const std::string& port_path, BoxPortInfo& info) {
 
     // 3.5 s covers one full frame period plus a mid-frame join.
     auto state = await_frame(probe.fd(), 3500);
+    const auto read_at = std::chrono::steady_clock::now();
 
     // Put back the HUPCL-clear settings if anything changed them, so DTR stays
     // asserted across the close below.
@@ -205,6 +206,8 @@ bool probe_box_port(const std::string& port_path, BoxPortInfo& info) {
         info.port_path = port_path;
         info.model = state->model;
         info.firmware_version = state->firmware_version;
+        info.scan_frame = std::move(state);
+        info.scan_frame_at = read_at;
         return true;
     }
     return false;
@@ -230,7 +233,7 @@ catalog::AttachedDeviceRoots& scan_roots() {
 
 void set_wandererbox_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) { scan_roots() = std::move(roots); }
 
-std::vector<BoxPortInfo> enumerate_wandererbox_ports() {
+std::vector<BoxPortInfo> enumerate_wandererbox_ports(std::size_t max_results) {
     const catalog::AttachedDeviceRoots& roots = scan_roots();
     std::vector<BoxPortInfo> results;
 
@@ -241,6 +244,7 @@ std::vector<BoxPortInfo> enumerate_wandererbox_ports() {
     const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+            if (results.size() >= max_results) break;  // the requested match is listed
             const std::string& name = sym.name;
 
             // WandererBox boards use a CH340/CH341 USB-serial adapter (vendor 1a86).
@@ -280,7 +284,7 @@ std::vector<BoxPortInfo> enumerate_wandererbox_ports() {
     // from by-id even though the directory itself exists, so the loop above
     // never sees it. Deduplicated by resolved canonical path so a port
     // already tried via by-id isn't opened (and reset) a second time.
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 10 && results.size() < max_results; ++i) {
         std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
@@ -318,9 +322,11 @@ public:
                                   AlpacaError::InvalidValue);
         }
         // The controller streams unprompted; wait up to the configured timeout
-        // plus one frame period for the first complete frame.
-        const auto result = session_.handshake(config.serial_port, config.serial_timeout_s * 1000 + 3500,
-                                               frame_parser(), [] { return true; });
+        // plus one frame period for the first complete frame, unless the
+        // auto-detect scan's frame from this port is fresh enough to stand for it.
+        const auto result = session_.handshake(
+            config.serial_port, config.serial_timeout_s * 1000 + 3500, frame_parser(), [] { return true; },
+            detail::scan_seed(config.scan_frame, config.scan_frame_at, pending_));
         if (result != detail::StreamSession::Handshake::Ready) {
             throw AlpacaException(
                 "No WandererBox Pro V3 detected on " + config.serial_port + " (no status frame received)",

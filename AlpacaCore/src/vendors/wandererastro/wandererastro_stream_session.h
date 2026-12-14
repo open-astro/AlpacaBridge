@@ -52,6 +52,36 @@ struct StreamDevice {
     std::function<std::chrono::milliseconds()> silence_limit;
 };
 
+/// How old a scan's frame may be, when it lands, and still seed a Connect: the box probe's window (one 3.23 s
+/// WandererBox frame period plus margin), so a seed is about as old as the cache the reader keeps between two box
+/// frames. An older frame (a scan that probed other ports after it, or an open that waited behind another scan's
+/// probe of the port) is dropped and the Connect waits for a frame of its own.
+inline constexpr std::chrono::milliseconds kScanFrameMaxAge{3500};
+
+/// True when a scan frame read at @p read_at may seed a Connect (kScanFrameMaxAge). Read only with a frame in hand:
+/// the connect wait stays on steady_clock, and a caller with no frame must not consume a clock sample.
+inline bool scan_frame_is_fresh(std::chrono::steady_clock::time_point read_at) {
+    return std::chrono::steady_clock::now() - read_at <= kScanFrameMaxAge;
+}
+
+/// The handshake seed of a wrapper whose connect config carries the auto-detect scan's frame: stages @p frame in
+/// @p pending (the wrapper's parser slot; the handshake's thread is the reading thread until publish()) when it is
+/// still fresh as it lands, after the port open, which can wait behind another scan's probe. None without a frame.
+template <class Frame>
+std::function<bool()> scan_seed(const std::optional<Frame>& frame, std::chrono::steady_clock::time_point read_at,
+                                Frame& pending) {
+    if (!frame.has_value()) {
+        return {};
+    }
+    return [&pending, staged = *frame, read_at] {
+        if (!scan_frame_is_fresh(read_at)) {
+            return false;
+        }
+        pending = staged;
+        return true;
+    };
+}
+
 class StreamSession {
 public:
     enum class Handshake : std::uint8_t { Ready, HungUp, TimedOut };
@@ -68,8 +98,13 @@ public:
     /// reader too, so a partial frame carries over. Anything but Ready clears the cache, closes the port and keeps no
     /// loss reason: a session that never started is not lost (decision 0009 rule 4). Throws InvalidOperation while
     /// connected and NotConnected when the port does not open.
+    /// @p seed (state lock), when set, stages the frame an auto-detect scan read on this port moments ago, as @p feed
+    /// would, and returns true when it staged one (false for a frame that aged out); the session lands it once the port
+    /// is open and the cache cleared, and returns Ready without a read when @p ready then holds. A device that streams
+    /// every few seconds is otherwise waited on twice, once by the scan and again here (the WandererBox: a frame
+    /// every 3.2 s).
     Handshake handshake(const std::string& port, int timeout_ms, std::function<bool(char)> feed,
-                        const std::function<bool()>& ready);
+                        const std::function<bool()>& ready, const std::function<bool()>& seed = {});
     /// After Ready: publishes the session and starts the reader.
     void publish();
     /// Stops the reader, clears the cache and the loss reason, and closes the port. Also undoes a Ready handshake

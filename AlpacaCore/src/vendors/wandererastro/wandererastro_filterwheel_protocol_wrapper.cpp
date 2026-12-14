@@ -29,6 +29,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "wandererastro_serial_scan.h"
 #include "wandererastro_stream_session.h"
@@ -188,6 +189,7 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
     TokenStreamParser parser;
     FilterWheelStatus status;
     bool found = false;
+    std::chrono::steady_clock::time_point read_at{};
     // One read_until per token (A, CR or LF ends it); the parser sees every
     // byte, so its delimiter and runaway-token rules stay its own. A token of
     // MAX_TOKEN_LEN + 1 bytes without a delimiter is Overflow, and feeding it
@@ -204,6 +206,7 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
         for (const char ch : token.bytes) {
             if (parser.feed(ch, status) && status.valid) {
                 found = true;
+                read_at = std::chrono::steady_clock::now();
                 break;
             }
         }
@@ -227,6 +230,8 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
         info.port_path = port_path;
         info.model = status.model;
         info.firmware_version = status.firmware_version;
+        info.scan_frame = status;
+        info.scan_frame_at = read_at;
         return true;
     }
     return false;
@@ -255,7 +260,7 @@ void set_wanderer_filterwheel_scan_roots_for_testing(catalog::AttachedDeviceRoot
     scan_roots() = std::move(roots);
 }
 
-std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports() {
+std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports(std::size_t max_results) {
     const catalog::AttachedDeviceRoots& roots = scan_roots();
     std::vector<FilterWheelPortInfo> results;
 
@@ -266,6 +271,7 @@ std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports() {
     const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+            if (results.size() >= max_results) break;  // the requested match is listed
             const std::string& name = sym.name;
 
             // Wanderer boards use a CH340/CH341 USB-serial adapter (vendor 1a86).
@@ -306,7 +312,7 @@ std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports() {
     // absent from by-id even though the directory itself exists, so the loop
     // above never sees it. Deduplicated by resolved canonical path so a port
     // already tried via by-id isn't opened (and reset) a second time.
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 10 && results.size() < max_results; ++i) {
         std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 
@@ -337,15 +343,27 @@ public:
     std::string connect(const FilterWheelConnectionConfig& config) {
         // Ready on the first published slot that carries a firmware date: a frame reading firmware 0 is not yet the
         // wheel's identity, and a later frame may still carry the date.
-        bool seen = false;
+        bool seen = false;  // a frame was read on this port: a silent port with no dated frame is "no status"
         int firmware = 0;
         std::string model;
-        const auto result = session_.handshake(config.serial_port, config.serial_timeout_s * 1000, token_parser(), [&] {
-            seen = true;
-            firmware = status_.firmware_version;
-            model = status_.model;
-            return firmware > 0;
-        });
+        // A fresh frame from the auto-detect scan of this port is checked the same way before any read; an undated
+        // scan frame does not count as a frame seen on this port, so a silent port after it is still "no status".
+        bool seeded = false;
+        auto seed = detail::scan_seed(config.scan_frame, config.scan_frame_at, pending_);
+        if (seed) {
+            seed = [scan = std::move(seed), &seeded] { return seeded = scan(); };
+        }
+        const auto result = session_.handshake(
+            config.serial_port, config.serial_timeout_s * 1000, token_parser(),
+            [&] {
+                if (!std::exchange(seeded, false) || status_.firmware_version > 0) {
+                    seen = true;  // a dated scan frame is the wheel's identity: too-old firmware is reported as such
+                }
+                firmware = status_.firmware_version;
+                model = status_.model;
+                return firmware > 0;
+            },
+            seed);
         if (result == detail::StreamSession::Handshake::Ready && firmware >= kFilterWheelMinFirmware) {
             session_.publish();
             ALPACA_LOG_INFO("WandererAstro",

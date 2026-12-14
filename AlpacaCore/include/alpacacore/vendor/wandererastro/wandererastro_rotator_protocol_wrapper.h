@@ -16,7 +16,9 @@
 #include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -91,9 +93,12 @@ struct RotatorState {
  * reply token starts with "WandererRotator" (any version of the product). Falls
  * back to /dev/ttyUSB0..9 if /dev/serial/by-id is absent.
  *
+ * @param max_results Stop once this many entries are listed (a Connect for match n passes n + 1): a port
+ *        probed after the match only delays the Connect, by a handshake and its retry.
  * @return Vector of detected WandererRotator ports
  */
-std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports();
+std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports(
+    std::size_t max_results = std::numeric_limits<std::size_t>::max());
 
 /// The USB descriptor tokens of a Wanderer rotator adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity
