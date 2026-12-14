@@ -94,6 +94,11 @@ if(ALPACACORE_ENABLE_ZWO)
     target_link_libraries(alpacacore_zwo PRIVATE alpacacore)
 
     target_link_libraries(alpacacore_zwo PRIVATE ${ZWO_LIB_PATH} ${ZWO_EAF_LIB_PATH} ${ZWO_EFW_LIB_PATH} ${ZWO_CAA_LIB_PATH})
+    # The EAF, EFW and CAA archives each bundle hidapi (hid_linux.o). Keep those definitions out of the
+    # executable's dynamic symbols, so a shared SDK with its own hidapi (the Player One wheel's
+    # libPlayerOnePW) calls its own copy and not ZWO's (#3644).
+    target_link_options(alpacacore_zwo INTERFACE
+        "LINKER:--exclude-libs,libASICamera2.a:libEAFFocuser.a:libEFWFilter.a:libCAA.a")
 
     if(UNIX)
         find_package(PkgConfig)
