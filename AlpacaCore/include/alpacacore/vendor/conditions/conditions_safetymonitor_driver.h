@@ -14,19 +14,18 @@
 
 #include <alpacacore/observingconditions_driver.h>
 #include <alpacacore/safetymonitor_driver.h>
+#include <alpacacore/util/task_clock.h>
 
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <thread>
 
 namespace alpacacore::vendor::conditions {
 
 /// Finds the ObservingConditions device with this device number, or nullptr when none is registered. Looked up on
 /// every evaluation, never cached: a device removed or re-added in the web UI is the new one at the next poll.
 using ConditionsSource = std::function<std::shared_ptr<ObservingConditionsDriver>(int device_number)>;
-
-/// The clock the hold-off reads (tests pass a fixed one).
-using ConditionsClock = std::function<std::chrono::system_clock::time_point()>;
 
 /// The default source: the ObservingConditions devices registered on this bridge (management::DeviceRegistry).
 std::shared_ptr<ObservingConditionsDriver> registered_observingconditions(int device_number);
@@ -54,13 +53,26 @@ struct ConditionsSafetyConfig {
  * camera at night) or from the weather device otherwise. Unsafe at once when a rule fails or
  * a source is missing, disconnected or too old; safe only after every rule has held for the
  * hold-off time. A sensor the source does not report (PropertyNotImplemented, ValueNotSet)
- * has no rule. Connect connects the sources that are not connected; the poll never does, so a
- * source that dropped is unsafe until a client connects it (decision 0009 rule 4). IsSafe
- * throws NotConnected while disconnected.
+ * has no rule. Connect connects the sources that are not connected; the poll (a slot body,
+ * once per poll_interval) never does, so a source that dropped is unsafe until a client
+ * connects it (decision 0009 rule 4). IsSafe throws NotConnected while disconnected.
+ *
+ * @param source The sources; empty: registered_observingconditions
  */
 std::unique_ptr<SafetyMonitorDriver> create_conditions_safetymonitor(int device_number,
                                                                      const ConditionsSafetyConfig& config,
-                                                                     ConditionsSource source = {},
-                                                                     ConditionsClock clock = {});
+                                                                     ConditionsSource source = {});
+
+/**
+ * @brief As above, with the poll's wait and the hold-off on `clock` (decision 0005; a test seam, the clock must
+ *        outlive the driver).
+ */
+std::unique_ptr<SafetyMonitorDriver> create_conditions_safetymonitor(int device_number,
+                                                                     const ConditionsSafetyConfig& config,
+                                                                     ConditionsSource source, util::TaskClock& clock);
+
+/// Test seam: replaces the thread factory of the driver's poll slot, so a case can make the poll's start in Connect
+/// fail. Call only while no Connect is in flight, on a driver from the factories above.
+void set_poll_spawn_for_testing(SafetyMonitorDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
 }  // namespace alpacacore::vendor::conditions

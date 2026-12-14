@@ -11,8 +11,9 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Connect/disconnect/operate concurrency stress for the conditions safety monitor (issue #101). Its
-// two sources are scripted ObservingConditions devices, so connects succeed and the poll thread (one
-// round a second here) reads and reconnects them through the storm.
+// two sources are scripted ObservingConditions devices, so connects succeed (and reconnect a dropped
+// one) and the poll slot reads them through the storm, one round a second on the real task clock: the
+// storm waits for no driver timer, it races the poll's start, reads and join.
 
 #include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
 

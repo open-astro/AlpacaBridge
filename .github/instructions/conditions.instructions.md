@@ -24,9 +24,13 @@ allsky camera by day, or before it has compared two frames) or when there is no 
   or never came; the cloud device's CloudCover is older than `maxCloudAgeMinutes`; or a sensor read fails with any
   code other than PropertyNotImplemented or ValueNotSet. A sensor a source does not report (those two codes) has no
   rule: OpenWeather reports WindGust only once it has seen one. At the limit is still safe.
-- Safe only after every rule has held for `holdOffMinutes` (also after a connect). IsSafe throws NotConnected while
-  disconnected; the `status` Action returns the verdict and its reasons.
+- Safe only after every rule has held for `holdOffMinutes` (also after a connect), measured on the task clock
+  (decision 0005; steady, so a wall-clock step on an SBC with no RTC neither ends the hold-off early nor makes it
+  negative). IsSafe throws NotConnected while disconnected; the `status` Action returns the verdict and its reasons.
 - Connect connects every configured source that is not connected (a missing or failing source fails the connect
-  with NotConnected and the source's own message). The poll (`pollIntervalSeconds`) only re-reads the sources: it
-  never connects one (decision 0009 rule 4), so a source that dropped is unsafe until a client connects it or
-  connects this monitor again. Disconnect leaves the sources connected for their other clients.
+  with NotConnected and the source's own message). The poll is a `util::AsyncOperation` slot body (decision 0006)
+  that waits `pollIntervalSeconds` on the same task clock and only re-reads the sources: it never connects one
+  (decision 0009 rule 4), so a source that dropped is unsafe until a client connects it or connects this monitor
+  again. Disconnect joins the poll without `mutex_` held (only `transition_mutex_`, which the poll never takes) and
+  leaves the sources connected for their other clients. A start the slot refuses fails the Connect and changes
+  nothing. Tests drive the hold-off and the poll through `FakeTaskClock` (`tick`, `connect_and_park`), never a sleep.

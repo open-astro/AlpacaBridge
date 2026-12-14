@@ -11,20 +11,24 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // The conditions safety monitor: rules over two scripted ObservingConditions sources (a weather
-// station and an allsky camera), injected through ConditionsSource, with a settable wall clock for
-// the hold-off. Cases 3 and 4 (and the probe-less part of 6) come from its contract_sweep.h entry.
+// station and an allsky camera), injected through ConditionsSource, on a fake task clock that drives
+// the hold-off and the poll (decision 0005). Cases 3 and 4 (and the probe-less part of 6) come from
+// its contract_sweep.h entry.
 
 #include <alpacacore/device_registry.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
 #include <alpacacore/version.h>
 
-#include <atomic>
 #include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
+#include <thread>
+#include <utility>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -35,16 +39,20 @@ namespace {
 namespace AlpacaError = alpacacore::AlpacaError;
 namespace cs = alpacacore::vendor::conditions;
 using alpacacore::test::FakeObservingConditionsSource;
+using alpacacore::test::FakeTaskClock;
 using alpacacore::test::require_alpaca_error;
-using SysClock = std::chrono::system_clock;
 
-// Two sources and a clock: device 0 is the weather station, device 1 the allsky camera.
+// The real-time bound of a rendezvous with the poll on the fake clock.
+constexpr auto kBound = std::chrono::seconds(5);
+
+// Two sources and a clock: device 0 is the weather station, device 1 the allsky camera. A case declares its monitor
+// after its Site, so the monitor (and its poll) is gone before the clock.
 struct Site {
     std::shared_ptr<FakeObservingConditionsSource> weather = std::make_shared<FakeObservingConditionsSource>(0);
     std::shared_ptr<FakeObservingConditionsSource> camera = std::make_shared<FakeObservingConditionsSource>(1);
     std::mutex m;
     std::map<int, std::shared_ptr<alpacacore::ObservingConditionsDriver>> registered{{0, weather}, {1, camera}};
-    std::atomic<long long> now_s{1795557600};  // 2026-11-24 22:00 UTC
+    FakeTaskClock clock;
 
     Site() {
         weather->set("rainrate", 0.0);
@@ -65,10 +73,8 @@ struct Site {
         std::lock_guard<std::mutex> lock(m);
         registered.erase(n);
     }
-    cs::ConditionsClock clock() {
-        return [this] { return SysClock::time_point(std::chrono::seconds(now_s.load())); };
-    }
-    void advance(std::chrono::seconds s) { now_s += s.count(); }
+    // Moves the hold-off; under the poll interval of config(), so the poll stays parked.
+    void advance(std::chrono::seconds s) { clock.advance(s); }
 };
 
 cs::ConditionsSafetyConfig config(bool camera = true) {
@@ -76,7 +82,7 @@ cs::ConditionsSafetyConfig config(bool camera = true) {
     c.weather_device = 0;
     c.cloud_device = camera ? 1 : -1;
     c.hold_off = std::chrono::minutes(10);
-    c.poll_interval = std::chrono::seconds(3600);  // the cases read IsSafe; the poll stays parked
+    c.poll_interval = std::chrono::seconds(3600);  // the cases read IsSafe; no case advances the clock this far
     return c;
 }
 
@@ -92,7 +98,7 @@ std::string status(alpacacore::SafetyMonitorDriver& d) { return d.action("status
 
 TEST_CASE("Conditions SafetyMonitor Driver - Defaults", "[conditions][safetymonitor][unit]") {
     Site site;
-    auto d = cs::create_conditions_safetymonitor(0, config(), site.source(), site.clock());
+    auto d = cs::create_conditions_safetymonitor(0, config(), site.source(), site.clock);
     REQUIRE(d->get_device_type() == alpacacore::DeviceType::SafetyMonitor);
     REQUIRE(d->get_device_number() == 0);
     REQUIRE_FALSE(d->get_connected());
@@ -104,7 +110,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - Defaults", "[conditions][safetymoni
 
 TEST_CASE("Conditions SafetyMonitor Driver - Device metadata", "[conditions][safetymonitor][unit]") {
     Site site;
-    auto d = cs::create_conditions_safetymonitor(3, config(), site.source(), site.clock());
+    auto d = cs::create_conditions_safetymonitor(3, config(), site.source(), site.clock);
     CHECK(d->get_device_number() == 3);
     CHECK(d->get_description() ==
           "Safety rules over ObservingConditions 0 (weather) and ObservingConditions 1 (clouds)");
@@ -112,14 +118,14 @@ TEST_CASE("Conditions SafetyMonitor Driver - Device metadata", "[conditions][saf
     CHECK(d->get_driver_version() == alpacacore::kVersion);
     CHECK(d->get_interface_version() == 3);
     CHECK(d->get_unique_id() == "CONDITIONS_SAFETY_3");
-    auto weather_only = cs::create_conditions_safetymonitor(3, config(false), site.source(), site.clock());
+    auto weather_only = cs::create_conditions_safetymonitor(3, config(false), site.source(), site.clock);
     CHECK(weather_only->get_description() == "Safety rules over ObservingConditions 0 (weather)");
 }
 
 TEST_CASE("Conditions SafetyMonitor Driver - safe only after the hold-off, unsafe at once",
           "[conditions][safetymonitor][unit]") {
     Site site;
-    auto d = cs::create_conditions_safetymonitor(0, config(), site.source(), site.clock());
+    auto d = cs::create_conditions_safetymonitor(0, config(), site.source(), site.clock);
     d->set_connected(true);
     CHECK(site.weather->get_connected());  // connect connected both sources
     CHECK(site.camera->get_connected());
@@ -155,7 +161,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - each rule makes it unsafe", "[condi
         INFO(c.sensor);
         Site site;
         site.weather->set(c.sensor, c.value);
-        auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock());
+        auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
         d->set_connected(true);
         CHECK_FALSE(d->get_is_safe());
         CHECK(status(*d) == std::string("unsafe: ") + c.reason);
@@ -165,7 +171,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - each rule makes it unsafe", "[condi
     edge.weather->set("windspeed", 10.0);
     edge.weather->set("humidity", 95.0);
     edge.camera->set("cloudcover", 50.0);
-    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), edge.source(), edge.clock());
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), edge.source(), edge.clock);
     d->set_connected(true);
     CHECK(d->get_is_safe());
 }
@@ -173,7 +179,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - each rule makes it unsafe", "[condi
 TEST_CASE("Conditions SafetyMonitor Driver - the cloudier source decides", "[conditions][safetymonitor][unit]") {
     Site site;
     site.camera->set("cloudcover", 80.0);  // the camera sees clouds the weather model does not
-    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock());
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
     d->set_connected(true);
     CHECK_FALSE(d->get_is_safe());
     CHECK(status(*d) == "unsafe: clouds 80 % (ObservingConditions 1)");
@@ -200,7 +206,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - the cloudier source decides", "[con
     // Without a cloud device the weather device's cover is the only one.
     Site plain;
     plain.camera->set("cloudcover", 90.0);
-    auto weather_only = cs::create_conditions_safetymonitor(0, no_hold_off(false), plain.source(), plain.clock());
+    auto weather_only = cs::create_conditions_safetymonitor(0, no_hold_off(false), plain.source(), plain.clock);
     weather_only->set_connected(true);
     CHECK(weather_only->get_is_safe());
     CHECK_FALSE(plain.camera->get_connected());  // a source that is not configured is never touched
@@ -208,7 +214,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - the cloudier source decides", "[con
 
 TEST_CASE("Conditions SafetyMonitor Driver - old readings are unsafe", "[conditions][safetymonitor][unit]") {
     Site site;
-    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock());
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
     d->set_connected(true);
     CHECK(d->get_is_safe());
     site.camera->set_age(16 * 60.0);  // the camera stopped publishing: its last frame ages out
@@ -227,7 +233,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - sensors a source lacks have no rule
     Site site;
     site.weather->fail("windgust", AlpacaError::PropertyNotImplemented);  // OpenWeather before its first gust
     site.weather->fail("rainrate", AlpacaError::ValueNotSet);
-    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock());
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
     d->set_connected(true);
     CHECK(d->get_is_safe());
 
@@ -255,7 +261,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - sensors a source lacks have no rule
 TEST_CASE("Conditions SafetyMonitor Driver - connect needs every source", "[conditions][safetymonitor][unit]") {
     Site site;
     site.unregister(1);
-    auto missing = cs::create_conditions_safetymonitor(0, config(), site.source(), site.clock());
+    auto missing = cs::create_conditions_safetymonitor(0, config(), site.source(), site.clock);
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { missing->set_connected(true); }, &message) ==
           AlpacaError::NotConnected);
@@ -264,7 +270,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - connect needs every source", "[cond
 
     Site offline;
     offline.weather->set_connect_fails(true);
-    auto failing = cs::create_conditions_safetymonitor(0, config(), offline.source(), offline.clock());
+    auto failing = cs::create_conditions_safetymonitor(0, config(), offline.source(), offline.clock);
     CHECK(alpacacore::test::error_code_of([&] { failing->set_connected(true); }, &message) ==
           AlpacaError::NotConnected);
     CHECK(message == "Conditions safety: ObservingConditions 0 did not connect: fake source offline");
@@ -272,13 +278,13 @@ TEST_CASE("Conditions SafetyMonitor Driver - connect needs every source", "[cond
 
     auto cfg = config();
     cfg.weather_device = -1;
-    auto unset = cs::create_conditions_safetymonitor(0, cfg, site.source(), site.clock());
+    auto unset = cs::create_conditions_safetymonitor(0, cfg, site.source(), site.clock);
     require_alpaca_error([&] { unset->set_connected(true); }, AlpacaError::NotConnected);
 
     // A source that is already connected is not connected again.
     Site ready;
     ready.weather->set_connected(true);
-    auto d = cs::create_conditions_safetymonitor(0, config(), ready.source(), ready.clock());
+    auto d = cs::create_conditions_safetymonitor(0, config(), ready.source(), ready.clock);
     d->set_connected(true);
     CHECK(ready.weather->connects() == 1);
     CHECK(ready.camera->connects() == 1);
@@ -287,7 +293,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - connect needs every source", "[cond
 TEST_CASE("Conditions SafetyMonitor Driver - a source lost after connect is unsafe until it is back",
           "[conditions][safetymonitor][unit]") {
     Site site;
-    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock());
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
     d->set_connected(true);
     CHECK(d->get_is_safe());
     site.weather->drop();
@@ -307,13 +313,16 @@ TEST_CASE("Conditions SafetyMonitor Driver - the poll goes on past a source it c
     Site site;
     auto cfg = no_hold_off();
     cfg.poll_interval = std::chrono::seconds(1);
-    auto d = cs::create_conditions_safetymonitor(0, cfg, site.source(), site.clock());
-    d->set_connected(true);
+    auto d = cs::create_conditions_safetymonitor(0, cfg, site.source(), site.clock);
+    REQUIRE(alpacacore::test::connect_and_park(*d, site.clock, kBound));
     site.weather->drop();
     site.unregister(1);
-    // The weather device is down and the camera is gone: the poll reads them, finds them unusable, and runs again.
+    // The weather device is down and the camera is gone: the poll reads them, finds them unusable, and parks again
+    // for the next interval (tick fails the case when it does not).
     const int reads = site.weather->connected_reads();
-    CHECK(alpacacore::test::wait_until([&] { return site.weather->connected_reads() >= reads + 2; }));
+    alpacacore::test::tick(site.clock, cfg.poll_interval, kBound);
+    alpacacore::test::tick(site.clock, cfg.poll_interval, kBound);
+    CHECK(site.weather->connected_reads() == reads + 2);
     CHECK(d->get_connected());
     CHECK_FALSE(d->get_is_safe());
     CHECK(status(*d) == "unsafe: ObservingConditions 0 not connected, no ObservingConditions 1 registered");
@@ -325,12 +334,14 @@ TEST_CASE("Conditions SafetyMonitor Driver - the poll never connects a dropped s
     Site site;
     auto cfg = no_hold_off();
     cfg.poll_interval = std::chrono::seconds(1);
-    auto d = cs::create_conditions_safetymonitor(0, cfg, site.source(), site.clock());
-    d->set_connected(true);
+    auto d = cs::create_conditions_safetymonitor(0, cfg, site.source(), site.clock);
+    REQUIRE(alpacacore::test::connect_and_park(*d, site.clock, kBound));
     site.camera->drop();
     // Decision 0009 rule 4: only a client's Connect relinks. Two polls later the camera is still down.
     const int reads = site.camera->connected_reads();
-    CHECK(alpacacore::test::wait_until([&] { return site.camera->connected_reads() >= reads + 2; }));
+    alpacacore::test::tick(site.clock, cfg.poll_interval, kBound);
+    alpacacore::test::tick(site.clock, cfg.poll_interval, kBound);
+    CHECK(site.camera->connected_reads() == reads + 2);
     CHECK(site.camera->connect_attempts() == 1);
     CHECK_FALSE(d->get_is_safe());
     CHECK(status(*d) == "unsafe: ObservingConditions 1 not connected");
@@ -348,10 +359,30 @@ TEST_CASE("Conditions SafetyMonitor Driver - the poll never connects a dropped s
     d->set_connected(false);
 }
 
+// Decision 0006 rule 2: a start the slot refuses (the OS refuses the thread) fails the Connect and changes nothing.
+TEST_CASE("Conditions SafetyMonitor Driver - a refused poll thread fails the Connect",
+          "[conditions][safetymonitor][unit]") {
+    Site site;
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
+    cs::set_poll_spawn_for_testing(*d, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+    CHECK(alpacacore::test::error_code_of([&] { d->set_connected(true); }) == AlpacaError::DriverException);
+    CHECK_FALSE(d->get_connected());
+    require_alpaca_error([&] { (void)d->get_is_safe(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)status(*d); }, AlpacaError::NotConnected);
+    CHECK(site.clock.waiter_count() == 0);  // no poll parked on the clock
+
+    cs::set_poll_spawn_for_testing(*d, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    REQUIRE(alpacacore::test::connect_and_park(*d, site.clock, kBound));
+    CHECK(d->get_is_safe());
+    d->set_connected(false);
+}
+
 TEST_CASE("Conditions SafetyMonitor Driver - state machine and unsupported members",
           "[conditions][safetymonitor][unit]") {
     Site site;
-    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock());
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
     CHECK(d->get_supported_actions() == std::vector<std::string>{"status"});
     CHECK(d->can_action("Status"));
     CHECK_FALSE(d->can_action("reboot"));

@@ -13,8 +13,10 @@
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/device_registry.h>
+#include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
 #include <alpacacore/version.h>
 
@@ -23,13 +25,13 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdio>
 #include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace alpacacore::vendor::conditions {
@@ -37,8 +39,6 @@ namespace alpacacore::vendor::conditions {
 namespace {
 
 constexpr const char* kTag = "ConditionsSafety";
-
-std::chrono::system_clock::time_point system_now() { return std::chrono::system_clock::now(); }
 
 // Takes its copy by value and edits it in place: a local string built here would leave its exception-only cleanup on
 // the closing brace, a line gcov counts and no test can run (#2894).
@@ -58,41 +58,6 @@ std::string fmt(double v, const char* f = "%.1f") {
 }
 
 std::string device_label(int n) { return "ObservingConditions " + std::to_string(n); }
-
-// A poll thread that runs @p body every @p period until stopped; stop() joins it.
-class Poller {
-public:
-    ~Poller() { stop(); }
-    void start(std::chrono::milliseconds period, std::function<void()> body) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (running_) return;
-        running_ = true;
-        thread_ = std::thread([this, period, body = std::move(body)] {
-            for (;;) {
-                {
-                    std::unique_lock<std::mutex> lock(mutex_);
-                    if (cv_.wait_for(lock, period, [this] { return !running_; })) return;
-                }
-                body();
-            }
-        });
-    }
-    void stop() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!running_) return;
-            running_ = false;
-        }
-        cv_.notify_all();
-        if (thread_.joinable()) thread_.join();
-    }
-
-private:
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    bool running_ = false;
-    std::thread thread_;
-};
 
 // One sensor read from a source. `value` is empty when the source does not report the sensor (PropertyNotImplemented,
 // ValueNotSet): such a sensor has no rule. `error` is set when the read failed any other way: that is unsafe.
@@ -129,16 +94,17 @@ public:
     ALPACA_EXPOSE_CONNECT_ERROR()
 
     ConditionsSafetyMonitorDriver(int device_number, ConditionsSafetyConfig config, ConditionsSource source,
-                                  ConditionsClock clock)
+                                  util::TaskClock& clock)
         : AsyncConnectable(kTag),
           device_number_(device_number),
           config_(config),
           source_(source ? std::move(source) : ConditionsSource(registered_observingconditions)),
-          clock_(clock ? std::move(clock) : ConditionsClock(system_now)) {}
+          clock_(clock),
+          poll_op_("Conditions safety poll", poll_generation_, clock) {}
 
     ~ConditionsSafetyMonitorDriver() override {
-        shutdown_connection();
-        poller_.stop();
+        shutdown_connection();  // first: joins the connection task before the members it touches go
+        poll_op_.cancel_all_and_join();
     }
 
     int get_device_number() const override { return device_number_; }
@@ -163,7 +129,9 @@ public:
         if (connected && consume_pending_disconnect(connected_.load())) return;
         if (connected == connected_.load()) return;
         if (!connected) {
-            poller_.stop();
+            // Decision 0006 rule 4: joined without mutex_ held (only transition_mutex_, which the body never takes),
+            // so the poll can finish its apply first.
+            poll_op_.cancel_all_and_join();
             connected_.store(false);
             std::lock_guard<std::mutex> lock(mutex_);
             ok_since_.reset();
@@ -180,6 +148,13 @@ public:
         connect_source(config_.weather_device);
         if (config_.cloud_device >= 0) connect_source(config_.cloud_device);
         const Findings findings = read_sources();
+        // Decision 0006 rule 1: the poll is a slot body, started without mutex_ held (rule 4; only transition_mutex_,
+        // which the body never takes). Started before the verdict is applied and before Connected turns true, so a
+        // start the slot refuses changes nothing: the monitor stays disconnected and "not connected". The connect has
+        // just read the sources, so the body waits one interval before its first read.
+        poll_op_.start([this](util::OperationContext& ctx) {
+            while (ctx.wait_for(config_.poll_interval)) poll();
+        });
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ok_since_.reset();
@@ -187,7 +162,6 @@ public:
             apply_locked(findings);
         }
         connected_.store(true);
-        poller_.start(config_.poll_interval, [this] { poll(); });
         ALPACA_LOG_INFO(kTag, "Connected; " + get_description());
     }
 
@@ -227,6 +201,10 @@ public:
         throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
     }
 
+    void set_poll_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        poll_op_.set_spawn_for_testing(std::move(spawn));
+    }
+
 private:
     // Connects source @p n when it is not connected, on the client's Connect of this monitor only. A missing or failing
     // source throws NotConnected.
@@ -246,8 +224,10 @@ private:
         }
     }
 
-    // Moves the verdict and the hold-off while no client reads IsSafe. It never connects a source: a source that
-    // dropped stays unsafe until a client connects it, or this monitor again (decision 0009 rule 4).
+    // The poll slot's body, once per poll_interval on the task clock: moves the verdict and the hold-off while no
+    // client reads IsSafe. It never connects a source: a source that dropped stays unsafe until a client connects it,
+    // or this monitor again (decision 0009 rule 4). A Disconnect joins it before it resets the verdict, so a read it
+    // finishes after the cancel is overwritten.
     void poll() {
         const Findings findings = read_sources();
         std::lock_guard<std::mutex> lock(mutex_);
@@ -352,9 +332,10 @@ private:
         }
     }
 
-    // Caller holds mutex_. Applies the findings and moves the hold-off.
+    // Caller holds mutex_. Applies the findings and moves the hold-off, measured on the task clock (decision 0005): a
+    // step of the wall clock neither ends it early nor makes it negative.
     void apply_locked(const Findings& f) const {
-        const auto now = clock_();
+        const auto now = clock_.now();
         const bool was_safe = safe_;
         if (!f.unsafe.empty()) {
             ok_since_.reset();
@@ -381,15 +362,17 @@ private:
     int device_number_;
     ConditionsSafetyConfig config_;
     ConditionsSource source_;
-    ConditionsClock clock_;
+    util::TaskClock& clock_;  // the hold-off; the poll waits on it through poll_op_
     std::atomic<bool> connected_{false};
     std::mutex transition_mutex_;
 
     mutable std::mutex mutex_;  // leaf: the verdict only; never held across a source read
-    mutable std::optional<std::chrono::system_clock::time_point> ok_since_;
+    mutable std::optional<util::TaskClock::clock::time_point> ok_since_;
     mutable bool safe_ = false;
     mutable std::string reasons_ = "not connected";
-    Poller poller_;  // last: joins before the members its body touches go
+    // Last, so the slot is destroyed (and its body joined) before anything the body touches.
+    util::OperationGeneration poll_generation_;
+    util::AsyncOperation poll_op_;
 };
 
 }  // namespace
@@ -401,8 +384,18 @@ std::shared_ptr<ObservingConditionsDriver> registered_observingconditions(int de
 
 std::unique_ptr<SafetyMonitorDriver> create_conditions_safetymonitor(int device_number,
                                                                      const ConditionsSafetyConfig& config,
-                                                                     ConditionsSource source, ConditionsClock clock) {
-    return std::make_unique<ConditionsSafetyMonitorDriver>(device_number, config, std::move(source), std::move(clock));
+                                                                     ConditionsSource source) {
+    return create_conditions_safetymonitor(device_number, config, std::move(source), util::default_task_clock());
+}
+
+std::unique_ptr<SafetyMonitorDriver> create_conditions_safetymonitor(int device_number,
+                                                                     const ConditionsSafetyConfig& config,
+                                                                     ConditionsSource source, util::TaskClock& clock) {
+    return std::make_unique<ConditionsSafetyMonitorDriver>(device_number, config, std::move(source), clock);
+}
+
+void set_poll_spawn_for_testing(SafetyMonitorDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<ConditionsSafetyMonitorDriver&>(driver).set_poll_spawn(std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::conditions
