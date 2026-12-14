@@ -1,13 +1,5 @@
 [
   {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_catalog.cpp",
-    "at": 72,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(factory));",
-    "classification": "misreport",
-    "reason": "deleting the catalog registration: the same edit applied by hand fails existing cases (#2959 trial)"
-  },
-  {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
     "at": 92,
     "mutator": "cxx_replace_scalar_call_zr",
@@ -169,14 +161,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 521,
-    "mutator": "cxx_remove_void_call",
-    "line": "poll_op_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "deleting the poll spawn seam call: the same edit applied by hand fails existing cases (#2959 trial)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
     "at": 561,
     "mutator": "cxx_remove_void_call",
     "line": "require_connected();",
@@ -198,21 +182,5 @@
     "line": "int failures = 0;",
     "classification": "equivalent",
     "reason": "the initial value is always overwritten before it is read"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_observingconditions_driver.cpp",
-    "at": 750,
-    "mutator": "cxx_remove_void_call",
-    "line": "weewx->set_poll_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "deleting the factory's poll spawn seam call: the same edit applied by hand fails existing cases (#2959 trial)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/weewx/weewx_schema.cpp",
-    "at": 30,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "deleting the schema registration: the same edit applied by hand fails existing cases (#2959 trial)"
   }
 ]

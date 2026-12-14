@@ -25,14 +25,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_catalog.cpp",
-    "at": 99,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(factory));",
-    "classification": "misreport",
-    "reason": "Mull misreports calls taking a Factory (holds std::function members) by value (addendum). With catalog.add removed the synscan factory is never registered: test_catalog_builtins.cpp:2619 'Builtin catalog - register_builtin_factories makes the SynScan telescope available only when built' fails on CHECK(v->available) and catalog.create, and test_synscan_telescope_deferred_connect.cpp:150 fails on catalog.create."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_catalog.cpp",
     "at": 106,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add_usb_serial_identity({key, vendor::synscan::synscan_usb_tokens(), {}});",
@@ -406,14 +398,6 @@
     "line": "result.config.set(kSynScanConnectionType.key, type);",
     "classification": "misreport",
     "reason": "result.config.set(connectionType, \"serial\") removed (std::string by value). The same case (test_catalog_builtins.cpp:2619) CHECKs string_at(persisted.config, \"connectionType\") == \"serial\" for 'carrier-pigeon' and 'usb'; without the set it stays the unknown value."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_schema.cpp",
-    "at": 92,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "catalog.add(std::move(schema)) removed: the SynScan key is no longer registered. 'Builtin catalog - SynScan normalize ...' cases (test_catalog_builtins.cpp:2619, 2707) normalize kSynScanKey and require specific rejections/warnings; with no schema they fail. Mull misreports the std::move argument call."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -1938,14 +1922,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3479,
-    "mutator": "cxx_remove_void_call",
-    "line": "slew_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing slew_.set_spawn_for_testing(std::move(spawn)) (std::function by value, the Mull 0.39.1 misreport class) leaves the real thread factory, so no refusal is injected. test_synscan_slot.cpp:129 'a refused goto start stops the mount when it replaced a goto' (require_alpaca_error DriverException after refuse_slot_threads) and :172 fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 3480,
     "mutator": "cxx_remove_void_call",
     "line": "note_tracking_restore_locked(stop_error, restore_error, restore_mode, \"slew timeout\");",
@@ -1958,7 +1934,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "move_axis_cap_[0].set_spawn_for_testing(spawn);",
     "classification": "misreport",
-    "reason": "Removing move_axis_cap_[0].set_spawn_for_testing(spawn) (std::function by value, Mull misreport class) leaves the real thread factory on the RA cap slot, so the refusal is not injected. test_synscan_telescope.cpp:1716 'a MoveAxis whose time limit cannot start stops the axis and says how the stop went', sections using d.move_axis(0, 1.0), would not throw DriverException."
+    "reason": "Historical MoveAxis cap setter before the MoveAxisCap migration. At 54116bbea the same ID removed either a setter or a temporary destructor. Retained under #3578 because the mutation was mixed."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -1966,7 +1942,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "move_axis_cap_[1].set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Removing move_axis_cap_[1].set_spawn_for_testing(std::move(spawn)) (std::function by value, Mull misreport class) leaves the real thread factory on the Dec cap slot. test_synscan_async_slew_failure.cpp:2762 'a bound the slot cannot start stops the axis and fails the MoveAxis' (move_axis(1,1.0)) and test_synscan_telescope.cpp:1716 section 'the stop does not go out' fail."
+    "reason": "Historical MoveAxis cap setter before the MoveAxisCap migration. At 54116bbea the same ID removed either a setter or a temporary destructor. Retained under #3578 because the mutation was mixed."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -1974,7 +1950,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "pulse_ops_[0].set_spawn_for_testing(spawn);",
     "classification": "misreport",
-    "reason": "Removing pulse_ops_[0].set_spawn_for_testing(spawn) (std::function by value, Mull misreport class) leaves the real factory on the RA pulse slot. test_synscan_slot.cpp:230 'a refused RA pulse timer start restores tracking after the stop' (pulse_guide(2, 2000), CHECK_THROWS_AS) fails."
+    "reason": "Removing the spawn setter prevents the injected refusal in 'SynScan slot - a refused RA pulse timer start restores tracking after the stop'."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -1982,7 +1958,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "pulse_ops_[1].set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Removing pulse_ops_[1].set_spawn_for_testing(std::move(spawn)) (std::function by value, Mull misreport class) leaves the real factory on the Dec pulse slot. test_synscan_slot.cpp:197 'a refused pulse timer start stops the axis and clears the pulse' (pulse_guide(0, 2000) require_alpaca_error DriverException) fails."
+    "reason": "Removing the spawn setter prevents the injected refusal in 'SynScan slot - a refused pulse timer start stops the axis and clears the pulse'."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -2043,7 +2019,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "clock_resync_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Removing clock_resync_.set_spawn_for_testing(std::move(spawn)) (std::function by value, the Mull 0.39.1 misreport class) leaves the real thread factory, so no refusal is injected. Applied by hand on arm64, test_synscan_clock_trust.cpp:439 'SynScan host clock - a refused re-sync worker logs the failure and the next event retries' fails on CHECK(log.count(Warn, \"Could not start the mount clock re-sync\") == 1) (0) and REQUIRE(rig.done.wait(1, kBound) == true)."
+    "reason": "Removing the spawn setter prevents the injected refusal in 'SynScan host clock - a refused re-sync worker logs the failure and the next event retries'."
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -2850,98 +2826,10 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5487,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_slew_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "test_synscan_clock_trust.cpp:594 'SynScan host clock - a re-sync after a landed V3 GOTO writes the mount clock' ([synscan][clock]): without the spawn seam slew_end->thread is never set, the stepping loop never advances the clock, and REQUIRE(slew_end->cv.wait_for(... ended)) fails. This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5493,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_pulse_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "test_synscan_async_slew_failure.cpp:1352-1363 (fail_tracking_restore) in 'SynScan pulse guide - the next RA pulse restores tracking after a failed restore': the refusing spawn is never installed, so CHECK_THROWS_AS(driver.pulse_guide(2, 200), AlpacaException) fails and REQUIRE(st.tracking_mode == 0) fails. This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5499,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_pulse_start_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "test_synscan_motion_owner.cpp:180 'SynScan PulseGuide - a replacement pulse supersedes the older one before its timer starts (#2467)': the start hook never runs, old_returned stays false and REQUIRE(old_returned) fails (:221). This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 5506,
     "mutator": "cxx_remove_void_call",
     "line": "synscan->set_move_axis_cap_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "test_synscan_telescope.cpp:1717 'SynScan Telescope Driver - a MoveAxis whose time limit cannot start stops the axis...': the cap spawn is not refused, so move_axis(0, 1.0) does not throw and CHECK(error_code_of(...) == DriverException) and the '; the axis was stopped' message check fail. This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5518,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_status_poll_after_sample_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "test_synscan_async_park.cpp:1217 'SynScan - Connect fails when neither initial status sample can publish': the sample hook never throws, so Connect succeeds: CHECK(code == DriverException), CHECK(message == \"SynScan status poll did not start\") and CHECK(samples == 2) fail. This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5524,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_wire_turn_wait_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "test_synscan_goto_landing.cpp:1740 'SynScan GOTO landing - AbortSlew before or after a repeat dispatch prevents another GOTO' (also test_synscan_clock_trust.cpp:723): without the hook first_repeat never becomes true, so ready() stays false until the deadline and REQUIRE(ready()) fails; in the clock case CHECK_FALSE(armed.load()) fails. This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5530,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_clock_resync_done_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "test_synscan_clock_trust.cpp (Rig constructor :270) e.g. 'SynScan host clock - a host clock step while connected re-syncs the mount clock' :351: rig.done never records, so REQUIRE(rig.done.wait(1, kBound) == optional<bool>(true)) fails; the case at :868 'a done hook that throws does not escape the re-sync body' also depends on the hook. This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5541,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_connect_start_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "test_synscan_clock_trust.cpp:761 'SynScan host clock - a reconnect drops a host clock change left pending at its start' (hook at :779): the hook never runs, so CHECK(hook_runs.load() == 1) and CHECK(change_returned.load()) fail. This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5547,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_slew_body_exit_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "test_synscan_async_slew_failure.cpp:3455 'SynScan V3 - AbortSlew ends a drifting landing between position samples' (hook at :3466; also :2711 'site, time and Sync writes are accepted after AbortSlew while the cancelled body winds down', hook at :2725 held.block()): the exit hook never fires, so body_ended is never set and the case's wait on it fails (:2711 case: its latch never entered). This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5553,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_closing_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "test_synscan_async_park.cpp:1240 'SynScan - Connected=false cancels a queued Connect before the handshake' (hook at :1247; also test_synscan_async_slew_failure.cpp:3942 'disconnect - stop verification and the Park sample leave the next exchange unsent'): the closing hook never runs, so closing.wait_entered() is false and REQUIRE(disconnect_entered) fails. This is a test seam setter taking std::function by value (addendum: Mull misreports these); removing the call makes the named case fail."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5662,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_clock_resync_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the forward (std::function by value, Mull misreport class) leaves the real thread factory on the re-sync slot. Applied by hand on arm64, test_synscan_clock_trust.cpp:439 'SynScan host clock - a refused re-sync worker logs the failure and the next event retries' fails on the Warn log count (0 == 1) and on rig.done.wait."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5735,
-    "mutator": "cxx_remove_void_call",
-    "line": "synscan->set_sidereal_wall_clock_for_testing(std::move(now));",
-    "classification": "misreport",
-    "reason": "Removing the forward (std::function by value, Mull misreport class) leaves sidereal_wall_now() on the host clock. Applied by hand on arm64, test_synscan_async_park.cpp:627 'SynScan SetPark - Park follows the injected sidereal wall clock' fails at :651 CHECK(std::abs(goto_ra_hours(gotos.front()) - 6.0) < 0.01) (the Park GOTO RA does not move six hours)."
+    "reason": "Removing the spawn setter prevents the injected refusal in 'SynScan Telescope Driver - a MoveAxis whose time limit cannot start stops the axis and says how the stop went'."
   }
 ]
