@@ -43,6 +43,26 @@ using alpacacore::test::age_past_connect_grace;
 thread_local std::function<void()>* after_ioptron_lock_release = nullptr;
 thread_local const std::function<void()>* before_ioptron_lock = nullptr;
 
+// Calls the StateLock wraps below have seen. A --wrap sees only calls into another object file, so each fires only
+// while lock_gate.cpp defines its member out of line: inlined, a hook would never run and its case would fail on a
+// timed-out wait that does not name the wrap (#3618).
+std::atomic<int> state_lock_constructions{0};
+std::atomic<int> state_lock_destructions{0};
+
+// Runs `fn`, which builds and ends StateLocks in the driver, and fails, naming the wrap, when either wrap saw none of
+// them.
+void require_state_lock_wraps(const std::function<void()>& fn) {
+    const int built = state_lock_constructions.load();
+    const int ended = state_lock_destructions.load();
+    fn();
+    {
+        INFO("the --wrap of StateLock(const LockGate&, Mode) never ran: keep it out of line in lock_gate.cpp");
+        REQUIRE(state_lock_constructions.load() > built);
+    }
+    INFO("the --wrap of ~StateLock() never ran: keep it out of line in lock_gate.cpp");
+    REQUIRE(state_lock_destructions.load() > ended);
+}
+
 alpacacore::vendor::ioptron::ConnectionInfo endpoint(int port) {
     alpacacore::vendor::ioptron::ConnectionInfo conn;
     conn.type = alpacacore::vendor::ioptron::ConnectionType::Network;
@@ -73,6 +93,7 @@ extern "C" void __real__ZN10alpacacore4util9StateLockD1Ev(alpacacore::util::Stat
 
 extern "C" void __wrap__ZN10alpacacore4util9StateLockD1Ev(alpacacore::util::StateLock* lock) noexcept {
     __real__ZN10alpacacore4util9StateLockD1Ev(lock);
+    ++state_lock_destructions;
     if (after_ioptron_lock_release != nullptr) {
         (*after_ioptron_lock_release)();
     }
@@ -86,6 +107,7 @@ extern "C" void __real__ZN10alpacacore4util9StateLockC1ERKNS0_8LockGateENS1_4Mod
 // waiting for the operation lock by then (initiator_lock()) and holds no driver lock.
 extern "C" void __wrap__ZN10alpacacore4util9StateLockC1ERKNS0_8LockGateENS1_4ModeE(
     alpacacore::util::StateLock* lock, const alpacacore::util::LockGate& gate, alpacacore::util::StateLock::Mode mode) {
+    ++state_lock_constructions;
     if (const auto* hook = std::exchange(before_ioptron_lock, nullptr); hook != nullptr) {
         (*hook)();
     }
@@ -461,7 +483,7 @@ TEST_CASE("iOptron AbortSlew - a poll can resend before the abort caller returns
           "[ioptron][telescope][abort][unit][goto-safety]") {
     RunningMount rig;
     rig.mount.ignore_stops(1);
-    rig.start_slew();
+    require_state_lock_wraps([&] { rig.start_slew(); });
     alpacacore::test::Latch unlocked;
     std::atomic<bool> resumed{false};
     std::function<void()> pause_after_stop = [&] {
@@ -502,7 +524,7 @@ TEST_CASE("iOptron AbortSlew - a FindHome waiting for the wire goes out before t
           "[ioptron][telescope][abort][unit][goto-safety]") {
     RunningMount rig;
     rig.mount.ignore_stops(10);
-    rig.start_slew();
+    require_state_lock_wraps([&] { rig.start_slew(); });
     // #3149: the case held the fourth :GEP# reply 800 ms on the wire and started FindHome meanwhile. The held read
     // could be the state poll's, and FindHome then raced the check for the lock, so a FindHome the driver did not count
     // as waiting (:3744 fetch_add removed) was caught in 94 of 108 loaded runs. Now the state poll is paused, so every
