@@ -92,7 +92,8 @@ public:
     std::mutex mutex_;
     struct WheelUsage {
         int open_count = 0;
-        // The Player One HID devices on the bus when the wheel was opened (issue #3644).
+        // The Player One HID devices on the bus when the wheel was opened (issue #3644). Taken at the first open
+        // only: a reopen while another reference holds the wheel keeps this set from the earlier plug.
         std::set<std::string> devices;
     };
     std::unordered_map<int, WheelUsage> usage_;

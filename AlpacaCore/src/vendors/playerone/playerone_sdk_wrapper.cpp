@@ -55,6 +55,8 @@ int map_poa_error(POAErrors err) {
 // enumeration, so POA_ERROR_INVALID_ID on a per-device call means the SDK no longer lists the camera, which is what a
 // pulled camera answers once anything re-enumerates (rig, Uranus-C PRO, SDK 3.11.0, 2026-12-13): NotConnected, a lost
 // link. POAOpenCamera keeps InvalidValue for an id it does not know.
+// A new call that takes an id from anywhere but the enumeration (a saved config, a client) must pass InvalidValue
+// as invalid_id_code, or a bad id reads as a lost link.
 void throw_on_error(POAErrors err, const char* context, int invalid_id_code = AlpacaError::NotConnected) {
     if (err == POA_OK) return;
     const char* msg = POAGetErrorString(err);
