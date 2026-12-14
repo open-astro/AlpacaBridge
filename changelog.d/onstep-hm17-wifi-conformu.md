@@ -1,0 +1,3 @@
+### Changed
+
+- **OnStep: the tangent-arm and sector-gear flags are read at connect, not at the first FindHome** (#3630): `:GXEF#` and `:GXEG#` answer a bare `0`/`1` with no `#`, so each read waits out its timeout. Over Wi-Fi through the Smart Web Server the two took 0.43 s and 0.32 s and put the first FindHome at 1.19 s, past ConformU's 1 s target. They are now read once while connecting, like the pier-side settings: a reply that is neither digit, or a read that fails, leaves them unknown and never fails the connect (a link lost on the read fails it, as for the connect's other reads), and FindHome reads them as before only when the connect left them unknown. A reconnect reads them again.
