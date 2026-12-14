@@ -47,7 +47,8 @@ std::string celestron_responder(const std::string& chunk) {
             return "12AB0500,20000500#";
         case 'J':
             return "1#";
-        case 'h':  // clock: eight binary bytes
+        case 'h':  // clock: eight binary bytes (hour, minute, second, month, day, year, UTC offset, DST): 1 January
+            return std::string("\x00\x00\x00\x01\x01\x00\x00\x00#", 9);
         case 'w':  // site: eight binary bytes
             return std::string(8, '\0') + "#";
         case 'L':
