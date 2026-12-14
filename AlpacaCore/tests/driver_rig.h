@@ -364,6 +364,10 @@ struct MotionWorker {
         };
     }
 
+    // Every spawn shares `id` and `exited`: a later spawn overwrites them, and a superseded body that exits after it
+    // sets `exited` for the newer one, so read `exited` only once the older body is reaped. parked() waits for the
+    // newest spawn, so call it when the spawn you mean is that one: it ran synchronously in AsyncOperation::start on
+    // this thread, or the case reset `id` first. Otherwise it can read an earlier, exited body's id and time out.
     bool parked(FakeTaskClock& clock) const {
         using namespace std::chrono_literals;
         return wait_until([&] { return state->id.load() != std::thread::id{}; }, 5s) &&
