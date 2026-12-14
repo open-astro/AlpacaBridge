@@ -27,6 +27,7 @@
 #include <atomic>
 #include <map>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <variant>
 
@@ -45,6 +46,11 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         sensors_[sensor] = alpaca_code;
     }
+    // A failure that is not an AlpacaException (a std::exception from deeper in a driver).
+    void fail_std(const std::string& sensor, const std::string& message) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        sensors_[sensor] = message;
+    }
     void set_age(double seconds) {
         std::lock_guard<std::mutex> lock(mutex_);
         age_s_ = seconds;
@@ -52,6 +58,7 @@ public:
     void set_connect_fails(bool fails) { connect_fails_.store(fails); }
     void drop() { connected_.store(false); }
     int connects() const { return connects_.load(); }
+    int connect_attempts() const { return connect_attempts_.load(); }
 
     int get_device_number() const override { return device_number_; }
     std::string get_name() const override { return "Fake ObservingConditions"; }
@@ -63,6 +70,7 @@ public:
     int get_interface_version() const override { return 2; }
     bool get_connected() const override { return connected_.load(); }
     void set_connected(bool connected) override {
+        if (connected) connect_attempts_.fetch_add(1);
         if (connected && connect_fails_.load()) {
             throw AlpacaException("fake source offline", AlpacaError::DriverException);
         }
@@ -105,6 +113,7 @@ private:
             throw AlpacaException(sensor + " not implemented", AlpacaError::PropertyNotImplemented);
         if (const auto* code = std::get_if<int>(&it->second))
             throw AlpacaException(sensor + " scripted failure", *code);
+        if (const auto* message = std::get_if<std::string>(&it->second)) throw std::runtime_error(*message);
         return std::get<double>(it->second);
     }
 
@@ -112,8 +121,9 @@ private:
     std::atomic<bool> connected_{false};
     std::atomic<bool> connect_fails_{false};
     std::atomic<int> connects_{0};
+    std::atomic<int> connect_attempts_{0};
     mutable std::mutex mutex_;
-    std::map<std::string, std::variant<double, int>> sensors_;
+    std::map<std::string, std::variant<double, int, std::string>> sensors_;
     double age_s_ = 60.0;
 };
 

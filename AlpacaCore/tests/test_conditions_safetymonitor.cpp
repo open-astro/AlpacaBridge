@@ -238,6 +238,18 @@ TEST_CASE("Conditions SafetyMonitor Driver - sensors a source lacks have no rule
     site.camera->fail("cloudcover", AlpacaError::DriverException);
     CHECK_FALSE(d->get_is_safe());
     CHECK(status(*d) == "unsafe: clouds from ObservingConditions 1: cloudcover scripted failure");
+
+    // The weather device's own cloud reading failing is unsafe too, beside a camera that reads clear.
+    site.camera->set("cloudcover", 10.0);
+    site.weather->fail("cloudcover", AlpacaError::DriverException);
+    CHECK_FALSE(d->get_is_safe());
+    CHECK(status(*d) == "unsafe: clouds from ObservingConditions 0: cloudcover scripted failure");
+    site.weather->set("cloudcover", 20.0);
+
+    // A failure that is not an AlpacaException is a failed read as well, never a missing sensor.
+    site.weather->fail_std("windspeed", "anemometer cable open");
+    CHECK_FALSE(d->get_is_safe());
+    CHECK(status(*d) == "unsafe: wind from ObservingConditions 0: anemometer cable open");
 }
 
 TEST_CASE("Conditions SafetyMonitor Driver - connect needs every source", "[conditions][safetymonitor][unit]") {
@@ -285,6 +297,30 @@ TEST_CASE("Conditions SafetyMonitor Driver - a source lost after connect is unsa
     site.unregister(1);  // removed in the web UI
     CHECK_FALSE(d->get_is_safe());
     CHECK(status(*d) == "unsafe: no ObservingConditions 1 registered");
+    site.unregister(0);
+    CHECK_FALSE(d->get_is_safe());
+    CHECK(status(*d) == "unsafe: no ObservingConditions 0 registered, no ObservingConditions 1 registered");
+}
+
+TEST_CASE("Conditions SafetyMonitor Driver - the poll goes on past a source it cannot reach",
+          "[conditions][safetymonitor][unit]") {
+    Site site;
+    auto cfg = no_hold_off();
+    cfg.poll_interval = std::chrono::seconds(1);
+    auto d = cs::create_conditions_safetymonitor(0, cfg, site.source(), site.clock());
+    d->set_connected(true);
+    site.weather->drop();
+    site.weather->set_connect_fails(true);
+    site.unregister(1);
+    // The weather device's reconnect fails and the camera is gone: the poll logs one, skips the other, and runs again.
+    const int attempts = site.weather->connect_attempts();
+    CHECK(alpacacore::test::wait_until([&] { return site.weather->connect_attempts() >= attempts + 2; }));
+    CHECK(d->get_connected());
+    CHECK_FALSE(d->get_is_safe());
+    CHECK(status(*d) == "unsafe: ObservingConditions 0 not connected, no ObservingConditions 1 registered");
+    site.weather->set_connect_fails(false);
+    CHECK(alpacacore::test::wait_until([&] { return site.weather->get_connected(); }));
+    d->set_connected(false);
 }
 
 TEST_CASE("Conditions SafetyMonitor Driver - the poll reconnects a dropped source",

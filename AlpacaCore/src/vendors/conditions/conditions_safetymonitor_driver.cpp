@@ -18,6 +18,7 @@
 #include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
 #include <alpacacore/version.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -39,14 +40,15 @@ constexpr const char* kTag = "ConditionsSafety";
 
 std::chrono::system_clock::time_point system_now() { return std::chrono::system_clock::now(); }
 
-std::string normalize_action_name(std::string_view name) {
-    std::string out;
-    for (char ch : name) {
-        if (std::isalnum(static_cast<unsigned char>(ch))) {
-            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-        }
+// Takes its copy by value and edits it in place: a local string built here would leave its exception-only cleanup on
+// the closing brace, a line gcov counts and no test can run (#2894).
+std::string normalize_action_name(std::string name) {
+    name.erase(std::remove_if(name.begin(), name.end(), [](unsigned char ch) { return !std::isalnum(ch); }),
+               name.end());
+    for (char& ch : name) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     }
-    return out;
+    return name;
 }
 
 std::string fmt(double v, const char* f = "%.1f") {
@@ -99,9 +101,10 @@ struct SensorRead {
     std::string error;
 };
 
+// Fills @p r, taken by value, as normalize_action_name() takes its copy: a local here would leave its exception-only
+// cleanup on the closing brace (#2894).
 template <typename Fn>
-SensorRead read_sensor(Fn&& fn) {
-    SensorRead r;
+SensorRead read_sensor(Fn&& fn, SensorRead r = {}) {
     try {
         const double v = fn();
         if (std::isfinite(v)) r.value = v;
@@ -143,9 +146,9 @@ public:
     DeviceType get_device_type() const override { return DeviceType::SafetyMonitor; }
     std::string fallback_unique_id() const override { return "CONDITIONS_SAFETY_" + std::to_string(device_number_); }
     std::string get_description() const override {
-        std::string d = "Safety rules over " + device_label(config_.weather_device) + " (weather)";
-        if (config_.cloud_device >= 0) d += " and " + device_label(config_.cloud_device) + " (clouds)";
-        return d;
+        // One expression, no local: a local would leave its exception-only cleanup on the closing brace (#2894).
+        return "Safety rules over " + device_label(config_.weather_device) + " (weather)" +
+               (config_.cloud_device >= 0 ? " and " + device_label(config_.cloud_device) + " (clouds)" : std::string());
     }
     std::string get_driver_info() const override { return "AlpacaCore Conditions SafetyMonitor Driver"; }
     std::string get_driver_version() const override { return alpacacore::kVersion; }
@@ -201,7 +204,7 @@ public:
     // "Status": why IsSafe is what it is, for the operator.
     std::vector<std::string> get_supported_actions() const override { return {"status"}; }
     std::string action(std::string_view name, std::string_view) override {
-        if (normalize_action_name(name) != "status") {
+        if (normalize_action_name(std::string(name)) != "status") {
             throw AlpacaException("Action not supported: " + std::string(name), AlpacaError::ActionNotImplemented);
         }
         if (!connected_.load()) throw AlpacaException("Conditions safety not connected", AlpacaError::NotConnected);
@@ -210,7 +213,9 @@ public:
         apply_locked(findings);
         return std::string(safe_ ? "safe" : "unsafe") + ": " + reasons_;
     }
-    bool can_action(std::string_view name) const override { return normalize_action_name(name) == "status"; }
+    bool can_action(std::string_view name) const override {
+        return normalize_action_name(std::string(name)) == "status";
+    }
 
     std::string command_blind(std::string_view, bool) override {
         throw AlpacaException("Command not supported", AlpacaError::MethodNotImplemented);
