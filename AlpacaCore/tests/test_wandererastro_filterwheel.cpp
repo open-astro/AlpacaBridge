@@ -853,6 +853,65 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware zero does not m
     wrapper.disconnect();
 }
 
+// Falsified by: wandererastro_stream_session.cpp handshake() returning Ready on a landed seed without asking ready(),
+// so a scan frame with no firmware date fails the firmware floor instead of waiting for the wheel's dated frame.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a scan frame with no firmware date waits for a dated one",
+          "[wandererastro][filterwheel][unit][fake][autodetect]") {
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A20260124A5ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n",
+                                               std::chrono::milliseconds(20));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper;
+    auto config = wheel_config(wheel.slave_path());
+    wanderer::FilterWheelStatus undated;  // slot 7, firmware 0
+    undated.valid = true;
+    undated.model = "WSFW368";
+    undated.position = 7;
+    config.scan_frame = undated;
+    config.scan_frame_at = std::chrono::steady_clock::now();
+    REQUIRE(wrapper.connect(config) == "WSFW368");
+    CHECK(wrapper.get_firmware_date() == "2026-01-24");
+    CHECK(wrapper.get_status().position == 5);
+    wrapper.disconnect();
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp connect() counting the scan's frame as a frame seen on
+// the port, so a silent port after an undated scan frame is refused as old firmware instead of as no status.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a silent port after an undated scan frame is no status",
+          "[wandererastro][filterwheel][unit][fake][autodetect]") {
+    alpacacore::test::FakeSerialStreamer silent("WSFW368A20260124A5A\n", std::chrono::milliseconds(300),
+                                                std::chrono::seconds(60));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper;
+    auto config = wheel_config(silent.slave_path(), 1);
+    wanderer::FilterWheelStatus undated;
+    undated.valid = true;
+    undated.model = "WSFW368";
+    undated.position = 7;
+    config.scan_frame = undated;
+    config.scan_frame_at = std::chrono::steady_clock::now();
+    CHECK(alpaca_error_message([&] { wrapper.connect(config); }, alpacacore::AlpacaError::NotConnected) ==
+          "No Wanderer filter wheel status detected on " + silent.slave_path());
+}
+
+// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp connect() not counting a dated scan frame as seen, so
+// an auto-detected wheel on old firmware is refused as no status instead of told to update.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - an auto-detected wheel on old firmware is told to update",
+          "[wandererastro][filterwheel][unit][fake][autodetect]") {
+    alpacacore::test::FakeSerialStreamer silent("WSFW368A20250101A3A\n", std::chrono::milliseconds(300),
+                                                std::chrono::seconds(60));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper;
+    auto config = wheel_config(silent.slave_path(), 1);
+    wanderer::FilterWheelStatus old_firmware;
+    old_firmware.valid = true;
+    old_firmware.model = "WSFW368";
+    old_firmware.firmware_version = 20250101;
+    old_firmware.position = 3;
+    config.scan_frame = old_firmware;
+    config.scan_frame_at = std::chrono::steady_clock::now();
+    CHECK(alpaca_error_message([&] { wrapper.connect(config); }, alpacacore::AlpacaError::NotConnected) ==
+          "Wanderer filter wheel firmware 20250101 is too old (minimum 20260124); update it with the vendor's "
+          "WandererEmpire application");
+    CHECK_FALSE(wrapper.is_connected());
+}
+
 // Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp land() formatting an implausible firmware date as
 // YYYY-MM-DD.
 TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a second connect is refused and the firmware date is read",

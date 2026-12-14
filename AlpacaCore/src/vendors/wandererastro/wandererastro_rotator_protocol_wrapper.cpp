@@ -294,7 +294,7 @@ std::optional<std::string> detail::raw_rotator_skip_reason(const std::optional<u
     return "not a CH340/CH341 device (vendor " + descriptor->vendor_id + ", product \"" + descriptor->product + "\")";
 }
 
-std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports() {
+std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports(std::size_t max_results) {
     const catalog::AttachedDeviceRoots& roots = scan_roots();
     std::vector<RotatorPortInfo> results;
 
@@ -305,6 +305,7 @@ std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports() {
     const std::filesystem::path& serial_by_id = roots.serial_by_id;
     if (alpacacore::util::path_exists(serial_by_id)) {
         for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
+            if (results.size() >= max_results) break;  // the requested match is listed
             const std::string& name = sym.name;
 
             // WandererRotator boards use a CH340/CH341 USB-serial adapter (vendor 1a86).
@@ -344,7 +345,7 @@ std::vector<RotatorPortInfo> enumerate_wanderer_rotator_ports() {
     // absent from by-id even though the directory itself exists, so the loop
     // above never sees it. Deduplicated by resolved canonical path so a port
     // already tried via by-id isn't opened (and reset) a second time.
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 10 && results.size() < max_results; ++i) {
         std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
         if (!alpacacore::util::path_exists(port)) continue;
 

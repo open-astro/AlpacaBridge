@@ -16,7 +16,10 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <array>
+#include <chrono>
+#include <cstddef>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -41,29 +44,6 @@ inline constexpr double kBoxDc34VoltageStep = 0.1;
 /// Minimum firmware (YYYYMMDD) for calibrated current readings. Older
 /// firmware still works — power readings are just uncalibrated (warn only).
 inline constexpr int kBoxCalibratedPowerMinFirmware = 20240216;
-
-/**
- * @brief Connection configuration for the WandererBox Pro V3.
- *
- * USB serial only (CH340 adapter, fixed 19200 8N1). The controller streams
- * its full status frame continuously, so identification is passive.
- */
-struct BoxConnectionConfig {
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
-    int baud_rate = 19200;    // WandererBox fixed protocol baud
-    int serial_timeout_s = 3;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
-};
-
-/**
- * @brief Information about a detected serial port that may host a WandererBox Pro V3.
- */
-struct BoxPortInfo {
-    std::string port_path;     // e.g., "/dev/ttyUSB0"
-    std::string device_id;     // e.g., "usb-1a86_USB_Serial-if00-port0"
-    std::string model;         // identity token, e.g. "ZXWBProV3"
-    int firmware_version = 0;  // YYYYMMDD, populated after a successful probe
-};
 
 /**
  * @brief Latest known WandererBox Pro V3 state, parsed from the status frame.
@@ -107,6 +87,37 @@ struct BoxState {
 };
 
 /**
+ * @brief Connection configuration for the WandererBox Pro V3.
+ *
+ * USB serial only (CH340 adapter, fixed 19200 8N1). The controller streams
+ * its full status frame continuously, so identification is passive.
+ */
+struct BoxConnectionConfig {
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    int baud_rate = 19200;    // WandererBox fixed protocol baud
+    int serial_timeout_s = 3;
+    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
+    // The frame the auto-detect scan read on serial_port, and when: it seeds the Connect while it is fresh
+    // (detail::kScanFrameMaxAge), so the Connect does not wait for a second frame. Empty on a fixed port.
+    std::optional<BoxState> scan_frame;
+    std::chrono::steady_clock::time_point scan_frame_at{};
+};
+
+/**
+ * @brief Information about a detected serial port that may host a WandererBox Pro V3.
+ */
+struct BoxPortInfo {
+    std::string port_path;     // e.g., "/dev/ttyUSB0"
+    std::string device_id;     // e.g., "usb-1a86_USB_Serial-if00-port0"
+    std::string model;         // identity token, e.g. "ZXWBProV3"
+    int firmware_version = 0;  // YYYYMMDD, populated after a successful probe
+    // The frame the probe identified the port by, and when it was read; empty for a port the scan listed
+    // without probing (one a sibling driver holds).
+    std::optional<BoxState> scan_frame;
+    std::chrono::steady_clock::time_point scan_frame_at{};
+};
+
+/**
  * @brief Enumerate serial ports that could be a WandererBox Pro V3.
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86)
@@ -116,8 +127,11 @@ struct BoxState {
  * candidate port.
  *
  * @return Vector of detected WandererBox Pro V3 ports
+ *
+ * @param max_results Stop once this many entries are listed (a Connect for match n passes n + 1): a port
+ *        probed after the match only delays the Connect, and ages the frame it seeds the Connect with.
  */
-std::vector<BoxPortInfo> enumerate_wandererbox_ports();
+std::vector<BoxPortInfo> enumerate_wandererbox_ports(std::size_t max_results = std::numeric_limits<std::size_t>::max());
 
 /// Test seam for enumerate_wandererbox_ports(): @p roots is where the scan looks. A default-constructed value
 /// restores the real paths.

@@ -37,6 +37,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -639,6 +640,31 @@ TEST_CASE("WandererRotator auto-detect finds a rotator that is silent through it
     const auto found = alpacacore::vendor::wandererastro::enumerate_wanderer_rotator_ports();
     REQUIRE(found.size() == 1);
     CHECK(found.front().model == "WandererRotatorMini");
+}
+
+// Falsified by: wandererastro_rotator_driver.cpp set_connected() scanning with no max_results, so the scan also
+// probes the two dead ports after the rotator (a handshake and its retry each) before the Connect opens the match.
+TEST_CASE("WandererRotator auto-detect stops scanning at the requested rotator",
+          "[wandererastro][rotator][autodetect]") {
+    alpacacore::test::FakeWandererRotator rotator;
+    alpacacore::test::PtyResponder dead1([](const std::string&) -> std::string { return ""; });
+    alpacacore::test::PtyResponder dead2([](const std::string&) -> std::string { return ""; });
+    alpacacore::test::FakeUsbSerialTree tree;
+    tree.add_linked_port("ttyUSB0", rotator.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB1", dead1.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB2", dead2.slave_path(), "1a86", "", "USB Serial");
+    const alpacacore::test::wanderer::ScopedScanRoots roots(
+        alpacacore::vendor::wandererastro::set_wanderer_rotator_scan_roots_for_testing, tree);
+    std::atomic<int> probes{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.starts_with("Probing ")) probes.fetch_add(1);
+                                             });
+    auto driver = alpacacore::vendor::wandererastro::create_wandererastro_rotator_by_index(0, 0);
+    driver->set_connected(true);
+    CHECK(driver->get_connected());
+    CHECK(probes.load() == 1);
+    driver->set_connected(false);
 }
 
 // #2203: the longer window must not turn a dead port into more traffic than the handshake and its one retry.

@@ -148,7 +148,8 @@ public:
             // so a later reconnect re-scans (robust to the device moving ports).
             RotatorConnectionConfig effective = config_;
             if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {
-                auto ports = enumerate_wanderer_rotator_ports();
+                auto ports =
+                    enumerate_wanderer_rotator_ports(static_cast<std::size_t>(effective.auto_detect_index) + 1);
                 if (ports.empty()) {
                     throw AlpacaException(util::serial_auto_detect_failed_message("WandererRotator"),
                                           AlpacaError::NotConnected);

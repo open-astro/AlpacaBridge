@@ -15,8 +15,11 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -33,27 +36,6 @@ namespace alpacacore::vendor::wandererastro {
  */
 enum class ConnectionType : std::uint8_t {
     Serial  // USB serial port
-};
-
-/**
- * @brief Connection configuration for the WandererCover.
- */
-struct ConnectionConfig {
-    ConnectionType type = ConnectionType::Serial;
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
-    int baud_rate = 19200;    // WandererCover V4 fixed protocol baud
-    int serial_timeout_s = 3;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
-};
-
-/**
- * @brief Information about a detected serial port that may host a WandererCover.
- */
-struct WandererPortInfo {
-    std::string port_path;     // e.g., "/dev/ttyUSB0"
-    std::string device_id;     // e.g., "usb-1a86_USB_Serial-if00-port0"
-    std::string model;         // e.g., "WandererCoverV4Pro"
-    int firmware_version = 0;  // YYYYMMDD, populated after a successful probe
 };
 
 /**
@@ -78,6 +60,35 @@ struct WandererStatus {
 };
 
 /**
+ * @brief Connection configuration for the WandererCover.
+ */
+struct ConnectionConfig {
+    ConnectionType type = ConnectionType::Serial;
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    int baud_rate = 19200;    // WandererCover V4 fixed protocol baud
+    int serial_timeout_s = 3;
+    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
+    // The frame the auto-detect scan read on serial_port, and when: it seeds the Connect while it is fresh
+    // (detail::kScanFrameMaxAge), so the Connect does not wait for a second frame. Empty on a fixed port.
+    std::optional<WandererStatus> scan_frame;
+    std::chrono::steady_clock::time_point scan_frame_at{};
+};
+
+/**
+ * @brief Information about a detected serial port that may host a WandererCover.
+ */
+struct WandererPortInfo {
+    std::string port_path;     // e.g., "/dev/ttyUSB0"
+    std::string device_id;     // e.g., "usb-1a86_USB_Serial-if00-port0"
+    std::string model;         // e.g., "WandererCoverV4Pro"
+    int firmware_version = 0;  // YYYYMMDD, populated after a successful probe
+    // The frame the probe identified the port by, and when it was read; empty for a port the scan listed
+    // without probing (one a sibling driver holds).
+    std::optional<WandererStatus> scan_frame;
+    std::chrono::steady_clock::time_point scan_frame_at{};
+};
+
+/**
  * @brief Enumerate serial ports that could be a WandererCover V4.
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
@@ -86,8 +97,12 @@ struct WandererStatus {
  * /dev/ttyUSB0..9 if /dev/serial/by-id is absent.
  *
  * @return Vector of detected WandererCover ports
+ *
+ * @param max_results Stop once this many entries are listed (a Connect for match n passes n + 1): a port
+ *        probed after the match only delays the Connect, and ages the frame it seeds the Connect with.
  */
-std::vector<WandererPortInfo> enumerate_wanderer_ports();
+std::vector<WandererPortInfo> enumerate_wanderer_ports(
+    std::size_t max_results = std::numeric_limits<std::size_t>::max());
 
 /// Test seam for enumerate_wanderer_ports(): @p roots is where the scan looks. A default-constructed value restores
 /// the real paths.

@@ -160,7 +160,7 @@ public:
             // so a later reconnect re-scans (robust to the device moving ports).
             ConnectionConfig effective = config_;
             if (effective.serial_port.empty() && effective.auto_detect_index >= 0) {
-                auto ports = enumerate_wanderer_ports();
+                auto ports = enumerate_wanderer_ports(static_cast<std::size_t>(effective.auto_detect_index) + 1);
                 if (ports.empty()) {
                     throw AlpacaException(util::serial_auto_detect_failed_message("WandererCover"),
                                           AlpacaError::NotConnected);
@@ -173,6 +173,8 @@ public:
                 const auto& port = ports[static_cast<std::size_t>(effective.auto_detect_index)];
                 ALPACA_LOG_INFO("WandererAstro", "Auto-detected " + port.model + " at " + port.port_path);
                 effective.serial_port = port.port_path;
+                effective.scan_frame = port.scan_frame;  // the scan's frame seeds the Connect while fresh
+                effective.scan_frame_at = port.scan_frame_at;
             }
             // A saved serial entry with no port (#508 item 1) is registered so it stays listed;
             // refuse here, in words an operator can act on, instead of opening "".

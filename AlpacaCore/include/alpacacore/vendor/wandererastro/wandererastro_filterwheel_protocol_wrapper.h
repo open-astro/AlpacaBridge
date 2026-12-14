@@ -15,8 +15,11 @@
 #include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -32,30 +35,6 @@ inline constexpr int kFilterWheelSlotCount = 8;
 /// requires (older firmware predates the status stream; update via the vendor's
 /// WandererEmpire application).
 inline constexpr int kFilterWheelMinFirmware = 20260124;
-
-/**
- * @brief Connection configuration for the Wanderer filter wheels.
- *
- * The wheels are USB-serial only (CH340 adapter, fixed 19200 8N1). 12 V DC
- * power is separate from USB: the serial link and status stream work with DC
- * absent, but moves do nothing.
- */
-struct FilterWheelConnectionConfig {
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
-    int baud_rate = 19200;    // Wanderer filter wheel fixed protocol baud
-    int serial_timeout_s = 5;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
-};
-
-/**
- * @brief Information about a detected serial port that may host a Wanderer filter wheel.
- */
-struct FilterWheelPortInfo {
-    std::string port_path;     // e.g., "/dev/ttyUSB0"
-    std::string device_id;     // e.g., "usb-1a86_USB_Serial-if00-port0"
-    std::string model;         // status model token, e.g. "WSFW368"
-    int firmware_version = 0;  // YYYYMMDD, populated after a successful probe
-};
 
 /**
  * @brief Latest decoded status streamed by the Wanderer filter wheel.
@@ -78,6 +57,38 @@ struct FilterWheelStatus {
 };
 
 /**
+ * @brief Connection configuration for the Wanderer filter wheels.
+ *
+ * The wheels are USB-serial only (CH340 adapter, fixed 19200 8N1). 12 V DC
+ * power is separate from USB: the serial link and status stream work with DC
+ * absent, but moves do nothing.
+ */
+struct FilterWheelConnectionConfig {
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    int baud_rate = 19200;    // Wanderer filter wheel fixed protocol baud
+    int serial_timeout_s = 5;
+    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
+    // The frame the auto-detect scan read on serial_port, and when: it seeds the Connect while it is fresh
+    // (detail::kScanFrameMaxAge), so the Connect does not wait for a second frame. Empty on a fixed port.
+    std::optional<FilterWheelStatus> scan_frame;
+    std::chrono::steady_clock::time_point scan_frame_at{};
+};
+
+/**
+ * @brief Information about a detected serial port that may host a Wanderer filter wheel.
+ */
+struct FilterWheelPortInfo {
+    std::string port_path;     // e.g., "/dev/ttyUSB0"
+    std::string device_id;     // e.g., "usb-1a86_USB_Serial-if00-port0"
+    std::string model;         // status model token, e.g. "WSFW368"
+    int firmware_version = 0;  // YYYYMMDD, populated after a successful probe
+    // The frame the probe identified the port by, and when it was read; empty for a port the scan listed
+    // without probing (one a sibling driver holds).
+    std::optional<FilterWheelStatus> scan_frame;
+    std::chrono::steady_clock::time_point scan_frame_at{};
+};
+
+/**
  * @brief Enumerate serial ports that could be a Wanderer filter wheel.
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
@@ -86,8 +97,12 @@ struct FilterWheelStatus {
  * /dev/ttyUSB0..9 if /dev/serial/by-id is absent.
  *
  * @return Vector of detected Wanderer filter wheel ports
+ *
+ * @param max_results Stop once this many entries are listed (a Connect for match n passes n + 1): a port
+ *        probed after the match only delays the Connect, and ages the frame it seeds the Connect with.
  */
-std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports();
+std::vector<FilterWheelPortInfo> enumerate_wanderer_filterwheel_ports(
+    std::size_t max_results = std::numeric_limits<std::size_t>::max());
 
 /// Test seam for enumerate_wanderer_filterwheel_ports(): @p roots is where the scan looks. A default-constructed
 /// value restores the real paths.
