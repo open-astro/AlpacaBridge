@@ -230,6 +230,7 @@ TEST_CASE("iOptron AbortSlew - the stop check of an earlier AbortSlew has ended 
     REQUIRE_NOTHROW(driver->abort_slew());
     REQUIRE(spawned.load() == 1);
     REQUIRE(clock.wait_for_waiter_thread(first.load(), 5s));  // the check waits between its polls
+    CHECK(exited.load() == 0);  // the first check is still polling (the fake keeps slewing), so the second must end it
     REQUIRE_NOTHROW(driver->abort_slew());
     CHECK(spawned.load() == 2);
     CHECK(exited_at_second_spawn.load() == 1);

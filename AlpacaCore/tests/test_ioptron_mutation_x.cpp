@@ -205,6 +205,8 @@ TEST_CASE("iOptron iGuider Camera Driver - a Disconnect wakes the stream worker 
     rig.connect();
     auto& camera = *rig.camera;
     // The body runs once the Disconnect has closed the session (its state left Exposing), so it never takes the frame.
+    // That holds because CaptureSession::disconnect_and_join() sets the state to Idle and clears the owner under one
+    // hold of the session mutex; if those writes split, the body could take the frame and pass on the mutant.
     rig.hand_a_frame_no_body_takes(
         [&] { return ioptron::iguider_session_state_for_testing(camera) != CameraState::Exposing; });
     std::atomic<bool> done{false};
