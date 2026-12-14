@@ -106,7 +106,7 @@ const OFFERED = {
     rotator: ['ifr', 'onstep', 'primalucelab', 'remotealpaca', 'wandererastro', 'zwo'],
     safetymonitor: ['jackery', 'remotealpaca'],
     switch: ['celestron', 'gemini', 'ioptron', 'jackery', 'onstep', 'playerone', 'remotealpaca', 'svbony', 'touptek', 'wandererastro', 'zwo'],
-    telescope: ['bisque', 'celestron', 'ioptron', 'onstep', 'remotealpaca', 'skywatcher', 'synscan', 'zwo'],
+    telescope: ['bisque', 'celestron', 'ioptron', 'onstep', 'rainbowastro', 'remotealpaca', 'skywatcher', 'synscan', 'zwo'],
 };
 
 test('offeredVendors offers each available vendor for the device types it has a descriptor for', () => {

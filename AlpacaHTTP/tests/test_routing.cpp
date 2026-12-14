@@ -6621,6 +6621,58 @@ int main() {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+    {
+        // case: rainbowastro telescope config round-trips
+        // Every declared field of a network entry survives the sanitizer, the unused serial and auto ones included
+        // (ADR 0004): the model, the host-side park position, the optics and the motion limits.
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "rainbowastro"},
+                                           {"deviceType", "telescope"},
+                                           {"deviceNumber", 9741},
+                                           {"connectionType", "network"},
+                                           {"host", "192.168.5.1"},
+                                           {"tcpPort", 7101},
+                                           {"portPath", "/dev/ttyUSB2"},
+                                           {"mountIndex", 1},
+                                           {"model", "MC700GE"},
+                                           {"parkAltitude", 12.5},
+                                           {"parkAzimuth", 180.0},
+                                           {"apertureDiameter", 0.13},
+                                           {"focalLength", 0.91},
+                                           {"moveAxisTimeLimitSeconds", 45},
+                                           {"maxSyncOffsetDegrees", 7.5}},
+                                          "Telescope", 9741);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("vendor", "") == "rainbowastro");
+        EXPECT(cfg.value("connectionType", "") == "network");
+        EXPECT(cfg.value("host", "") == "192.168.5.1");
+        EXPECT(cfg.value("tcpPort", -1) == 7101);
+        EXPECT(cfg.value("portPath", "") == "/dev/ttyUSB2");
+        EXPECT(cfg.value("mountIndex", -1) == 1);
+        // The exact name, never a prefix match: MC700GE stays MC700GE, not MC700GEII.
+        EXPECT(cfg.value("model", "") == "MC700GE");
+        EXPECT(cfg.value("parkAltitude", -1.0) == 12.5);
+        EXPECT(cfg.value("parkAzimuth", -1.0) == 180.0);
+        EXPECT(cfg.value("apertureDiameter", -1.0) == 0.13);
+        EXPECT(cfg.value("focalLength", -1.0) == 0.91);
+        EXPECT(cfg.value("moveAxisTimeLimitSeconds", -1) == 45);
+        EXPECT(cfg.value("maxSyncOffsetDegrees", -1.0) == 7.5);
+        remove_device(router, "rainbowastro", "telescope", 9741);
+    }
+    {
+        // case: rainbowastro telescope refuses a model it does not know
+        // The catalog's per-field rule compares whole names, so a prefix or a different case is refused from the API.
+        const auto response = route_request(router, "POST", "/management/v1/configuredevice",
+                                            R"({"vendor":"rainbowastro","deviceType":"telescope","deviceNumber":9742,)"
+                                            R"("connectionType":"auto","model":"MC700"})");
+        const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+        EXPECT(!json.is_discarded());
+        EXPECT(json.value("ErrorNumber", 0) != 0);
+        EXPECT(json.value("ErrorMessage", "").find("model") != std::string::npos);
+    }
+#endif
+
 #ifdef ALPACACORE_ENABLE_BISQUE
     {
         // bisque / telescope (TheSkyX TCP)
@@ -7133,6 +7185,9 @@ int main() {
 #ifdef ALPACACORE_ENABLE_ONSTEP
         mounts.push_back({"onstep", kAutoOrSerialOrNetwork, ""});
 #endif
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+        mounts.push_back({"rainbowastro", kAutoOrSerialOrNetwork, ""});
+#endif
 #ifdef ALPACACORE_ENABLE_ZWO
         mounts.push_back({"zwo", "Invalid connection type. Use 'serial', 'network', or 'auto'", ""});
 #endif
@@ -7212,6 +7267,21 @@ int main() {
             R"({"connectionType":"network","host":"192.0.2.61","tcpPort":0})",
             "tcpPort is out of range (min 1) (max 65535)", "{}", true,
             R"({"connectionType":"network","host":"192.0.2.61","tcpPort":0})",
+            {"config normalized: tcpPort is out of range (min 1) (max 65535)"}, {"Skipping persisted device"});
+#endif
+
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
+        // The #380 rule, with OnStep's texts: a Rainbow Astro network entry with an empty host, or a TCP port outside
+        // 1-65535, is refused from the API naming the field, and a saved one is warned about, kept as saved and
+        // registered, so the connect refuses it.
+        pin("Rainbow Astro network with empty host", "rainbowastro", "telescope", "Telescope",
+            R"({"connectionType":"network","host":""})", "Host IP address is required", "{}", true,
+            R"({"connectionType":"network","host":""})", {"config normalized: Host IP address is required"},
+            {"Skipping persisted device", "treating it as \"serial\""});
+        pin("Rainbow Astro network with port 0", "rainbowastro", "telescope", "Telescope",
+            R"({"connectionType":"network","host":"192.0.2.62","tcpPort":0})",
+            "tcpPort is out of range (min 1) (max 65535)", "{}", true,
+            R"({"connectionType":"network","host":"192.0.2.62","tcpPort":0})",
             {"config normalized: tcpPort is out of range (min 1) (max 65535)"}, {"Skipping persisted device"});
 #endif
 
@@ -10125,8 +10195,8 @@ int main() {
     // fixture tests/fixtures/devicecatalog.json (a fixture change is a
     // deliberate commit). The catalog under test holds the built-in Altair, Astroasis
     // and the Bisque, Celestron, Gemini, gphoto, Jackery, OnStep, Player One, SkyWatcher (open-astro#744), QHY, SVBONY,
-    // SynScan, ToupTek, WandererAstro, WeeWX, OpenWeather, remotealpaca and ZWO descriptors plus the "zzz" test
-    // descriptor, schema only, so its `available` is false.
+    // SynScan, ToupTek, WandererAstro, WeeWX, OpenWeather, Rainbow Astro, remotealpaca and ZWO descriptors plus the
+    // "zzz" test descriptor, schema only, so its `available` is false.
     {
         alpacahttp::Router router;
         alpacahttp::test_catalog::add_schema(router.catalog());
@@ -10136,7 +10206,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 66);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 67);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
@@ -10317,6 +10387,13 @@ int main() {
             }
             if (entry.value("vendor", "") == "primalucelab") {
 #ifdef ALPACACORE_ENABLE_PRIMALUCELAB
+                entry["available"] = true;
+#else
+                entry["available"] = false;
+#endif
+            }
+            if (entry.value("vendor", "") == "rainbowastro") {
+#ifdef ALPACACORE_ENABLE_RAINBOWASTRO
                 entry["available"] = true;
 #else
                 entry["available"] = false;
@@ -12528,6 +12605,21 @@ int main() {
         EXPECT(off.message == "OnStep support not enabled. Rebuild with -DALPACACORE_ENABLE_ONSTEP=ON");
         EXPECT(off.error_number == 0x400);  // NotImplemented
         EXPECT(listed_entry(router, "Telescope", 9271).is_null());
+    }
+#endif
+
+#ifndef ALPACACORE_ENABLE_RAINBOWASTRO
+    {
+        // case: Rainbow Astro vendors-OFF refusal text
+        // The schema's vendor_label, not the display name's first word ("Rainbow"), names the vendor.
+        alpacahttp::Router router;
+        const auto off = api_attempt(
+            router, nlohmann::json{{"vendor", "rainbowastro"}, {"deviceType", "telescope"}, {"deviceNumber", 9743}},
+            "Telescope");
+        EXPECT(!off.ok);
+        EXPECT(off.message == "Rainbow Astro support not enabled. Rebuild with -DALPACACORE_ENABLE_RAINBOWASTRO=ON");
+        EXPECT(off.error_number == 0x400);  // NotImplemented
+        EXPECT(listed_entry(router, "Telescope", 9743).is_null());
     }
 #endif
 

@@ -41,6 +41,7 @@ Symbol: `TaskClock`
 | WandererAstro filter wheel | `AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_driver.cpp` | adopted | #730 | link-health timing |
 | WandererAstro rotator | `AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp` | adopted | #3251 | link-loss stamp (decision 0009 rule 3) |
 | OnStep telescope | `AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp` | adopted | #1378 | moved with its first slot (the MoveAxis re-send) |
+| Rainbow Astro telescope | `AlpacaCore/src/vendors/rainbowastro/rainbowastro_telescope_driver.cpp` | adopted |  | injected through every factory; every wait, hold and deadline of the driver, and the wrapper's loss stamps |
 | OnStep focuser | `AlpacaCore/src/vendors/onstep/onstep_focuser_driver.cpp` | adopted | #2223 | on the clock from its first slot (the `PolledState` poll): its period, frame age and fault stamp |
 | OnStep rotator | `AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp` | adopted | #2221 | on the clock from its first slot (the `PolledState` poll): its period, frame age and fault stamp |
 | OnStep switch | `AlpacaCore/src/vendors/onstep/onstep_switch_driver.cpp` | adopted | #2222 | on the clock from its first slot (the `PolledState` poll): its period, frame age and fault stamp |
