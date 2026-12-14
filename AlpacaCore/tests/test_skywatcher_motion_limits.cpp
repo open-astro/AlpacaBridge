@@ -40,6 +40,7 @@
 #include <exception>
 #include <functional>
 #include <future>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -145,6 +146,124 @@ void pumped(FakeTaskClock& clock, FakeSkyWatcherMount& mount, const std::functio
     REQUIRE(done);
 }
 
+// ── Stepped pumps for a clocked driver (decision 0005 rule 2, #3274) ───────
+//
+// pump_until() lets virtual time follow wall time whenever no goto runs, so a
+// clocked_driver() case waited out the driver's own clock timers in real time:
+// the landing hold, a stop wait, a rate-check window, a guard poll. These pumps
+// jump a goto as pump_until() does, and otherwise step virtual time by
+// kIdleStep once the driver is idle on the clock (its poll and a task parked,
+// the same rendezvous as the goto jump), each step after what the last one
+// woke has parked again; when it is not idle they follow wall time as
+// pump_until() does. Each keeps the bound pump_until() put on virtual time:
+// outside a goto jump virtual time followed wall time, so the bound a case
+// gives is now also the most virtual time its idle steps and wall time may
+// add, and a case that asserts something happens within it still fails when
+// it happens later. Virtual time then runs ahead of the driver's LST (host
+// time, decision 0001), as a goto jump already makes it: a case that compares
+// two RA reads lets virtual time follow wall time between them.
+constexpr auto kIdleStep = std::chrono::milliseconds(50);
+// The wire is idle once the mount has seen no frame for this long: no thread,
+// parked or not, has an exchange under way (a stop task just spawned, say).
+constexpr auto kWireQuiet = std::chrono::milliseconds(5);
+constexpr auto kStepSettle = std::chrono::milliseconds(2000);
+
+// One move of virtual time: a goto jump (unless `jump` is false: a goto then
+// steps like any other idle time), an idle step once `idle_waiters` tasks are
+// parked (and, when `caller` is set, that thread among them: a call in flight
+// may be on the wire while the poll and a guard are parked) and the wire is
+// idle, or the wall time since `last`. Returns the virtual time it added other than a goto jump.
+std::chrono::nanoseconds pump_step(FakeTaskClock& clock, FakeSkyWatcherMount& mount,
+                                   std::chrono::steady_clock::time_point& last, bool jump, std::size_t idle_waiters,
+                                   std::optional<std::thread::id> caller = std::nullopt) {
+    using alpacacore::test::skywatcher_clock::kGotoJump;
+    using alpacacore::test::skywatcher_clock::kIdleRendezvous;
+    using alpacacore::test::skywatcher_clock::kIdleWaiters;
+    if (jump && (mount.axis_in_goto(1) || mount.axis_in_goto(2))) {
+        clock.wait_for_waiters(kIdleWaiters, kIdleRendezvous);
+        clock.advance(kGotoJump);
+    } else if (clock.wait_for_waiters(idle_waiters, kIdleRendezvous) &&
+               (!caller || clock.wait_for_waiter_thread(*caller, kIdleRendezvous)) &&
+               !mount.wait_for_frames(0, mount.frames_seen() + 1, kWireQuiet)) {
+        clock.advance(kIdleStep);
+        static_cast<void>(clock.wait_for_woken_settled(kStepSettle));
+        last = std::chrono::steady_clock::now();
+        return kIdleStep;
+    }
+    mount.wait_for_frames(0, mount.frames_seen() + 1, alpacacore::test::skywatcher_clock::kFrameRendezvous);
+    const auto t = std::chrono::steady_clock::now();
+    const auto followed = std::chrono::duration_cast<std::chrono::nanoseconds>(t - last);
+    clock.advance(followed);
+    last = t;
+    return followed;
+}
+
+// pump_until() with idle steps; false when `bound` of wall time, or `bound`
+// of virtual time added outside goto jumps, passes first.
+bool step_pump_until(FakeTaskClock& clock, FakeSkyWatcherMount& mount, const std::function<bool()>& pred,
+                     std::chrono::milliseconds bound, bool jump = true,
+                     std::size_t idle_waiters = alpacacore::test::skywatcher_clock::kIdleWaiters,
+                     std::optional<std::thread::id> caller = std::nullopt) {
+    const auto deadline = std::chrono::steady_clock::now() + bound;
+    auto last = std::chrono::steady_clock::now();
+    std::chrono::nanoseconds stepped{0};
+    while (!pred()) {
+        if (std::chrono::steady_clock::now() >= deadline || stepped >= bound) {
+            return pred();
+        }
+        stepped += pump_step(clock, mount, last, jump, idle_waiters, caller);
+    }
+    return true;
+}
+
+// `d` of virtual time through the same steps: a wait on the driver's timers
+// (two guard polls, the position cache's lifetime) that the case asserts
+// nothing ended in. `idle_waiters` is the tasks parked when the driver is idle:
+// 1 when only the status poll runs.
+void step_pump_for(FakeTaskClock& clock, FakeSkyWatcherMount& mount, std::chrono::milliseconds d,
+                   std::size_t idle_waiters = alpacacore::test::skywatcher_clock::kIdleWaiters) {
+    const auto end = clock.now() + d;
+    REQUIRE(step_pump_until(
+        clock, mount, [&] { return clock.now() >= end; }, d + std::chrono::seconds(30), true, idle_waiters));
+}
+
+// pumped() with idle steps: a driver call that waits on the clock, run on a
+// worker while the test thread steps; rethrows what the call threw.
+void step_pumped(FakeTaskClock& clock, FakeSkyWatcherMount& mount, const std::function<void()>& call,
+                 std::chrono::milliseconds bound = std::chrono::seconds(30)) {
+    std::atomic<bool> finished{false};
+    std::exception_ptr error;
+    std::thread worker([&] {
+        try {
+            call();
+        } catch (...) {
+            error = std::current_exception();
+        }
+        finished = true;
+    });
+    // Idle steps only while the call itself waits on the clock (a stop wait, a rate check); while it is on the
+    // wire virtual time follows wall time, as pumped() lets it.
+    const bool done = step_pump_until(
+        clock, mount, [&] { return finished.load(); }, bound, true, alpacacore::test::skywatcher_clock::kIdleWaiters,
+        worker.get_id());
+    if (!done) {
+        // Keep the mount moving so the call can return and the worker be joined.
+        pump_until(clock, mount, [&] { return finished.load(); }, std::chrono::seconds(60));
+    }
+    worker.join();
+    REQUIRE(done);
+    if (error) {
+        std::rethrow_exception(error);
+    }
+}
+
+// The status poll's next two samples (settle_status_poll()), through the same steps.
+void step_status_poll(FakeTaskClock& clock, FakeSkyWatcherMount& mount) {
+    const int anchors = mount.frames_seen('j');
+    REQUIRE(step_pump_until(
+        clock, mount, [&] { return mount.frames_seen('j') >= anchors + 4; }, std::chrono::milliseconds(3000)));
+}
+
 // A target half a degree from the pole at HA +5.5 h: altitude ~39-40 deg at
 // this latitude whatever the time of day, and a short goto from home.
 double near_pole_ra(const alpacacore::TelescopeDriver& driver) {
@@ -226,7 +345,7 @@ TEST_CASE("SkyWatcher limits - an asynchronous goto below the floor is refused a
 
     // The async initiator returns at once, so give a wrongly started task
     // time to show itself before asserting the board saw nothing.
-    follow_wall_clock(clock, std::chrono::milliseconds(500));
+    step_pump_for(clock, mount, std::chrono::milliseconds(500));
     CHECK(MotionFrames::snapshot(mount) == before);
     CHECK_FALSE(mount.axis_running(1));
     CHECK_FALSE(mount.axis_running(2));
@@ -241,7 +360,7 @@ TEST_CASE("SkyWatcher limits - a refused goto leaves a goto in flight running", 
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = clocked_driver(mount, clock, floor_deg(15.0));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
     const double ra = near_pole_ra(*driver);
     driver->slew_to_coordinates_async(ra, kNearPoleDec);
     REQUIRE(driver->get_slewing());
@@ -255,7 +374,7 @@ TEST_CASE("SkyWatcher limits - a refused goto leaves a goto in flight running", 
     require_alpaca_error([&] { driver->slew_to_coordinates_async(low_ra, -60.0); },
                          alpacacore::AlpacaError::InvalidValue);
     CHECK(driver->get_slewing());
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
     CHECK(std::abs(driver->get_declination() - kNearPoleDec) < 0.05);
     driver->set_connected(false);
 }
@@ -347,7 +466,7 @@ TEST_CASE("SkyWatcher limits - AbortSlew supersedes a blocking synchronous slew"
     REQUIRE(mount.ok());
     mount.set_stop_ramp_ms(800);
     auto driver = clocked_driver(mount, clock);
-    pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
     mount.jump_axis_degrees(1, 30.0);
     mount.jump_axis_degrees(2, 20.0);
     const double ra = near_pole_ra(*driver);
@@ -377,7 +496,9 @@ TEST_CASE("SkyWatcher limits - AbortSlew supersedes a blocking synchronous slew"
     });
     REQUIRE(follow_until(clock, [&] { return abort_result.load() != -1; }, std::chrono::milliseconds(5000)));
     CHECK(abort_result.load() == 0);
-    REQUIRE(pump_until(clock, mount, [&] { return result.load() != -1; }, std::chrono::seconds(10)));
+    REQUIRE(step_pump_until(
+        clock, mount, [&] { return result.load() != -1; }, std::chrono::seconds(10), true,
+        alpacacore::test::skywatcher_clock::kIdleWaiters, sync_slew.get_id()));
     sync_slew.join();
     CHECK(result.load() == alpacacore::AlpacaError::InvalidOperation);
     CHECK_FALSE(mount.axis_running(1));
@@ -412,7 +533,7 @@ TEST_CASE("SkyWatcher limits - a refused goto leaves a pulse guide in flight run
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = clocked_driver(mount, clock, floor_deg(15.0));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     mount.jump_axis_degrees(2, 45.0);
     driver->pulse_guide(0, 3000);
     REQUIRE(driver->get_is_pulse_guiding());
@@ -420,14 +541,14 @@ TEST_CASE("SkyWatcher limits - a refused goto leaves a pulse guide in flight run
     const auto before = MotionFrames::snapshot(mount);
 
     const double ra = near_pole_ra(*driver);
-    require_alpaca_error([&] { pumped(clock, mount, [&] { driver->slew_to_coordinates(ra, -60.0); }); },
+    require_alpaca_error([&] { step_pumped(clock, mount, [&] { driver->slew_to_coordinates(ra, -60.0); }); },
                          alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, -60.0); }, alpacacore::AlpacaError::InvalidValue);
     // A reap would have stopped the pulse early and written stop frames.
     CHECK(driver->get_is_pulse_guiding());
     CHECK(mount.axis_running(2));
     CHECK(MotionFrames::snapshot(mount) == before);
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(10)));
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(10)));
     driver->set_connected(false);
 }
 
@@ -437,7 +558,7 @@ TEST_CASE("SkyWatcher limits - an out-of-range goto leaves a slew in flight runn
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = clocked_driver(mount, clock, floor_deg(15.0));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
     const double ra = near_pole_ra(*driver);
     driver->slew_to_coordinates_async(ra, kNearPoleDec);
     REQUIRE(driver->get_slewing());
@@ -454,7 +575,7 @@ TEST_CASE("SkyWatcher limits - an out-of-range goto leaves a slew in flight runn
     }
     CHECK(driver->get_slewing());
     CHECK(MotionFrames::snapshot(mount) == before);
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
     CHECK(std::abs(driver->get_declination() - kNearPoleDec) < 0.05);
     driver->set_connected(false);
 }
@@ -479,9 +600,9 @@ TEST_CASE("SkyWatcher limits - the target forms forward to the same check", "[sk
     driver->set_target_declination(kNearPoleDec);
     const auto before = MotionFrames::snapshot(mount);
 
-    require_below_floor_refusal([&] { pumped(clock, mount, [&] { driver->slew_to_target(); }); });
+    require_below_floor_refusal([&] { step_pumped(clock, mount, [&] { driver->slew_to_target(); }); });
     require_below_floor_refusal([&] { driver->slew_to_target_async(); });
-    follow_wall_clock(clock, std::chrono::milliseconds(500));
+    step_pump_for(clock, mount, std::chrono::milliseconds(500));
     CHECK(MotionFrames::snapshot(mount) == before);
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
@@ -492,19 +613,18 @@ TEST_CASE("SkyWatcher limits - a goto above the floor is unchanged, sync and asy
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
-    auto driver = connected_driver(mount, floor_deg(15.0));
-    driver->set_tracking(true);  // equatorial slews need Tracking (open-astro#1274)
+    auto driver = clocked_driver(mount, clock, floor_deg(15.0));
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
     const double ra = near_pole_ra(*driver);
 
     driver->slew_to_coordinates_async(ra, kNearPoleDec);
     REQUIRE(driver->get_slewing());
     REQUIRE(follow_until(clock, [&] { return mount.frames_seen('J') >= 2; }, std::chrono::milliseconds(5000)));
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
     CHECK(std::abs(driver->get_declination() - kNearPoleDec) < 0.05);
 
     const int starts_before = mount.frames_seen('J');
-    REQUIRE(pump_call(
-        clock, mount, [&] { driver->slew_to_coordinates(ra, kNearPoleDec - 0.2); }, std::chrono::seconds(30)));
+    step_pumped(clock, mount, [&] { driver->slew_to_coordinates(ra, kNearPoleDec - 0.2); });
     CHECK(mount.frames_seen('J') > starts_before);
     CHECK(std::abs(driver->get_declination() - (kNearPoleDec - 0.2)) < 0.05);
     driver->set_connected(false);
@@ -518,13 +638,13 @@ TEST_CASE("SkyWatcher limits - limits off means no behaviour change", "[skywatch
     // absent or null config field produces. The same target the refused
     // cases use must now go through.
     auto driver = clocked_driver(mount, clock, MotionLimits{});
-    pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
     const double ra = near_pole_ra(*driver);
 
     driver->slew_to_coordinates_async(ra, kNearPoleDec);
     REQUIRE(driver->get_slewing());
     REQUIRE(follow_until(clock, [&] { return mount.frames_seen('J') >= 2; }, std::chrono::milliseconds(5000)));
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
     CHECK(std::abs(driver->get_declination() - kNearPoleDec) < 0.05);
     driver->set_connected(false);
 }
@@ -539,13 +659,13 @@ TEST_CASE("SkyWatcher limits - a meridian limit alone never refuses a goto", "[s
     MotionLimits limits;
     limits.meridian_limit_minutes = 5.0;
     auto driver = clocked_driver(mount, clock, limits);
-    pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
     const double ra = near_pole_ra(*driver);
 
     driver->slew_to_coordinates_async(ra, kNearPoleDec);
     REQUIRE(driver->get_slewing());
     REQUIRE(follow_until(clock, [&] { return mount.frames_seen('J') >= 2; }, std::chrono::milliseconds(5000)));
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
     driver->set_connected(false);
 }
 
@@ -557,7 +677,7 @@ TEST_CASE("SkyWatcher limits - Park and FindHome are exempt from the floor", "[s
     // default park position (both the pole, altitude 39.7 deg) included.
     // They are the recovery moves: an operator must always be able to park a
     // mount or send it home, whatever the floor says.
-    auto driver = connected_driver(mount, floor_deg(90.0));
+    auto driver = clocked_driver(mount, clock, floor_deg(90.0));
     mount.jump_axis_degrees(1, 30.0);
     mount.jump_axis_degrees(2, 20.0);
 
@@ -565,14 +685,14 @@ TEST_CASE("SkyWatcher limits - Park and FindHome are exempt from the floor", "[s
     // at home, which a completed Park would make true.
     CHECK_NOTHROW(driver->find_home());
     REQUIRE(driver->get_slewing());
-    REQUIRE(pump_until(clock, mount, [&] { return driver->get_at_home(); }, std::chrono::seconds(60)));
+    REQUIRE(step_pump_until(clock, mount, [&] { return driver->get_at_home(); }, std::chrono::seconds(60)));
     CHECK(mount.frames_seen('J') >= 2);
 
     mount.jump_axis_degrees(1, 25.0);
     mount.jump_axis_degrees(2, 15.0);
     const int starts_before = mount.frames_seen('J');
     CHECK_NOTHROW(driver->park());
-    REQUIRE(pump_until(clock, mount, [&] { return driver->get_at_park(); }, std::chrono::seconds(30)));
+    REQUIRE(step_pump_until(clock, mount, [&] { return driver->get_at_park(); }, std::chrono::seconds(30)));
     CHECK(mount.frames_seen('J') > starts_before);
     driver->unpark();
     REQUIRE_FALSE(driver->get_at_park());
@@ -626,8 +746,8 @@ TEST_CASE("SkyWatcher limits - MoveAxis carrying the tube below the floor is sto
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(2000)));
     // About 1.4 deg of altitude per second: the floor is reached in about a
     // second, and nothing but the guard stops the axis before the timeout.
-    CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(6)));
-    CHECK(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
+    CHECK(step_pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(6)));
+    CHECK(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
     // Stopped at the floor, not somewhere far below it: one 250 ms poll and
     // the stop ramp past the crossing.
     const double altitude = driver->get_altitude();
@@ -654,13 +774,13 @@ TEST_CASE("SkyWatcher limits - a stale frame is not served to the guard and it r
     driver->move_axis(1, -kMaxMoveAxisRate / 10.0);
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(2000)));
     sw::set_status_poll_paused_for_testing(*driver, true);
-    follow_wall_clock(clock, std::chrono::milliseconds(400));  // past the freshness bound
+    step_pump_for(clock, mount, std::chrono::milliseconds(400));  // past the freshness bound
     const int reads_before = mount.frames_seen('j');
     mount.jump_axis_degrees(2, kGuardDecAxisDeg + 10.0);  // about 4 deg below the floor, behind the frozen frame
-    CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(6)));
+    CHECK(step_pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(6)));
     CHECK(mount.frames_seen('j') > reads_before);
     sw::set_status_poll_paused_for_testing(*driver, false);
-    CHECK(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
+    CHECK(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
     driver->set_connected(false);
 }
 
@@ -673,7 +793,7 @@ TEST_CASE("SkyWatcher limits - a MoveAxis that supersedes a synchronous slew is 
     REQUIRE(mount.ok());
     mount.jump_axis_degrees(2, kGuardDecAxisDeg);
     auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });  // equatorial slews need Tracking (open-astro#1274)
     REQUIRE(std::abs(driver->get_altitude() - kGuardAltitudeDeg) < 0.2);
     const double ra = driver->get_right_ascension();  // same hour angle: a Dec-only goto that raises the tube
     std::atomic<int> result{-1};
@@ -694,7 +814,7 @@ TEST_CASE("SkyWatcher limits - a MoveAxis that supersedes a synchronous slew is 
     REQUIRE(follow_until(clock, [&] { return result.load() != -1; }, std::chrono::milliseconds(10000)));
     sync_slew.join();
     CHECK(result.load() == alpacacore::AlpacaError::InvalidOperation);
-    CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(10)));
+    CHECK(step_pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(10)));
     CHECK(driver->get_altitude() < kGuardAltitudeDeg - 1.5);
     driver->set_connected(false);
 }
@@ -799,15 +919,15 @@ TEST_CASE("SkyWatcher limits - tracking past the meridian limit stops tracking",
     REQUIRE(mount.ok());
     mount.jump_axis_degrees(1, 92.0);  // 8 min past the meridian: inside the limit
     auto driver = clocked_driver(mount, clock, meridian_minutes(10.0));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
     // Let the guard take its first sample inside the limit, then carry the
     // axis past it: tracking alone would take minutes to cover the distance.
-    follow_wall_clock(clock, std::chrono::milliseconds(500));
+    step_pump_for(clock, mount, std::chrono::milliseconds(500));
     mount.jump_axis_degrees(1, 94.0);  // 16 min past the meridian
 
-    CHECK(pump_until(clock, mount, [&] { return !driver->get_tracking(); }, std::chrono::seconds(8)));
-    CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(6)));
+    CHECK(step_pump_until(clock, mount, [&] { return !driver->get_tracking(); }, std::chrono::seconds(8)));
+    CHECK(step_pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(6)));
     driver->set_connected(false);
 }
 
@@ -822,22 +942,22 @@ TEST_CASE("SkyWatcher limits - a sync below the floor does not stop tracking",
     REQUIRE(mount.ok());
     mount.jump_axis_degrees(2, kGuardDecAxisDeg);
     auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
     // The guard's first sample, above the floor, is its baseline.
     REQUIRE(follow_until(
         clock, [&] { return sw::detail::limit_guard_bodies_running() == 1; }, std::chrono::milliseconds(2000)));
-    follow_wall_clock(clock, std::chrono::milliseconds(500));
+    step_pump_for(clock, mount, std::chrono::milliseconds(500));
 
     // Ten degrees less declination at the same hour angle: about 29 deg of
     // altitude, below the floor, with neither axis moved.
-    pumped(clock, mount,
-           [&] { driver->sync_to_coordinates(driver->get_right_ascension(), driver->get_declination() - 10.0); });
+    step_pumped(clock, mount,
+                [&] { driver->sync_to_coordinates(driver->get_right_ascension(), driver->get_declination() - 10.0); });
     const double altitude = driver->get_altitude();
     INFO("altitude after the sync: " << altitude);
     REQUIRE(altitude < kGuardAltitudeDeg - 3.0);
 
-    follow_wall_clock(clock, std::chrono::milliseconds(4500));  // two 2 s polls
+    step_pump_for(clock, mount, std::chrono::milliseconds(4500));  // two 2 s polls
     CHECK(driver->get_tracking());
     CHECK(mount.axis_running(1));
     driver->set_connected(false);
@@ -854,14 +974,14 @@ TEST_CASE("SkyWatcher limits - a slew after a Tracking=false stop that threw kee
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = clocked_driver(mount, clock, floor_deg(-80.0));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
     REQUIRE(follow_until(
         clock, [&] { return sw::detail::limit_guard_bodies_running() == 1; }, std::chrono::milliseconds(2000)));
 
     mount.hold_running(1, true);
-    CHECK_THROWS(pumped(clock, mount, [&] { driver->set_tracking(false); }));  // the 5 s stop timeout
-    REQUIRE(pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(3)));
+    CHECK_THROWS(step_pumped(clock, mount, [&] { driver->set_tracking(false); }));  // the 5 s stop timeout
+    REQUIRE(step_pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(3)));
 
     // The slew goes out while ':f' still reports RA running, so the stop is
     // still unconfirmed when the slew reads Tracking. Released first, a status
@@ -872,10 +992,11 @@ TEST_CASE("SkyWatcher limits - a slew after a Tracking=false stop that threw kee
     mount.hold_running(1, false);
     bool saw_ra_stopped = false;
     bool tracking_read_false = false;
-    // Followed, not pumped: a pump jumps the goto in 20 s steps, and a jump taken before the
-    // status poll publishes ages its frame into a lost link when the host is loaded.
-    REQUIRE(follow_until(
-        clock,
+    // Stepped, never jumped: a pump jumps the goto in 20 s steps, and a jump taken before the
+    // status poll publishes ages its frame into a lost link when the host is loaded. Each idle
+    // step is 50 ms, under the poll's period, and Tracking is read after every one.
+    REQUIRE(step_pump_until(
+        clock, mount,
         [&] {
             saw_ra_stopped = saw_ra_stopped || !mount.axis_running(1);
             if (!driver->get_tracking()) {
@@ -883,15 +1004,15 @@ TEST_CASE("SkyWatcher limits - a slew after a Tracking=false stop that threw kee
             }
             return !driver->get_slewing();
         },
-        std::chrono::milliseconds(30000)));
+        std::chrono::milliseconds(30000), /*jump=*/false));
     REQUIRE(saw_ra_stopped);
     CHECK_FALSE(tracking_read_false);
     CHECK(driver->get_tracking());
-    CHECK(pump_until(clock, mount, [&] { return mount.axis_running(1); }, std::chrono::seconds(3)));
+    CHECK(step_pump_until(clock, mount, [&] { return mount.axis_running(1); }, std::chrono::seconds(3)));
     // The guard body started by the first Tracking=true is still the one
     // watching: the post-slew restore does not start another.
     CHECK(sw::detail::limit_guard_bodies_running() == 1);
-    pumped(clock, mount, [&] { driver->set_tracking(false); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(false); });
     driver->set_connected(false);
 }
 
@@ -905,12 +1026,12 @@ TEST_CASE("SkyWatcher limits - AbortSlew restoring tracking after a MoveAxis kee
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = clocked_driver(mount, clock, floor_deg(-80.0));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
     REQUIRE(follow_until(
         clock, [&] { return sw::detail::limit_guard_bodies_running() == 1; }, std::chrono::milliseconds(2000)));
 
-    pumped(clock, mount, [&] { driver->move_axis(1, 2.0); });  // a Dec jog: RA keeps tracking
+    step_pumped(clock, mount, [&] { driver->move_axis(1, 2.0); });  // a Dec jog: RA keeps tracking
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(2000)));
 
     // RA keeps reporting running for a second after the instant stop, so the
@@ -921,16 +1042,22 @@ TEST_CASE("SkyWatcher limits - AbortSlew restoring tracking after a MoveAxis kee
         driver->abort_slew();
         aborted = true;
     });
-    follow_wall_clock(clock, std::chrono::milliseconds(1000));
+    // Idle steps only while the AbortSlew caller waits on the clock (its restore's stop-wait), never while it is on
+    // the wire.
+    step_pump_until(
+        clock, mount, [] { return false; }, std::chrono::milliseconds(1000), true,
+        alpacacore::test::skywatcher_clock::kIdleWaiters, abort.get_id());
     mount.hold_running(1, false);
-    REQUIRE(pump_until(clock, mount, [&] { return aborted.load(); }, std::chrono::seconds(10)));
+    REQUIRE(step_pump_until(
+        clock, mount, [&] { return aborted.load(); }, std::chrono::seconds(10), true,
+        alpacacore::test::skywatcher_clock::kIdleWaiters, abort.get_id()));
     abort.join();
 
     REQUIRE(driver->get_tracking());
-    REQUIRE(pump_until(clock, mount, [&] { return mount.axis_running(1); }, std::chrono::seconds(3)));
-    follow_wall_clock(clock, std::chrono::milliseconds(500));
+    REQUIRE(step_pump_until(clock, mount, [&] { return mount.axis_running(1); }, std::chrono::seconds(3)));
+    step_pump_for(clock, mount, std::chrono::milliseconds(500));
     CHECK(sw::detail::limit_guard_bodies_running() == 1);
-    pumped(clock, mount, [&] { driver->set_tracking(false); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(false); });
     driver->set_connected(false);
 }
 
@@ -947,7 +1074,7 @@ TEST_CASE("SkyWatcher limits - an RA guide pulse under the guard keeps the repor
     REQUIRE(mount.ok());
     // Far below anything the tube reaches: the guard polls but never fires.
     auto driver = clocked_driver(mount, clock, floor_deg(-80.0));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
     const uint32_t sidereal_preset = mount.step_period(1);
     REQUIRE(follow_until(
@@ -957,27 +1084,32 @@ TEST_CASE("SkyWatcher limits - an RA guide pulse under the guard keeps the repor
     // just after one of its hardware anchors: the poll 4 s later re-anchors
     // (whatever the pulse dispatch did to the cache) about a second before
     // the pulse ends, and the read below falls inside that anchor's lifetime.
+    // Up to the pulse's end virtual time is stepped: no RA is read there, and
+    // the lead it leaves over the host LST is the same for both reads below.
     const int anchors = mount.frames_seen('j');
-    REQUIRE(pump_until(
+    REQUIRE(step_pump_until(
         clock, mount, [&] { return mount.frames_seen('j') >= anchors + 1; }, std::chrono::milliseconds(3000)));
-    follow_wall_clock(clock, std::chrono::milliseconds(100));
+    step_pump_for(clock, mount, std::chrono::milliseconds(100));
 
-    pumped(clock, mount,
-           [&] { driver->pulse_guide(2, 5000); });  // East, in place on the tracking axis: ConformU's length
+    step_pumped(clock, mount,
+                [&] { driver->pulse_guide(2, 5000); });  // East, in place on the tracking axis: ConformU's length
     REQUIRE(
         follow_until(clock, [&] { return mount.step_period(1) != sidereal_preset; }, std::chrono::milliseconds(2000)));
-    REQUIRE(pump_until(clock, mount, [&] { return mount.step_period(1) == sidereal_preset; }, std::chrono::seconds(6)));
+    REQUIRE(step_pump_until(
+        clock, mount, [&] { return mount.step_period(1) == sidereal_preset; }, std::chrono::seconds(6)));
     follow_wall_clock(clock, std::chrono::milliseconds(100));
     const double ra_after_pulse = driver->get_right_ascension();
 
-    // Past the cache lifetime: this read re-anchors on the axis counts.
+    // Past the cache lifetime: this read re-anchors on the axis counts. Virtual
+    // time follows wall time from the read above, so the tracking axis and
+    // the host LST move together between the two reads.
     follow_wall_clock(clock, std::chrono::milliseconds(2200));
     const double ra_reanchored = driver->get_right_ascension();
     const double jump_arcsec = (ra_reanchored - ra_after_pulse) * 15.0 * 3600.0;
     INFO("RA jump at the re-anchor: " << jump_arcsec << " arcsec");
     // Tracking holds RA still; a lost second of a 0.5x guide pulse is 7.5".
     CHECK(std::abs(jump_arcsec) < 2.0);
-    pumped(clock, mount, [&] { driver->set_tracking(false); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(false); });
     driver->set_connected(false);
 }
 
@@ -996,23 +1128,24 @@ TEST_CASE("SkyWatcher limits - motion that starts outside a limit is not stopped
     // possible, and so must any move that never crossed one.
     driver->move_axis(1, -kMaxMoveAxisRate);
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(2000)));
-    follow_wall_clock(clock, std::chrono::milliseconds(1500));
+    step_pump_for(clock, mount, std::chrono::milliseconds(1500));
     CHECK(mount.axis_running(2));
     CHECK(driver->get_slewing());
-    pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
+    step_pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
 
     // Already past the meridian limit when tracking starts.
     mount.jump_axis_degrees(1, 95.0);
     // The guard's baseline comes from the position cache, valid for 2 s after
     // the last poll: a jump inside that window is invisible to it and the
-    // stale in-limit sample reads as a crossing once the guard polls.
-    follow_wall_clock(clock, std::chrono::milliseconds(2200));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    // stale in-limit sample reads as a crossing once the guard polls. Only the
+    // status poll runs here.
+    step_pump_for(clock, mount, std::chrono::milliseconds(2200), 1);
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
-    follow_wall_clock(clock, std::chrono::milliseconds(500));
+    step_pump_for(clock, mount, std::chrono::milliseconds(500));
     mount.jump_axis_degrees(1, 96.0);
-    follow_wall_clock(clock, std::chrono::milliseconds(4500));  // two 2 s polls
+    step_pump_for(clock, mount, std::chrono::milliseconds(4500));  // two 2 s polls
     CHECK(driver->get_tracking());
     CHECK(mount.axis_running(1));
     driver->set_connected(false);
@@ -1029,23 +1162,23 @@ TEST_CASE("SkyWatcher limits - a motion started from rest takes no baseline from
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = clocked_driver(mount, clock, meridian_minutes(10.0));  // RA axis home: inside
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
     REQUIRE(follow_until(
         clock, [&] { return sw::detail::limit_guard_bodies_running() == 1; }, std::chrono::milliseconds(2000)));
     // Just after one of the guard's 2 s polls, so the next one is far off:
     // the restart below lands while the old body still sleeps.
     const int anchors = mount.frames_seen('j');
-    REQUIRE(pump_until(
+    REQUIRE(step_pump_until(
         clock, mount, [&] { return mount.frames_seen('j') >= anchors + 1; }, std::chrono::milliseconds(3000)));
-    follow_wall_clock(clock, std::chrono::milliseconds(100));
+    step_pump_for(clock, mount, std::chrono::milliseconds(100));
 
-    pumped(clock, mount, [&] { driver->set_tracking(false); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(false); });
     mount.jump_axis_degrees(1, 95.0);  // 20 min past the meridian
-    settle_status_poll(clock, mount);  // the status poll takes the jump into the model
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_status_poll(clock, mount);    // the status poll takes the jump into the model
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
-    follow_wall_clock(clock, std::chrono::milliseconds(4500));  // two 2 s polls
+    step_pump_for(clock, mount, std::chrono::milliseconds(4500));  // two 2 s polls
     CHECK(driver->get_tracking());
     CHECK(mount.axis_running(1));
     driver->set_connected(false);
@@ -1058,25 +1191,25 @@ TEST_CASE("SkyWatcher limits - a MoveAxis started from rest takes no baseline fr
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = clocked_driver(mount, clock, meridian_minutes(10.0));
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
     REQUIRE(follow_until(
         clock, [&] { return sw::detail::limit_guard_bodies_running() == 1; }, std::chrono::milliseconds(2000)));
     const int anchors = mount.frames_seen('j');
-    REQUIRE(pump_until(
+    REQUIRE(step_pump_until(
         clock, mount, [&] { return mount.frames_seen('j') >= anchors + 1; }, std::chrono::milliseconds(3000)));
-    follow_wall_clock(clock, std::chrono::milliseconds(100));
+    step_pump_for(clock, mount, std::chrono::milliseconds(100));
 
-    pumped(clock, mount, [&] { driver->set_tracking(false); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(false); });
     mount.jump_axis_degrees(1, 95.0);
-    settle_status_poll(clock, mount);
+    step_status_poll(clock, mount);
     driver->move_axis(1, -kMaxMoveAxisRate / 10.0);
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(2000)));
-    follow_wall_clock(clock, std::chrono::milliseconds(1000));  // four 250 ms polls
+    step_pump_for(clock, mount, std::chrono::milliseconds(1000));  // four 250 ms polls
     CHECK(mount.axis_running(2));
     CHECK(driver->get_slewing());
-    pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
+    step_pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
     driver->set_connected(false);
 }
 
@@ -1086,7 +1219,7 @@ TEST_CASE("SkyWatcher limits - a MoveAxis started from rest takes no baseline fr
 // Returns the Dec and RA stop counts at the moment the Dec axis started.
 std::pair<int, int> start_guarded_move_with_slow_stops(FakeTaskClock& clock, FakeSkyWatcherMount& mount,
                                                        alpacacore::TelescopeDriver& driver, int ramp_ms = 7000) {
-    pumped(clock, mount, [&] { driver.set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver.set_tracking(true); });
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(1); }, std::chrono::milliseconds(2000)));
     mount.set_stop_ramp_ms(ramp_ms);
     driver.move_axis(1, -kMaxMoveAxisRate);
@@ -1106,9 +1239,18 @@ TEST_CASE("SkyWatcher limits - a tracking stop that times out does not hold back
 
     // The floor is reached in about a second; the Dec stop must follow at
     // the next poll, not after the tracking stop's 5 s wait gives up.
-    CHECK(pump_until(clock, mount, [&] { return mount.stop_count(2) > dec_stops; }, std::chrono::seconds(3)));
+    CHECK(step_pump_until(clock, mount, [&] { return mount.stop_count(2) > dec_stops; }, std::chrono::seconds(3)));
     mount.set_stop_ramp_ms(0);
-    pumped(clock, mount, [&] { driver->set_connected(false); });
+    // The disconnect joins a guard body still in its tracking stop's 5 s wait: step that wait whenever the wire is
+    // idle. The disconnect's caller is not the thread parked on the clock, so step_pumped() would follow wall time.
+    std::atomic<bool> disconnected{false};
+    std::thread disconnect([&] {
+        driver->set_connected(false);
+        disconnected = true;
+    });
+    const bool joined = step_pump_until(clock, mount, [&] { return disconnected.load(); }, std::chrono::seconds(30));
+    alpacacore::test::join_or_abort(disconnect, [&] { return disconnected.load(); }, clock, kIdleStep);
+    REQUIRE(joined);
 }
 
 // A MoveAxis start lands while the guard body sits inside its Dec stop (held in the stop slot's thread factory), so
@@ -1176,9 +1318,9 @@ TEST_CASE("SkyWatcher limits - a guard stop that fails is retried on the next po
     // The first tracking stop has reached the RA axis and will time out on
     // its 60 s ramp, far past the 12 s below. A stop sent from now on lands
     // at once, so only a retry can turn tracking off.
-    REQUIRE(pump_until(clock, mount, [&] { return mount.stop_count(1) > ra_stops; }, std::chrono::seconds(4)));
+    REQUIRE(step_pump_until(clock, mount, [&] { return mount.stop_count(1) > ra_stops; }, std::chrono::seconds(4)));
     mount.set_stop_ramp_ms(0);
-    CHECK(pump_until(clock, mount, [&] { return !driver->get_tracking(); }, std::chrono::seconds(12)));
+    CHECK(step_pump_until(clock, mount, [&] { return !driver->get_tracking(); }, std::chrono::seconds(12)));
     CHECK_FALSE(mount.axis_running(1));
     driver->set_connected(false);
 }
@@ -1245,21 +1387,21 @@ TEST_CASE("SkyWatcher limits - a MoveAxis Dec stop does not restore the Dec rate
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = clocked_driver(mount, clock);
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
-    pumped(clock, mount, [&] { driver->set_declination_rate(30.0); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver->set_declination_rate(30.0); });
     REQUIRE(follow_until(
         clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(2000)));
     driver->move_axis(1, -kMaxMoveAxisRate);
     REQUIRE(driver->get_slewing());
 
     mount.set_stop_ramp_ms(300);  // the Dec stop lands first ...
-    pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
+    step_pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
     mount.set_stop_ramp_ms(2000);  // ... inside the RA stop-wait
-    CHECK_NOTHROW(pumped(clock, mount, [&] { driver->set_tracking(false); }));
+    CHECK_NOTHROW(step_pumped(clock, mount, [&] { driver->set_tracking(false); }));
     CHECK_FALSE(driver->get_tracking());
     mount.set_stop_ramp_ms(0);
-    CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(3)));
-    follow_wall_clock(clock, std::chrono::milliseconds(300));
+    CHECK(step_pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(3)));
+    step_pump_for(clock, mount, std::chrono::milliseconds(300));
     CHECK_FALSE(mount.axis_running(2));
     driver->set_connected(false);
 }
@@ -1308,11 +1450,11 @@ TEST_CASE("SkyWatcher limits - with no limit set the guard never starts", "[skyw
     const auto started = sw::detail::limit_guard_bodies_started();
 
     driver->move_axis(1, -kMaxMoveAxisRate);
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
-    follow_wall_clock(clock, std::chrono::milliseconds(600));
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pump_for(clock, mount, std::chrono::milliseconds(600));
     CHECK(sw::detail::limit_guard_bodies_started() == started);
     CHECK(sw::detail::limit_guard_bodies_running() == 0);
-    pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
+    step_pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
     driver->set_connected(false);
 }
 
@@ -1327,7 +1469,7 @@ TEST_CASE("SkyWatcher limits - disconnect during a guarded MoveAxis joins the gu
     REQUIRE(follow_until(
         clock, [&] { return sw::detail::limit_guard_bodies_running() == 1; }, std::chrono::milliseconds(2000)));
 
-    pumped(clock, mount, [&] { driver->set_connected(false); });
+    step_pumped(clock, mount, [&] { driver->set_connected(false); });
     // Joined, not merely asked to stop: the body sleeps 250 ms between
     // polls, so a disconnect that only flagged it would return first.
     CHECK(sw::detail::limit_guard_bodies_running() == 0);
@@ -1348,32 +1490,32 @@ TEST_CASE("SkyWatcher tracking guard - all four equatorial slews are refused whi
     const auto before = MotionFrames::snapshot(mount);
 
     // Argument validation comes first: a bad Dec is InvalidValue even with Tracking off.
-    require_alpaca_error([&] { pumped(clock, mount, [&] { driver->slew_to_coordinates(ra, 95.0); }); },
+    require_alpaca_error([&] { step_pumped(clock, mount, [&] { driver->slew_to_coordinates(ra, 95.0); }); },
                          alpacacore::AlpacaError::InvalidValue);
     require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, 95.0); }, alpacacore::AlpacaError::InvalidValue);
 
-    require_alpaca_error([&] { pumped(clock, mount, [&] { driver->slew_to_coordinates(ra, kNearPoleDec); }); },
+    require_alpaca_error([&] { step_pumped(clock, mount, [&] { driver->slew_to_coordinates(ra, kNearPoleDec); }); },
                          alpacacore::AlpacaError::InvalidOperation);
     require_alpaca_error([&] { driver->slew_to_coordinates_async(ra, kNearPoleDec); },
                          alpacacore::AlpacaError::InvalidOperation);
     driver->set_target_right_ascension(ra);
     driver->set_target_declination(kNearPoleDec);
-    require_alpaca_error([&] { pumped(clock, mount, [&] { driver->slew_to_target(); }); },
+    require_alpaca_error([&] { step_pumped(clock, mount, [&] { driver->slew_to_target(); }); },
                          alpacacore::AlpacaError::InvalidOperation);
     require_alpaca_error([&] { driver->slew_to_target_async(); }, alpacacore::AlpacaError::InvalidOperation);
 
     // The async forms return at once, so give a wrongly started task time to show itself.
-    follow_wall_clock(clock, std::chrono::milliseconds(500));
+    step_pump_for(clock, mount, std::chrono::milliseconds(500));
     CHECK(MotionFrames::snapshot(mount) == before);
     CHECK_FALSE(mount.axis_running(1));
     CHECK_FALSE(mount.axis_running(2));
     CHECK_FALSE(driver->get_slewing());
 
     // With Tracking on the same call goes through.
-    pumped(clock, mount, [&] { driver->set_tracking(true); });
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
     driver->slew_to_coordinates_async(ra, kNearPoleDec);
     CHECK(driver->get_slewing());
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(30)));
     driver->set_connected(false);
 }
 

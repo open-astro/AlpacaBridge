@@ -52,10 +52,13 @@
 #include "fake_skywatcher_serial_board.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "skywatcher_quiet_wire.h"
 
 using alpacacore::test::FakeMountProfile;
 using alpacacore::test::FakeSkyWatcherSerialBoard;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::skywatcher_wire::quiet_wire_wrapper;
+using alpacacore::test::skywatcher_wire::QuietWire;
 namespace sw = alpacacore::vendor::skywatcher;
 
 namespace {
@@ -1001,9 +1004,11 @@ TEST_CASE("SkyWatcher serial - a loss seen while an exchange holds the link is c
     std::thread in_flight([&] { (void)alpacacore::test::worker_code_of([&] { (void)proto.inquire_position(1); }); });
     REQUIRE(held.wait_entered());
     CHECK_FALSE(proto.link_alive());  // lost; the close waits for the exchange that holds the link
-    CHECK(proto.is_connected());
     held.release();
     in_flight.join();
+    // Read once the exchange is done: is_connected() takes the I/O lock, so read while the write was held it
+    // waited out the latch's 20 s bound (#3274). The exchange in flight did not finish the close either.
+    CHECK(proto.is_connected());
     SECTION("the next exchange finishes the close") {
         CHECK(alpacacore::test::error_code_of([&] { (void)proto.inquire_position(1); }) ==
               alpacacore::AlpacaError::NotConnected);
@@ -1151,8 +1156,18 @@ sw::ConnectionInfo serial_info(const std::string& path) {
     return info;
 }
 
-std::unique_ptr<alpacacore::TelescopeDriver> serial_driver(const std::string& path) {
-    return sw::create_skywatcher_telescope(0, serial_info(path), -37.0, 175.0, 50.0);
+// With `wire`, the driver's wrapper runs on that quiet-wire seam (skywatcher_quiet_wire.h).
+std::unique_ptr<alpacacore::TelescopeDriver> serial_driver(const std::string& path, QuietWire* wire = nullptr) {
+    return sw::create_skywatcher_telescope(0, serial_info(path), -37.0, 175.0, 50.0,
+                                           wire != nullptr ? quiet_wire_wrapper(*wire) : nullptr);
+}
+
+// The board stops (true) or starts (false) answering, and the quiet wire knows it.
+void mute(FakeSkyWatcherSerialBoard& board, QuietWire& wire, bool on) {
+    // Quiet only while nothing can answer: on after the mute, off before the board answers again.
+    if (!on) wire.quiet = false;
+    board.set_muted(on);
+    if (on) wire.quiet = true;
 }
 
 using alpacacore::test::wait_until;
@@ -1469,12 +1484,13 @@ void require_driver_error(const std::function<void()>& fn, const std::string& ne
 TEST_CASE("SkyWatcher serial - a silent board latches a link fault after three exchanges, Connected stays true",
           "[skywatcher][serial][linkhealth]") {
     FakeSkyWatcherSerialBoard board;
-    sw::SkyWatcherProtocolWrapper protocol;
+    QuietWire wire;
+    sw::SkyWatcherProtocolWrapper protocol{{}, {}, {}, wire.os()};
     REQUIRE(protocol.connect(serial_info(board.slave_path())));
     REQUIRE_FALSE(protocol.get_motor_board_version().empty());
     CHECK_FALSE(protocol.link_faulted());
 
-    board.set_muted(true);
+    mute(board, wire, true);
     // One transient timeout must not brick a session: a single mis-timed reply
     // during a slew is ordinary.
     require_alpaca_error([&] { (void)protocol.inquire_position(sw::kAxisRa); },
@@ -1501,7 +1517,7 @@ TEST_CASE("SkyWatcher serial - a silent board latches a link fault after three e
     CHECK(board.count_frames('j') > frames_while_faulted);
 
     const std::uint64_t epoch_before = protocol.link_recovery_epoch();
-    board.set_muted(false);
+    mute(board, wire, false);
     CHECK(protocol.inquire_position(sw::kAxisRa) == 0x800000);
     CHECK_FALSE(protocol.link_faulted());
     CHECK(protocol.link_recovery_epoch() == epoch_before + 1);
@@ -1541,11 +1557,12 @@ TEST_CASE("SkyWatcher serial - a latched fault from a reprogrammed line recovers
     // re-applies its own settings.
     FakeSkyWatcherSerialBoard board;
     board.answer_only_at_baud(9600);
-    sw::SkyWatcherProtocolWrapper protocol;
+    QuietWire wire;
+    sw::SkyWatcherProtocolWrapper protocol{{}, {}, {}, wire.os()};
     REQUIRE(protocol.connect(serial_info(board.slave_path())));
     REQUIRE(protocol.inquire_position(sw::kAxisRa) == 0x800000);
 
-    board.set_muted(true);
+    mute(board, wire, true);
     for (int i = 0; i < 3; ++i) {
         require_alpaca_error([&] { (void)protocol.inquire_position(sw::kAxisRa); },
                              alpacacore::AlpacaError::DriverException);
@@ -1556,7 +1573,7 @@ TEST_CASE("SkyWatcher serial - a latched fault from a reprogrammed line recovers
     // answers again. The first exchange may still time out; the driver
     // re-applies its settings, so a later one succeeds without a reconnect.
     board.set_line_baud(115200);
-    board.set_muted(false);
+    mute(board, wire, false);
     bool recovered = false;
     for (int i = 0; i < 3 && !recovered; ++i) {
         try {
@@ -1573,12 +1590,13 @@ TEST_CASE("SkyWatcher serial - a latched fault from a reprogrammed line recovers
 TEST_CASE("SkyWatcher serial - a faulted link refuses the position cache instead of serving it",
           "[skywatcher][serial][linkhealth]") {
     FakeSkyWatcherSerialBoard board;
-    auto driver = serial_driver(board.slave_path());
+    QuietWire wire;
+    auto driver = serial_driver(board.slave_path(), &wire);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     const double ra_before = driver->get_right_ascension();
 
-    board.set_muted(true);
+    mute(board, wire, true);
     // Getters never ask the board (decision 0010): the status poll finds the
     // silence. Until it latches the fault the frame is served; once latched the
     // frame is not an answer at any age.
@@ -1588,7 +1606,7 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses the position cache instead
     CHECK(driver->get_connected());  // DriverException, not NotConnected
     CHECK_FALSE(driver->get_link_fault().empty());  // surfaced to the management listing
 
-    board.set_muted(false);
+    mute(board, wire, false);
     // Recovery is automatic: no reconnect, no client action; the poll's first
     // good reply clears the latch.
     REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 6s));
@@ -1603,14 +1621,15 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses Slewing and every start wi
     // open-astro#882: driver-lifecycle.instructions.md "Cache-backed reads must track link health" —
     // value reads AND writes throw the same DriverException while latched.
     FakeSkyWatcherSerialBoard board;
-    auto driver = serial_driver(board.slave_path());
+    QuietWire wire;
+    auto driver = serial_driver(board.slave_path(), &wire);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     REQUIRE_NOTHROW(driver->get_slewing());
     driver->move_axis(0, 1.0);  // commanded motion: Slewing would answer true from it
     REQUIRE(driver->get_slewing());
 
-    board.set_muted(true);
+    mute(board, wire, true);
     REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
 
     const auto expect_compromised = [&](const std::function<void()>& fn) {
@@ -1665,7 +1684,7 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses Slewing and every start wi
     CHECK_NOTHROW(driver->get_equatorial_system());
     CHECK_NOTHROW(driver->get_can_pulse_guide());
 
-    board.set_muted(false);
+    mute(board, wire, false);
     REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 6s));
     CHECK_NOTHROW(driver->get_slewing());
     CHECK_NOTHROW(driver->set_tracking(true));
@@ -1687,13 +1706,14 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses a hemisphere-crossing Site
     // on the board, so that write is refused like every other command while
     // latched, and the stored site is left as it was.
     FakeSkyWatcherSerialBoard board;
-    auto driver = serial_driver(board.slave_path());  // site latitude -37.0
+    QuietWire wire;
+    auto driver = serial_driver(board.slave_path(), &wire);  // site latitude -37.0
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     driver->set_tracking(true);
     REQUIRE(driver->get_tracking());
 
-    board.set_muted(true);
+    mute(board, wire, true);
     REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
 
     const std::size_t frames_before = board.frames().size();
@@ -1712,7 +1732,7 @@ TEST_CASE("SkyWatcher serial - a faulted link refuses a hemisphere-crossing Site
     CHECK(driver->get_site_latitude() == -37.0);
     CHECK(driver->get_connected());
 
-    board.set_muted(false);
+    mute(board, wire, false);
     REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 6s));
     CHECK_NOTHROW(driver->set_site_latitude(51.477833));
     CHECK(driver->get_site_latitude() == 51.477833);
@@ -1729,19 +1749,63 @@ int count_exact_frames(const FakeSkyWatcherSerialBoard& board, const std::string
     return n;
 }
 
-// Sets a sub-floor DeclinationRate (on-time clamped to 50 ms of each 3 s duty
-// period) and returns once a burst has started and its stop has landed, so
-// the duty worker is idle between bursts. A link that faults mid-burst keeps
-// resending the burst's stop (the burst END is not gated), which would hide
-// a start that should have been refused.
-void start_dec_duty_and_wait_idle(alpacacore::TelescopeDriver& driver, FakeSkyWatcherSerialBoard& board) {
-    const int starts = count_exact_frames(board, "J2");
-    driver.set_declination_rate(0.01);
-    REQUIRE(wait_until([&] { return count_exact_frames(board, "J2") > starts; }, 5s));
-    REQUIRE(wait_until([&] { return !board.axis_running(2); }, 2s));
-    // The stop's confirming ':f2' follows the ':K2' at once; let it land.
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-}
+// A serial driver and its board on one FakeTaskClock, on the quiet wire (#3274): the duty worker's 3 s period, the
+// status poll and every stop wait run in virtual time, and a muted board fails each exchange at once, so a stretch
+// of virtual time costs only the exchanges it holds.
+struct DutyRig {
+    alpacacore::test::FakeTaskClock clock;
+    FakeSkyWatcherSerialBoard board{FakeMountProfile::wave_100i(), clock};
+    QuietWire wire;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+
+    DutyRig() {
+        driver = sw::create_skywatcher_telescope(0, serial_info(board.slave_path()), -37.0, 175.0, 50.0,
+                                                 quiet_wire_wrapper(wire), {}, clock);
+        driver->set_connected(true);
+    }
+    ~DutyRig() { driver->set_connected(false); }
+    DutyRig(const DutyRig&) = delete;
+    DutyRig& operator=(const DutyRig&) = delete;
+
+    // One status-poll period of virtual time, then what it woke parks again.
+    void tick() {
+        clock.advance(std::chrono::milliseconds(100));
+        static_cast<void>(clock.wait_for_woken_settled(std::chrono::milliseconds(2000)));
+    }
+    // Ticks until pred() holds; false once `budget` of virtual time has passed.
+    bool tick_until(const std::function<bool()>& pred, std::chrono::milliseconds budget) {
+        for (auto spent = std::chrono::milliseconds(0); spent < budget; spent += std::chrono::milliseconds(100)) {
+            if (pred()) return true;
+            tick();
+        }
+        return pred();
+    }
+    // `d` of virtual time, the stretch the case asserts the driver sent nothing in.
+    void tick_for(std::chrono::milliseconds d) {
+        static_cast<void>(tick_until([] { return false; }, d));
+    }
+    void mute(bool on) {
+        // Quiet only while nothing can answer: on after the mute, off before the board answers again.
+        if (!on) wire.quiet = false;
+        board.set_muted(on);
+        if (on) wire.quiet = true;
+    }
+
+    // Sets a sub-floor DeclinationRate (on-time clamped to 50 ms of each 3 s duty
+    // period) and returns once a burst has started and its stop has landed, so
+    // the duty worker is idle between bursts. A link that faults mid-burst keeps
+    // resending the burst's stop (the burst END is not gated), which would hide
+    // a start that should have been refused.
+    void start_dec_duty_and_wait_idle() {
+        alpacacore::test::call_stepping(clock, [&] { driver->set_tracking(true); });
+        const int starts = count_exact_frames(board, "J2");
+        alpacacore::test::call_stepping(clock, [&] { driver->set_declination_rate(0.01); });
+        REQUIRE(tick_until([&] { return count_exact_frames(board, "J2") > starts; }, 5s));
+        REQUIRE(tick_until([&] { return !board.axis_running(2); }, 2s));
+        // The stop's confirming ':f2' follows the ':K2' at once; let it land.
+        tick_for(std::chrono::milliseconds(300));
+    }
+};
 
 // No frame but the status poll's ':f'/':j' inquiries since @p from.
 void check_only_poll_frames(const FakeSkyWatcherSerialBoard& board, std::size_t from) {
@@ -1760,27 +1824,23 @@ TEST_CASE("SkyWatcher serial - a faulted link starts no sub-floor rate burst unt
     // itself. On a muted board a refused-too-late start shows as its leading
     // ':K2' (the stop before the start), which times out before any ':G2',
     // ':I2' or ':J2' goes out, so the check is "nothing but the poll".
-    FakeSkyWatcherSerialBoard board;
-    auto driver = serial_driver(board.slave_path());
-    driver->set_connected(true);
-    REQUIRE(driver->get_connected());
-    driver->set_tracking(true);
-    start_dec_duty_and_wait_idle(*driver, board);
+    DutyRig r;
+    REQUIRE(r.driver->get_connected());
+    r.start_dec_duty_and_wait_idle();
 
-    board.set_muted(true);
-    REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
+    r.mute(true);
+    REQUIRE(r.tick_until([&] { return !r.driver->get_link_fault().empty(); }, 6s));
     // A start attempt in flight when the latch set may still be timing out.
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-    const std::size_t frames_before = board.frames().size();
-    std::this_thread::sleep_for(std::chrono::milliseconds(6500));  // more than two duty periods
-    REQUIRE_FALSE(driver->get_link_fault().empty());
-    check_only_poll_frames(board, frames_before);
+    r.tick_for(std::chrono::milliseconds(1500));
+    const std::size_t frames_before = r.board.frames().size();
+    r.tick_for(std::chrono::milliseconds(6500));  // more than two duty periods
+    REQUIRE_FALSE(r.driver->get_link_fault().empty());
+    check_only_poll_frames(r.board, frames_before);
 
-    const int starts = count_exact_frames(board, "J2");
-    board.set_muted(false);
-    REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 6s));
-    CHECK(wait_until([&] { return count_exact_frames(board, "J2") > starts; }, 5s));
-    driver->set_connected(false);
+    const int starts = count_exact_frames(r.board, "J2");
+    r.mute(false);
+    REQUIRE(r.tick_until([&] { return r.driver->get_link_fault().empty(); }, 6s));
+    CHECK(r.tick_until([&] { return count_exact_frames(r.board, "J2") > starts; }, 5s));
 }
 
 TEST_CASE("SkyWatcher serial - a board that restarted under a recovered link starts no sub-floor rate burst",
@@ -1788,25 +1848,21 @@ TEST_CASE("SkyWatcher serial - a board that restarted under a recovered link sta
     // open-astro#882: the board answers again, so an ungated start would reach
     // it as ':K2' ':G2' ':I2' ':J2' and drive an axis whose position registers
     // no longer mean anything.
-    FakeSkyWatcherSerialBoard board;
-    auto driver = serial_driver(board.slave_path());
-    driver->set_connected(true);
-    REQUIRE(driver->get_connected());
-    driver->set_tracking(true);
-    start_dec_duty_and_wait_idle(*driver, board);
+    DutyRig r;
+    REQUIRE(r.driver->get_connected());
+    r.start_dec_duty_and_wait_idle();
 
-    board.set_muted(true);
-    REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
-    board.set_init_done(false);
-    board.set_muted(false);
-    REQUIRE(wait_until([&] { return driver->get_link_fault().find("restarted") != std::string::npos; }, 6s));
+    r.mute(true);
+    REQUIRE(r.tick_until([&] { return !r.driver->get_link_fault().empty(); }, 6s));
+    r.board.set_init_done(false);
+    r.mute(false);
+    REQUIRE(r.tick_until([&] { return r.driver->get_link_fault().find("restarted") != std::string::npos; }, 6s));
     // A burst started between the good reply and the restart check ends in 50 ms.
-    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-    const std::size_t frames_before = board.frames().size();
-    std::this_thread::sleep_for(std::chrono::milliseconds(6500));  // more than two duty periods
-    check_only_poll_frames(board, frames_before);
-    CHECK_FALSE(board.axis_running(2));
-    driver->set_connected(false);
+    r.tick_for(std::chrono::milliseconds(1000));
+    const std::size_t frames_before = r.board.frames().size();
+    r.tick_for(std::chrono::milliseconds(6500));  // more than two duty periods
+    check_only_poll_frames(r.board, frames_before);
+    CHECK_FALSE(r.board.axis_running(2));
 }
 
 TEST_CASE("SkyWatcher serial - state getters on a faulted link that is then lost report NotConnected",
@@ -1815,11 +1871,12 @@ TEST_CASE("SkyWatcher serial - state getters on a faulted link that is then lost
     // until the client disconnects), so a state getter that tests the latch
     // before the connection answered DriverException while Connected read false.
     FakeSkyWatcherSerialBoard board;
-    auto driver = serial_driver(board.slave_path());
+    QuietWire wire;
+    auto driver = serial_driver(board.slave_path(), &wire);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    board.set_muted(true);
+    mute(board, wire, true);
     REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
     board.sever_link();
     REQUIRE(wait_until([&] { return !driver->get_connected(); }, 6s));
@@ -1856,18 +1913,19 @@ TEST_CASE("SkyWatcher serial - a board that restarted while the link was down is
     // serving reset registers as a position for the rest of the session, and
     // the board would have refused every motion command.
     FakeSkyWatcherSerialBoard board;
-    auto driver = serial_driver(board.slave_path());
+    QuietWire wire;
+    auto driver = serial_driver(board.slave_path(), &wire);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     REQUIRE_NOTHROW(driver->get_right_ascension());
 
-    board.set_muted(true);
+    mute(board, wire, true);
     REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
 
     // The board comes back - but it is not the board we set up. The status
     // poll's first good reply finds out.
     board.set_init_done(false);
-    board.set_muted(false);
+    mute(board, wire, false);
     REQUIRE(wait_until([&] { return driver->get_link_fault().find("restarted") != std::string::npos; }, 6s));
     require_driver_error([&] { driver->get_right_ascension(); }, "restarted");
     // Terminal for the session: the latch cleared on that good reply, so
@@ -1892,17 +1950,18 @@ TEST_CASE("SkyWatcher serial - a board that restarted while the link was down is
 TEST_CASE("SkyWatcher serial - a restart check whose probe fails runs again on the next poll",
           "[skywatcher][serial][linkhealth]") {
     FakeSkyWatcherSerialBoard board;
-    auto driver = serial_driver(board.slave_path());
+    QuietWire wire;
+    auto driver = serial_driver(board.slave_path(), &wire);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     REQUIRE_NOTHROW(driver->get_right_ascension());
 
-    board.set_muted(true);
+    mute(board, wire, true);
     REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
     board.set_init_done(false);
     const int status_reads = board.count_frames('f');
     board.answer_next('f', "!0", 1, 2);
-    board.set_muted(false);
+    mute(board, wire, false);
     REQUIRE(wait_until([&] { return driver->get_link_fault().find("restarted") != std::string::npos; }, 6s));
     // The muted frames were recorded without an answer; of the answered ones, the third was the refused probe and a
     // later poll's check found the restart.
@@ -1917,13 +1976,14 @@ TEST_CASE("SkyWatcher serial - a board that merely went quiet resumes with its s
     // after a brief hiccup would be disruptive and needs a human, so a board
     // that comes back initialized resumes with no client action at all.
     FakeSkyWatcherSerialBoard board;
-    auto driver = serial_driver(board.slave_path());
+    QuietWire wire;
+    auto driver = serial_driver(board.slave_path(), &wire);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    board.set_muted(true);
+    mute(board, wire, true);
     REQUIRE(wait_until([&] { return !driver->get_link_fault().empty(); }, 6s));
-    board.set_muted(false);  // init_done left true: same session, still aligned
+    mute(board, wire, false);  // init_done left true: same session, still aligned
     REQUIRE(wait_until([&] { return driver->get_link_fault().empty(); }, 6s));
     CHECK_NOTHROW(driver->get_right_ascension());
     CHECK(driver->get_connected());
@@ -2482,9 +2542,10 @@ TEST_CASE("SkyWatcher serial - a refused connect names the port or host:port and
 TEST_CASE("SkyWatcher serial - a muted board's refused connect names the port and the setting",
           "[skywatcher][serial][connect-error]") {
     FakeSkyWatcherSerialBoard board;
-    board.set_muted(true);
+    QuietWire wire;
+    mute(board, wire, true);
     const std::string path = board.slave_path();
-    auto driver = serial_driver(path);
+    auto driver = serial_driver(path, &wire);
     try {
         driver->set_connected(true);
         FAIL("connect to a silent board must throw");
