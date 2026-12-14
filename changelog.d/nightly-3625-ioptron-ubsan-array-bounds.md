@@ -1,0 +1,5 @@
+### Fixed (tests)
+
+- **Nightly optimized build: `MotionOwner` no longer trips GCC 13's `-Werror=array-bounds`**, issue #3625. Under `-O3 -DNDEBUG` the axis `assert` in `cancel_jog()` and `set_jogging()` compiles away, and GCC 13 then reports a subscript past the two-axis array once the iOptron MoveAxis cap inlines it. Both now return early on an axis other than 0 or 1, which the optimizer can see; every caller already passes a validated axis.
+- **iOptron network sweep: the no-descriptor case is skipped under sanitizers**, issue #3625. With `RLIMIT_NOFILE` at 0 UBSan's vptr check cannot run and reports a false "invalid vptr" every time, as `test_fake_pty_write.cpp` already records (#586). The case still runs in the unsanitized and optimized jobs.
+- **iOptron goto-safety: the site-write case waits for the GOTO to land before it reads the position**, issue #3625. The fake mount logs `:MS1#` before it moves to the target, so the case could read the old position, see the landing afterwards and fail with "5.5 == 1.0" (main CI, 2026-12-14).
