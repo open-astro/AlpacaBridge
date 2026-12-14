@@ -238,7 +238,7 @@ int error_code_of(const std::function<void()>& call) {
 
 }  // namespace
 
-// Falsified by: playerone_pw_wrapper.cpp:150 get_position drops the POAGetPWState result (a refused state read gives
+// Falsified by: playerone_pw_wrapper.cpp:220 get_position drops the POAGetPWState result (a refused state read gives
 // position 0); :167 goto_position drops POAGotoPosition's (a refused slot moves silently); :173 is_moving drops
 // POAGetPWState's (false); :180 get_one_way drops POAGetOneWay's (false); :186 set_one_way drops POASetOneWay's; :192
 // get_filter_alias drops POAGetPWFilterAlias's (""); :199 get_focus_offset drops POAGetPWFocusOffset's (0); :205
@@ -266,7 +266,7 @@ TEST_CASE("Phoenix SDK wrapper raises each wheel call the SDK refuses", "[player
     CHECK(error_code_of([&] { wrapper.reset_wheel(kWheelHandle); }) == AlpacaError::NotConnected);
 }
 
-// Falsified by: playerone_pw_wrapper.cpp:143 close_wheel drops the POAClosePW result (a refused last close is silent).
+// Falsified by: playerone_pw_wrapper.cpp:212 close_wheel drops the POAClosePW result (a refused last close is silent).
 TEST_CASE("Phoenix SDK wrapper raises a refused last close and forgets the open", "[playerone][pw-c-api]") {
     fake::reset();
     add_wheel();
@@ -331,7 +331,7 @@ constexpr const char* kWheelHidId = "0003:0000A0A0:0000F001";
 // checks sysfs before each command and refuses a wheel gone from USB with NotConnected, without calling the SDK.
 // Falsified by: playerone_pw_wrapper.cpp require_present_locked() returning early (POAGetPWState is called after the
 // pull), or open_wheel() not recording the devices (nothing to check: the calls reach the SDK), or
-// player_one_hid_devices() matching any HID device (the pulled keyboard below would lose the wheel), or the check
+// add_player_one_hid_devices() matching any HID device (the pulled keyboard below would lose the wheel), or the check
 // comparing node names rather than device paths (the replug under the same node would pass).
 TEST_CASE("Phoenix SDK wrapper refuses a wheel gone from USB without calling the SDK", "[playerone][pw-c-api]") {
     fake::reset();

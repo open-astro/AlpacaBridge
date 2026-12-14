@@ -654,6 +654,48 @@ TEST_CASE("Player One Camera Driver - Abort stop race reports readout as invalid
     driver->set_connected(false);
 }
 
+// A stop that throws something other than a std::exception keeps the readiness mapping the std path has: a frame
+// that became ready is InvalidOperation, otherwise the failure passes through and the exposure runs on.
+// Falsified by: playerone_camera_driver.cpp abort_exposure()'s `catch (...)` rethrowing without its `if (ready())`
+// InvalidOperation mapping (the ready case throws the int), or mapping every non-std failure to InvalidOperation
+// (the not-ready case throws InvalidOperation).
+TEST_CASE("Player One Camera Driver - a non-std AbortExposure stop failure keeps the readout mapping",
+          "[playerone][camera][unit]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    enum Stop : int { Normal, Throw, ThrowWhenReady };
+    std::atomic<int> stop{Normal};
+    sdk.before_call = [&](const std::string& call) {  // set before the body thread exists: no race on the function
+        if (call != "stop_exposure") return;
+        const int mode = stop.exchange(Normal);
+        if (mode == ThrowWhenReady) sdk.set_image_ready(true);
+        if (mode != Normal) throw 7;
+    };
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+
+    driver->start_exposure(1.0, true);
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 1; }));
+    stop = Throw;
+    CHECK_THROWS_AS(driver->abort_exposure(), int);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Exposing);
+    driver->abort_exposure();
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+
+    driver->start_exposure(1.0, true);
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() == 2; }));
+    stop = ThrowWhenReady;
+    require_alpaca_error([&] { driver->abort_exposure(); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(wait_until([&] {
+        try {
+            return driver->get_image_ready();
+        } catch (...) {
+            return false;
+        }
+    }));
+    driver->set_connected(false);
+}
+
 // Issue #3571: an exposure that starts after a Disconnect began but before its SDK stop has its download broken by
 // that stop. The failure is the driver's own doing: it is dropped, never raised by ImageReady.
 TEST_CASE("Player One Camera Driver - A disconnect drops the download its stop breaks for a just-started exposure",

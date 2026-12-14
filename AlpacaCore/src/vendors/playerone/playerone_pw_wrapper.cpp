@@ -64,9 +64,8 @@ constexpr std::string_view kPlayerOneHidId = "HID_ID=0003:0000A0A0:";
 
 // The Player One HID devices on the bus, each named by its sysfs device path. The kernel numbers every HID device it
 // binds (0003:A0A0:F001.0005), so a pulled wheel's path disappears and a replugged one comes back under a new
-// number. Reads only sysfs, never the SDK. Empty when nothing matches or sysfs cannot be read.
-std::set<std::string> player_one_hid_devices(const std::filesystem::path& sysfs_root) {
-    std::set<std::string> found;
+// number. Reads only sysfs, never the SDK. Adds nothing when nothing matches or sysfs cannot be read.
+void add_player_one_hid_devices(const std::filesystem::path& sysfs_root, std::set<std::string>& found) {
     std::error_code ec;
     for (std::filesystem::directory_iterator it(sysfs_root / "class" / "hidraw", ec), end; !ec && it != end;
          it.increment(ec)) {
@@ -84,7 +83,6 @@ std::set<std::string> player_one_hid_devices(const std::filesystem::path& sysfs_
         const auto path = std::filesystem::canonical(device, canonical_ec);
         found.insert(canonical_ec ? device.string() : path.string());
     }
-    return found;
 }
 
 }  // namespace
@@ -183,7 +181,8 @@ void PlayerOnePWSDKWrapper::open_wheel(int handle) {
     auto& usage = pimpl_->usage_[handle];
     if (usage.open_count == 0) {
         try {
-            usage.devices = player_one_hid_devices(pimpl_->sysfs_root_);
+            usage.devices.clear();
+            add_player_one_hid_devices(pimpl_->sysfs_root_, usage.devices);
             throw_on_error(POAOpenPW(handle), "POAOpenPW");
         } catch (...) {
             // Nothing was opened — drop the zero-count entry inserted by

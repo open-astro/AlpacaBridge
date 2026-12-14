@@ -19,6 +19,7 @@
 #include <chrono>
 #include <functional>
 #include <future>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -702,9 +703,10 @@ TEST_CASE("Player One PW Filter Wheel Driver - get_names does not wait behind a 
     driver->set_connected(false);
 }
 
-// A move command that throws leaves the cached frame untrusted.
-// Falsified by: playerone_filterwheel_driver.cpp set_position() skipping status_cache_.invalidate() when
-// goto_position throws (the read after the failed move is served from the old frame: no second SDK read).
+// A move command that throws leaves the cached frame untrusted, whether it throws an AlpacaException or not.
+// Falsified by: playerone_filterwheel_driver.cpp set_position() skipping status_cache_.invalidate() in either of its
+// catches when goto_position throws (the read after the failed move is served from the old frame: no second SDK
+// read).
 TEST_CASE("Player One PW Filter Wheel Driver - a failed set_position invalidates the cached Position",
           "[playerone][filterwheel][unit][fake-sdk][position-cache]") {
     alpacacore::test::FakePlayerOnePWSDK fake;
@@ -718,6 +720,14 @@ TEST_CASE("Player One PW Filter Wheel Driver - a failed set_position invalidates
     require_alpaca_error([&] { driver->set_position(3); }, alpacacore::AlpacaError::DriverException);
     CHECK(driver->get_position() == 0);
     CHECK(fake.call_count("get_position") == before + 1);
+
+    // A vendor failure that is not an AlpacaException passes through unchanged, and still drops the frame.
+    CHECK(driver->get_position() == 0);
+    REQUIRE(fake.call_count("get_position") == before + 1);
+    fake.fail_next_non_alpaca("goto_position");
+    CHECK_THROWS_AS(driver->set_position(3), std::runtime_error);
+    CHECK(driver->get_position() == 0);
+    CHECK(fake.call_count("get_position") == before + 2);
     driver->set_connected(false);
 }
 
