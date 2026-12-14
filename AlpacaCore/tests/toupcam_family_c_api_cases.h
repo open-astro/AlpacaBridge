@@ -614,6 +614,33 @@ void aaf_calls_pass_action_and_value() {
     CHECK(fake::lib().count("Close") == 1);
 }
 
+// Issue #3635: a pulled AAF answers its reads with S_OK and 0, so check_device_answers() (the firmware read) is the
+// call that fails while it is out; a model that refuses the firmware read fails it too, with E_NOTIMPL.
+template <class B>
+void device_check_fails_on_a_pulled_unit() {
+    fake::reset();
+    auto& unit = add_unit("Focuser", "id-aaf", B::FLAG_AUTOFOCUSER);
+    unit.aaf_reads[{ToupAAF::GetPosition, 0}] = 4321;
+    ToupTekSDK& sdk = B::sdk();
+    const HToupcam h = sdk.open_focuser_by_id("id-aaf");
+
+    sdk.check_device_answers(h);
+    CHECK(fake::lib().count("get_FwVersion") == 1);
+
+    unit.listed = false;
+    CHECK(sdk.aaf_get(h, ToupAAF::GetPosition, "AAF get position") == 0);  // the dead handle's answer
+    const auto pulled = failure_of([&] { sdk.check_device_answers(h); });
+    CHECK(pulled.first == std::string(B::kPrefix) + "_get_FwVersion: E_GEN_FAILURE");
+    CHECK(pulled.second == AlpacaError::DriverException);
+    CHECK(failure_of([&] { sdk.aaf_set(h, ToupAAF::SetPosition, 10, "AAF set position"); }).first ==
+          "AAF set position: E_GEN_FAILURE");
+
+    unit.listed = true;
+    unit.fw_version.reset();
+    CHECK(failure_of([&] { sdk.check_device_answers(h); }).second == AlpacaError::NotImplemented);
+    sdk.close_focuser(h);
+}
+
 // The filter wheel slot count reads and writes OPTION_FILTERWHEEL_SLOT, the home writes -1 to the position option,
 // the position reads -1 while moving and otherwise its low byte, and a move writes the slot in the low byte only.
 template <class B>

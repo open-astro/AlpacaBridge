@@ -1,86 +1,87 @@
-17:42:05.156 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
-17:42:05.158                                              
-17:42:05.158 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
-17:42:05.158                                              
-17:42:05.159 Alpaca device:  (localhost:6800 Focuser/0)          
-17:42:05.159                                              
-17:42:05.160 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 0
-17:42:05.207 CreateDevice                        INFO     Alpaca device created OK
-17:42:05.207 CreateDevice                        INFO     Successfully created driver
-17:42:06.462 CreateDevice                        OK       Found a valid interface version: 4
-17:42:06.462 CreateDevice                        OK       Driver instance created successfully
-17:42:06.462                                              
-17:42:06.462 Connect to device                            
-17:42:06.641 Connected                           OK       Connected to device successfully using Connected = True
-17:42:07.197 Connected                           OK       Disconnected from device successfully using Connected = False
-17:42:07.707 Connect                             OK       Connected to device successfully using Connect()
-17:42:07.707                                              
-17:42:07.710 Common Driver Methods                        
-17:42:07.710 InterfaceVersion                    OK       4
-17:42:07.712 Connected                           OK       True
-17:42:07.723 Description                         OK       ToupTek AAF Focuser Driver
-17:42:07.725 DriverInfo                          OK       AlpacaCore ToupTek AAF Focuser Driver
-17:42:07.728 DriverVersion                       OK       6.0.0~beta8
-17:42:07.730 Name                                OK       AAF
-17:42:07.730                                              
-17:42:07.738 SupportedActions                    OK       Driver returned an empty action list
-17:42:07.738 Action                              INFO     Conform cannot test the Action method
-17:42:07.738                                              
-17:42:07.754 DeviceState                         OK       Received 4 operational state properties.
-17:42:07.755 DeviceState                         OK         IsMoving = False
-17:42:07.755 DeviceState                         OK         Position = 7000
-17:42:07.755 DeviceState                         OK         Temperature = 21.6
-17:42:07.756 DeviceState                         OK         TimeStamp = 05/12/2026 17:42:07
-17:42:07.764 DeviceState                         OK       Found all expected operational properties
-17:42:07.764                                              
-17:42:07.764 Properties                                   
-17:42:07.767 Absolute                            OK       True
-17:42:07.769 IsMoving                            OK       False
-17:42:07.775 MaxStep                             OK       25000
-17:42:07.777 MaxIncrement                        OK       25000
-17:42:07.779 Position                            OK       7000
-17:42:07.815 StepSize                            OK       Optional member returned a NotImplementedException error.
-17:42:07.826 TempCompAvailable                   OK       False
-17:42:07.828 TempComp Read                       OK       False
-17:42:07.831 TempComp Write                      OK       Temperature compensation is not available and a NotImplementedException error was generated as expected
-17:42:07.859 Temperature                         OK       21.6
-17:42:07.859                                              
-17:42:07.859 Methods                                      
-17:42:07.865 Halt                                OK       Focuser halted OK
-17:42:15.902 Move - TempComp False               OK       Absolute move OK
-17:42:23.923                                              
-17:42:23.924 Disconnect from device                       
-17:42:23.936 Disconnect                          OK       Disconnected from device successfully using Disconnect()
-17:42:23.936                                              
-17:42:23.937 Conformance test has finished                
-17:42:23.937                                              
-17:42:23.937 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
-17:42:23.937                                     
-17:42:23.937 Timing Summary                               See Help for further information.
-17:42:23.937 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
-17:42:23.938 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
-17:42:23.938 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
-17:42:23.938 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
-17:42:23.938                                              
-17:42:23.938 Connect                                      At 17:42:07.200 Connect                  0.002 seconds. ✓ (STANDARD)
-17:42:23.938 InterfaceVersion                             At 17:42:07.710 InterfaceVersion         0.000 seconds. ✓ (FAST)
-17:42:23.939 Connected                                    At 17:42:07.712 Connected                0.002 seconds. ✓ (FAST)
-17:42:23.939 Description                                  At 17:42:07.723 Description              0.009 seconds. ✓ (FAST)
-17:42:23.939 DriverInfo                                   At 17:42:07.725 DriverInfo               0.002 seconds. ✓ (FAST)
-17:42:23.939 DriverVersion                                At 17:42:07.727 DriverVersion            0.002 seconds. ✓ (FAST)
-17:42:23.939 Name                                         At 17:42:07.729 Name                     0.002 seconds. ✓ (FAST)
-17:42:23.939 SupportedActions                             At 17:42:07.738 SupportedActions         0.008 seconds. ✓ (FAST)
-17:42:23.940 DeviceState                                  At 17:42:07.754 DeviceState              0.015 seconds. ✓ (FAST)
-17:42:23.940 Absolute                                     At 17:42:07.767 Absolute                 0.002 seconds. ✓ (FAST)
-17:42:23.940 IsMoving                                     At 17:42:07.769 IsMoving                 0.002 seconds. ✓ (FAST)
-17:42:23.940 MaxStep                                      At 17:42:07.774 MaxStep                  0.006 seconds. ✓ (FAST)
-17:42:23.940 MaxIncrement                                 At 17:42:07.777 MaxIncrement             0.002 seconds. ✓ (FAST)
-17:42:23.940 Position                                     At 17:42:07.779 Position                 0.002 seconds. ✓ (FAST)
-17:42:23.940 TempCompAvailable                            At 17:42:07.826 TempCompAvailable        0.002 seconds. ✓ (FAST)
-17:42:23.940 TempComp Read                                At 17:42:07.828 TempComp Read            0.002 seconds. ✓ (FAST)
-17:42:23.941 Temperature                                  At 17:42:07.859 Temperature              0.025 seconds. ✓ (FAST)
-17:42:23.941 Halt                                         At 17:42:07.864 Halt                     0.005 seconds. ✓ (STANDARD)
-17:42:23.941 Move to 9500                                 At 17:42:07.881 Move to 9500             0.007 seconds. ✓ (STANDARD)
-17:42:23.941 Disconnect                                   At 17:42:23.929 Disconnect               0.003 seconds. ✓ (STANDARD)
-17:42:23.941                                              
-17:42:23.941 Congratulations, all members returned within their target response times!!          
+01:34:33.201 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+01:34:33.201                                              
+01:34:33.202 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+01:34:33.202                                              
+01:34:33.203 Alpaca device:  (localhost:6800 Focuser/0)          
+01:34:33.203                                              
+01:34:33.204 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 0
+01:34:33.261 CreateDevice                        INFO     Alpaca device created OK
+01:34:33.261 CreateDevice                        INFO     Successfully created driver
+01:34:34.592 CreateDevice                        OK       Found a valid interface version: 4
+01:34:34.592 CreateDevice                        OK       Driver instance created successfully
+01:34:34.592                                              
+01:34:34.592 Connect to device                            
+01:34:34.828 Connected                           OK       Connected to device successfully using Connected = True
+01:34:35.392 Connected                           OK       Disconnected from device successfully using Connected = False
+01:34:35.911 Connect                             OK       Connected to device successfully using Connect()
+01:34:35.912                                              
+01:34:35.915 Common Driver Methods                        
+01:34:35.916 InterfaceVersion                    OK       4
+01:34:35.919 Connected                           OK       True
+01:34:35.934 Description                         OK       ToupTek AAF Focuser Driver
+01:34:35.937 DriverInfo                          OK       AlpacaCore ToupTek AAF Focuser Driver
+01:34:35.941 DriverVersion                       OK       7.0.0~beta2
+01:34:35.943 Name                                OK       ToupTek AAF
+01:34:35.944                                              
+01:34:35.956 SupportedActions                    OK       Found action: SetZero
+01:34:35.987                                              
+01:34:35.987 Action                              INFO     Conform cannot test the Action method
+01:34:35.987                                              
+01:34:36.008 DeviceState                         OK       Received 4 operational state properties.
+01:34:36.009 DeviceState                         OK         IsMoving = False
+01:34:36.010 DeviceState                         OK         Position = 12000
+01:34:36.010 DeviceState                         OK         Temperature = 25.6
+01:34:36.010 DeviceState                         OK         TimeStamp = 12/14/2026 1:34:35 AM
+01:34:36.021 DeviceState                         OK       Found all expected operational properties
+01:34:36.021                                              
+01:34:36.022 Properties                                   
+01:34:36.025 Absolute                            OK       True
+01:34:36.028 IsMoving                            OK       False
+01:34:36.036 MaxStep                             OK       25000
+01:34:36.039 MaxIncrement                        OK       25000
+01:34:36.042 Position                            OK       12000
+01:34:36.086 StepSize                            OK       Optional member returned a NotImplementedException error.
+01:34:36.093 TempCompAvailable                   OK       False
+01:34:36.096 TempComp Read                       OK       False
+01:34:36.100 TempComp Write                      OK       Temperature compensation is not available and a NotImplementedException error was generated as expected
+01:34:36.125 Temperature                         OK       25.6
+01:34:36.125                                              
+01:34:36.126 Methods                                      
+01:34:36.129 Halt                                OK       Focuser halted OK
+01:34:44.173 Move - TempComp False               OK       Absolute move OK
+01:34:52.203                                              
+01:34:52.205 Disconnect from device                       
+01:34:52.224 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+01:34:52.224                                              
+01:34:52.224 Conformance test has finished                
+01:34:52.225                                              
+01:34:52.225 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+01:34:52.225                                     
+01:34:52.225 Timing Summary                               See Help for further information.
+01:34:52.225 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+01:34:52.225 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+01:34:52.226 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+01:34:52.226 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+01:34:52.226                                              
+01:34:52.226 Connect                                      At 01:34:35.400 Connect                  0.007 seconds. ✓ (STANDARD)
+01:34:52.226 InterfaceVersion                             At 01:34:35.915 InterfaceVersion         0.000 seconds. ✓ (FAST)
+01:34:52.226 Connected                                    At 01:34:35.918 Connected                0.002 seconds. ✓ (FAST)
+01:34:52.226 Description                                  At 01:34:35.934 Description              0.013 seconds. ✓ (FAST)
+01:34:52.227 DriverInfo                                   At 01:34:35.937 DriverInfo               0.003 seconds. ✓ (FAST)
+01:34:52.227 DriverVersion                                At 01:34:35.940 DriverVersion            0.003 seconds. ✓ (FAST)
+01:34:52.227 Name                                         At 01:34:35.943 Name                     0.003 seconds. ✓ (FAST)
+01:34:52.227 SupportedActions                             At 01:34:35.956 SupportedActions         0.012 seconds. ✓ (FAST)
+01:34:52.227 DeviceState                                  At 01:34:36.008 DeviceState              0.021 seconds. ✓ (FAST)
+01:34:52.227 Absolute                                     At 01:34:36.025 Absolute                 0.003 seconds. ✓ (FAST)
+01:34:52.227 IsMoving                                     At 01:34:36.028 IsMoving                 0.003 seconds. ✓ (FAST)
+01:34:52.227 MaxStep                                      At 01:34:36.036 MaxStep                  0.008 seconds. ✓ (FAST)
+01:34:52.228 MaxIncrement                                 At 01:34:36.039 MaxIncrement             0.003 seconds. ✓ (FAST)
+01:34:52.228 Position                                     At 01:34:36.042 Position                 0.003 seconds. ✓ (FAST)
+01:34:52.228 TempCompAvailable                            At 01:34:36.093 TempCompAvailable        0.003 seconds. ✓ (FAST)
+01:34:52.228 TempComp Read                                At 01:34:36.096 TempComp Read            0.003 seconds. ✓ (FAST)
+01:34:52.228 Temperature                                  At 01:34:36.125 Temperature              0.021 seconds. ✓ (FAST)
+01:34:52.228 Halt                                         At 01:34:36.129 Halt                     0.003 seconds. ✓ (STANDARD)
+01:34:52.228 Move to 14500                                At 01:34:36.141 Move to 14500            0.006 seconds. ✓ (STANDARD)
+01:34:52.228 Disconnect                                   At 01:34:52.217 Disconnect               0.008 seconds. ✓ (STANDARD)
+01:34:52.229                                              
+01:34:52.229 Congratulations, all members returned within their target response times!!          
