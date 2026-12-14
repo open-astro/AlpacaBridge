@@ -374,6 +374,10 @@ struct SnapshotMount {
             if (!std::isnan(target_ra) && !std::isnan(target_dec)) {
                 ra_text = format_ra_reply(target_ra);
                 dec_text = format_dec_reply(target_dec);
+                // #2241: running offsets go on from the synced position, so the motion so far is not added to it.
+                if (clock.load() != nullptr) advance_motion_locked();
+                ra_motion_arcsec = 0.0;
+                dec_motion_arcsec = 0.0;
             }
             if (!sync_alt_text.empty()) alt_text = sync_alt_text;
             if (!sync_az_text.empty()) az_text = sync_az_text;
