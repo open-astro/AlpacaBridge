@@ -1034,6 +1034,8 @@ public:
             // onstepx_ and firmware_identified_ set, so FindHome sends no bare-digit read of its own. A reply that
             // is neither digit or a failed read leaves them unknown (FindHome reads them again); a lost link is
             // not decided here either, as for the reads above: the link check after the seed fails the connect.
+            // The helper logs any other failure at INFO and returns, so this catch sees only a lost link, logged
+            // once at WARN.
             try {
                 read_home_geometry_locked();
             } catch (const std::exception& ex) {
