@@ -2649,8 +2649,7 @@ public:
         util::MotionOwner::JogStart jog;
         util::MotionClaim mine;  // a stop's stays empty, so it is never lost: the initiator lock keeps others out
         if (moving) {
-            mine = motion_owner_.claim(util::MotionCommand::MoveAxis, axis);
-            jog.watch(motion_owner_, mine);
+            mine = jog.claim(motion_owner_, axis);
             move_axis_claim_[axis] = mine;  // #2409: the cap's stop acts only while this MoveAxis owns the axis
             pulse_ops_[axis].cancel();
             if (takes_slew) {  // #3306: the rate frame reaches this axis's motor only; the GOTO drives the other on

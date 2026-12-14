@@ -4975,10 +4975,8 @@ private:
                                                 bool jog = false) {
         const Wire protocol = wire();
         util::MotionOwner::JogStart start;
-        const util::MotionClaim claim =
-            jog ? motion_owner_.claim(util::MotionCommand::MoveAxis, channel - 1) : claim_axis_locked(channel);
+        const util::MotionClaim claim = jog ? start.claim(motion_owner_, channel - 1) : claim_axis_locked(channel);
         if (jog) {
-            start.watch(motion_owner_, claim);
             advance_model_anchor_locked();
         }
         const bool kept = stop_axis_and_wait_locked(lock, channel, claim);

@@ -2152,7 +2152,8 @@ public:
             // nothing has changed yet. The other axis is not checked.
             refuse_pulse_during_slew_locked(now);
             auto& pulse = pulse_[axis];
-            // Only a new drain claims. A jog ends any running drain under these same locks in end_pulses().
+            // A queued pulse shares the drain's claim. end_pulses() clears drain_active under these same locks
+            // when it claims a jog, so the next pulse on that axis must pass the new drain's jog check.
             start_drain = !pulse.drain_active;
             if (start_drain) claim = motion_owner_.claim(util::MotionCommand::PulseGuide, axis);
             ++slew_error_epoch_;
@@ -2894,7 +2895,7 @@ private:
 
     uint64_t claim_move_axis(int axis, util::MotionOwner::JogStart& jog) {
         return end_pulses(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis), [&] {
-            jog.watch(motion_owner_, motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
+            jog.claim(motion_owner_, axis);
             end_stop_verify_locked();  // #2966, as in claim_slew()
         });
     }

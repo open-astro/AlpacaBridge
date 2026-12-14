@@ -1225,7 +1225,7 @@ public:
             ra_stop_unconfirmed_ = false;
             at_home_ = false;
             parking_ = true;
-            claim_motion_locked(util::MotionCommand::Slew);
+            claim_motion_locked();
             clear_pulse_guiding_locked();
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that calls Park after a failed GOTO must not be told the OLD
@@ -1791,7 +1791,7 @@ public:
         clear_pulse_guiding_locked();
         claim_slew_slot_locked();
         parking_ = false;  // a park body in flight no longer clears it: the claim ended it
-        const util::MotionClaim claim = claim_motion_locked(util::MotionCommand::Slew);
+        const util::MotionClaim claim = claim_motion_locked();
         do_slew_to_coordinates_locked(ra, dec, lock, [&] { return !claim_lost_locked(claim) && connected_; }, true);
         // Slewing stays true from the first GOTO to the end of the last refinement pass (open-astro#880).
         const RefineScope refine_scope(*this, claim, false);  // V3 too: its landing gate (#2412)
@@ -1833,7 +1833,7 @@ public:
             check_connected();
             displaced = claim_slew_slot_locked() || pulse_stopped;
             parking_ = false;  // a park body in flight no longer clears it: the claim ended it
-            claim = claim_motion_locked(util::MotionCommand::Slew);
+            claim = claim_motion_locked();
             prev_refining = refining_claim_;
             refining_claim_ = claim;  // a V3 GOTO's landing gate holds Slewing too (#2412)
 
@@ -2101,8 +2101,7 @@ public:
         std::optional<util::MotionClaim> claim;
         util::MotionOwner::JogStart jog;
         if (moving) {
-            claim = claim_motion_locked(util::MotionCommand::MoveAxis, axis);
-            jog.watch(motion_owner_, *claim);
+            claim = claim_motion_locked(&jog, axis);
         } else {
             cancel_motion_locked(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         }
@@ -2138,33 +2137,28 @@ public:
             set_manual_axis_locked(axis, false);
         }
         const std::uint64_t move_id = ++manual_axis_move_id_[axis];
-        if (axis == 0) {
-            ra_stop_unconfirmed_ = false;
-        }
-        if (moving) {
-            parked_ = false;
-            at_home_ = false;
-        }
-        // open-astro#575: a fresh initiator is a clean start -- a client
-        // that jogs an axis after a failed GOTO must not be told the OLD
-        // goto failed.
-        if (axis == 0) {
-            invalidate_readback_top_locked();  // the jog moves RA by an unknown amount
-        }
         auto& protocol = SynScanProtocolWrapper::instance();
         // A variable-rate P slew replaces tracking on the handset, so the stop leaves the RA motor stopped; ASCOM
         // resumes the tracking rate when MoveAxis stops (see ra_motor_rate_locked). The mode is read at the turn, as
         // AbortSlew's: a Tracking write queued ahead has sent its `T` by then.
         int restore_mode = 0;
         bool rate_sent = false;  // the rate command returned: its outcome is known, whatever the restore does
+        bool sent = false;
         try {
-            // Always sent: a claim is lost and connected_ turns false only by an initiator or a disconnect, and each
-            // takes initiator_mutex_, which MoveAxis holds.
-            (void)send_in_turn(
+            sent = send_in_turn(
                 lock,
                 [&] {
-                    restore_mode = !moving && axis == 0 ? tracking_mode_cached_ : 0;
-                    return (!claim || !claim_lost_locked(*claim)) && connected_;
+                    if (!connected_ || (claim && claim_lost_locked(*claim))) return false;
+                    if (axis == 0) {
+                        ra_stop_unconfirmed_ = false;
+                        invalidate_readback_top_locked();  // the jog moves RA by an unknown amount
+                        if (!moving) restore_mode = tracking_mode_cached_;
+                    }
+                    if (moving) {
+                        parked_ = false;
+                        at_home_ = false;
+                    }
+                    return true;
                 },
                 [&] {
                     protocol.move_axis_variable_rate(axis, moving ? rate : 0.0);
@@ -2173,7 +2167,7 @@ public:
                         protocol.set_tracking_mode(restore_mode);
                     }
                 });
-            if (moving) {
+            if (sent && moving) {
                 jog.confirm();
                 // The rate has landed and mutex_ has been held since: the pulse body on this axis, queued behind this
                 // turn or parked in its wait, has not run in between. It now sends this axis nothing; on a failed
@@ -2196,6 +2190,21 @@ public:
                 }
             }
             throw;
+        }
+        if (!sent) {
+            // initiator_mutex_ normally keeps the claim current. Undo only our pending start if it was lost.
+            if (!moving || !move_axis_cap_.latest(cap)) return;
+            jog.abandon();
+            manual_axis_slewing_[axis] = motion_owner_.jogging(axis);
+            if (!manual_axis_slewing_[axis]) {
+                move_axis_cap_.cancel(axis);
+            } else {
+                // A skipped renewal retired the cap of a jog that may still be running.
+                cut_short.reset();
+                lock.unlock();
+                start_move_axis_cap(CapStart{cap, move_id});
+            }
+            return;
         }
         if (restore_mode > 0) {
             set_tracking_mode_cached_locked(restore_mode);  // written through, as AbortSlew's restore
@@ -3952,10 +3961,9 @@ private:
     // claims both axes, a moving MoveAxis its own; a stop (AbortSlew, MoveAxis(axis, 0), Unpark during a Park, a
     // disconnect, the refused-start stop) claims nothing and cancels its axes. Both wake a synchronous landing nudge
     // waiting on `motion_cv_`. Caller holds mutex_.
-    util::MotionClaim claim_motion_locked(util::MotionCommand command, int axis = 0) {
+    util::MotionClaim claim_motion_locked(util::MotionOwner::JogStart* jog = nullptr, int axis = 0) {
         // A refused slew leaves any jog running. Clear it with the manual flags once the mount takes over.
-        const util::MotionClaim claim = command == util::MotionCommand::Slew ? motion_owner_.claim_slew_keep_jogs()
-                                                                             : motion_owner_.claim(command, axis);
+        const util::MotionClaim claim = jog ? jog->claim(motion_owner_, axis) : motion_owner_.claim_slew_keep_jogs();
         ++motion_epoch_;
         motion_cv_.notify_all();
         return claim;
