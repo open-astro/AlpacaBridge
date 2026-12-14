@@ -1997,6 +1997,9 @@ struct ScriptedOnStep {
     std::string ge_reply = "00#";   // :GE# last command error
     std::string ra_reply = "12:00:00.0000#";
     std::string dec_reply = "+45*00:00.000#";
+    double target_ra =
+        std::numeric_limits<double>::quiet_NaN();  // the :Sr/:Sd target, which a :CM# sync makes the position
+    double target_dec = std::numeric_limits<double>::quiet_NaN();
     int goto_reads = 0;  // :GU# shows a GOTO (tracking) on this many reads after each :MS#, then `status` again
     int goto_reads_left = 0;
     std::vector<std::string> log;
@@ -2045,6 +2048,18 @@ struct ScriptedOnStep {
             return status;
         }
         if (chunk.rfind(":ST", 0) == 0) return st_reply;
+        if (chunk.rfind(":Sr", 0) == 0 || chunk.rfind(":Sd", 0) == 0) {
+            int a = 0;
+            int b = 0;
+            double sec = 0.0;
+            char sign = '+';
+            if (chunk[2] == 'r' && std::sscanf(chunk.c_str() + 3, "%d:%d:%lf", &a, &b, &sec) == 3) {
+                target_ra = a + b / 60.0 + sec / 3600.0;
+            } else if (chunk[2] == 'd' && std::sscanf(chunk.c_str() + 3, "%c%d*%d:%lf", &sign, &a, &b, &sec) == 4) {
+                target_dec = (a + b / 60.0 + sec / 3600.0) * (sign == '-' ? -1.0 : 1.0);
+            }
+            return "1";
+        }
         if (chunk.rfind(":S", 0) == 0) return "1";  // bare-digit set acks (:Sr/:Sd/:SL/:SC/:SG)
         if (chunk.rfind(":MS", 0) == 0) {
             goto_reads_left = goto_reads;
@@ -2053,7 +2068,22 @@ struct ScriptedOnStep {
         if (chunk.rfind(":hP", 0) == 0) return "1";  // park accepted (bare digit, #1430)
         if (chunk.rfind(":hQ", 0) == 0) return hq_reply;
         if (chunk.rfind(":hR", 0) == 0) return hr_reply;
-        if (chunk.rfind(":CM", 0) == 0) return cm_reply;
+        if (chunk.rfind(":CM", 0) == 0) {
+            // A synced mount answers the target from here on (a refusal leaves the position as it was).
+            if (cm_reply.rfind("N/A", 0) == 0 && !std::isnan(target_ra) && !std::isnan(target_dec)) {
+                // Rounded once to the printed precision, then split, so seconds that round up to 60 carry.
+                char out[40];
+                const long long ra = std::llround(target_ra * 3600.0 * 1e4);               // 1e-4 s
+                const long long dec = std::llround(std::fabs(target_dec) * 3600.0 * 1e3);  // 1e-3 arcsec
+                std::snprintf(out, sizeof(out), "%02lld:%02lld:%07.4f#", ra / 36000000, (ra / 600000) % 60,
+                              static_cast<double>(ra % 600000) / 1e4);
+                ra_reply = out;
+                std::snprintf(out, sizeof(out), "%c%02lld*%02lld:%06.3f#", target_dec < 0 ? '-' : '+', dec / 3600000,
+                              (dec / 60000) % 60, static_cast<double>(dec % 60000) / 1e3);
+                dec_reply = out;
+            }
+            return cm_reply;
+        }
         if (chunk.rfind(":GE", 0) == 0) return ge_reply;
         if (chunk.rfind(":GRa", 0) == 0) return ra_reply;
         if (chunk.rfind(":GDe", 0) == 0) return dec_reply;

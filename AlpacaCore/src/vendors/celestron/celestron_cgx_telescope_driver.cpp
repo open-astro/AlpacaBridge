@@ -811,7 +811,11 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
         throw AlpacaException("Celestron CGX is changing motion ownership", AlpacaError::InvalidOperation);
     }
     if (driver_.stop_slot_.running()) {
-        throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
+        // The motion_transition_ check above excludes a stop still waiting for transition_mutex_.
+        // Only publication remains. Sync, Tracking and TrackingRate may wait, never a new motion (#3621).
+        // The wait holds motion_start_mutex_, so an AbortSlew or Unpark arriving meanwhile waits up to 100 ms too.
+        if (supersede_motion || !driver_.stop_slot_.wait_for_return(std::chrono::milliseconds(100)))
+            throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
     }
     if (!supersede_motion && driver_.motion_slot_.running()) {
         throw AlpacaException("Celestron CGX is already moving", AlpacaError::InvalidOperation);
@@ -1783,6 +1787,10 @@ void CelestronCgxTelescopeDriver::write_tracking_state_locked(bool tracking, int
     // Zero-rate cleanup remains available after a session fault.
     if (tracking && !reference_valid_locked())
         throw AlpacaException("Run FindHome before enabling Celestron CGX tracking", AlpacaError::InvalidOperation);
+    if (tracking) {
+        if (const auto failure = stop_slot_.last_failure())
+            throw AlpacaException("Celestron CGX stop failed: " + *failure, AlpacaError::DriverException);
+    }
     const auto hemisphere = hemisphere_locked();  // Read before the exchanges may drop mutex_.
     const auto previous_rate = tracking_rate_;
     // The exchanges run with the caller's mutex_ dropped, so the I/O lock is never taken under it (decision 0016).
