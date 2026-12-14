@@ -606,7 +606,7 @@ private:
 
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr int kMovingPosition = -1;  // the SDK's value while the wheel moves
-    // The slowest move of the AFW-M ConformU report took 5.2 s.
+    // The slowest move of the AFW-M ConformU report took 6.0 s.
     static constexpr std::chrono::seconds kMoveDeadline{15};
 
     struct Move {
