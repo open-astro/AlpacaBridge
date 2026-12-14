@@ -420,7 +420,8 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel de
 - **SDK**: Player One FilterWheel SDK v1.2.3 (`libPlayerOnePW`, separate library from the camera SDK)
 - **Connection**: USB
 - **Tested model**: Phoenix Wheel PW8 (8-position) on Linux arm64
-- **ConformU**: validated with ConformU 4.3.0 (0 errors, 0 issues, 0 timing issues). The committed report is from ConformU 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against the `v6.0.0-beta.8` release `.deb`, 2026-12-05: 0 errors, 0 issues, 0 timing issues.
+- **ConformU**: validated with ConformU 4.3.0 (0 errors, 0 issues, 0 timing issues). The committed report is from ConformU 4.6.0-rc.1 (build 56430) on the ZWO AirPlus RK3568 over localhost against the #3644 fix build, 2026-12-13 (the 7.0 RC, 4ad851afc, also passed clean the same day): 0 errors, 0 issues, 0 timing issues.
+- **7.0 rig check (#3467)**: a pulled wheel crashed the server on the RC (SDK 1.2.3 writes to a NULL handle when its retry cannot reopen the device, #3644); with the wrapper's USB presence check the wheel is lost 0.75 s after a pull at rest and 38 ms after one mid-move, the server stays up, and a Disconnect and a Connect after the replug relink it (ZWO AirPlus RK3568, 2026-12-13).
 - **6.0 rig check (#2139)**: `Position` stays fast while the wheel moves (#1072): over four moves of 2.1 to 4.6 s, 3,485 `Position` reads answered in at most 64 ms (median 4 ms), each -1 or the target slot.
 - **Filter names / focus offsets**: per-slot aliases and focus offsets stored on the wheel (set via Player One's own software) are read as defaults at connect; `filterNames` from the AlpacaBridge config overrides them and nothing is written back to the wheel.
 - **Position** reports −1 while the wheel is rotating, per the ASCOM IFilterWheelV3 contract.

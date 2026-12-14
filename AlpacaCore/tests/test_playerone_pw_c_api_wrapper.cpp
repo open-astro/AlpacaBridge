@@ -12,10 +12,13 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/playerone/playerone_pw_wrapper.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -277,4 +280,133 @@ TEST_CASE("Phoenix SDK wrapper raises a refused last close and forgets the open"
     CHECK(fake::state().count("POAClosePW") == 1);
     // The scripted refusal left the fake's wheel open; close it so the next case's reset() passes.
     CHECK(POAClosePW(kWheelHandle) == PW_OK);
+}
+
+namespace {
+
+// A sysfs tree of hidraw nodes: class/hidraw/<node>/device links to devices/<instance>, whose uevent carries the
+// HID_ID line, as the kernel lays it out.
+class FakeSysfs {
+public:
+    FakeSysfs() : root_(std::filesystem::temp_directory_path() / ("pw-sysfs-" + std::to_string(::getpid()))) {
+        std::filesystem::remove_all(root_);
+        std::filesystem::create_directories(root_ / "class" / "hidraw");
+        PlayerOnePWSDKWrapper::instance().set_sysfs_root_for_testing(root_.string());
+    }
+    FakeSysfs(const FakeSysfs&) = delete;
+    FakeSysfs& operator=(const FakeSysfs&) = delete;
+    ~FakeSysfs() {
+        PlayerOnePWSDKWrapper::instance().set_sysfs_root_for_testing("/sys");
+        std::error_code ec;
+        std::filesystem::permissions(root_ / "devices", std::filesystem::perms::owner_all, ec);
+        std::filesystem::remove_all(root_, ec);
+    }
+
+    void plug(const std::string& node, const std::string& instance, const std::string& hid_id) {
+        const auto device = root_ / "devices" / instance;
+        std::filesystem::create_directories(device);
+        std::ofstream(device / "uevent") << "DRIVER=hid-generic\nHID_ID=" << hid_id << "\nHID_NAME=test\n";
+        std::filesystem::create_directories(root_ / "class" / "hidraw" / node);
+        std::filesystem::create_directory_symlink(device, root_ / "class" / "hidraw" / node / "device");
+    }
+    // Makes devices/ unreadable (0) or readable again (1): a stat of a device under it fails with EACCES.
+    void set_devices_readable(bool readable) {
+        std::filesystem::permissions(root_ / "devices",
+                                     readable ? std::filesystem::perms::owner_all : std::filesystem::perms::none);
+    }
+    void pull(const std::string& node, const std::string& instance) {
+        std::filesystem::remove_all(root_ / "class" / "hidraw" / node);
+        std::filesystem::remove_all(root_ / "devices" / instance);
+    }
+
+private:
+    std::filesystem::path root_;
+};
+
+constexpr const char* kWheelHidId = "0003:0000A0A0:0000F001";
+
+}  // namespace
+
+// Issue #3644: SDK 1.2.3 crashes on a command to a pulled wheel (its retry writes to a NULL handle), so the wrapper
+// checks sysfs before each command and refuses a wheel gone from USB with NotConnected, without calling the SDK.
+// Falsified by: playerone_pw_wrapper.cpp require_present_locked() returning early (POAGetPWState is called after the
+// pull), or open_wheel() not recording the devices (nothing to check: the calls reach the SDK), or
+// player_one_hid_devices() matching any HID device (the pulled keyboard below would lose the wheel), or the check
+// comparing node names rather than device paths (the replug under the same node would pass).
+TEST_CASE("Phoenix SDK wrapper refuses a wheel gone from USB without calling the SDK", "[playerone][pw-c-api]") {
+    fake::reset();
+    add_wheel();
+    FakeSysfs sysfs;
+    sysfs.plug("hidraw0", "0003:A0A0:F001.0005", kWheelHidId);
+    sysfs.plug("hidraw1", "0003:046D:C31C.0002", "0003:0000046D:0000C31C");
+    auto& wrapper = PlayerOnePWSDKWrapper::instance();
+    OpenWheel open(wrapper);
+    CHECK(wrapper.get_position(kWheelHandle) == 0);
+    sysfs.pull("hidraw1", "0003:046D:C31C.0002");  // another vendor's HID device: not the wheel
+    CHECK(wrapper.get_position(kWheelHandle) == 0);
+    const auto states = fake::state().count("POAGetPWState");
+
+    sysfs.pull("hidraw0", "0003:A0A0:F001.0005");
+    const auto require_removed = [](const std::function<void()>& call) {
+        try {
+            call();
+            FAIL("expected NotConnected");
+        } catch (const AlpacaException& e) {
+            CHECK(e.error_code() == AlpacaError::NotConnected);
+            CHECK(std::string(e.what()).find("no longer on USB") != std::string::npos);
+        }
+    };
+    require_removed([&] { (void)wrapper.get_position(kWheelHandle); });
+    require_removed([&] { (void)wrapper.is_moving(kWheelHandle); });
+    require_removed([&] { wrapper.goto_position(kWheelHandle, 2); });
+    require_removed([&] { (void)wrapper.get_one_way(kWheelHandle); });
+    require_removed([&] { wrapper.set_one_way(kWheelHandle, true); });
+    require_removed([&] { (void)wrapper.get_filter_alias(kWheelHandle, 0); });
+    require_removed([&] { (void)wrapper.get_focus_offset(kWheelHandle, 0); });
+    require_removed([&] { wrapper.reset_wheel(kWheelHandle); });
+    PlayerOnePWInfo info{};
+    CHECK_FALSE(wrapper.get_wheel_info_by_handle(kWheelHandle, info));
+    CHECK(fake::state().count("POAGetPWState") == states);
+    CHECK(fake::state().count("POAGotoPosition") == 0);
+    CHECK(fake::state().count("POAGetPWPropertiesByHandle") == 0);
+
+    // Back under the same node with a new kernel number: still not the device that was opened.
+    sysfs.plug("hidraw0", "0003:A0A0:F001.0006", kWheelHidId);
+    require_removed([&] { (void)wrapper.get_position(kWheelHandle); });
+    open.close();  // the close sends no command: it still reaches the SDK
+    CHECK(fake::state().count("POAClosePW") == 1);
+
+    // A fresh open records the device now on the bus.
+    OpenWheel reopened(wrapper);
+    CHECK(wrapper.get_position(kWheelHandle) == 0);
+}
+
+// Issue #3644: only a device directory that is gone is a removal; a sysfs that cannot be read is an ordinary failed
+// read (DriverException, for the link-health count), and the SDK is still not called.
+// Falsified by: playerone_pw_wrapper.cpp require_present_locked() ignoring the stat's error code (the unreadable
+// device reads as gone: NotConnected), or calling the SDK when it cannot check (POAGetPWState is called).
+TEST_CASE("Phoenix SDK wrapper reads an unreadable sysfs as a failed read, not a removal", "[playerone][pw-c-api]") {
+    if (::geteuid() == 0) {
+        WARN("running as root: a directory without permissions still reads");
+        return;
+    }
+    fake::reset();
+    add_wheel();
+    FakeSysfs sysfs;
+    sysfs.plug("hidraw0", "0003:A0A0:F001.0007", kWheelHidId);
+    auto& wrapper = PlayerOnePWSDKWrapper::instance();
+    OpenWheel open(wrapper);
+    CHECK(wrapper.get_position(kWheelHandle) == 0);
+    const auto states = fake::state().count("POAGetPWState");
+    sysfs.set_devices_readable(false);
+    try {
+        (void)wrapper.get_position(kWheelHandle);
+        FAIL("expected DriverException");
+    } catch (const AlpacaException& e) {
+        CHECK(e.error_code() == AlpacaError::DriverException);
+        CHECK(std::string(e.what()).find("could not check") != std::string::npos);
+    }
+    CHECK(fake::state().count("POAGetPWState") == states);
+    sysfs.set_devices_readable(true);
+    CHECK(wrapper.get_position(kWheelHandle) == 0);
 }
