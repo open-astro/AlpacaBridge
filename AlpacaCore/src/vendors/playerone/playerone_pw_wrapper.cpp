@@ -15,7 +15,12 @@
 #include <alpacacore/util/sdk_text.h>
 #include <alpacacore/vendor/playerone/playerone_pw_wrapper.h>
 
+#include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <set>
+#include <string_view>
+#include <system_error>
 #include <unordered_map>
 
 namespace alpacacore::vendor::playerone {
@@ -53,6 +58,33 @@ PlayerOnePWInfo convert_wheel_info(const PWProperties& props) {
             .serial_number = util::sdk_text(props.SN)};
 }
 
+// The Phoenix Wheel is a USB HID device of Player One's vendor ID; its hidraw uevent carries
+// HID_ID=0003:0000A0A0:<product>.
+constexpr std::string_view kPlayerOneHidId = "HID_ID=0003:0000A0A0:";
+
+// The Player One HID devices on the bus, each named by its sysfs device path. The kernel numbers every HID device it
+// binds (0003:A0A0:F001.0005), so a pulled wheel's path disappears and a replugged one comes back under a new
+// number. Reads only sysfs, never the SDK. Adds nothing when nothing matches or sysfs cannot be read.
+void add_player_one_hid_devices(const std::filesystem::path& sysfs_root, std::set<std::string>& found) {
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(sysfs_root / "class" / "hidraw", ec), end; !ec && it != end;
+         it.increment(ec)) {
+        const auto device = it->path() / "device";
+        std::ifstream uevent(device / "uevent");
+        std::string line;
+        bool matches = false;
+        while (!matches && std::getline(uevent, line)) {
+            matches = line.starts_with(kPlayerOneHidId);
+        }
+        if (!matches) {
+            continue;
+        }
+        std::error_code canonical_ec;
+        const auto path = std::filesystem::canonical(device, canonical_ec);
+        found.insert(canonical_ec ? device.string() : path.string());
+    }
+}
+
 }  // namespace
 
 class PlayerOnePWSDKWrapper::Impl {
@@ -60,8 +92,39 @@ public:
     std::mutex mutex_;
     struct WheelUsage {
         int open_count = 0;
+        // The Player One HID devices on the bus when the wheel was opened (issue #3644). Taken at the first open
+        // only: a reopen while another reference holds the wheel keeps this set from the earlier plug.
+        std::set<std::string> devices;
     };
     std::unordered_map<int, WheelUsage> usage_;
+    std::filesystem::path sysfs_root_{"/sys"};
+
+    // Issue #3644: SDK 1.2.3 crashes the process when a command fails on a pulled wheel. Its retry closes the
+    // device, reopens it by path without checking the result, and writes to the NULL handle. So before each SDK
+    // call that sends a command, check that every Player One HID device present at the open still has its sysfs
+    // device directory, and refuse without calling the SDK if one has gone: NotConnected when the directory does
+    // not exist (positive evidence of a removal), DriverException when sysfs cannot be read (an ordinary failed
+    // read, left to the link-health count). A pull of another Player One HID device therefore also reads as this
+    // wheel's removal, a loss a Connect undoes; with no device found at the open (no sysfs), there is nothing to
+    // check. A pull during the SDK call itself is not caught. Caller holds mutex_.
+    void require_present_locked(int handle, const std::string& context) const {
+        const auto it = usage_.find(handle);
+        if (it == usage_.end()) {
+            return;
+        }
+        for (const auto& device : it->second.devices) {
+            std::error_code ec;
+            const bool present = std::filesystem::exists(device, ec);
+            if (ec) {
+                throw AlpacaException(
+                    context + ": could not check that the Phoenix Wheel is on USB (" + ec.message() + ")",
+                    AlpacaError::DriverException);
+            }
+            if (!present) {
+                throw AlpacaException(context + ": the Phoenix Wheel is no longer on USB", AlpacaError::NotConnected);
+            }
+        }
+    }
 };
 
 PlayerOnePWSDKWrapper::PlayerOnePWSDKWrapper() : pimpl_(std::make_unique<Impl>()) {}
@@ -101,6 +164,11 @@ bool PlayerOnePWSDKWrapper::get_wheel_info_by_index(int wheel_index, PlayerOnePW
 
 bool PlayerOnePWSDKWrapper::get_wheel_info_by_handle(int handle, PlayerOnePWInfo& info) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    try {
+        pimpl_->require_present_locked(handle, "POAGetPWPropertiesByHandle");
+    } catch (const AlpacaException&) {
+        return false;  // the wheel is gone: no SDK call (issue #3644)
+    }
     PWProperties props{};
     if (POAGetPWPropertiesByHandle(handle, &props) != PW_OK) {
         return false;
@@ -114,6 +182,8 @@ void PlayerOnePWSDKWrapper::open_wheel(int handle) {
     auto& usage = pimpl_->usage_[handle];
     if (usage.open_count == 0) {
         try {
+            usage.devices.clear();
+            add_player_one_hid_devices(pimpl_->sysfs_root_, usage.devices);
             throw_on_error(POAOpenPW(handle), "POAOpenPW");
         } catch (...) {
             // Nothing was opened — drop the zero-count entry inserted by
@@ -146,6 +216,7 @@ void PlayerOnePWSDKWrapper::close_wheel(int handle) {
 
 int PlayerOnePWSDKWrapper::get_position(int handle) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    pimpl_->require_present_locked(handle, "POAGetPWState");
     PWState state = PW_STATE_CLOSED;
     throw_on_error(POAGetPWState(handle, &state), "POAGetPWState");
     if (state == PW_STATE_MOVING) {
@@ -164,11 +235,13 @@ int PlayerOnePWSDKWrapper::get_position(int handle) {
 
 void PlayerOnePWSDKWrapper::goto_position(int handle, int position) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    pimpl_->require_present_locked(handle, "POAGotoPosition");
     throw_on_error(POAGotoPosition(handle, position), "POAGotoPosition");
 }
 
 bool PlayerOnePWSDKWrapper::is_moving(int handle) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    pimpl_->require_present_locked(handle, "POAGetPWState");
     PWState state = PW_STATE_CLOSED;
     throw_on_error(POAGetPWState(handle, &state), "POAGetPWState");
     return state == PW_STATE_MOVING;
@@ -176,6 +249,7 @@ bool PlayerOnePWSDKWrapper::is_moving(int handle) {
 
 bool PlayerOnePWSDKWrapper::get_one_way(int handle) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    pimpl_->require_present_locked(handle, "POAGetOneWay");
     int one_way = 0;
     throw_on_error(POAGetOneWay(handle, &one_way), "POAGetOneWay");
     return one_way != 0;
@@ -183,11 +257,13 @@ bool PlayerOnePWSDKWrapper::get_one_way(int handle) {
 
 void PlayerOnePWSDKWrapper::set_one_way(int handle, bool one_way) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    pimpl_->require_present_locked(handle, "POASetOneWay");
     throw_on_error(POASetOneWay(handle, one_way ? 1 : 0), "POASetOneWay");
 }
 
 std::string PlayerOnePWSDKWrapper::get_filter_alias(int handle, int position) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    pimpl_->require_present_locked(handle, "POAGetPWFilterAlias");
     char alias[MAX_NAME_LEN + 1] = {};
     throw_on_error(POAGetPWFilterAlias(handle, position, alias, MAX_NAME_LEN), "POAGetPWFilterAlias");
     return alias;
@@ -195,6 +271,7 @@ std::string PlayerOnePWSDKWrapper::get_filter_alias(int handle, int position) {
 
 int PlayerOnePWSDKWrapper::get_focus_offset(int handle, int position) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    pimpl_->require_present_locked(handle, "POAGetPWFocusOffset");
     int focus_offset = 0;
     throw_on_error(POAGetPWFocusOffset(handle, position, &focus_offset), "POAGetPWFocusOffset");
     return focus_offset;
@@ -202,6 +279,7 @@ int PlayerOnePWSDKWrapper::get_focus_offset(int handle, int position) {
 
 void PlayerOnePWSDKWrapper::reset_wheel(int handle) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    pimpl_->require_present_locked(handle, "POAResetPW");
     throw_on_error(POAResetPW(handle), "POAResetPW");
 }
 
@@ -214,5 +292,10 @@ std::string PlayerOnePWSDKWrapper::get_sdk_version() {
 }
 
 int PlayerOnePWSDKWrapper::get_api_version() { return POAGetPWAPIVer(); }
+
+void PlayerOnePWSDKWrapper::set_sysfs_root_for_testing(std::string root) {
+    std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    pimpl_->sysfs_root_ = std::move(root);
+}
 
 }  // namespace alpacacore::vendor::playerone

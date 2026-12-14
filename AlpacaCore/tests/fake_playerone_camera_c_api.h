@@ -32,7 +32,12 @@ struct Control {
 struct Camera {
     POACameraProperties properties{};
     std::vector<Control> controls;
+    // false: the cable is out. As on the rig (Uranus-C PRO, SDK 3.11.0, issue #3639), POAGetConfig keeps answering
+    // the last values with POA_OK and POA_TEMPERATURE with -300 until POAGetCameraCount re-enumerates; from then on
+    // (`forgotten`) every call with the camera's id fails POA_ERROR_INVALID_ID. Every other per-device call on a pulled
+    // camera fails POA_ERROR_DEVICE_NOT_FOUND (not observed on hardware).
     bool listed = true;
+    bool forgotten = false;
     bool open = false;
     bool initialized = false;
     bool exposing = false;

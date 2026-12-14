@@ -187,7 +187,7 @@ public:
         const int handle = handle_value();
         Status status;
         try {
-            status = fetch_status(handle);
+            status = fetch_status(handle, captured);
         } catch (const std::exception&) {
             // Decision 0009 rule 2(b), issue #3253: a fault that has stood past the staleness bound is a lost link,
             // found here by the next failed read (the driver has no poll of its own).
@@ -222,6 +222,7 @@ public:
         if (after_connected_check_for_testing_) {
             after_connected_check_for_testing_();
         }
+        const auto captured = link_.load();
         int handle = -1;
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -242,8 +243,20 @@ public:
             // lock first and close the wheel; moving a closed handle would be a use-after-close. Re-check here.
             ensure_connected();
             sdk_.goto_position(handle, position);
-        } catch (...) {
+        } catch (const AlpacaException& e) {
             // A refused or half-done move leaves the cached frame untrusted.
+            status_cache_.invalidate();
+            if (util::is_link_loss(e)) {
+                // Decision 0009 rule 2(a), issue #3644: the wrapper found the wheel gone from USB before the SDK
+                // call. The move loses the link at once.
+                {
+                    std::lock_guard<std::mutex> io(io_mutex_);
+                    (void)lose_link_locked(captured, removal_reason(e.what()));
+                }
+                throw_closed();
+            }
+            throw;
+        } catch (...) {
             status_cache_.invalidate();
             throw;
         }
@@ -295,23 +308,38 @@ private:
     // flight) and no other driver lock. @p captured is the link word the read loaded before its refill, so a Connect
     // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
     void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
-        const std::string fault = status_cache_.fault();
-        const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
-        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!status_cache_.fault_stale() || !link_.mark_lost(captured,
-                                                             "Player One PW did not answer for " + seconds + " s (" +
-                                                                 fault + "); Connect again when it answers",
-                                                             clock_.now())) {
+        if (!status_cache_.fault_stale()) {
             return;
         }
-        ALPACA_LOG_WARN("PlayerOne", "Player One PW lost: Position fault stood for " + seconds + " s");
+        const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
+        (void)lose_link_locked(captured, "Player One PW did not answer for " + seconds + " s (" +
+                                             status_cache_.fault() + "); Connect again when it answers");
+    }
+
+    // The loss reason for removal evidence (decision 0009 rule 5): what showed it and what to do.
+    static std::string removal_reason(const std::string& evidence) {
+        return "Player One PW was removed (" + evidence + "); Connect again when it is back";
+    }
+
+    // Decision 0009 rule 3: Connected false, members NotConnected, DeviceState empty, the wheel closed here, the
+    // reason kept for get_link_fault() until the next Connect or Disconnect, the stamp taken once on the task clock,
+    // one WARN. Caller holds io_mutex_ (no device call is in flight) and no other driver lock. @p captured is the link
+    // word loaded before the device call, so a Connect or Disconnect since then makes mark_lost() refuse and the new
+    // session is never dropped on the old one's fault. Returns whether it lost the link.
+    bool lose_link_locked(util::LostLinkLatch::Word captured, const std::string& reason) const {
+        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
+        if (!link_.mark_lost(captured, reason, clock_.now())) {
+            return false;
+        }
+        ALPACA_LOG_WARN("PlayerOne", "Player One PW lost: " + reason);
         int handle = -1;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             handle = std::exchange(handle_, -1);
         }
-        // The wheel may still be attached (a failed read, not a removal), so close it now: best effort, the loss
-        // stands whatever the close does.
+        // Close it now, best effort: the loss stands whatever the close does. The wheel may still be attached (a
+        // stale fault, not a removal); on a removed wheel the SDK's close only drains and closes its file (it sends no
+        // command, so it cannot reach the reopen that crashes, #3644).
         if (handle >= 0) {
             try {
                 sdk_.close_wheel(handle);
@@ -319,6 +347,7 @@ private:
                 ALPACA_LOG_WARN("PlayerOne", std::string("PW close at a lost link failed: ") + e.what());
             }
         }
+        return true;
     }
 
     // Caller holds io_mutex_ (the enumeration is a device call). Publishes nothing: seed_slot_data
@@ -410,8 +439,10 @@ private:
     // One Position frame of @p handle from the cache. The refill runs under the cache's own mutex, then the I/O lock
     // (lock order: cache mutex, I/O lock, mutex_), so it must not take mutex_ and no caller may hold mutex_ or the
     // I/O lock around the cache.
-    Status fetch_status(int handle) const {
-        return status_cache_.get([this, handle] {
+    // A link loss from the wrapper (the wheel gone from USB, issue #3644) loses the link inside the refill (decision
+    // 0009 rule 2(a)) and returns a closed frame, as a disconnect does: no further SDK call reaches the removed wheel.
+    Status fetch_status(int handle, util::LostLinkLatch::Word captured) const {
+        return status_cache_.get([this, handle, captured] {
             std::lock_guard<std::mutex> io(io_mutex_);
             Status fresh;
             if (!link_.is_open()) {
@@ -422,8 +453,13 @@ private:
             }
             try {
                 fresh.position = sdk_.get_position(handle);
-            } catch (const AlpacaException&) {
-                throw;
+            } catch (const AlpacaException& e) {
+                if (!util::is_link_loss(e)) {
+                    throw;  // a fault: the cache counts it toward the latch
+                }
+                (void)lose_link_locked(captured, removal_reason(e.what()));
+                fresh.closed = true;
+                return fresh;
             } catch (const std::exception& e) {
                 // Convert a vendor failure to AlpacaException (AGENTS.md); the cache counts it either way.
                 throw AlpacaException(e.what(), AlpacaError::DriverException);
