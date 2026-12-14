@@ -427,7 +427,14 @@ Rules, applied to every cache-backed serial driver (Gemini PDH, WandererBox/Cove
   `Connected` on its next call. The QHY integrated filter wheel drops it on `QHYCCD_ERROR_DEVICELOSE` from its own call since #1985
   ([QHY](qhy.instructions.md)), and the SVBONY camera on `SVB_ERROR_CAMERA_REMOVED` or `SVB_ERROR_CAMERA_CLOSED` from a
   device call since #1986, its exposure body included (`SVB_ERROR_INVALID_ID` is not evidence; unverified on hardware,
-  [SVBONY](svbony.instructions.md)). A second owner of a shared open whose close counts opens, not owners (the QHY
+  [SVBONY](svbony.instructions.md)). The Player One camera drops it on `NotConnected` from a device call since #3254
+  (`POA_ERROR_NOT_OPENED`, `DEVICE_NOT_FOUND`, `ACCESS_DENIED`, and since #3639 `POA_ERROR_INVALID_ID` on a per-device
+  call, which a pulled camera answers once anything re-enumerates; `POAOpenCamera` keeps `InvalidValue`) or on the `-300`
+  temperature sentinel, and its thermal switch the same way at once since #3639 ([Player One](playerone.instructions.md)).
+  Where an SDK answers a pulled device's reads from the open handle with success (the ToupTek AAF, AFW and thermal switch,
+  #3635; the Player One heater and fan, #3639), a polled status refill ends with one read the SDK does fail or flag for a
+  gone device (the ToupTek firmware read, the Player One temperature sentinel), asked once at connect and skipped for a
+  model that refuses it, so a refusal is never taken for a pull. A second owner of a shared open whose close counts opens, not owners (the QHY
   wrapper's `close_camera()`), releases its reference exactly once, at the loss or the Disconnect, whichever comes first:
   a second release drops the other owner's reference. The Astroasis focuser follows it since #1756
   (`AstroasisProtocolWrapper::link_alive()`, a lock-free latch set by a HID write or read error on the next transaction, which is the
