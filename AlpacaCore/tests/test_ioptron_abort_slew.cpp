@@ -49,8 +49,8 @@ thread_local const std::function<void()>* before_ioptron_lock = nullptr;
 std::atomic<int> state_lock_constructions{0};
 std::atomic<int> state_lock_destructions{0};
 
-// Runs `fn`, which connects a driver (that builds and ends StateLocks), and fails, naming the wrap, when either wrap
-// saw none of them.
+// Runs `fn`, which builds and ends StateLocks in the driver, and fails, naming the wrap, when either wrap saw none of
+// them.
 void require_state_lock_wraps(const std::function<void()>& fn) {
     const int built = state_lock_constructions.load();
     const int ended = state_lock_destructions.load();

@@ -82,6 +82,8 @@ using alpacacore::test::advance_polling;
 using alpacacore::test::age_past_connect_grace;
 using alpacacore::test::require_alpaca_error;
 
+// Declare it before the driver: the driver's destructor joins the worker held here, and ~WorkerGate reports the order
+// wait only once that worker is joined.
 class WorkerGate {
 public:
     void arm(bool reject_after_release = false, bool accept_second = false) {
@@ -143,7 +145,6 @@ public:
         if (late) FAIL_CHECK("WorkerGate: the held worker ran on after its 20 s hold, before release()");
     }
 
-    // Declared before the driver in every case, so its workers are joined by now.
     ~WorkerGate() {
         bool late = false;
         {

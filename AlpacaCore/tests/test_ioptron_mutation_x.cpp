@@ -157,7 +157,7 @@ struct Rig {
 
 }  // namespace
 
-// Falsified by: ioptron_iguider_camera_driver.cpp:853 change `session_.camera_state() == CameraState::Exposing` to
+// Falsified by: ioptron_iguider_camera_driver.cpp:855 change `session_.camera_state() == CameraState::Exposing` to
 // `!=`, or `handed_` to false (the worker reads on and replaces the handed frame instead of waiting for the body).
 TEST_CASE("iOptron iGuider Camera Driver - the stream worker holds a handed frame until the exposure body takes it",
           "[ioptron][iguider][camera][unit][taskclock]") {
@@ -169,7 +169,7 @@ TEST_CASE("iOptron iGuider Camera Driver - the stream worker holds a handed fram
     CHECK(rig.camera->get_image_array().data[0] == FakeIGuiderV4L2::exposure_marker(78));
 }
 
-// Falsified by: ioptron_iguider_camera_driver.cpp:624 delete the `driver.drop_handoff()` call in ~DropOnExit (the
+// Falsified by: ioptron_iguider_camera_driver.cpp:626 delete the `driver.drop_handoff()` call in ~DropOnExit (the
 // worker waits on for a frame the body already published).
 TEST_CASE("iOptron iGuider Camera Driver - the stream worker reads on once the exposure body has published",
           "[ioptron][iguider][camera][unit][taskclock]") {
@@ -181,7 +181,7 @@ TEST_CASE("iOptron iGuider Camera Driver - the stream worker reads on once the e
     CHECK(rig.fake.wait_for_frames(frames + 3, 3s));
 }
 
-// Falsified by: ioptron_iguider_camera_driver.cpp:419 delete the `drop_handoff()` call in abort_exposure() (the worker
+// Falsified by: ioptron_iguider_camera_driver.cpp:421 delete the `drop_handoff()` call in abort_exposure() (the worker
 // waits on for the frame the aborted body never took).
 TEST_CASE("iOptron iGuider Camera Driver - an abort wakes the stream worker holding a frame no body took",
           "[ioptron][iguider][camera][unit][taskclock]") {
@@ -197,7 +197,7 @@ TEST_CASE("iOptron iGuider Camera Driver - an abort wakes the stream worker hold
     CHECK(rig.fake.wait_for_frames(frames + 3, 3s));
 }
 
-// Falsified by: ioptron_iguider_camera_driver.cpp:738 delete the `drop_handoff()` call in stop_and_close() (the
+// Falsified by: ioptron_iguider_camera_driver.cpp:740 delete the `drop_handoff()` call in stop_and_close() (the
 // Disconnect joins a worker that still waits for the frame).
 TEST_CASE("iOptron iGuider Camera Driver - a Disconnect wakes the stream worker holding a frame no body took",
           "[ioptron][iguider][camera][unit][taskclock]") {
@@ -219,7 +219,7 @@ TEST_CASE("iOptron iGuider Camera Driver - a Disconnect wakes the stream worker 
     CHECK(rig.fake.open_handles() == 0);
 }
 
-// Falsified by: ioptron_iguider_camera_driver.cpp:897 delete the `session_.abort()` call in lose_link() (the body
+// Falsified by: ioptron_iguider_camera_driver.cpp:899 delete the `session_.abort()` call in lose_link() (the body
 // waits on to its watchdog after the camera is gone).
 TEST_CASE("iOptron iGuider Camera Driver - an unplug ends the exposure body at once",
           "[ioptron][iguider][camera][unit][taskclock]") {
@@ -237,7 +237,7 @@ TEST_CASE("iOptron iGuider Camera Driver - an unplug ends the exposure body at o
     CHECK(wait_until([&] { return rig.gate.returned.load() == 1; }, 3s));
 }
 
-// Falsified by: ioptron_iguider_camera_driver.cpp:397 delete the `handed_.reset()` call in start_exposure() (the
+// Falsified by: ioptron_iguider_camera_driver.cpp:399 delete the `handed_.reset()` call in start_exposure() (the
 // next body publishes the frame handed to the exposure that timed out).
 TEST_CASE("iOptron iGuider Camera Driver - a new exposure never takes the frame handed to one that timed out",
           "[ioptron][iguider][camera][unit][taskclock]") {
@@ -264,7 +264,7 @@ TEST_CASE("iOptron iGuider Camera Driver - a new exposure never takes the frame 
     camera.abort_exposure();
 }
 
-// Falsified by: ioptron_iguider_camera_driver.cpp:853 change `handed_` to true (a worker that wakes into the next
+// Falsified by: ioptron_iguider_camera_driver.cpp:855 change `handed_` to true (a worker that wakes into the next
 // exposure keeps waiting, holding the driver mutex, instead of reading the frame it needs).
 TEST_CASE("iOptron iGuider Camera Driver - a frame handed to a timed-out exposure does not hold the worker in the next",
           "[ioptron][iguider][camera][unit][taskclock]") {
@@ -289,7 +289,7 @@ TEST_CASE("iOptron iGuider Camera Driver - a frame handed to a timed-out exposur
     CHECK(camera.get_image_array().data[0] == FakeIGuiderV4L2::exposure_marker(1));
 }
 
-// Falsified by: ioptron_iguider_camera_driver.cpp:593 change `session_.wait_until_idle()` to false or true (the
+// Falsified by: ioptron_iguider_camera_driver.cpp:595 change `session_.wait_until_idle()` to false or true (the
 // subframe write is refused while the body the watchdog ended is still returning).
 TEST_CASE("iOptron iGuider Camera Driver - a subframe write waits for an exposure body the watchdog ended",
           "[ioptron][iguider][camera][unit][taskclock]") {

@@ -201,7 +201,7 @@ TEST_CASE("iOptron GOTO deadline - a GOTO body that reads :GSR# after the poll l
 // check's thread has ended before its own check starts. On the frozen task clock the older check waits between its
 // status polls until it is told to stop: reaped, it has ended when the next check is spawned; only superseded (the slot
 // spawns the new thread first), it is still running then.
-// Kills: :4671 `stop_verify_.cancel_all_and_join();` removed from reap_slew_dispatch() (the older check is only
+// Kills: :4662 `stop_verify_.cancel_all_and_join();` removed from reap_slew_dispatch() (the older check is only
 // superseded, never joined).
 TEST_CASE("iOptron AbortSlew - the stop check of an earlier AbortSlew has ended when the next AbortSlew returns",
           "[ioptron][telescope][unit][fake][goto-safety]") {
