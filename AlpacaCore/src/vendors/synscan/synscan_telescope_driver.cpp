@@ -2193,6 +2193,9 @@ public:
         }
         if (!sent) {
             // initiator_mutex_ normally keeps the claim current. Undo only our pending start if it was lost.
+            // A skipped stop returns here without set_slewing_locked(false) or clearing the error and hold. That is
+            // not stop semantics: no path reaches it today, because this call holds initiator_mutex_ throughout and
+            // that keeps disconnects and other initiators out.
             if (!moving || !move_axis_cap_.latest(cap)) return;
             jog.abandon();
             manual_axis_slewing_[axis] = motion_owner_.jogging(axis);
