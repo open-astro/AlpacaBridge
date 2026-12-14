@@ -3798,6 +3798,40 @@ TEST_CASE("SynScan MoveAxis - a cap stop leaves its axis free for a pulse", "[sy
     CHECK_NOTHROW(rig.driver->pulse_guide(axis == 0 ? 2 : 0, 100));  // East on RA, North on Dec
 }
 
+// The initiator lock normally keeps this claim current. Cancel it after the ticket and before the send check.
+TEST_CASE("SynScan MoveAxis - a skipped wire turn leaves the axis free for guiding",
+          "[synscan][telescope][motion-owner][3632]") {
+    const int axis = GENERATE(0, 1);
+    MoveAxisBoundRig rig;
+    const int rates = rig.st->command_count('P');
+    sc_bound::set_wire_turn_wait_hook_for_testing(*rig.driver,
+                                                  [&] { sc_bound::cancel_motion_for_testing(*rig.driver); });
+    REQUIRE_NOTHROW(rig.driver->move_axis(axis, 1.0));
+    sc_bound::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    CHECK(rig.st->command_count('P') == rates);
+    CHECK(rig.bound_spawns.load() == 0);
+    CHECK_FALSE(rig.driver->get_slewing());
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(axis == 0 ? 2 : 0, 100));
+    CHECK(rig.st->command_count('P') > rates);
+}
+
+TEST_CASE("SynScan MoveAxis - a skipped renewal keeps the previous jog bounded",
+          "[synscan][telescope][motion-owner][3632]") {
+    MoveAxisBoundRig rig;
+    rig.start_move(1);
+    const int rates = rig.st->command_count('P');
+    sc_bound::set_wire_turn_wait_hook_for_testing(*rig.driver,
+                                                  [&] { sc_bound::cancel_motion_for_testing(*rig.driver); });
+    REQUIRE_NOTHROW(rig.driver->move_axis(1, 2.0));
+    sc_bound::set_wire_turn_wait_hook_for_testing(*rig.driver, {});
+    CHECK(rig.st->command_count('P') == rates);
+    CHECK(rig.driver->get_slewing());
+    require_alpaca_error([&] { rig.driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
+    REQUIRE(rig.clock.wait_for_waiter_thread(rig.bound_thread.load(), std::chrono::seconds(5)));
+    rig.advance(std::chrono::seconds(65));
+    CHECK(rig.stops(kDecMotor) == kStopCommands);
+}
+
 TEST_CASE("SynScan MoveAxis - a zero rate or a verified AbortSlew frees the jogging axis for a pulse",
           "[synscan][telescope][goto-safety][motion-owner]") {
     const int axis = GENERATE(0, 1);

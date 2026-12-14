@@ -51,8 +51,12 @@ vendor-agnostic; do them in the driver from the start.
   (a serial handshake, an HTTP fetch, a GPIO request) must also hold a driver-level
   `transition_mutex_` across the whole of `set_connected()`** (issue #528): the base gates
   only see an *async* connect, so a sync disconnect landing inside a sync connect saw
-  "not connected" twice and returned as a no-op while the connect stored true. Guard
-  `set_connected()` against `set_connected()` only; never take it in a getter.
+  "not connected" twice and returned as a no-op while the connect stored true. Never
+  take `transition_mutex_` in a getter. A command may also take it when its wire exchange
+  and state update must stay in one connection, as for Bisque MoveAxis and Celestron
+  NexStar's site and time writes. Such a command can wait several seconds for a connect
+  handshake or disconnect. Where the wrapper owns the I/O lock, the order is
+  `transition_mutex_` → `initiator_mutex_` → wrapper I/O lock → `mutex_` (decision 0016).
   **A pending network connect can be cancelled** (#2712): `connect_cancel()` is one atomic flag,
   cleared when a connect task starts, set when a Disconnect is recorded against it (async or
   sync gate), cleared when the task ends. A mount driver passes it to its wrapper's connect,
@@ -72,6 +76,9 @@ vendor-agnostic; do them in the driver from the start.
   reasons, cancellable `ctx.wait_for()` polling, the kept failure and the join at
   destruction; it never detaches a thread. **A new driver must not hand-roll a task
   thread (no own `std::thread` member, no `reap_*`/`task_wait_for` helper): use the slot.**
+  `wait_for_return()` waits for the current body to return without cancelling it (#3621).
+  Exclude concurrent `start()` and `cancel_all_and_join()` calls while waiting.
+  Hold no lock the body still needs.
   Call `start()` and `cancel_all_and_join()` without the driver `mutex_` held, join the
   slots in the destructor before members are destroyed, and never call `start()` or
   `cancel_all_and_join()` from a body of the same slot (the paragraph after rule 10 in the

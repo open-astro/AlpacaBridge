@@ -1549,7 +1549,7 @@ public:
             motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         } else {
             util::MotionOwner::JogStart jog;
-            jog.watch(motion_owner_, motion_owner_.claim(util::MotionCommand::MoveAxis, axis));
+            jog.claim(motion_owner_, axis);
             jog.confirm();
             // #2770: a new jog starts the floor afresh; a renewal keeps its baseline.
             if (!axis_move_active_locked(axis)) jog_floor_[axis] = JogFloor{clock_.now(), std::nullopt};

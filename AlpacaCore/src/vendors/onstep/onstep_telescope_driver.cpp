@@ -1030,6 +1030,17 @@ public:
                     ALPACA_LOG_WARN("OnStep", std::string("Pier-side settings unknown: ") + ex.what());
                 }
             }
+            // The tangent-arm and sector-gear flags (#3630): read here, with the session state above reset and
+            // onstepx_ and firmware_identified_ set, so FindHome sends no bare-digit read of its own. A reply that
+            // is neither digit or a failed read leaves them unknown (FindHome reads them again); a lost link is
+            // not decided here either, as for the reads above: the link check after the seed fails the connect.
+            // The helper logs any other failure at INFO and returns, so this catch sees only a lost link, logged
+            // once at WARN.
+            try {
+                read_home_geometry_locked();
+            } catch (const std::exception& ex) {
+                ALPACA_LOG_WARN("OnStep", std::string("Tangent-arm and sector-gear flags unknown: ") + ex.what());
+            }
 
             // Each coordinate is known only once its own write landed (or the
             // mount's pair was read): a field whose write failed stays unknown,
@@ -2081,12 +2092,14 @@ public:
         synced_this_session_ = true;
         store_target_locked(ra, dec, targets);
         // Write-through (decision 0010): the mount now reports the synced position; a tick that sampled before
-        // the sync is dropped.
+        // the sync is dropped. Alt/Az move with it, so the frame is then read afresh (as the synchronous slew's end
+        // does), not left to the next full tick; a failed read keeps the RA/Dec above as the fallback.
         polled_.write([ra, dec](PolledFrame& frame) {
             frame.ra_hours = ra;
             frame.dec_degrees = dec;
             frame.equatorial_known = true;
         });
+        publish_measurement_locked("After-sync");
     }
 
     void unpark() override {
@@ -2131,7 +2144,7 @@ public:
         // its axis. Either ends a Park or FindHome still to be sent (#1430).
         util::MotionOwner::JogStart jog;
         if (moving) {
-            jog.watch(motion_owner_, claim_motion_locked(util::MotionCommand::MoveAxis, axis));
+            claim_motion_locked(&jog, axis);
         } else {
             cancel_motion_locked(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         }
@@ -3085,7 +3098,7 @@ private:
     void start_park_or_home_locked(StateLock& lock, const char* who, bool home) {
         // #2522: both axes, superseding whatever ran on them (an earlier Park or FindHome too, #1430). Given up on
         // the way out unless the mount took it or the body below was handed it.
-        const util::MotionClaim claim = claim_motion_locked(util::MotionCommand::Slew);
+        const util::MotionClaim claim = claim_motion_locked();
         slew_claim_ = SlewClaim{claim, home ? MotionKind::Home : MotionKind::Park, false};
         UntakenSlewClaim give_up{this, claim};
         const bool stopped = stop_motion_before_park_or_home_locked(who);
@@ -3255,17 +3268,19 @@ private:
                                AlpacaError::InvalidOperation);
     }
 
-    // Whether this mount's FindHome centres a tangent arm or a sector gear (:GXEF#, :GXEG#), read at the first FindHome
-    // that is not a no-op (at home or homing), before the park-and-home start that can still refuse it, and kept for
-    // the session. Neither firmware reports 'H' after such a home (OnStep 4.x
+    // Whether this mount's FindHome centres a tangent arm or a sector gear (:GXEF#, :GXEG#), read at connect (#3630)
+    // and kept for the session; FindHome reads it only as the fallback when the connect read left it unknown. Both
+    // answer a bare '0'/'1' with no '#', so each read waits out its timeout: over Wi-Fi through the Smart Web Server
+    // the two took 0.43 s and 0.32 s, which put the first FindHome at 1.19 s against ConformU's 1 s target. Neither
+    // firmware reports 'H' after such a home (OnStep 4.x
     // MoveTo.ino sets atHome only without a tangent arm; OnStepX Home::request() moves the axis with no home state, and
     // guideDone() keeps its coordinate), so that home is not watched. A '1' from either is enough; otherwise both
     // must answer '0' (a firmware identified as 4.x is not asked :GXEG#; one whose version did not read is). A read
     // that throws, or a reply that is neither digit (a bare read that times out returns what arrived, possibly
     // nothing), leaves it unknown: that home is watched, as before, and the next FindHome reads the flags again. The
-    // caller holds the operation lock; the reads drop mutex_. The value is written here and by
-    // reset_session_state_locked(), whose callers (a connect, a disconnect, a failed connect) all hold the operation
-    // lock too, so nothing writes it while the reads run and it needs no re-check after them.
+    // caller holds the operation lock (the connect and FindHome both do); the reads drop mutex_. The value is written
+    // here and by reset_session_state_locked(), whose callers (a connect, a disconnect, a failed connect) all hold the
+    // operation lock too, so nothing writes it while the reads run and it needs no re-check after them.
     void read_home_geometry_locked() {
         if (home_moves_one_axis_) {
             return;
@@ -3406,10 +3421,9 @@ private:
     // finishing ends without sending anything, and its kept failure is dropped, as is the watch on a motion the
     // driver started (#1430, #2296). Each call ends the Park or FindHome: a slew, Park or FindHome owns both axes, so
     // any claim or stop reaches it. cancel() never blocks, so mutex_ may be held (rule 10).
-    util::MotionClaim claim_motion_locked(util::MotionCommand command, int axis = 0) {
+    util::MotionClaim claim_motion_locked(util::MotionOwner::JogStart* jog = nullptr, int axis = 0) {
         // A refused slew leaves any jog running. Clear it with the manual flags once the mount takes over.
-        const util::MotionClaim claim = command == util::MotionCommand::Slew ? motion_owner_.claim_slew_keep_jogs()
-                                                                             : motion_owner_.claim(command, axis);
+        const util::MotionClaim claim = jog ? jog->claim(motion_owner_, axis) : motion_owner_.claim_slew_keep_jogs();
         end_park_or_home_locked();
         return claim;
     }
@@ -4273,7 +4287,7 @@ private:
         refuse_while_goto_running_locked(context);  // before anything is cancelled or sent (#1379)
         // #2522: the GOTO claims both axes, superseding whatever ran on them (a Park or FindHome too, #1430); a GOTO
         // the mount does not take gives the claim up on the way out.
-        slew_claim_ = SlewClaim{claim_motion_locked(util::MotionCommand::Slew), MotionKind::Slew, false};
+        slew_claim_ = SlewClaim{claim_motion_locked(), MotionKind::Slew, false};
         const UntakenSlewClaim give_up{this, slew_claim_->claim};
         begin_motion_command_locked();
         const Wire protocol = wire();
@@ -4650,11 +4664,12 @@ private:
         return frame;
     }
 
-    // Where a control path ends a motion (the synchronous slew): reads the mount now and publishes a full frame
-    // through the module (PolledState::begin_poll() and publish()), so Slewing false is never served beside a
-    // position from mid-motion. A failed read keeps the last values served and feeds no fault latch (#2495): the
-    // poll's probes judge the link. Only a lost link is reported. Caller holds the operation lock.
-    void publish_measurement_locked() const {
+    // Where a control path ends a motion (the synchronous slew) or a sync moved the pointing (#3624): reads the mount
+    // now and publishes a full frame through the module (PolledState::begin_poll() and publish()), so Slewing false is
+    // never served beside a position from mid-motion, and Alt/Az follow a sync at once. A failed read keeps the last
+    // values served and feeds no fault latch (#2495): the poll's probes judge the link. Only a lost link is reported.
+    // `what` names the read in the log. Caller holds the operation lock.
+    void publish_measurement_locked(const char* what = "End-of-slew") const {
         const auto token = polled_.begin_poll();
         const auto previous = polled_.read();
         try {
@@ -4666,8 +4681,7 @@ private:
             if (is_link_lost(ex)) {
                 throw;
             }
-            ALPACA_LOG_WARN("OnStep",
-                            std::string("End-of-slew read failed; the last values stay served: ") + ex.what());
+            ALPACA_LOG_WARN("OnStep", std::string(what) + " read failed; the last values stay served: " + ex.what());
         }
     }
 
@@ -5590,7 +5604,9 @@ private:
     // judges the carried watch does not shorten it. Under mutex_.
     std::chrono::seconds park_home_bound_{kParkHomeBoundFloor};
     // #2296: whether this mount's FindHome centres a tangent arm or a sector gear (read_home_geometry_locked()), so a
-    // home is not watched; unknown until a FindHome that sends a home reads both flags. Under mutex_.
+    // home is not watched; read at connect (#3630: the bare-digit reads wait out their timeout, which over Wi-Fi put
+    // FindHome past its 1 s target), and unknown after a connect that could not read it until a FindHome that sends a
+    // home reads both flags. Under mutex_.
     std::optional<bool> home_moves_one_axis_;
     // The standing stop code and the keys already logged at WARN with it (log_motion_stop_locked(), decision 0007 rule
     // 9): a repeat of one of those keys while the code stands is logged at INFO. Under mutex_.

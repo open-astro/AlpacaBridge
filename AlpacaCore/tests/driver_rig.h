@@ -343,6 +343,55 @@ inline void abort_slew_stepping(FakeTaskClock& clock, alpacacore::TelescopeDrive
     });
 }
 
+// A stop check can start on a poll or watchdog thread. Keep its identity and completion flag alive
+// with the slot's spawn hook even if an assertion unwinds the test before the driver is destroyed.
+struct MotionWorker {
+    struct State {
+        std::atomic<std::thread::id> id{};
+        std::atomic<bool> exited{false};
+    };
+    std::shared_ptr<State> state = std::make_shared<State>();
+
+    auto spawn() const {
+        return [state = state](std::function<void()> body) {
+            state->exited = false;
+            std::thread thread([state, body = std::move(body)] {
+                body();
+                state->exited = true;
+            });
+            state->id = thread.get_id();
+            return thread;
+        };
+    }
+
+    // Every spawn shares `id` and `exited`: a later spawn overwrites them, and a superseded body that exits after it
+    // sets `exited` for the newer one, so read `exited` only once the older body is reaped. parked() waits for the
+    // newest spawn, so call it when the spawn you mean is that one: it ran synchronously in AsyncOperation::start on
+    // this thread, or the case reset `id` first. Otherwise it can read an earlier, exited body's id and time out.
+    bool parked(FakeTaskClock& clock) const {
+        using namespace std::chrono_literals;
+        return wait_until([&] { return state->id.load() != std::thread::id{}; }, 5s) &&
+               clock.wait_for_waiter_thread(state->id.load(), 5s);
+    }
+};
+
+// Once the stop check is parked, each tick wakes it and waits for it to park again or exit. The poll
+// and watchdog also use this clock, so a change in the total wait count cannot identify the check (#3617).
+inline bool advance_verify_until(FakeTaskClock& clock, const std::function<bool()>& done,
+                                 std::chrono::milliseconds limit = std::chrono::seconds(8)) {
+    for (auto spent = std::chrono::milliseconds(0); spent < limit; spent += std::chrono::milliseconds(250)) {
+        if (done()) return true;
+        clock.advance(std::chrono::milliseconds(250));
+        if (!clock.wait_for_woken_settled(std::chrono::seconds(5))) return false;
+    }
+    return done();
+}
+
+inline void advance_verify_for(FakeTaskClock& clock, std::chrono::seconds total) {
+    const auto end = clock.now() + total;
+    REQUIRE(advance_verify_until(clock, [&] { return clock.now() >= end; }, total));
+}
+
 // Advances the fake clock one poll period, then waits (up to `bound` of real time) until the woken poll
 // body is parked on the clock again. Fails the test case when it does not settle or park.
 inline void tick(FakeTaskClock& clock, std::chrono::nanoseconds period, std::chrono::milliseconds bound) {

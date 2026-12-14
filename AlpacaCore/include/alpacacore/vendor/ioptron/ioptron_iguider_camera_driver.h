@@ -82,6 +82,10 @@ void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
 void set_iguider_exposure_spawn_for_testing(CameraDriver& camera,
                                             std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test seam: the exposure session's state, with no connection check, so a case can see a Disconnect close the
+/// session (Exposing turns Idle) while the driver already reads disconnected.
+CameraState iguider_session_state_for_testing(CameraDriver& camera);
+
 /// Test seam: reads and clears the camera's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
 /// `camera` must come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_iguider_link_lost_at_for_testing(CameraDriver& camera);

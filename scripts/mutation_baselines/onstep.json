@@ -156,14 +156,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_catalog.cpp",
-    "at": 98,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(factory));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp creates the OnStep telescope from the built-in catalog. Omitting registration would leave no factory for that key. The IR survivor shares the line with temporary cleanup."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_catalog.cpp",
     "at": 108,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (type.empty() || type == \"auto\") {",
@@ -191,14 +183,6 @@
       25,
       "((void)(type), false)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_catalog.cpp",
-    "at": 114,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(focuser));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp creates the OnStep focuser from the built-in catalog. Omitting registration would leave no factory for that key. The IR survivor shares the line with temporary cleanup."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_catalog.cpp",
@@ -232,14 +216,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_catalog.cpp",
-    "at": 127,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(rotator));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp creates the OnStep rotator from the built-in catalog. Omitting registration would leave no factory for that key. The IR survivor shares the line with temporary cleanup."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_catalog.cpp",
     "at": 134,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (type.empty() || type == \"auto\") {",
@@ -267,14 +243,6 @@
       25,
       "((void)(type), false)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_catalog.cpp",
-    "at": 140,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(aux_switch));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp creates the OnStep switch from the built-in catalog. Omitting registration would leave no factory for that key. The IR survivor shares the line with temporary cleanup."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_catalog.cpp",
@@ -3229,38 +3197,6 @@
     "reason": "The OnStep normalize case in test_catalog_builtins.cpp checks persisted connectionType is serial for wifi, carrier-pigeon and usb. Omitting set leaves the original string."
   },
   {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_schema.cpp",
-    "at": 88,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp looks up the OnStep telescope descriptor in every build. Removing add would lose the descriptor. The IR survivor shares the line with Schema cleanup."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_schema.cpp",
-    "at": 96,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(focuser));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp looks up the OnStep focuser descriptor in every build. Removing add would lose the descriptor. The IR survivor shares the line with Schema cleanup."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_schema.cpp",
-    "at": 104,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(rotator));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp looks up the OnStep rotator descriptor in every build. Removing add would lose the descriptor. The IR survivor shares the line with Schema cleanup."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_schema.cpp",
-    "at": 112,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(aux_switch));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp looks up the OnStep switch descriptor in every build. Removing add would lose the descriptor. The IR survivor shares the line with Schema cleanup."
-  },
-  {
     "file": "AlpacaCore/src/vendors/onstep/onstep_switch_driver.cpp",
     "at": 66,
     "mutator": "cxx_lt_to_le",
@@ -5517,35 +5453,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 2559,
-    "mutator": "cxx_remove_void_call",
-    "line": "move_axis_resend_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The MoveAxis re-send refusal case requires a failed start and both axis stops. Removing the setter would leave the default spawn, yet the IR replay passes all 16 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
     "at": 2567,
     "mutator": "cxx_remove_void_call",
     "line": "park_home_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
     "reason": "The Park body refusal case installs a throwing spawn and requires park() to fail and send no :hP#. Without the setter that refusal cannot be induced. The focused case passes with the reported IR ID enabled."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 2571,
-    "mutator": "cxx_remove_void_call",
-    "line": "polled_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The snapshot connect-refusal case requires the injected poll spawn to fail, including its failure text and closed port. The setter-removal IR replay passes all nine assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 2575,
-    "mutator": "cxx_remove_void_call",
-    "line": "AsyncConnectable::set_connection_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The synchronous Disconnect before an in-flight Connect case requires the spawn latch to be entered. A default spawn never signals it, yet all six assertions pass with the IR mutation enabled."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
@@ -8461,149 +8373,5 @@
     "line": "driver->release_untaken_slew_claim_locked(claim);",
     "classification": "misreport",
     "reason": "The motion-owner refusal case requires a pulse immediately after a refused GOTO or Park with no intervening poll. The guard releases the unaccepted claim on scope exit. Its instrumented omission still passed all 12 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 5993,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_park_home_before_start_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The newer-command-before-Park-start case injects AbortSlew through this callback and checks no :hP# is sent. Dropping the setter would remove the abort. The by-value callback ID passed all 7 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 5999,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_disconnect_before_close_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The clean-disconnect getter case in test_onstep_getter_locks.cpp requires hook_ran before checking reader errors in the close gap. The setter is the only installer. The instrumented omission passed 8 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6005,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_move_axis_send_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The renewal case now checks fired.load() after clearing this hook. Without the setter the callback cannot run. The instrumented remove-call ID still passes all 18 assertions, including the explicit callback check."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6011,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_move_axis_cap_before_outcome_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The cap outcome case explicitly requires landed == 1 after injecting a stop through this callback. Without the setter no code increments that count. The by-value callback ID passed 14 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6017,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The stop-before-cap-start case sends a stop from this callback and requires zero cap starts. Omitting the setter would leave the move active. The ID passed 5 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6023,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_abort_verify_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The GOTO in the stop-check start gap requires fired true, set only by the before_start callback. The by-value callback mutation passed all 28 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6029,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_move_axis_resend_before_send_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The getter-lock resend case requires hook_ran and no extra :Me# after cancellation between reading and sending. Without installing the hook neither condition is ensured. The ID passed 7 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6035,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_clock_resync_before_lock_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The host-clock client-write-wins case issues its client write only from the before-lock hook and checks UTCDate equals that client value. The setter omission ID passed 6 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6041,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_connect_before_state_lock_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The pre-lock relink case removes the by-id path through this hook and requires the link to be repointed. The armed removal cannot occur without installing the callback. The ID passed 11 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6047,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_connected_before_transition_unlock_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The host change at transition unlock case requires fired and two time writes. This setter installs the only timer injection. Its by-value callback ID passed 6 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6083,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_status_poll_after_sample_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The snapshot read-after-write case writes tracking off from the after-sample hook and checks Tracking false after publication. Without the callback the sampled on state would stand. The ID passed 12 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6094,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_pulse_guide_gap_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The superseded pulse-end case requires body_returned, assigned only inside the gap hook. The instrumented setter omission passed 7 assertions despite that requirement."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6101,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_move_axis_resend_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The refused MoveAxis resend case supplies a throwing thread factory and checks the start error and corrective stops. With no setter the real thread starts. The by-value factory ID passed 16 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6114,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_park_home_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The Park-body-start refusal case in test_onstep_telescope.cpp installs the throwing factory here and requires park() to fail. Without the setter no start failure is injected. Enabling the exact Mull ID still passed all 6 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6121,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_status_poll_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The snapshot poll-start refusal case requires the status-poll-start error, a disconnected driver and no registered link. Only this thread factory refuses the first start. The ID passed 9 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6128,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_connect_task_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The in-flight Connect cancellation case requires entry into the latch inside the thread factory. Omitting the setter makes that latch unreachable. The ID passed 6 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6135,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_pulse_measurement_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The pulse-end start refusal case checks one log entry containing 'no thread'. That message comes from this injected factory. The by-value setter ID passed 5 assertions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 6142,
-    "mutator": "cxx_remove_void_call",
-    "line": "onstep->set_clock_resync_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The host-clock resync start refusal case requires the failure log from two throwing factories. Without this setter the slot starts normally. The instrumented ID passed 10 assertions."
   }
 ]

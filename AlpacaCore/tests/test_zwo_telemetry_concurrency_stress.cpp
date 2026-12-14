@@ -47,6 +47,10 @@ using alpacacore::test::time_stamp_of;
 
 using alpacacore::test::wait_until;
 
+// The response timeout of a mount the case silences: each silent query costs it on the wire, in real time (#3274). A
+// silent poll still fails as it did at 500 ms; the timeout's length is not what these cases check.
+constexpr int kSilentTimeoutMs = 200;
+
 void error(const std::function<void()>& call, int code, const std::string& text = {}) {
     try {
         call();
@@ -232,7 +236,7 @@ TEST_CASE("ZWO pulse and GOTO workers keep their endpoint after a sibling connec
 
 TEST_CASE("ZWO one-sided fault loss and explicit reconnect leave a sibling healthy", "[zwo][telescope][isolation]") {
     const bool transport_loss = GENERATE(false, true);
-    Rig a(500, 3), b(500, 7);
+    Rig a(500, 3), b(transport_loss ? 500 : kSilentTimeoutMs, 7);
     b.mount.set_position(18.0, 45.0);
     a.connect();
     b.connect();
@@ -568,7 +572,7 @@ TEST_CASE("ZWO motion shortcuts refuse faults while both axis stops remain avail
 TEST_CASE("ZWO mandatory telemetry alone controls fault recovery and loss", "[zwo][telescope][telemetry]") {
     const int failure = GENERATE(0, 1, 2, 3);
     CAPTURE(failure);
-    Rig rig;
+    Rig rig(failure == 3 ? kSilentTimeoutMs : 500);
     rig.mount.set_moving(true);
     rig.connect();
     REQUIRE(rig.driver->get_slewing());
@@ -1324,7 +1328,7 @@ TEST_CASE("ZWO an old UTC writer cannot replace an offline write after disconnec
 TEST_CASE("ZWO UTC refuses a lost link and starts fresh on explicit reconnect",
           "[zwo][telescope][utc][issue1522][stress]") {
     const bool transport_loss = GENERATE(false, true);
-    Rig rig;
+    Rig rig(transport_loss ? 500 : kSilentTimeoutMs);
     rig.connect();
     const auto old = std::chrono::sys_days{std::chrono::year{2001} / 1 / 2};
     rig.driver->set_utc_date(old);
@@ -1543,16 +1547,24 @@ TEST_CASE("ZWO a management health read cannot expire the connect warmup", "[zwo
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.driver->get_link_fault().empty());
     if (sever_transport) {
-        // shutdown takes effect immediately; the held reply cannot leave until released below.
-        (void)rig.mount.drop_link();
+        // shutdown takes effect immediately; the held reply cannot leave until released below, so the server cannot
+        // close its end meanwhile and there is nothing to wait for (#3274).
+        (void)rig.mount.drop_link(0ms);
         // An unverified link is still private initialization; the connect error reports its failure below.
         CHECK(rig.driver->get_link_fault().empty());
         CHECK(rig.driver->get_device_state().empty());
     }
     rig.mount.release();
-    // Also release the failed-handshake retry timer on the red path before joining the async connect.
-    if (rig.clock.wait_for_waiters(1, 1s)) rig.clock.advance(1s);
-    REQUIRE(wait_until([&] { return !rig.driver->get_connecting(); }));
+    // Also release the failed-handshake retry timer on the red path before joining the async connect: step the clock
+    // once a waiter parks, without spending a real-time bound on a connect that parks none (#3274).
+    bool stepped = false;
+    REQUIRE(wait_until([&] {
+        if (!stepped && rig.clock.waiter_count() > 0) {
+            rig.clock.advance(1s);
+            stepped = true;
+        }
+        return !rig.driver->get_connecting();
+    }));
     CHECK(rig.driver->get_connected() == !sever_transport);
     CHECK(rig.driver->get_link_fault().empty());
     if (sever_transport) {

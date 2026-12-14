@@ -33,7 +33,10 @@ using Info = alpacacore::vendor::celestron::ConnectionInfo;
 using Fake = alpacacore::test::FakeMountServer;
 
 // Enough of the NexStar hand controller for connect: a parseable position
-// pair, alignment complete, not slewing, and an ack for everything else.
+// pair, alignment complete, not slewing, every binary read at its own length
+// (the clock, the site and the firmware bytes of each AUX bus probe),
+// and an ack for everything else. A binary read answered short waits out its
+// read timeout, 1 s for each of the fourteen bus probes of a connect (#3274).
 std::string celestron_responder(const std::string& chunk) {
     if (chunk.empty()) return "0#";
     switch (chunk[0]) {
@@ -44,12 +47,18 @@ std::string celestron_responder(const std::string& chunk) {
             return "12AB0500,20000500#";
         case 'J':
             return "1#";
+        case 'h':  // clock: eight binary bytes (hour, minute, second, month, day, year, UTC offset, DST): 1 January
+            return std::string("\x00\x00\x00\x01\x01\x00\x00\x00#", 9);
+        case 'w':  // site: eight binary bytes
+            return std::string(8, '\0') + "#";
         case 'L':
             return "0#";
         case 'M':
         case 'T':
             return "#";
         case 'P':
+            // P len dev op ...: GET_VER (0xFE) answers two binary bytes.
+            if (chunk.size() > 3 && static_cast<unsigned char>(chunk[3]) == 0xFE) return std::string("\x00\x00#", 3);
             return std::string("\xFF#");
         default:
             return "0#";

@@ -1,14 +1,6 @@
 [
   {
     "file": "AlpacaCore/src/vendors/astroasis/astroasis_catalog.cpp",
-    "at": 41,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(factory));",
-    "classification": "misreport",
-    "reason": "catalog registration: the same edit by hand fails 3 Builtin catalog cases (#2959 trial)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/astroasis/astroasis_catalog.cpp",
     "at": 44,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add_hid_lister(DeviceKey{\"astroasis\", DeviceType::Focuser}, [] {",
@@ -126,13 +118,5 @@
     "line": "if (payload != nullptr && payload_len > 0) {",
     "classification": "equivalent",
     "reason": "a non-null payload of length 0 copies nothing"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/astroasis/astroasis_schema.cpp",
-    "at": 31,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "schema registration: the same edit by hand fails 4 catalog cases (#2959 trial)"
   }
 ]

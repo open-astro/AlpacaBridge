@@ -247,6 +247,14 @@ compiler, runs `mull-runner-18` over the whole binary and uploads the report as 
 succeed, and otherwise downloads the reports and runs `scripts/mutation_survivors.py` once per driver,
 with one `--report` per shard of that driver.
 
+Before Mull runs, `.github/scripts/mull-cleanup.cpp` marks destructor calls on temporary
+stack objects as compiler-generated (line zero). At `-O0 -g`, the filter checks for a direct call
+on stack storage without a variable declaration in the debug information. For an array element,
+the filter checks every possible base object. This keeps Mull from reporting
+the removal of a temporary's destructor as the removal of the source call. The weekly build runs
+`.github/scripts/test-mull-cleanup.sh` with the same plugins in the same order. It checks that a real
+void method and an explicit destructor call still produce mutants.
+
 #### Sharding a driver
 
 A hosted job may run 360 minutes, and a driver of about 900 mutants on four cores takes longer. Use
@@ -286,8 +294,9 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   even if that mutation starts last. The descriptor assignment and poll cancellation mutations hit this
   deadline on arm64. Check the first hosted run before relying on the board estimates.
   When two runs disagree, replay the instrumented test binary with the full Elements mutant ID set to
-  `1` in its environment. The generated code can omit a temporary destructor on the same line as the
-  call named in the report. Deleting that call by hand can give a different result (#3418).
+  `1` in its environment. Before #3578, Mull sometimes removed a temporary destructor and kept
+  the call named in the report (#3418). Check the generated code when a hand edit gives a different
+  result. The filter leaves named locals and indirect calls alone.
   For example, a tracking update and a switch link check survived in some runs and failed in others.
   Recheck the failing assertion or crash before pruning an entry with conflicting results.
 - Celestron, Sky-Watcher and ZWO still need faster tests or smaller shards before they can run weekly
@@ -308,10 +317,12 @@ Each driver that has a baseline keeps it in `scripts/mutation_baselines/<vendor>
 has triaged and accepted, each with a `classification` and a one-line `reason`:
 
 - `equivalent`: the mutant behaves like the original, so no test can tell them apart.
-- `misreport`: Mull says it survived, but the same edit applied by hand fails an existing case. In the
-  trial these were the catalog and schema registration calls and the destructor's thread join.
+- `misreport`: Mull says it survived, but the same edit applied by hand fails an existing case.
 - `skipped-gap`: a real gap that was left on purpose, with the reason (a seam that does not exist yet,
   a build mode CI does not use).
+
+An empty baseline (`[]`, as Altair's is) is valid: every survivor is a new one, so the comparison fails on any
+survivor at all.
 
 The script keys a survivor by its file, its Mull mutator and the text of its source line, not by line
 number. New entries can record the occurrence, edit range, and replacement to distinguish mutants
@@ -337,6 +348,11 @@ Add a misreport or an equivalent mutant to the baseline with its reason. A faile
 run is not a survivor: read the step log.
 
 #### Pruning a baseline
+
+Some older entries describe temporary destructors. A single mutation ID can also remove a real
+call. Keep ambiguous entries until a complete weekly run confirms which IDs no longer survive.
+If an entry still survives and its reason cites a temporary destructor, inspect the remaining variants
+and triage it again before accepting that explanation.
 
 The summary lists a baseline entry that no longer survives (a new test kills it, or its line changed or
 went away) under "baseline entries no longer survive". It does not fail the run. Delete those entries in
@@ -371,7 +387,13 @@ curl -1sLf https://dl.cloudsmith.io/public/mull-project/mull-stable/gpg.key \
     | gpg --dearmor -o /usr/share/keyrings/mull-stable.gpg
 echo 'deb [signed-by=/usr/share/keyrings/mull-stable.gpg] https://dl.cloudsmith.io/public/mull-project/mull-stable/deb/debian trixie main' \
     > /etc/apt/sources.list.d/mull.list
-apt update && apt install mull-18 clang-18
+apt update && apt install mull-18 clang-18 llvm-18-dev
+
+mkdir -p AlpacaCore/build-mull
+cleanup="$PWD/AlpacaCore/build-mull/mull-cleanup.so"
+clang++-18 -std=c++17 -fPIC -shared -fno-rtti -I/usr/lib/llvm-18/include \
+    .github/scripts/mull-cleanup.cpp -o "$cleanup"
+.github/scripts/test-mull-cleanup.sh "-fpass-plugin=$cleanup" -fpass-plugin=/usr/lib/mull-ir-frontend-18
 
 cat > mull.yml <<'EOF'
 mutators: [cxx_all]
@@ -383,7 +405,7 @@ export MULL_CONFIG=$PWD/mull.yml
 CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
     -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_WEEWX=ON \
     -DALPACACORE_BUILD_TESTS=ON \
-    -DCMAKE_CXX_FLAGS="-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 \
+    -DCMAKE_CXX_FLAGS="-O0 -g -grecord-command-line -fpass-plugin=$cleanup -fpass-plugin=/usr/lib/mull-ir-frontend-18 \
 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
 ninja -C AlpacaCore/build-mull alpacacore_tests
 (cd AlpacaCore/build-mull/tests && mull-runner-18 --workers 10 --allow-surviving \
@@ -429,15 +451,13 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
 - RemoteAlpaca has 2626 mutants and its binary runs about 103 s, so the trial used `--timeout 308400`
   (308.4 s, 3 times the 102.8 s warm-up) and ran the binary with `"~[contract-sweep-guard]"`.
   The run took 791 minutes on 6 shared x86_64 workers, which is above the 360 minutes a hosted job may
-  run, so RemoteAlpaca has no weekly row until the run fits (#3166); check its baseline by hand.
-  The baseline lists 168 `equivalent`, 147 `misreport` and 11 `skipped-gap` survivors.
+  run. The weekly job now splits RemoteAlpaca into shards (#3166).
 - Bisque has 888 mutants and needs no SDK (it talks TCP to TheSkyX, and the tests use a fake mount). Its
   binary runs about 159 s, so the trial used `--timeout 475800` (3 times the 158.6 s warm-up). The second
   run took 690 minutes on 6 shared x86_64 workers, more than the 360 minutes a hosted job may run, so
-  Bisque has no weekly row until the run fits (#3166); check its baseline by hand. There is no second
-  test binary. Mull's `cxx_remove_void_call` on a call that takes a by-value `std::function` or
-  `std::string` drops that temporary's destructor, so those mutants survive in Mull while the same edit by
-  hand fails a case; the baseline lists them as `misreport`.
+  the weekly job now splits Bisque into shards (#3166). Before #3578, Mull could remove the destructor
+  of a temporary `std::function` or `std::string`. Some setters also had a real call variant at the same
+  location.
 - SynScan has 2286 mutants. The triage run (issue #3214) took 27 h 05 min on 20 shared x86_64 workers, when its
   `[synscan]` cases took over 15 minutes run serially. #3274 made the fakes answer the connect's clock and site
   reads and cut the binary to about 385 s, so it has ten weekly rows (the wire files and nine driver line spans) at

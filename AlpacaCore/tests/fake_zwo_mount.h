@@ -284,8 +284,12 @@ public:
         }
     }
 
-    /// RST every accepted connection; the listener stays up, so a reconnect is served.
-    bool drop_link() { return server_.drop_connections(); }
+    /// RST every accepted connection; the listener stays up, so a reconnect is served. Waits up to @p wait for each
+    /// handler to close (FakeMountServer::drop_connections); a handler held in hold_reply() cannot close before
+    /// release(), so a case that drops a held link passes 0ms (#3274).
+    bool drop_link(std::chrono::milliseconds wait = std::chrono::milliseconds(2000)) {
+        return server_.drop_connections(wait);
+    }
     void reset_connections() { server_.reset_connections(); }
 
     void set_position(double ra_hours, double dec_degrees) {

@@ -16,14 +16,6 @@
     "reason": "Differs only at focal==0.0, where set_focal_length(0.0) writes the member's default of 0.0."
   },
   {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_catalog.cpp",
-    "at": 52,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(factory));",
-    "classification": "misreport",
-    "reason": "Removing catalog.add by hand makes 'Bisque catalog applies configured optics and elevation' fail at catalog.create. Mull reports the removal as surviving with that same case (#3414)."
-  },
-  {
     "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
     "at": 62,
     "mutator": "cxx_remove_void_call",
@@ -238,14 +230,6 @@
     "line": "if (response.size() >= static_cast<size_t>(kErrorPrefixLen) &&",
     "classification": "equivalent",
     "reason": "Comparing a shorter reply with the 21-char prefix can never be equal, so the code throws the same 'TheSkyX error' as before."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_schema.cpp",
-    "at": 57,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "A real removal fails 'Builtin catalog - register_builtin_schemas describes the Bisque telescope in every build' (REQUIRE find_view != nullptr). add() takes the Schema by value, so the executed mutant likely drops the moved-from temporary's destructor."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -625,35 +609,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1394,
-    "mutator": "cxx_remove_void_call",
-    "line": "move_axis_cap_[0].set_spawn_for_testing(spawn);",
-    "classification": "misreport",
-    "reason": "A real removal fails 'Bisque MoveAxis - a cap the slot cannot start stops the axis and fails the MoveAxis'. spawn is copied into a by-value std::function parameter, so the executed mutant drops that copy's destructor."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1395,
-    "mutator": "cxx_remove_void_call",
-    "line": "move_axis_cap_[1].set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The same edit by hand fails 'a secondary-axis cap the slot cannot start stops the axis and fails the MoveAxis' (#2959); Mull's mutant drops the by-value std::function temporary's destructor."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 1399,
-    "mutator": "cxx_remove_void_call",
-    "line": "polled_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The call passes std::move(spawn) into a by-value std::function parameter, so Mull's mutant drops that temporary's destructor; the same edit by hand fails the cases that install a failing spawn ('a cap the slot cannot start stops the axis and fails the MoveAxis', 'an unconfirmed slew whose stop cannot start sends Abort once'). Judged by the same edit at the neighbouring lines, not re-run by hand (#2959)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 1403,
     "mutator": "cxx_remove_void_call",
     "line": "motion_op_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "The call passes std::move(spawn) into a by-value std::function parameter, so Mull's mutant drops that temporary's destructor; the same edit by hand fails the cases that install a failing spawn ('a cap the slot cannot start stops the axis and fails the MoveAxis', 'an unconfirmed slew whose stop cannot start sends Abort once'). Judged by the same edit at the neighbouring lines, not re-run by hand (#2959)."
+    "reason": "Removing the motion_op_ spawn setter prevents the injected failure in 'Bisque FindHome whose body cannot start leaves no home running' and 'Bisque Park whose body cannot start leaves no park running'."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -661,7 +621,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "pulse_guide_op_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "The call passes std::move(spawn) into a by-value std::function parameter, so Mull's mutant drops that temporary's destructor; the same edit by hand fails the cases that install a failing spawn ('a cap the slot cannot start stops the axis and fails the MoveAxis', 'an unconfirmed slew whose stop cannot start sends Abort once'). Judged by the same edit at the neighbouring lines, not re-run by hand (#2959)."
+    "reason": "Removing the pulse_guide_op_ spawn setter prevents the injected failure in 'Bisque PulseGuide whose body cannot start is not left guiding'."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -669,7 +629,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "slew_stop_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Covered by 'Bisque slew - an unconfirmed slew whose stop cannot start sends Abort once and Slewing raises it'. Same by-value std::function temporary artifact."
+    "reason": "Removing the slew_stop_ spawn setter prevents the injected failure in 'Bisque slew - an unconfirmed slew whose stop cannot start sends Abort once and Slewing raises it'."
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
@@ -889,22 +849,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2269,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_unconfirmed_slew(lock, who, e.what());",
-    "classification": "misreport",
-    "reason": "Covered by 'Bisque slew - a SlewToRaDec with no reply is stopped and fails, a refused one sends no stop'. The call is [[noreturn]] with a std::string temporary argument, so the executed mutant drops the temporary's destructor."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2271,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_unconfirmed_slew(lock, who, e.what());",
-    "classification": "equivalent",
-    "reason": "Unreachable: Non-Alpaca std::exception from slew_to_ra_dec never happens."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 2279,
     "mutator": "cxx_remove_void_call",
     "line": "lock.lock();",
@@ -1033,82 +977,10 @@
   },
   {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2965,
-    "mutator": "cxx_remove_void_call",
-    "line": "bisque->set_slew_complete_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Needed by 'Bisque snapshot - a SlewToCoordinates that completes does not clear the Slewing of a retarget' (REQUIRE(retarget)). std::move(hook) creates a by-value std::function temporary, so the mutant is a destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2971,
-    "mutator": "cxx_remove_void_call",
-    "line": "bisque->set_stop_sent_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Needed by 'Bisque motion safety - a stop whose session ended meanwhile writes nothing...' (CHECK session_ended). Destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 2978,
     "mutator": "cxx_remove_void_call",
     "line": "bisque->set_move_axis_cap_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Needed by 'Bisque MoveAxis - a cap the slot cannot start stops the axis and fails the MoveAxis'. Destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2985,
-    "mutator": "cxx_remove_void_call",
-    "line": "bisque->set_status_poll_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The call passes std::move(spawn) into a by-value std::function parameter, so Mull's mutant drops that temporary's destructor; the same edit by hand fails the cases that install a failing spawn ('a cap the slot cannot start stops the axis and fails the MoveAxis', 'an unconfirmed slew whose stop cannot start sends Abort once'). Judged by the same edit at the neighbouring lines, not re-run by hand (#2959)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2991,
-    "mutator": "cxx_remove_void_call",
-    "line": "bisque->set_motion_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The call passes std::move(spawn) into a by-value std::function parameter, so Mull's mutant drops that temporary's destructor; the same edit by hand fails the cases that install a failing spawn ('a cap the slot cannot start stops the axis and fails the MoveAxis', 'an unconfirmed slew whose stop cannot start sends Abort once'). Judged by the same edit at the neighbouring lines, not re-run by hand (#2959)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 2998,
-    "mutator": "cxx_remove_void_call",
-    "line": "bisque->set_pulse_guide_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The call passes std::move(spawn) into a by-value std::function parameter, so Mull's mutant drops that temporary's destructor; the same edit by hand fails the cases that install a failing spawn ('a cap the slot cannot start stops the axis and fails the MoveAxis', 'an unconfirmed slew whose stop cannot start sends Abort once'). Judged by the same edit at the neighbouring lines, not re-run by hand (#2959)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 3004,
-    "mutator": "cxx_remove_void_call",
-    "line": "bisque->set_slew_stop_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Needed by 'Bisque slew - an unconfirmed slew whose stop cannot start sends Abort once and Slewing raises it'. Destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 3010,
-    "mutator": "cxx_remove_void_call",
-    "line": "bisque->set_abort_verify_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Needed by 'Bisque AbortSlew - a stop check the slot refuses to start reports the stop unverified and frees PulseGuide'. Destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 3016,
-    "mutator": "cxx_remove_void_call",
-    "line": "bisque->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Needed by 'Bisque MoveAxis - an older MoveAxis whose cap starts last leaves the newer jog its own 60 s' (REQUIRE wait_entered). Destructor artifact."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
-    "at": 3032,
-    "mutator": "cxx_remove_void_call",
-    "line": "bisque->set_motion_start_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The same edit by hand fails 'a FindHome an AbortSlew retired before its body ran sends no FindHome (#2809)' (#2959); the executed mutant drops a by-value std::function temporary's destructor."
+    "reason": "The forwarder installs the refusing spawn in 'Bisque MoveAxis - a cap the slot cannot start stops the axis and fails the MoveAxis'. The IR variant removes the forwarder itself."
   }
 ]
