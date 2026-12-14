@@ -781,8 +781,9 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device
 
 - **SDK**: ZWO CAA SDK Version 1.5.9 (build target)
 - **Connection**: USB (requires libusb-1.0)
-- **ConformU**: validated with ConformU 4.2.1. The committed report is from ConformU 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against the `v6.0.0-beta.8` release `.deb`, 2026-12-05: 0 errors, 0 issues, 0 timing issues.
+- **ConformU**: validated with ConformU 4.2.1, and with ConformU 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against the `v6.0.0-beta.8` release `.deb`, 2026-12-05: 0 errors, 0 issues, 0 timing issues. The committed report is the 7.0 run below.
 - **6.0 cross-cutting check (#2145)**: while disconnected every operational member answers `NotConnected` and `DeviceState` is an empty list (#1478). With the USB cable pulled, the driver saw the removal 25 ms after the kernel and `Connected` went false at once, with `Position` answering "was removed from USB; Connect again"; after the replug one Connect reopened it in 2.1 s at the same angle (decision 0009, #1723).
+- **7.0 validation (#3475)**: ConformU 4.6.0-rc.1 (build 56430) on the ZWO AirPlus RK3568 (Debian 13 trixie arm64) over localhost, CAA firmware 1.1.1, SDK 1.5.9.0, 2026-12-13, against the #3643 fix build on `stable/7.0` (`94e43b744` plus the Player One wheel changes and the #3644 `--exclude-libs` that keeps the CAA archive's bundled hidapi private; the CAA driver is as at `94e43b744`): 0 errors, 0 issues, 0 timing issues; the committed report is this run. With the USB cable pulled, the next status read failed with `CAA_ERROR_REMOVED` 87 ms after the kernel logged the disconnect: `Connected` false, `Position` "ZWO CAA <serial> was removed from USB; Connect again when it is back", `DeviceState` empty, one WARN with the last angle. After the replug one Connect, with no Disconnect first, reopened it in 2.0 s at the same angle, and a 5° move landed. Four Connects left the angle unchanged with `IsMoving` false, so opening a CAA does not move it.
 
 </details>
 
