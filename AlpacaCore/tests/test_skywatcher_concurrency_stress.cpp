@@ -181,7 +181,7 @@ TEST_CASE("SkyWatcher telescope - MoveAxis stop racing SetTracking(false)", "[sk
         guard([&] { driver->move_axis(0, 2.0); });
         guard([&] { driver->move_axis(0, 0.0); });
         // Land inside the restore task's poll window; vary the offset per pass.
-        std::this_thread::sleep_for(std::chrono::milliseconds(5 + (i % 12) * 5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(5 + i * 5));
         guard([&] { driver->set_tracking(false); });
         // Let any restore finish, then the mount must be left with tracking off.
         std::this_thread::sleep_for(std::chrono::milliseconds(120));
