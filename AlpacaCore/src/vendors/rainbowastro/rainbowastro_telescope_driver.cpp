@@ -3791,8 +3791,7 @@ private:
         // The owner's jog on this axis mirrors jog_[index] (#3305): pending from the claim, confirmed once the move
         // went out or its send failed.
         util::MotionOwner::JogStart jog_start;
-        const util::MotionClaim claim = motion_owner_.claim(util::MotionCommand::MoveAxis, axis);
-        jog_start.watch(motion_owner_, claim);
+        const util::MotionClaim claim = jog_start.claim(motion_owner_, axis);
         end_stop_check_locked();
         clear_kept_errors_locked();
         at_home_ = false;
