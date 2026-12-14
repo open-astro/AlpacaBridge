@@ -2733,6 +2733,7 @@ TEST_CASE("OnStep SyncToCoordinates - the served Alt/Az follow the sync without 
         rig.mount->sync_az_text = "135*00:00#";
     }
     connect_paused(rig);
+    CHECK(rig.driver->get_altitude() == Approx(10.0).margin(0.01));
     CHECK(rig.driver->get_azimuth() == Approx(180.0).margin(0.01));
     CHECK_NOTHROW(rig.driver->sync_to_coordinates(12.0, 45.0));
     CHECK(rig.driver->get_altitude() == Approx(45.0).margin(0.01));
