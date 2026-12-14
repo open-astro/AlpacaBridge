@@ -3792,3 +3792,331 @@ TEST_CASE("Player One Camera Driver - a loss during an exposure cancels a body p
     driver->set_connected(false);
     CHECK(sdk.open_count() == sdk.close_count());
 }
+
+// --- Decision 0009: a forgotten camera id is a lost link (issue #3639) ---------------------------------------------
+
+// Rig evidence (#3639, Uranus-C PRO and Ceres 462M, SDK 3.11.0, 2026-12-13): once anything re-enumerates after a pull
+// (the attachedcameras lister, another device's Connect), every call on the old id answers POA_ERROR_INVALID_ID, which
+// the wrapper reports as NotConnected. A call outside with_camera() must lose the link as one inside it does.
+// Falsified by: playerone_camera_driver.cpp set_gain(), get_offset(), set_offset(), get_electrons_per_adu() or
+// pulse_guide() calling sdk_ directly again instead of through on_camera_locked() (that row stays Connected), or
+// get_electrons_per_adu() dropping its `if (util::is_link_loss(e)) throw;` (PropertyNotImplemented).
+TEST_CASE("Player One Camera Driver - a call outside with_camera on a forgotten camera id is a lost link (#3639)",
+          "[playerone][camera][unit][link][issue3639]") {
+    struct Row {
+        const char* name;
+        std::function<void(alpacacore::CameraDriver&)> call;
+    };
+    const std::vector<Row> rows = {
+        {"Gain write", [](alpacacore::CameraDriver& d) { d.set_gain(10); }},
+        {"Offset read", [](alpacacore::CameraDriver& d) { (void)d.get_offset(); }},
+        {"Offset write", [](alpacacore::CameraDriver& d) { d.set_offset(2); }},
+        {"ElectronsPerADU", [](alpacacore::CameraDriver& d) { (void)d.get_electrons_per_adu(); }},
+        {"PulseGuide", [](alpacacore::CameraDriver& d) { d.pulse_guide(0, 100); }},
+    };
+    for (const auto& row : rows) {
+        INFO(row.name);
+        alpacacore::test::FakePlayerOneSDK sdk;
+        sdk.set_has_st4_port(true);
+        sdk.set_egain(1.5);
+        alpacacore::test::FakeTaskClock clock;
+        auto driver = make_clocked_driver(sdk, clock);
+
+        sdk.set_id_forgotten(true);
+        const std::string reason = not_connected_text([&] { row.call(*driver); });
+        CHECK(reason.find("invalid camera id") != std::string::npos);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(driver->get_device_state().empty());
+        CHECK(driver->get_link_fault() == reason);
+        CHECK(sdk.close_count() == 1);  // the dead open is closed at the loss
+
+        sdk.set_id_forgotten(false);
+        driver->set_connected(true);  // the relink reopens the camera and clears the reason
+        REQUIRE(driver->get_connected());
+        CHECK(driver->get_link_fault().empty());
+        driver->set_connected(false);
+        CHECK(sdk.open_count() == sdk.close_count());
+    }
+}
+
+// Falsified by: playerone_camera_driver.cpp abort_exposure() reading image_ready through sdk_ directly again (the
+// abort throws NotConnected while Connected still reads true).
+TEST_CASE("Player One Camera Driver - an AbortExposure that meets a forgotten camera id loses the link (#3639)",
+          "[playerone][camera][unit][link][issue3639]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    driver->start_exposure(8.0, true);
+    REQUIRE(wait_until([&] { return sdk.image_ready_polls() > 0; }));  // the body waits on the task clock now
+
+    sdk.set_id_forgotten(true);
+    const std::string reason = not_connected_text([&] { driver->abort_exposure(); });
+    CHECK(reason.find("image_ready: invalid camera id") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault() == reason);
+
+    CHECK_NOTHROW(driver->set_connected(false));  // joins the failed body and closes the open
+    CHECK(driver->get_link_fault().empty());
+    CHECK(sdk.open_count() == sdk.close_count());
+    sdk.set_id_forgotten(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(driver->get_image_ready());
+    driver->set_connected(false);
+}
+
+// The Disconnect's SDK stop meets the forgotten id: there is no exposure left to stop, so the Disconnect completes
+// (decision 0009 rule 4) where it used to refuse with "keep the camera connected and retry disconnect".
+// Falsified by: playerone_camera_driver.cpp stop_sdk_exposure_locked() losing its `if (util::is_link_loss(e))` branch
+// (the Disconnect throws DriverException and the camera stays Connected).
+TEST_CASE("Player One Camera Driver - a Disconnect during an exposure on a forgotten camera id completes (#3639)",
+          "[playerone][camera][unit][link][issue3639]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    driver->start_exposure(8.0, true);
+    REQUIRE(wait_until([&] { return sdk.image_ready_polls() > 0; }));
+
+    sdk.set_id_forgotten(true);
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());  // the Disconnect drops the reason (rule 5)
+    CHECK(sdk.open_count() == sdk.close_count());
+
+    sdk.set_id_forgotten(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    sdk.set_image_ready(true);            // ready at the first poll: no clock wait to race
+    driver->start_exposure(0.001, true);  // the next exposure is not refused by a stop left over
+    CHECK(wait_until([&] { return driver->get_image_ready(); }));
+    driver->set_connected(false);
+}
+
+// The exposure body's readiness poll meets the forgotten id: the link is lost at once, not kept as a readiness
+// failure on a camera that still reads Connected.
+// Falsified by: playerone_camera_driver.cpp the exposure body's readiness catch losing its
+// `if (util::is_link_loss(e)) throw;` (the body fails with DriverException, Connected stays true), or the body's outer
+// catch losing its link_.mark_lost() step.
+TEST_CASE(
+    "Player One Camera Driver - the exposure body's readiness poll on a forgotten camera id loses the link (#3639)",
+    "[playerone][camera][unit][link][issue3639]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    driver->start_exposure(8.0, true);
+    REQUIRE(wait_until([&] { return sdk.image_ready_polls() > 0; }));
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+
+    sdk.set_id_forgotten(true);
+    clock.advance(50ms);  // the next readiness poll
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }));
+    const std::string reason = driver->get_link_fault();
+    CHECK(reason.find("image_ready: invalid camera id") != std::string::npos);
+    CHECK(not_connected_text([&] { (void)driver->get_image_ready(); }) == reason);
+    CHECK(driver->get_device_state().empty());
+
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(sdk.open_count() == sdk.close_count());
+    sdk.set_id_forgotten(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(driver->get_image_ready());
+    driver->set_connected(false);
+}
+
+// The pulse timer's turn-off meets the forgotten id: the link is lost and the pulse ends, with no failure kept that
+// would refuse the Disconnect.
+// Falsified by: playerone_camera_driver.cpp end_pulse_on_loss_locked() returning false for every failure (the
+// turn-off failure is kept and Connected stays true).
+TEST_CASE("Player One Camera Driver - a pulse turn-off on a forgotten camera id loses the link (#3639)",
+          "[playerone][camera][unit][link][issue3639]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+
+    driver->pulse_guide(0, 500);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    sdk.set_id_forgotten(true);
+    clock.advance(500ms);
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }));
+    CHECK(driver->get_link_fault().find("pulse_guide_off: invalid camera id") != std::string::npos);
+    CHECK_FALSE(driver->get_is_pulse_guiding());  // the pulse ended; no turn-off failure is kept
+
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(sdk.open_count() == sdk.close_count());
+    sdk.set_id_forgotten(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    driver->set_connected(false);
+}
+
+// A turn-off failure the timer kept (not a loss) refuses a Disconnect of a connected camera; when the Disconnect's
+// retry of that turn-off meets the forgotten id, the camera is gone and the Disconnect completes (rule 4).
+// Falsified by: playerone_camera_driver.cpp stop_pulse_guide_thread_locked() losing its
+// `if (end_pulse_on_loss_locked(e, pulse_link_))` branch (the Disconnect throws DriverException).
+TEST_CASE("Player One Camera Driver - a Disconnect whose retried pulse turn-off meets a forgotten id completes (#3639)",
+          "[playerone][camera][unit][link][issue3639]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+
+    sdk.set_pulse_off_failure(true);
+    driver->pulse_guide(0, 500);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    clock.advance(500ms);
+    REQUIRE(wait_until([&] {
+        try {
+            (void)driver->get_is_pulse_guiding();
+            return false;
+        } catch (const alpacacore::AlpacaException&) {
+            return true;  // the turn-off failure is kept
+        }
+    }));
+
+    sdk.set_pulse_off_failure(false);
+    sdk.set_id_forgotten(true);
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(sdk.open_count() == sdk.close_count());
+    sdk.set_id_forgotten(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    driver->set_connected(false);
+}
+
+// A failed earlier exposure left the SDK exposure running (its stop failed); the next StartExposure retries the stop,
+// which meets the forgotten id: the camera is lost and the start is refused with NotConnected, not run on it.
+// Falsified by: playerone_camera_driver.cpp start_exposure() losing its `if (!link_.is_open())` check after the stop
+// retry (the start runs a body on the gone camera and returns), or stop_sdk_exposure_locked() losing its
+// `if (util::is_link_loss(e))` branch (DriverException, Connected stays true).
+TEST_CASE("Player One Camera Driver - a StartExposure whose stop retry meets a forgotten id loses the link (#3639)",
+          "[playerone][camera][unit][link][issue3639]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+
+    sdk.set_readiness_error(true);
+    sdk.set_stop_failure(true);
+    driver->start_exposure(1.0, true);
+    REQUIRE(wait_until([&] {
+        try {
+            (void)driver->get_image_ready();
+            return false;
+        } catch (const alpacacore::AlpacaException&) {
+            return true;  // the readiness failure is kept; the stop failed with it
+        }
+    }));
+    CHECK(sdk.stop_count() >= 1);
+
+    sdk.set_readiness_error(false);
+    sdk.set_stop_failure(false);
+    sdk.set_id_forgotten(true);
+    const std::string reason = not_connected_text([&] { driver->start_exposure(1.0, true); });
+    CHECK(reason.find("stop_exposure: invalid camera id") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault() == reason);
+
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(sdk.open_count() == sdk.close_count());
+    sdk.set_id_forgotten(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// AbortExposure's SDK stop meets the gone camera (its readiness read still answered): the link is lost at once.
+// Falsified by: playerone_camera_driver.cpp abort_exposure() calling sdk_.stop_exposure() directly again instead of
+// through on_camera_locked() (NotConnected while Connected still reads true).
+TEST_CASE("Player One Camera Driver - an AbortExposure whose stop meets a gone camera loses the link (#3639)",
+          "[playerone][camera][unit][link][issue3639]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    driver->start_exposure(8.0, true);
+    REQUIRE(wait_until([&] { return sdk.image_ready_polls() > 0; }));
+
+    sdk.before_call = [](const std::string& call) {
+        if (call == "stop_exposure") {
+            throw alpacacore::AlpacaException("POAStopExposure: invalid camera id",
+                                              alpacacore::AlpacaError::NotConnected);
+        }
+    };
+    const std::string reason = not_connected_text([&] { driver->abort_exposure(); });
+    CHECK(driver->get_link_fault().find("POAStopExposure: invalid camera id") != std::string::npos);
+    CHECK(reason == driver->get_link_fault());
+    CHECK_FALSE(driver->get_connected());
+
+    sdk.before_call = nullptr;
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(sdk.open_count() == sdk.close_count());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// The pulse timer cannot start and the fallback turn-off meets the forgotten id: the camera is gone, so PulseGuide
+// reports the lost link, not a stop failure that asks the client to keep the camera connected.
+// Falsified by: playerone_camera_driver.cpp pulse_guide()'s fallback losing its
+// `if (end_pulse_on_loss_locked(off_error, pulse_word))` step (DriverException, Connected stays true).
+TEST_CASE("Player One Camera Driver - a pulse whose timer cannot start on a forgotten id loses the link (#3639)",
+          "[playerone][camera][unit][link][issue3639]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    alpacacore::vendor::playerone::set_pulse_spawn_for_testing(*driver, [&](std::function<void()>) -> std::thread {
+        sdk.set_id_forgotten(true);  // the camera was re-enumerated away after the pulse started
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+
+    const std::string reason = not_connected_text([&] { driver->pulse_guide(1, 100); });
+    CHECK(driver->get_link_fault().find("pulse_guide_off: invalid camera id") != std::string::npos);
+    CHECK(reason == driver->get_link_fault());
+    CHECK_FALSE(driver->get_connected());
+    CHECK_FALSE(driver->get_is_pulse_guiding());  // the pulse ended; no turn-off failure is kept
+
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// A relink joins the lost session's pulse timer before it opens the camera again, so the old timer's turn-off (on an
+// id the SDK may have given away) never runs inside the new session.
+// Falsified by: playerone_camera_driver.cpp apply_connected()'s relink branch losing
+// `pulse_slot_.cancel_all_and_join();` (the old timer still waits when the Connect returns).
+TEST_CASE("Player One Camera Driver - a relink ends the lost session's pulse timer first (#3639)",
+          "[playerone][camera][unit][link][issue3639]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_has_st4_port(true);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+
+    driver->pulse_guide(0, 500);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    sdk.set_temperature(-300.0);
+    (void)not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+
+    std::atomic<int> turn_offs{0};
+    sdk.before_call = [&turn_offs](const std::string& call) {
+        if (call == "pulse_guide_off") ++turn_offs;
+    };
+    sdk.set_temperature(-5.0);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(turn_offs.load() == 1);  // the old timer turned off before the Connect returned
+    sdk.before_call = nullptr;
+
+    driver->pulse_guide(1, 500);  // the new session's pulse is not touched by the old one
+    CHECK(driver->get_is_pulse_guiding());
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}

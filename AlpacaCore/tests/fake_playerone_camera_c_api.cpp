@@ -15,6 +15,10 @@
 //   A stop discards the frame, matching the Player One SDK (#1023).
 // - A bin change leaves the simulated ROI alone until the next ROI write.
 // - Only wrapper-called APIs are supplied. The fixture uses one test thread.
+// - A pulled camera (#3639): POAGetConfig answers POA_OK (temperature -300) and POAGetCameraCount forgets it, so
+//   every later call answers POA_ERROR_INVALID_ID, as the rig showed (Uranus-C PRO, SDK 3.11.0, 2026-12-13). Its
+//   other calls before that re-enumeration answer POA_ERROR_DEVICE_NOT_FOUND, which no rig has shown, and the close
+//   of a forgotten camera clears the open while it answers POA_ERROR_INVALID_ID (the SDK holds nothing for it).
 
 #include "fake_playerone_camera_c_api.h"
 
@@ -86,8 +90,8 @@ POAErrors with_camera(std::string_view function, int camera_id, Access access, O
     auto& cameras = state().cameras;
     auto camera = std::ranges::find_if(
         cameras, [camera_id](const Camera& candidate) { return candidate.properties.cameraID == camera_id; });
-    if (camera == cameras.end()) return POA_ERROR_INVALID_ID;
-    if (!camera->listed) return POA_ERROR_DEVICE_NOT_FOUND;
+    if (camera == cameras.end() || camera->forgotten) return POA_ERROR_INVALID_ID;
+    if (!camera->listed && function != "POAGetConfig") return POA_ERROR_DEVICE_NOT_FOUND;
     if (access != Access::Listed && !camera->open) return POA_ERROR_NOT_OPENED;
     if (access == Access::Initialized && !camera->initialized) return POA_ERROR_OPERATION_FAILED;
     return operation(*camera);
@@ -116,6 +120,10 @@ bool in_range(const POAConfigAttributes& attributes, POAConfigValue value) {
 int POAGetCameraCount() {
     auto& fake = state();
     fake.calls.push_back({__func__, -1});
+    // A re-enumeration drops every pulled camera's id (issue #3639).
+    for (auto& camera : fake.cameras) {
+        if (!camera.listed) camera.forgotten = true;
+    }
     return static_cast<int>(std::ranges::count(fake.cameras, true, &Camera::listed));
 }
 
@@ -168,6 +176,17 @@ POAErrors POAInitCamera(int camera_id) {
 }
 
 POAErrors POACloseCamera(int camera_id) {
+    // A forgotten camera (issue #3639): the SDK answers its id as invalid and holds nothing open for it any more.
+    for (auto& camera : state().cameras) {
+        if (camera.properties.cameraID == camera_id && camera.forgotten) {
+            state().calls.push_back({__func__, camera_id});
+            camera.open = false;
+            camera.initialized = false;
+            camera.exposing = false;
+            camera.frame.clear();
+            return POA_ERROR_INVALID_ID;
+        }
+    }
     return with_camera(__func__, camera_id, Access::Listed, [](Camera& camera) {
         camera.open = false;
         camera.initialized = false;
@@ -200,6 +219,11 @@ POAErrors POAGetConfig(int camera_id, POAConfig id, POAConfigValue* value, POABo
         const auto control = find_control(camera, id);
         if (control == camera.controls.end()) return POA_ERROR_INVALID_CONFIG;
         if (control->attributes.isReadable != POA_TRUE) return POA_ERROR_CONF_CANNOT_READ;
+        if (!camera.listed && id == POA_TEMPERATURE) {
+            value->floatValue = -300.0;  // a pulled camera's temperature, with POA_OK (rig, #2717)
+            *automatic = POA_FALSE;
+            return POA_OK;
+        }
         *value = control->value;
         *automatic = control->automatic;
         return POA_OK;

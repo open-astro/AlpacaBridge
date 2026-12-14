@@ -360,6 +360,14 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
     std::atomic<bool> closed_while_busy{false};
     int heater{40};
     int fan{70};
+    // Issue #3639, as on the rig (Uranus-C PRO, SDK 3.11.0): a pulled camera keeps answering the heater and fan with
+    // their last values and POA_OK, and POA_TEMPERATURE with -300, until something re-enumerates; after that every
+    // call fails POA_ERROR_INVALID_ID, which the wrapper maps to NotConnected (`unlisted`). `refuse_temperature`
+    // models a camera that refuses the temperature read (POA_ERROR_CONF_CANNOT_READ: NotImplemented).
+    std::atomic<double> temperature{18.5};
+    std::atomic<bool> refuse_temperature{false};
+    std::atomic<bool> unlisted{false};
+    std::atomic<int> temperature_reads{0};
 
     std::vector<alpacacore::vendor::playerone::PlayerOneCameraInfo> enumerate_cameras() override {
         alpacacore::vendor::playerone::PlayerOneCameraInfo info;
@@ -395,6 +403,7 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
     }
     int get_heater_power_percent(int id) override {
         require_camera(id);
+        require_listed("POAGetConfig(int)");
         ++reads;
         ++busy;
         read_started = true;
@@ -407,6 +416,7 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
     }
     int get_fan_power_percent(int id) override {
         require_camera(id);
+        require_listed("POAGetConfig(int)");
         ++reads;
         if (fail_reads) {
             throw alpacacore::AlpacaException("usb gone", alpacacore::AlpacaError::DriverException);
@@ -415,6 +425,7 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
     }
     void set_heater_power_percent(int id, int percent) override {
         require_camera(id);
+        require_listed("POASetConfig");
         ++busy;
         write_started = true;
         std::this_thread::sleep_for(std::chrono::milliseconds(write_delay_ms.load()));
@@ -423,7 +434,23 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
     }
     void set_fan_power_percent(int id, int percent) override {
         require_camera(id);
+        require_listed("POASetConfig");
         fan = percent;
+    }
+    double get_temperature_c(int id) override {
+        require_camera(id);
+        require_listed("POAGetConfig(float)");
+        ++temperature_reads;
+        if (refuse_temperature) {
+            throw alpacacore::AlpacaException("POAGetConfig(float): config cannot read",
+                                              alpacacore::AlpacaError::NotImplemented);
+        }
+        return temperature;
+    }
+    void require_listed(const std::string& call) const {
+        if (unlisted) {
+            throw alpacacore::AlpacaException(call + ": invalid camera id", alpacacore::AlpacaError::NotConnected);
+        }
     }
 
     // Like the SDK, an id that is not the open camera (a closed driver passes -1) fails as a link error.
@@ -1134,4 +1161,175 @@ TEST_CASE("Player One Switch Driver - the heater's write flag and the fan's rang
     CHECK(driver->get_min_switch_value(1) == 10.0);
     CHECK(driver->get_max_switch_value(1) == 80.0);
     driver->set_connected(false);
+}
+
+namespace {
+
+// Issue #3639: the loss on removal evidence, as decision 0009 rule 3 shapes it, then a relink once the camera is back.
+void check_lost_on_removal(alpacacore::SwitchDriver& driver, FakeThermalSdk& sdk, int closes_before,
+                           const std::string& evidence) {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    CHECK_FALSE(driver.get_connected());
+    CHECK(driver.get_device_state().empty());
+    CHECK(driver.get_link_fault().find("Player One camera FAKE1 was removed") != std::string::npos);
+    CHECK(driver.get_link_fault().find(evidence) != std::string::npos);
+    CHECK(sdk.closes == closes_before + 1);
+    require_alpaca_error([&] { (void)driver.get_switch_value(0); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { driver.set_switch_value(1, 10.0); }, AlpacaError::NotConnected);
+}
+
+}  // namespace
+
+// Issue #3639, decision 0009 rule 2a: the SDK answers the heater and fan of a pulled camera with their last values
+// and POA_OK, and its temperature with -300 (rig, Uranus-C PRO, SDK 3.11.0). The refill's temperature read is the
+// device check: a reading below absolute zero is a lost link at once, never a fault that waits for the bound, and the
+// stale heater value is never served.
+// Falsified by: playerone_switch_driver.cpp fetch_status() without its get_temperature_c() read (the switch keeps
+// serving 40 with Connected true), or that read's evidence handed to the cache as a failed read instead of
+// lose_link_locked() (a DriverException fault, Connected true).
+TEST_CASE("Player One Switch Driver - a camera that reads below absolute zero is lost at once",
+          "[playerone][switch][unit][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_switch_value(0) == 40.0);
+
+    sdk.temperature = -300.0;  // the cable is out; the heater still reads 40 with success
+    advance_past_status_ttl(clock);
+    const auto lost_at = clock.now();
+    const int closes = sdk.closes;
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
+    check_lost_on_removal(*driver, sdk, closes, "CCD temperature of -300");
+    clock.advance(std::chrono::seconds(5));
+    CHECK(alpacacore::vendor::playerone::consume_link_lost_at_for_testing(*driver) == lost_at);  // once (rule 3)
+
+    sdk.temperature = 18.5;  // replugged: the next Connect relinks and clears the reason
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    CHECK(driver->get_switch_value(0) == 40.0);
+    driver->set_connected(false);
+}
+
+// Issue #3639: after anything re-enumerates, the SDK answers the pulled camera's id with POA_ERROR_INVALID_ID, which
+// the wrapper maps to NotConnected. That is removal evidence: lost at once, not the cache's fault path.
+// Falsified by: playerone_switch_driver.cpp fetch_status()'s catch rethrowing a NotConnected instead of calling
+// lose_link_locked() (the read throws NotConnected while Connected stays true).
+TEST_CASE("Player One Switch Driver - a NotConnected from a status read is a lost link at once",
+          "[playerone][switch][unit][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+    CHECK(driver->get_switch_value(1) == 70.0);
+
+    sdk.unlisted = true;
+    advance_past_status_ttl(clock);
+    const int closes = sdk.closes;
+    require_alpaca_error([&] { (void)driver->get_switch_value(1); }, AlpacaError::NotConnected);
+    check_lost_on_removal(*driver, sdk, closes, "invalid camera id");
+
+    sdk.unlisted = false;
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// Issue #3639: a heater or fan write that the SDK answers with NotConnected (an invalid camera id after a
+// re-enumeration) loses the link at once, as a read does.
+// Falsified by: playerone_switch_driver.cpp set_switch_value()'s catch rethrowing a NotConnected instead of calling
+// lose_link_locked() (the write throws NotConnected while Connected stays true).
+TEST_CASE("Player One Switch Driver - a NotConnected from a heater write is a lost link at once",
+          "[playerone][switch][unit][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+
+    sdk.unlisted = true;
+    const int closes = sdk.closes;
+    require_alpaca_error([&] { driver->set_switch_value(0, 10.0); }, AlpacaError::NotConnected);
+    check_lost_on_removal(*driver, sdk, closes, "invalid camera id");
+    CHECK(sdk.heater == 40);  // the write never reached the camera
+    sdk.unlisted = false;
+}
+
+// Issue #3639: the device check is asked once at connect. A camera that refuses the temperature read is read without
+// it, so a refusal is never taken for a pulled cable (and its -300 is not looked at either).
+// Falsified by: playerone_switch_driver.cpp fetch_status() reading the temperature when temperature_check_ is false
+// (the refused read makes every status read a failed one), or set_connected() publishing temperature_check_ true
+// whatever temperature_check_usable() said.
+TEST_CASE("Player One Switch Driver - a camera that refuses the temperature read at connect is read without it",
+          "[playerone][switch][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeThermalSdk sdk;
+    sdk.refuse_temperature = true;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const int asked = sdk.temperature_reads;
+    CHECK(asked == 1);  // asked once, at connect
+
+    for (int i = 0; i < 4; ++i) {
+        advance_past_status_ttl(clock);
+        CHECK(driver->get_switch_value(0) == 40.0);
+    }
+    CHECK(sdk.temperature_reads == asked);
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// Issue #3639: a camera that already reads below absolute zero at connect (an uncooled model whose firmware answers the
+// sentinel, or a sick link that still answers heater and fan) keeps its switch: the check is skipped, never taken for
+// a pull at the first refill.
+// Falsified by: playerone_switch_driver.cpp temperature_check_usable() `if (celsius >= kAbsoluteZeroC)` becoming
+// `if (true)` (the first refill reads -300 and loses the link).
+TEST_CASE("Player One Switch Driver - a camera that reads below absolute zero at connect is read without the check",
+          "[playerone][switch][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeThermalSdk sdk;
+    sdk.temperature = -300.0;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(sdk.temperature_reads == 1);  // asked once, at connect
+
+    for (int i = 0; i < 4; ++i) {
+        advance_past_status_ttl(clock);
+        CHECK(driver->get_switch_value(0) == 40.0);
+    }
+    CHECK(sdk.temperature_reads == 1);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// Issue #3639, the production adapter: the switch reaches the temperature through the camera SDK seam
+// (ThermalSdkOverCameraSdk), on the camera it bound, so a pulled cooled camera is found through FakePlayerOneSDK too.
+// Falsified by: playerone_switch_driver.cpp ThermalSdkOverCameraSdk::get_temperature_c() not forwarding to the camera
+// SDK (returning a constant: the -300 is never seen and the switch stays Connected).
+TEST_CASE("Player One Switch Driver - a pulled camera is found through the camera SDK seam",
+          "[playerone][switch][unit][fakesdk][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;
+    FakePlayerOneSDK sdk;
+    add_cooled_camera(sdk, 18, "Uranus-C Pro", "POA-18");
+    auto driver =
+        alpacacore::vendor::playerone::create_playerone_switch(0, alpacacore::util::kAutoThermalCamera, "", sdk, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_switch_value(0) == 0.0);
+
+    sdk.set_temperature(-300.0);
+    advance_past_status_ttl(clock);
+    require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().find("Player One camera POA-18 was removed") != std::string::npos);
+    CHECK(sdk.open_refs(18) == 0);  // the switch closed its own open
+    CHECK_FALSE(sdk.operation_after_close());
 }

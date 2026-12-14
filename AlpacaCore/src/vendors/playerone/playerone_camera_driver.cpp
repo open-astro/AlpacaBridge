@@ -275,8 +275,11 @@ public:
                 session_.disconnect_and_join();
             }
         } else if (!link_.reason().empty()) {
-            // A relink after a loss: the failed body is joined before the open it may still use is closed.
+            // A relink after a loss: the failed body is joined before the open it may still use is closed, and so is
+            // the lost session's pulse timer, whose turn-off on the old id must never reach the new session (#3639).
             session_.disconnect_and_join();
+            pulse_lifecycle_lock.lock();
+            pulse_slot_.cancel_all_and_join();
         }
         std::unique_lock<std::mutex> lock(mutex_);
         // Base gates BEFORE the idempotency check: a sync disconnect during an
@@ -645,8 +648,11 @@ public:
                                   AlpacaError::PropertyNotImplemented);
         }
         try {
-            return sdk_.get_egain(camera_info_.camera_id);
-        } catch (const std::exception&) {
+            return on_camera_locked([this](int id) { return sdk_.get_egain(id); });
+        } catch (const std::exception& e) {
+            if (util::is_link_loss(e)) {
+                throw;  // the camera is gone (#3639), not an EGAIN the model lacks
+            }
             throw AlpacaException("ElectronsPerADU could not be read from this Player One camera",
                                   AlpacaError::PropertyNotImplemented);
         }
@@ -708,7 +714,7 @@ public:
             throw AlpacaException("Gain out of range", AlpacaError::InvalidValue);
         }
         ensure_not_exposing_locked();  // M15 — sensor register, rejected mid-exposure
-        sdk_.set_config_int(camera_info_.camera_id, /*config_id=*/1, static_cast<long>(gain), false);  // POA_GAIN
+        on_camera_locked([&](int id) { sdk_.set_config_int(id, /*config_id=*/1, static_cast<long>(gain), false); });
     }
     int get_gain_max() const override {
         ensure_connected();
@@ -810,7 +816,7 @@ public:
         if (!caps_.has_offset) {
             throw AlpacaException("Offset not supported", AlpacaError::PropertyNotImplemented);
         }
-        return static_cast<int>(sdk_.get_config_int(camera_info_.camera_id, /*config_id=*/7));  // POA_OFFSET
+        return static_cast<int>(on_camera_locked([this](int id) { return sdk_.get_config_int(id, /*config_id=*/7); }));
     }
     void set_offset(int offset) override {
         ensure_connected();
@@ -826,7 +832,7 @@ public:
             throw AlpacaException("Offset out of range", AlpacaError::InvalidValue);
         }
         ensure_not_exposing_locked();  // M15 — sensor register, rejected mid-exposure
-        sdk_.set_config_int(camera_info_.camera_id, /*config_id=*/7, static_cast<long>(offset), false);  // POA_OFFSET
+        on_camera_locked([&](int id) { sdk_.set_config_int(id, /*config_id=*/7, static_cast<long>(offset), false); });
     }
     int get_offset_max() const override {
         ensure_connected();
@@ -954,17 +960,19 @@ public:
             if (state != CameraState::Exposing && state != CameraState::Download) {
                 return;  // nothing runs
             }
-            if (state == CameraState::Download || (sdk_exposure_started_ && sdk_.image_ready(camera_info_.camera_id))) {
+            // A NotConnected from these calls is a lost link (on_camera_locked, #3639): the loss fails the exposure.
+            const auto ready = [this] { return on_camera_locked([this](int id) { return sdk_.image_ready(id); }); };
+            if (state == CameraState::Download || (sdk_exposure_started_ && ready())) {
                 throw AlpacaException("AbortExposure is not possible while the image is being downloaded",
                                       AlpacaError::InvalidOperation);
             }
             if (sdk_exposure_started_) {
                 session_.set_stopping(true);  // a download the stop breaks is not a failure (#1745)
                 try {
-                    sdk_.stop_exposure(camera_info_.camera_id);
+                    on_camera_locked([this](int id) { sdk_.stop_exposure(id); });
                 } catch (...) {
-                    session_.set_stopping(false);  // the exposure runs on
-                    if (sdk_.image_ready(camera_info_.camera_id)) {
+                    session_.set_stopping(false);  // the exposure runs on, or the loss failed it
+                    if (ready()) {
                         throw AlpacaException("AbortExposure is no longer possible because image readout has begun",
                                               AlpacaError::InvalidOperation);
                     }
@@ -1017,19 +1025,22 @@ public:
                 throw AlpacaException("A pulse guide is already in progress", AlpacaError::InvalidOperation);
             }
         }
+        util::LostLinkLatch::Word pulse_word{};  // the session this pulse belongs to (#3639)
         const int pulse_camera_id = [&] {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!camera_info_valid_ || camera_info_.camera_id < 0) {
                 throw AlpacaException("Camera ID not available", AlpacaError::NotConnected);
             }
             const int id = camera_info_.camera_id;
-            sdk_.pulse_guide_on(id, dir);
+            pulse_word = link_.load();
+            pulse_link_ = pulse_word;  // the running pulse's session, for the Disconnect's retried turn-off
+            on_camera_locked([&](int camera_id) { sdk_.pulse_guide_on(camera_id, dir); });
             pulse_guide_failure_.clear();
             active_pulse_direction_ = dir;
             pulse_guiding_.store(true);
             return id;
         }();
-        auto pulse_task = [this, pulse_camera_id, dir, duration](util::OperationContext& ctx) {
+        auto pulse_task = [this, pulse_camera_id, pulse_word, dir, duration](util::OperationContext& ctx) {
             // A cancel (disconnect, destruction) ends the wait early and the pulse still turns off.
             static_cast<void>(ctx.wait_for(std::chrono::milliseconds(duration)));
             try {
@@ -1039,8 +1050,11 @@ public:
                 pulse_guide_failure_.clear();
                 active_pulse_direction_.reset();
             } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("PlayerOne", "pulse_guide_off failed: " + std::string(e.what()));
                 std::lock_guard<std::mutex> state_lock(mutex_);
+                if (end_pulse_on_loss_locked(e, pulse_word)) {
+                    return;
+                }
+                ALPACA_LOG_WARN("PlayerOne", "pulse_guide_off failed: " + std::string(e.what()));
                 pulse_guide_failure_ = std::string("Player One pulse guide could not be stopped: ") + e.what();
             } catch (...) {
                 ALPACA_LOG_WARN("PlayerOne", "pulse_guide_off threw a non-standard exception");
@@ -1055,6 +1069,9 @@ public:
                 sdk_.pulse_guide_off(pulse_camera_id, dir);
             } catch (const std::exception& off_error) {
                 std::lock_guard<std::mutex> lock(mutex_);
+                if (end_pulse_on_loss_locked(off_error, pulse_word)) {
+                    link_.throw_not_connected("Camera not connected");  // the camera is gone (#3639)
+                }
                 pulse_guide_failure_ = std::string("Player One pulse guide could not be stopped: ") + off_error.what();
                 throw AlpacaException(
                     "Player One pulse timer could not start and the guide output could not be "
@@ -1100,6 +1117,8 @@ public:
         bool dirty_format = false;
         bool dirty_roi = false;
         PlayerOneImageFormat active_format = PlayerOneImageFormat::Raw16;
+        util::LostLinkLatch::Word
+            body_link{};  // the session the body runs on: its removal evidence loses only that one
         // Decision 0020 rule 9: reserved under mutex_ with the settings snapshot, so a gain/offset/geometry write
         // cannot slip in before session_.start() has published Exposing (M15). A refused or throwing start releases
         // it; an exposure running or starting refuses the reservation with InvalidOperation.
@@ -1113,6 +1132,10 @@ public:
             if (!exposure_stop_error.empty()) {
                 throw AlpacaException(exposure_stop_error, AlpacaError::DriverException);
             }
+            if (!link_.is_open()) {
+                link_.throw_not_connected("Camera not connected");  // that stop found the camera gone (#3639)
+            }
+            body_link = link_.load();
             id = camera_info_.camera_id;
             active_bin = bin_;
             active_start_x = start_x_;
@@ -1126,8 +1149,9 @@ public:
             active_format = active_format_;
         }
 
-        auto body = [this, id, exposure_us_long, active_bin, active_start_x, active_start_y, active_num_x, active_num_y,
-                     sensor_width, sensor_height, dirty_format, dirty_roi, active_format](util::CaptureControl& c) {
+        auto body = [this, body_link, id, exposure_us_long, active_bin, active_start_x, active_start_y, active_num_x,
+                     active_num_y, sensor_width, sensor_height, dirty_format, dirty_roi,
+                     active_format](util::CaptureControl& c) {
             auto& sdk = sdk_;
             const auto cancelled = [&c] { return c.stop_reason() != util::StopReason::None; };
             // A body that ends early leaves the SDK exposure running: a failure, or a cancel (the watchdog, or a
@@ -1273,6 +1297,9 @@ public:
                             break;
                         }
                     } catch (const std::exception& e) {
+                        if (util::is_link_loss(e)) {
+                            throw;  // removal evidence (#3639): the catch below loses the link
+                        }
                         readiness_failure = std::string("Player One readiness check failed: ") + e.what();
                         ALPACA_LOG_WARN("PlayerOne", std::string("image_ready failed: ") + e.what());
                         break;
@@ -1312,6 +1339,17 @@ public:
                 if (cancelled()) {
                     ALPACA_LOG_DEBUG("PlayerOne", "Exposure body cancelled: " + std::string(e.what()));
                     return;
+                }
+                if (util::is_link_loss(e)) {
+                    // Decision 0009 rule 2a (#3639): a NotConnected from the body's own SDK call (the camera's id
+                    // forgotten after a re-enumeration, or a removal code) is a lost link at once. The body is still
+                    // running, so the open stays until the next Connect or Disconnect, and the body's own throw
+                    // fails the exposure.
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (link_.mark_lost(body_link, e.what(), clock_.now())) {
+                        ALPACA_LOG_WARN("PlayerOne", "Camera " + camera_info_.serial_number + " lost: " + e.what());
+                    }
+                    throw;
                 }
                 ALPACA_LOG_WARN("PlayerOne", "Exposure failed: " + std::string(e.what()));
                 throw;
@@ -1392,6 +1430,9 @@ private:
     mutable std::atomic<bool> pulse_guiding_{false};
     std::string pulse_guide_failure_;
     std::optional<PlayerOneGuideDirection> active_pulse_direction_;
+    // Under mutex_: the link word the running pulse began on, so a turn-off that meets a gone camera loses only that
+    // session (#3639).
+    util::LostLinkLatch::Word pulse_link_{};
     std::mutex pulse_guide_lifecycle_mutex_;
     util::OperationGeneration pulse_generation_;
     util::AsyncOperation pulse_slot_;  // the pulse-off timer body; destroyed (joined) before the members it uses
@@ -1445,13 +1486,22 @@ private:
     // wait. Must NOT be called with mutex_ already held (non-recursive).
     //
     // Decision 0009 rule 2a: NotConnected from the call (the wrapper's POA_ERROR_NOT_OPENED, DEVICE_NOT_FOUND or
-    // ACCESS_DENIED, or the -300 temperature sentinel) is a lost link at once (issue #3254).
+    // ACCESS_DENIED, POA_ERROR_INVALID_ID once anything re-enumerated (issue #3639), or the -300 temperature
+    // sentinel) is a lost link at once (issue #3254).
     template <typename Fn>
     auto with_camera(Fn&& fn) const -> decltype(fn(0)) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!link_.is_open() || !camera_info_valid_ || camera_info_.camera_id < 0) {
             link_.throw_not_connected("Camera ID not available");
         }
+        return on_camera_locked(std::forward<Fn>(fn));
+    }
+
+    // with_camera() for a caller that already holds mutex_ and has checked the open: runs fn(camera_id), and a
+    // NotConnected from it is a lost link at once (decision 0009 rule 2a, issues #3254 and #3639), thrown as
+    // NotConnected with the loss reason.
+    template <typename Fn>
+    auto on_camera_locked(Fn&& fn) const -> decltype(fn(0)) {
         const auto captured = link_.load();
         try {
             return fn(camera_info_.camera_id);
@@ -1578,6 +1628,23 @@ private:
         sdk_exposure_started_ = false;
     }
 
+    // Requires mutex_. A pulse turn-off that met removal evidence (NotConnected, #3639): the session the pulse began on
+    // (`word`) is lost (decision 0009 rule 2a) and the pulse ends, with no failure kept, since a lost camera has no
+    // guide output left to stop. A pulse of an older session than the running one changes nothing of the running
+    // pulse. Returns false, changing nothing, for any other failure.
+    bool end_pulse_on_loss_locked(const std::exception& e, util::LostLinkLatch::Word word) {
+        if (!util::is_link_loss(e)) {
+            return false;
+        }
+        note_loss_locked(word, e.what());
+        if (word == pulse_link_) {
+            pulse_guiding_.store(false);
+            pulse_guide_failure_.clear();
+            active_pulse_direction_.reset();
+        }
+        return true;
+    }
+
     // Stops the SDK exposure a body started and returns the error ("" on success). The body is joined
     // separately (session_.abort() / disconnect_and_join()).
     std::string stop_sdk_exposure() {
@@ -1593,10 +1660,18 @@ private:
             return {};
         }
         std::string stop_error;
+        const auto captured = link_.load();
         try {
             sdk_.stop_exposure(camera_info_.camera_id);
             sdk_exposure_started_ = false;
         } catch (const std::exception& e) {
+            if (util::is_link_loss(e)) {
+                // The camera is gone (decision 0009 rule 2a, #3639): no exposure is left to stop, and the Disconnect
+                // completes (rule 4). The loss fails the exposure in flight.
+                note_loss_locked(captured, e.what());
+                sdk_exposure_started_ = false;
+                return {};
+            }
             stop_error = "Player One could not stop the camera exposure: " + std::string(e.what());
             ALPACA_LOG_WARN("PlayerOne", stop_error);
         } catch (...) {
@@ -1625,6 +1700,10 @@ private:
             sdk_.pulse_guide_off(camera_id, *direction);
         } catch (const std::exception& e) {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (end_pulse_on_loss_locked(e, pulse_link_)) {
+                reset_exposure_state_locked();
+                return;  // a lost camera has no guide output left to stop: the Disconnect completes (rule 4)
+            }
             pulse_guide_failure_ = std::string("Player One pulse guide could not be stopped: ") + e.what();
             throw AlpacaException(
                 "Player One pulse guide could not be stopped; keep the camera connected and "
