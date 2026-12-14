@@ -326,7 +326,7 @@ public:
             // the copy or the log did.
             try {
                 (void)latch_loss(util::serial_link_unplugged_text());
-            } catch (...) {
+            } catch (...) {  // NOLINT(bugprone-empty-catch): lost_ is set below
             }
             lost_.store(true);
             release_pending_.store(true);

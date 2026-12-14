@@ -621,7 +621,7 @@ private:
             }
             connected_ = false;
             close_port_locked();
-        } catch (...) {
+        } catch (...) {  // NOLINT(bugprone-empty-catch): the loss is already latched
             // The link's own verdict is latched; a failed stamp or log must not escape a noexcept getter.
         }
     }
@@ -645,7 +645,7 @@ private:
             }
             connected_ = false;
             close_port_locked();
-        } catch (...) {
+        } catch (...) {  // NOLINT(bugprone-empty-catch): the next free getter releases it
         }
     }
 

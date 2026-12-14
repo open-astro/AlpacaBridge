@@ -718,7 +718,7 @@ private:
             ALPACA_LOG_ERROR(
                 "Gemini", "Flat panel link lost on " + config_.serial_port + ": " + link_.fault() + " (port released)");
             if (connected_) disconnect_locked();
-        } catch (...) {
+        } catch (...) {  // NOLINT(bugprone-empty-catch): the loss is already latched
             // The verdict is already latched: Connected reads false whatever the stamp or the log did.
         }
     }
@@ -730,7 +730,7 @@ private:
         try {
             std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
             if (lock.owns_lock() && connected_ && link_.lost()) disconnect_locked();
-        } catch (...) {
+        } catch (...) {  // NOLINT(bugprone-empty-catch): the next free getter releases it
         }
     }
 

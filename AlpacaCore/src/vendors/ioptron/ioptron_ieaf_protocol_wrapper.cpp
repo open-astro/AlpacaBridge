@@ -471,7 +471,7 @@ private:
             set_fault(reason);
             link_lost_.store(true);
             disconnect_locked();
-        } catch (...) {
+        } catch (...) {  // NOLINT(bugprone-empty-catch): the loss is already latched
             // The verdict is already latched in link_: Connected reads false whatever the log or the lock did.
         }
     }

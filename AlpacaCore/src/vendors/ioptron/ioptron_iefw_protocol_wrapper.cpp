@@ -476,7 +476,7 @@ private:
             // Re-checked under the lock: a loss handler, a Connect or a Disconnect since the latch owns it now.
             if (!connected_ || !link_.lost() || link_lost_.load()) return;
             lose_link_locked(link_.fault());
-        } catch (...) {
+        } catch (...) {  // NOLINT(bugprone-empty-catch): the loss is already latched
             // The verdict is already latched in link_: Connected reads false whatever the log or the lock did.
         }
     }
