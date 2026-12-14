@@ -74,6 +74,8 @@ struct Rig {
 
     explicit Rig(int response_timeout_ms = 250) {
         driver = alpacacore::vendor::zwo::create_zwo_telescope(0, endpoint(mount.port(), response_timeout_ms), clock);
+        // Every case runs on cap_spawn(), installed before the connect as the seam requires. A case that swaps in
+        // another factory must restore cap_spawn() afterwards, or tick() silently loses its live-cap count.
         alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*driver, cap_spawn());
     }
     // The cap's thread factory: a plain std::thread that counts its body in live_caps from before the thread starts
