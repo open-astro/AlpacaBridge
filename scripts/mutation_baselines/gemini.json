@@ -1,36 +1,6 @@
 [
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
-    "at": 47,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(focuser));",
-    "identity": [
-      1,
-      5,
-      0,
-      36,
-      "((void)(catalog), (void)(std::move(focuser)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
-    "at": 69,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(panel));",
-    "identity": [
-      1,
-      5,
-      0,
-      34,
-      "((void)(catalog), (void)(std::move(panel)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
     "at": 90,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add_usb_serial_identity(",
@@ -1201,21 +1171,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
-    "at": 43,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "identity": [
-      1,
-      5,
-      0,
-      35,
-      "((void)(catalog), (void)(std::move(schema)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
     "at": 49,
     "mutator": "cxx_remove_void_call",
     "line": "add_schema(catalog, DeviceType::Focuser, \"Gemini Focuser\", gemini_focuser_fields());",
@@ -1605,21 +1560,6 @@
     "reason": "Every writable switch has minimum zero. For every validated finite write value, replacing subtraction of zero with addition of zero leaves the rounded command unchanged."
   },
   {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
-    "at": 86,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(hub));",
-    "identity": [
-      1,
-      5,
-      0,
-      32,
-      "((void)(catalog), (void)(std::move(hub)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the hub registration makes 'Builtin catalog - Gemini PDH connects to the configured hub index' fail on native arm64 before the fake hub can be connected."
-  },
-  {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
     "at": 89,
     "mutator": "cxx_remove_void_call",
@@ -1678,36 +1618,6 @@
     ],
     "classification": "equivalent",
     "reason": "The explicit factory supplies a port with auto_detect_index left at minus one. The indexed factory supplies an index with an empty port, so the empty-port predicate does not distinguish any constructible configuration."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 475,
-    "mutator": "cxx_remove_void_call",
-    "line": "cover_op_.set_spawn_for_testing(",
-    "identity": [
-      1,
-      13,
-      1,
-      97,
-      "((void)(cover_op_), (void)([spawn](std::function<void()> body) { return spawn(\"cover\", std::move(body)); }))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the cover spawn hook fails 'Gemini Flat Panel Slots - a cover start the OS refuses rolls back and the next start runs' on native arm64."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 477,
-    "mutator": "cxx_remove_void_call",
-    "line": "calibrator_op_.set_spawn_for_testing(",
-    "identity": [
-      1,
-      13,
-      1,
-      102,
-      "((void)(calibrator_op_), (void)([spawn](std::function<void()> body) { return spawn(\"calibrator\", std::move(body)); }))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the calibrator spawn hook fails 'Gemini Flat Panel Slots - a calibrator start the OS refuses takes its command back' on native arm64."
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",

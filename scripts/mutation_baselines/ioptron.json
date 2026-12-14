@@ -1,30 +1,6 @@
 [
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
-    "at": 209,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(factory));",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
-    "at": 214,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(iguider));",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron registers iGuider and rejects an invalid capture path\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
-    "at": 223,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(ifr));",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
     "at": 229,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add_usb_serial_identity({{\"ioptron\", DeviceType::Telescope}, io::ioptron_mount_usb_tokens(), {}});",
@@ -336,14 +312,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
-    "at": 104,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
     "at": 110,
     "mutator": "cxx_remove_void_call",
     "line": "add_schema(catalog, DeviceType::Telescope, \"iOptron Mount\", kIoptronBuildOption, ioptron_telescope_fields(),",
@@ -381,22 +349,6 @@
     "line": "add_schema(catalog, DeviceType::Camera, \"iOptron iCAM Camera\", kIoptronCameraBuildOption, ioptron_camera_fields());",
     "classification": "misreport",
     "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
-    "at": 129,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(iguider));",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing the iGuider schema fails the existing catalog normalizer case: the invalid path loses its specific rejection and /dev/video0 is rejected."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
-    "at": 145,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(ifr));",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
@@ -1525,22 +1477,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 159,
-    "mutator": "cxx_remove_void_call",
-    "line": "stream_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Verified by exact ARM64 replay. Removing the worker spawn override lets the rejected spawn test connect successfully."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 163,
-    "mutator": "cxx_remove_void_call",
-    "line": "session_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Mull's IR mutant at this location removes a std::function destructor call on the moved-from argument (normal or exception-cleanup path; disassembly of the Mull binary), and every clone still calls CaptureSession::set_spawn_for_testing(). Removing the forwarding call by hand on arm64 fails the existing case: the refusing spawn never reaches the session and StartExposure succeeds."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
     "at": 169,
     "mutator": "cxx_remove_void_call",
     "line": "shutdown_connection();",
@@ -1739,7 +1675,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "dynamic_cast<IGuiderCameraDriver&>(camera).set_stream_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Verified by exact ARM64 replay. Omitting the test seam forwarding prevents the worker-spawn failure test from injecting its failure."
+    "reason": "The IR also has a __cxa_bad_cast variant. Omitting the stream spawn forwarder by hand prevents the injection in 'iOptron iGuider closes the streaming handle when its worker cannot start and accepts a retry'."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
@@ -1747,7 +1683,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "dynamic_cast<IGuiderCameraDriver&>(camera).set_exposure_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Mull's IR mutant at this location removes a std::function destructor call (the moved-from argument, on the normal or the exception-cleanup path; disassembly of the Mull binary), and every clone still calls set_exposure_spawn_for_testing(). Removing the forwarding call by hand on arm64 fails the existing case: the refusing spawn is never installed and StartExposure succeeds."
+    "reason": "The IR also has a __cxa_bad_cast variant. Removing the exposure spawn forwarder by hand fails 'iOptron iGuider Camera Driver - an exposure whose body cannot start leaves the camera idle and usable'."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
@@ -2624,14 +2560,6 @@
     "line": "setsockopt(socket_fd_, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));",
     "classification": "equivalent",
     "reason": "util::connect_tcp() already sets TCP_NODELAY on the socket it returns (tcp_connect.h:232), so dropping the wrapper's second setsockopt leaves the option on."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1373,
-    "mutator": "cxx_remove_void_call",
-    "line": "pimpl_->set_send_fault(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron lands an on-target GOTO when its optional settle trim cannot be sent on a healthy link'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
@@ -5734,19 +5662,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 4735,
-    "mutator": "cxx_remove_void_call",
-    "line": "slew_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the slew_.set_spawn_for_testing call by hand fails 'iOptron slot - a refused slew thread throws and Slewing still reports the earlier failure' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 4738,
     "mutator": "cxx_remove_void_call",
     "line": "zero_search_watchdog_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Removing the zero_search_watchdog_.set_spawn_for_testing call by hand fails 'iOptron zero search - a FindHome whose bound cannot start stops the search and throws' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
+    "reason": "Removing the zero_search_watchdog_.set_spawn_for_testing call by hand fails 'iOptron zero search - a FindHome whose bound cannot start stops the search and throws' on ARM64 (the seam it forwards is never installed)."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -5754,7 +5674,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "stop_verify_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Removing the stop_verify_.set_spawn_for_testing call by hand fails 'iOptron AbortSlew keeps a refused stop verifier visible to Slewing until reconnect' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
+    "reason": "Removing the stop_verify_.set_spawn_for_testing call by hand fails 'iOptron AbortSlew keeps a refused stop verifier visible to Slewing until reconnect' on ARM64 (the seam it forwards is never installed)."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -5762,7 +5682,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "motion_bound_watchdog_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Removing the motion_bound_watchdog_.set_spawn_for_testing call by hand fails 'iOptron motion bound - an async GOTO still slewing at its deadline is stopped with no client polling' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
+    "reason": "Removing the motion_bound_watchdog_.set_spawn_for_testing call by hand fails 'iOptron motion bound - an async GOTO still slewing at its deadline is stopped with no client polling' on ARM64 (the seam it forwards is never installed)."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -5770,15 +5690,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "clock_sync_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Removing the clock_sync_.set_spawn_for_testing call by hand fails 'iOptron host clock resynchronization retries the next event after a refused worker start' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 4760,
-    "mutator": "cxx_remove_void_call",
-    "line": "polled_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the polled_.set_spawn_for_testing call by hand fails 'iOptron Connect releases the mount when the state poll thread cannot start' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
+    "reason": "Removing the clock_sync_.set_spawn_for_testing call by hand fails 'iOptron host clock resynchronization retries the next event after a refused worker start' on ARM64 (the seam it forwards is never installed)."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -5786,7 +5698,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "void start_clock_sync_for_testing() { start_clock_sync(); }",
     "classification": "misreport",
-    "reason": "Emptying start_clock_sync_for_testing() by hand fails 'iOptron Telescope Driver - a second clock-sync start supersedes a body blocked in the first'; Mull's executed mutant passes it (checked on the Mull binary): start_clock_sync() takes a by-value std::string with a default argument, the same temporary-destructor misreport class."
+    "reason": "Emptying start_clock_sync_for_testing() by hand fails 'iOptron Telescope Driver - a second clock-sync start supersedes a body blocked in the first'. The IR also has a default string constructor variant."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -5928,51 +5840,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5355,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_slew_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the set_slew_spawn_for_testing forwarder call by hand fails 'iOptron slot - a refused slew thread throws and Slewing still reports the earlier failure' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5362,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_zero_search_watchdog_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the set_zero_search_watchdog_spawn_for_testing forwarder call by hand fails 'iOptron zero search - a FindHome whose bound cannot start stops the search and throws' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5369,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_stop_verify_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the set_stop_verify_spawn_for_testing forwarder call by hand fails 'iOptron AbortSlew keeps a refused stop verifier visible to Slewing until reconnect' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5376,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_motion_bound_watchdog_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the set_motion_bound_watchdog_spawn_for_testing forwarder call by hand fails 'iOptron motion bound - an async GOTO still slewing at its deadline is stopped with no client polling' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5388,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_jog_floor_check_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Removing the set_jog_floor_check_hook_for_testing forwarder call by hand fails 'iOptron MoveAxis - a cap body superseded before its floor check leaves the baseline to the renewal' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 5413,
     "mutator": "cxx_remove_void_call",
     "line": "dynamic_cast<iOptronTelescopeDriver&>(driver).set_clock_sync_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Removing the set_clock_sync_spawn_for_testing forwarder call by hand fails 'iOptron host clock resynchronization retries the next event after a refused worker start' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
+    "reason": "Removing the set_clock_sync_spawn_for_testing forwarder call by hand fails 'iOptron host clock resynchronization retries the next event after a refused worker start' on ARM64 (the seam it forwards is never installed). The IR also has a __cxa_bad_cast variant."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -5980,71 +5852,7 @@
     "mutator": "cxx_remove_void_call",
     "line": "dynamic_cast<iOptronTelescopeDriver&>(driver).set_state_poll_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "Removing the set_state_poll_spawn_for_testing forwarder call by hand fails 'iOptron Connect releases the mount when the state poll thread cannot start' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5439,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_clock_sync_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Removing the set_clock_sync_hook_for_testing forwarder call by hand fails 'iOptron Telescope Driver - a clock-sync body that throws is kept until the next start' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5445,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_clock_sync_utc_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Removing the set_clock_sync_utc_hook_for_testing forwarder call by hand fails 'iOptron Telescope Driver - an untrusted host clock leaves the mount clock alone at connect' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5458,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_host_utc_source_for_testing(std::move(source));",
-    "classification": "misreport",
-    "reason": "Removing the set_host_utc_source_for_testing forwarder call by hand fails 'iOptron Telescope Driver - a host clock step after an untrusted connect re-syncs the mount clock' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5464,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_clock_sync_resync_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Removing the set_clock_sync_resync_hook_for_testing forwarder call by hand fails 'iOptron Telescope Driver - a MoveAxis that starts after the re-sync's motion wait gets no clock write' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5470,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_connected_entry_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Removing the set_connected_entry_hook_for_testing forwarder call by hand fails 'iOptron Telescope Driver - a host clock change during a held set_connected() re-syncs as that call returns' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5476,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_host_clock_busy_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Removing the set_host_clock_busy_hook_for_testing forwarder call by hand fails 'iOptron host clock re-sync - a change whose lock try fails as set_connected() returns is not lost' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5482,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_connected_exit_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Removing the set_connected_exit_hook_for_testing forwarder call by hand fails 'iOptron host clock re-sync - a change stored just before set_connected() lets go is not lost' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5488,
-    "mutator": "cxx_remove_void_call",
-    "line": "ioptron->set_clock_sync_before_utc_exchange_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "Removing the set_clock_sync_before_utc_exchange_hook_for_testing forwarder call by hand fails 'iOptron host clock re-sync - a client UTCDate write while the re-sync's UTC write waits out a GOTO wins' on ARM64 (the seam it forwards is never installed); Mull's executed mutant passes that case (checked on the Mull binary): the call takes a by-value std::function, the Mull 0.39.1 misreport class."
+    "reason": "Removing the set_state_poll_spawn_for_testing forwarder call by hand fails 'iOptron Connect releases the mount when the state poll thread cannot start' on ARM64 (the seam it forwards is never installed). The IR also has a __cxa_bad_cast variant."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",

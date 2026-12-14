@@ -505,14 +505,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
-    "at": 1281,
-    "mutator": "cxx_remove_void_call",
-    "line": "pulse_slot_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails 'a PulseGuide whose drain cannot start changes nothing' (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
     "at": 1443,
     "mutator": "cxx_remove_void_call",
     "line": "session_.fail(reason);  // a no-op when nothing is exposing; the body then ends on its next check",
@@ -830,30 +822,6 @@
     "line": "validate_frame_storage(buffer, eff_width, eff_height, config.image_type);",
     "classification": "equivalent",
     "reason": "the body sizes the buffer from the same FrameConfig, and build_frame_image refuses a short one"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/svbony/svbony_camera_driver.cpp",
-    "at": 1998,
-    "mutator": "cxx_remove_void_call",
-    "line": "svbony->set_pulse_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails 'a PulseGuide whose drain cannot start changes nothing' (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/svbony/svbony_catalog.cpp",
-    "at": 30,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(factory));",
-    "classification": "misreport",
-    "reason": "catalog registration: the same edit by hand fails the Builtin catalog SVBONY factory case (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/svbony/svbony_schema.cpp",
-    "at": 28,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "schema registration: the same edit by hand fails the Builtin catalog SVBONY schema case (#2959)"
   },
   {
     "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
@@ -1638,14 +1606,6 @@
     "line": "throw_on_error(SVBStartVideoCapture(camera_id), \"SVBStartVideoCapture\");",
     "classification": "misreport",
     "reason": "killed by 'SVBONY C API - a failed capture start or stop or auto save raises the SDK error' (SVBStartVideoCapture) in alpacacore_svbony_c_api_tests, which the job does not run"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",
-    "at": 497,
-    "mutator": "cxx_remove_void_call",
-    "line": "throw_on_error(SVBStopVideoCapture(camera_id), \"SVBStopVideoCapture\");",
-    "classification": "misreport",
-    "reason": "killed by 'SVBONY C API - a failed capture start or stop or auto save raises the SDK error' (SVBStopVideoCapture) in alpacacore_svbony_c_api_tests, which the job does not run"
   },
   {
     "file": "AlpacaCore/src/vendors/svbony/svbony_sdk_wrapper.cpp",

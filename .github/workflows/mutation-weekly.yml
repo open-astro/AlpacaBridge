@@ -987,7 +987,7 @@ jobs:
           sudo apt-get update
           # shellcheck disable=SC2086 # PACKAGES is a word list
           sudo apt-get install -y --no-install-recommends \
-            "mull=${MULL_VERSION}" "mull-18=${MULL_VERSION}" clang-18 \
+            "mull=${MULL_VERSION}" "mull-18=${MULL_VERSION}" clang-18 llvm-18-dev \
             cmake ninja-build pkg-config catch2 \
             libusb-1.0-0-dev libudev-dev libsystemd-dev libgpiod-dev \
             nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev ${PACKAGES}
@@ -1035,6 +1035,12 @@ jobs:
         # driver's sources, and only the shard's ranges when it has some.
         # The -Wno-error flags: clang 18 with the other vendors off flags unused constants under -Werror.
         run: |
+          # Both passes run at pipeline start. Mark shared cleanup locations before Mull.
+          cleanup="${RUNNER_TEMP}/mull-cleanup.so"
+          clang++-18 -std=c++17 -fPIC -shared -fno-rtti -I/usr/lib/llvm-18/include \
+            .github/scripts/mull-cleanup.cpp -o "${cleanup}"
+          plugins=("-fpass-plugin=${cleanup}" -fpass-plugin=/usr/lib/mull-ir-frontend-18)
+          .github/scripts/test-mull-cleanup.sh "${plugins[@]}"
           scope="${SCOPE:-vendors/${VENDOR}/}"
           printf 'mutators: [cxx_all]\nincludePaths: ["%s"]\ntimeout: %s\n' "${scope}" "${MUTANT_TIMEOUT_MS}" > "${RUNNER_TEMP}/mull.yml"
           if [ -n "${RANGES}" ]; then
@@ -1059,7 +1065,7 @@ jobs:
           CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "${vendor_options[@]}" \
             -DALPACACORE_BUILD_TESTS=ON \
-            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field${stdlib_test_flags}"
+            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line ${plugins[*]} -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field${stdlib_test_flags}"
           ninja -C AlpacaCore/build-mull "${TEST_TARGET:-alpacacore_tests}"
 
       - name: Run Mull

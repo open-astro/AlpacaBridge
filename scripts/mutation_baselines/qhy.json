@@ -136,36 +136,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
-    "at": 50,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(camera));",
-    "identity": [
-      1,
-      5,
-      0,
-      35,
-      "((void)(catalog), (void)(std::move(camera)))"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay omitted registration of the camera factory. The existing builtin catalog test failed because the QHY camera factory was unavailable."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
-    "at": 81,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(wheel));",
-    "identity": [
-      1,
-      5,
-      0,
-      34,
-      "((void)(catalog), (void)(std::move(wheel)))"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay omitted registration of the filter wheel factory. The existing builtin catalog test failed when checking the integrated wheel registration."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
     "at": 105,
     "mutator": "cxx_remove_void_call",
     "line": "catalog.add_usb_serial_identity({DeviceKey{\"qhy\", DeviceType::Focuser}, vendor::qhy::qfocuser_usb_tokens(), {}});",
@@ -178,21 +148,6 @@
     ],
     "classification": "misreport",
     "reason": "The ARM64 replay omitted USB identity registration. The builtin catalog test failed because the Q-Focuser serial identity was missing."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_schema.cpp",
-    "at": 55,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "identity": [
-      1,
-      5,
-      0,
-      35,
-      "((void)(catalog), (void)(std::move(schema)))"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 source replay omitted the schema registration call. The builtin catalog QHY schema test failed because the expected schema was missing."
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_schema.cpp",
@@ -298,21 +253,6 @@
     ],
     "classification": "misreport",
     "reason": "The direct removal fails the existing Names and focus offsets configurable while disconnected case on ARM64 when the offset readback stays empty."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
-    "at": 302,
-    "mutator": "cxx_remove_void_call",
-    "line": "move_op_.set_spawn_for_testing(std::move(spawn));",
-    "identity": [
-      1,
-      9,
-      0,
-      57,
-      "((void)(move_op_), (void)(std::move(spawn)))"
-    ],
-    "classification": "misreport",
-    "reason": "The direct removal fails the existing a refused move thread keeps Position at the slot it was case on ARM64 because the test spawn refusal is not installed."
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
@@ -1620,22 +1560,6 @@
     ]
   },
   {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
-    "at": 493,
-    "mutator": "cxx_remove_void_call",
-    "line": "cfw3->set_position_read_gap_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The exact ARM64 call removal makes the existing Position disconnect-race test return a position instead of raising NotConnected because its disconnect hook is never installed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
-    "at": 499,
-    "mutator": "cxx_remove_void_call",
-    "line": "cfw3->set_move_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The exact ARM64 call removal makes the existing refused move-thread test launch a real test worker, leaving Position at -1 instead of preserving the settled slot."
-  },
-  {
     "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
     "at": 2152,
     "mutator": "cxx_replace_scalar_call_nz",
@@ -2162,26 +2086,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
-    "at": 1401,
-    "mutator": "cxx_remove_void_call",
-    "line": "pulse_slot_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 refused pulse thread case, which verifies that IsPulseGuiding goes false.",
-    "identity": [
-      1,
-      9,
-      0,
-      60,
-      "((void)(pulse_slot_), (void)(std::move(spawn)))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
     "at": 1404,
     "mutator": "cxx_remove_void_call",
     "line": "telemetry_slot_.set_spawn_for_testing(std::move(spawn));",
     "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 refused telemetry thread case, which checks the telemetry start error while keeping Connected.",
+    "reason": "Removing the telemetry_slot_ spawn setter fails 'QHY Camera Driver - a refused telemetry thread leaves the camera connected' on arm64. It prevents the injected telemetry failure.",
     "identity": [
       1,
       9,
@@ -2218,51 +2127,6 @@
       1,
       100,
       "((void)(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn), (void)(\"QHY\"), (void)(\"SetQHYCCDParam(MANULPWM,0) failed: \" + std::string(e.what())))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
-    "at": 2385,
-    "mutator": "cxx_remove_void_call",
-    "line": "qhy->set_pulse_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 refused pulse thread case. Without the forwarded test hook, the thread starts and the test sees no refusal.",
-    "identity": [
-      1,
-      9,
-      0,
-      59,
-      "((void)(qhy), (void)(std::move(spawn)))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
-    "at": 2391,
-    "mutator": "cxx_remove_void_call",
-    "line": "qhy->set_telemetry_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 refused telemetry thread case. Without the forwarded test hook, there is no telemetry start error.",
-    "identity": [
-      1,
-      9,
-      0,
-      63,
-      "((void)(qhy), (void)(std::move(spawn)))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
-    "at": 2397,
-    "mutator": "cxx_remove_void_call",
-    "line": "qhy->set_readout_mode_io_wait_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 reconnect-to-fewer-readout-modes case, which waits for the forwarded readout-mode I/O hook.",
-    "identity": [
-      1,
-      9,
-      0,
-      72,
-      "((void)(qhy), (void)(std::move(hook)))"
     ]
   },
   {
@@ -2371,21 +2235,6 @@
     ]
   },
   {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
-    "at": 2379,
-    "mutator": "cxx_remove_void_call",
-    "line": "qhy->set_disconnect_stop_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The exact omission fails the ARM64 reserved StartExposure case because Disconnect never reaches the forwarded stop-hook rendezvous.",
-    "identity": [
-      1,
-      9,
-      0,
-      67,
-      "((void)(qhy), (void)(std::move(hook)))"
-    ]
-  },
-  {
     "file": "AlpacaCore/src/vendors/qhy/qhy_qfocuser_protocol_wrapper.cpp",
     "at": 336,
     "mutator": "cxx_remove_void_call",
@@ -2459,14 +2308,6 @@
       38,
       "((void)(modes), (void)(\"Normal\"))"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_catalog.cpp",
-    "at": 101,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(focuser));",
-    "classification": "misreport",
-    "reason": "The omission fails the existing builtin catalog test (alpacacore_tests, 'Builtin catalog - register_builtin_factories makes the QHY devices available only when built'): creating the QHY Q-Focuser through the catalog throws because no factory was registered. Replayed by hand on x86_64: the 'Builtin catalog*' cases fail with the line replaced and pass with it restored."
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
