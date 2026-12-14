@@ -368,6 +368,8 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
     std::atomic<bool> refuse_temperature{false};
     std::atomic<bool> unlisted{false};
     std::atomic<int> temperature_reads{0};
+    // A write the SDK refuses with an ordinary error (POA_ERROR_OPERATION_FAILED: DriverException), not a removal.
+    std::atomic<bool> fail_writes{false};
 
     std::vector<alpacacore::vendor::playerone::PlayerOneCameraInfo> enumerate_cameras() override {
         alpacacore::vendor::playerone::PlayerOneCameraInfo info;
@@ -426,6 +428,10 @@ struct FakeThermalSdk final : alpacacore::vendor::playerone::PlayerOneThermalSdk
     void set_heater_power_percent(int id, int percent) override {
         require_camera(id);
         require_listed("POASetConfig");
+        if (fail_writes) {
+            throw alpacacore::AlpacaException("POASetConfig: operation failed",
+                                              alpacacore::AlpacaError::DriverException);
+        }
         ++busy;
         write_started = true;
         std::this_thread::sleep_for(std::chrono::milliseconds(write_delay_ms.load()));
@@ -1257,6 +1263,30 @@ TEST_CASE("Player One Switch Driver - a NotConnected from a heater write is a lo
     check_lost_on_removal(*driver, sdk, closes, "invalid camera id");
     CHECK(sdk.heater == 40);  // the write never reached the camera
     sdk.unlisted = false;
+}
+
+// Issue #3639: only a NotConnected from a write is removal evidence. A write the SDK refuses with any other error
+// reaches the client as that error, and the switch stays connected with the camera open.
+// Falsified by: playerone_switch_driver.cpp set_switch_value()'s catch losing the link for every AlpacaException, not
+// only a link loss (Connected turns false and the camera is closed).
+TEST_CASE("Player One Switch Driver - a heater write the SDK refuses keeps the link",
+          "[playerone][switch][unit][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    alpacacore::test::FakeTaskClock clock;
+    FakeThermalSdk sdk;
+    auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
+    driver->set_connected(true);
+
+    sdk.fail_writes = true;
+    const int closes = sdk.closes;
+    require_alpaca_error([&] { driver->set_switch_value(0, 10.0); }, AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    CHECK(sdk.closes == closes);
+    CHECK(sdk.heater == 40);
+    sdk.fail_writes = false;
+    CHECK_NOTHROW(driver->set_switch_value(0, 10.0));
+    CHECK(sdk.heater == 10);
+    driver->set_connected(false);
 }
 
 // Issue #3639: the device check is asked once at connect. A camera that refuses the temperature read is read without
