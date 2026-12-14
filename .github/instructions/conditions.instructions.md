@@ -27,5 +27,6 @@ allsky camera by day, or before it has compared two frames) or when there is no 
 - Safe only after every rule has held for `holdOffMinutes` (also after a connect). IsSafe throws NotConnected while
   disconnected; the `status` Action returns the verdict and its reasons.
 - Connect connects every configured source that is not connected (a missing or failing source fails the connect
-  with NotConnected and the source's own message). The poll (`pollIntervalSeconds`) reconnects a source that
-  dropped. Disconnect leaves the sources connected for their other clients.
+  with NotConnected and the source's own message). The poll (`pollIntervalSeconds`) only re-reads the sources: it
+  never connects one (decision 0009 rule 4), so a source that dropped is unsafe until a client connects it or
+  connects this monitor again. Disconnect leaves the sources connected for their other clients.

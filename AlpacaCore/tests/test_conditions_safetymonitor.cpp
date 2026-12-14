@@ -310,20 +310,17 @@ TEST_CASE("Conditions SafetyMonitor Driver - the poll goes on past a source it c
     auto d = cs::create_conditions_safetymonitor(0, cfg, site.source(), site.clock());
     d->set_connected(true);
     site.weather->drop();
-    site.weather->set_connect_fails(true);
     site.unregister(1);
-    // The weather device's reconnect fails and the camera is gone: the poll logs one, skips the other, and runs again.
-    const int attempts = site.weather->connect_attempts();
-    CHECK(alpacacore::test::wait_until([&] { return site.weather->connect_attempts() >= attempts + 2; }));
+    // The weather device is down and the camera is gone: the poll reads them, finds them unusable, and runs again.
+    const int reads = site.weather->connected_reads();
+    CHECK(alpacacore::test::wait_until([&] { return site.weather->connected_reads() >= reads + 2; }));
     CHECK(d->get_connected());
     CHECK_FALSE(d->get_is_safe());
     CHECK(status(*d) == "unsafe: ObservingConditions 0 not connected, no ObservingConditions 1 registered");
-    site.weather->set_connect_fails(false);
-    CHECK(alpacacore::test::wait_until([&] { return site.weather->get_connected(); }));
     d->set_connected(false);
 }
 
-TEST_CASE("Conditions SafetyMonitor Driver - the poll reconnects a dropped source",
+TEST_CASE("Conditions SafetyMonitor Driver - the poll never connects a dropped source",
           "[conditions][safetymonitor][unit]") {
     Site site;
     auto cfg = no_hold_off();
@@ -331,8 +328,22 @@ TEST_CASE("Conditions SafetyMonitor Driver - the poll reconnects a dropped sourc
     auto d = cs::create_conditions_safetymonitor(0, cfg, site.source(), site.clock());
     d->set_connected(true);
     site.camera->drop();
-    CHECK(alpacacore::test::wait_until([&] { return site.camera->get_connected(); }));
-    CHECK(site.camera->connects() == 2);
+    // Decision 0009 rule 4: only a client's Connect relinks. Two polls later the camera is still down.
+    const int reads = site.camera->connected_reads();
+    CHECK(alpacacore::test::wait_until([&] { return site.camera->connected_reads() >= reads + 2; }));
+    CHECK(site.camera->connect_attempts() == 1);
+    CHECK_FALSE(d->get_is_safe());
+    CHECK(status(*d) == "unsafe: ObservingConditions 1 not connected");
+
+    // A client connects the camera: safe again.
+    site.camera->set_connected(true);
+    CHECK(d->get_is_safe());
+
+    // Or the client connects this monitor again, which connects its sources.
+    site.camera->drop();
+    d->set_connected(false);
+    d->set_connected(true);
+    CHECK(site.camera->connects() == 3);
     CHECK(d->get_is_safe());
     d->set_connected(false);
 }

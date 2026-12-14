@@ -54,8 +54,9 @@ struct ConditionsSafetyConfig {
  * camera at night) or from the weather device otherwise. Unsafe at once when a rule fails or
  * a source is missing, disconnected or too old; safe only after every rule has held for the
  * hold-off time. A sensor the source does not report (PropertyNotImplemented, ValueNotSet)
- * has no rule. Connect connects the sources that are not connected; each poll reconnects a
- * source that dropped. IsSafe throws NotConnected while disconnected.
+ * has no rule. Connect connects the sources that are not connected; the poll never does, so a
+ * source that dropped is unsafe until a client connects it (decision 0009 rule 4). IsSafe
+ * throws NotConnected while disconnected.
  */
 std::unique_ptr<SafetyMonitorDriver> create_conditions_safetymonitor(int device_number,
                                                                      const ConditionsSafetyConfig& config,

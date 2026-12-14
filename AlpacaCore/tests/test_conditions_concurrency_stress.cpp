@@ -67,7 +67,7 @@ TEST_CASE("Conditions safety monitor - concurrent connect/disconnect/operate str
         guard([&] { static_cast<void>(sm.get_is_safe()); });
         guard([&] { static_cast<void>(sm.get_device_state()); });
         guard([&] { static_cast<void>(sm.action("status", "")); });
-        sources.camera->drop();  // the poll reconnects it while the storm runs
+        sources.camera->drop();  // the storm's next Connect of the monitor connects it again
     });
     CHECK(alpacacore::test::settle_connected(*driver, false));
     INFO(guard.report());

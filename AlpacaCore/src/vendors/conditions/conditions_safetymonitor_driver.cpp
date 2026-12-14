@@ -177,8 +177,8 @@ public:
         }
         // Every source must be there and connected once: a wrong device number is a failed connect, not a silent
         // "unsafe" (the sources' own connect errors name what is wrong with them).
-        connect_source(config_.weather_device, true);
-        if (config_.cloud_device >= 0) connect_source(config_.cloud_device, true);
+        connect_source(config_.weather_device);
+        if (config_.cloud_device >= 0) connect_source(config_.cloud_device);
         const Findings findings = read_sources();
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -228,33 +228,27 @@ public:
     }
 
 private:
-    // Connects source @p n when it is not connected. On connect (@p required) a missing or failing source throws
-    // NotConnected; on a poll it is logged and the rules report it.
-    void connect_source(int n, bool required) const {
+    // Connects source @p n when it is not connected, on the client's Connect of this monitor only. A missing or failing
+    // source throws NotConnected.
+    void connect_source(int n) const {
         const auto device = source_(n);
         if (!device) {
-            if (required) {
-                throw AlpacaException("Conditions safety: no " + device_label(n) + " is registered",
-                                      AlpacaError::NotConnected);
-            }
-            return;
+            throw AlpacaException("Conditions safety: no " + device_label(n) + " is registered",
+                                  AlpacaError::NotConnected);
         }
         if (device->get_connected()) return;
         try {
             device->set_connected(true);
             ALPACA_LOG_INFO(kTag, "Connected " + device_label(n));
         } catch (const std::exception& e) {
-            if (required) {
-                throw AlpacaException("Conditions safety: " + device_label(n) + " did not connect: " + e.what(),
-                                      AlpacaError::NotConnected);
-            }
-            ALPACA_LOG_WARN(kTag, "Reconnecting " + device_label(n) + " failed: " + e.what());
+            throw AlpacaException("Conditions safety: " + device_label(n) + " did not connect: " + e.what(),
+                                  AlpacaError::NotConnected);
         }
     }
 
+    // Moves the verdict and the hold-off while no client reads IsSafe. It never connects a source: a source that
+    // dropped stays unsafe until a client connects it, or this monitor again (decision 0009 rule 4).
     void poll() {
-        connect_source(config_.weather_device, false);
-        if (config_.cloud_device >= 0) connect_source(config_.cloud_device, false);
         const Findings findings = read_sources();
         std::lock_guard<std::mutex> lock(mutex_);
         apply_locked(findings);

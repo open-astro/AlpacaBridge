@@ -59,6 +59,7 @@ public:
     void drop() { connected_.store(false); }
     int connects() const { return connects_.load(); }
     int connect_attempts() const { return connect_attempts_.load(); }
+    int connected_reads() const { return connected_reads_.load(); }  // Connected reads: one per poll at least
 
     int get_device_number() const override { return device_number_; }
     std::string get_name() const override { return "Fake ObservingConditions"; }
@@ -68,7 +69,10 @@ public:
     std::string get_driver_info() const override { return "fake"; }
     std::string get_driver_version() const override { return "0"; }
     int get_interface_version() const override { return 2; }
-    bool get_connected() const override { return connected_.load(); }
+    bool get_connected() const override {
+        connected_reads_.fetch_add(1);
+        return connected_.load();
+    }
     void set_connected(bool connected) override {
         if (connected) connect_attempts_.fetch_add(1);
         if (connected && connect_fails_.load()) {
@@ -122,6 +126,7 @@ private:
     std::atomic<bool> connect_fails_{false};
     std::atomic<int> connects_{0};
     std::atomic<int> connect_attempts_{0};
+    mutable std::atomic<int> connected_reads_{0};
     mutable std::mutex mutex_;
     std::map<std::string, std::variant<double, int, std::string>> sensors_;
     double age_s_ = 60.0;
