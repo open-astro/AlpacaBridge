@@ -198,8 +198,9 @@ TEST_CASE("iOptron GOTO deadline - a GOTO body that reads :GSR# after the poll l
 }
 
 // Issue #2760, decision 0006: AbortSlew reaps the stop check of the stop before it (cancel and join), so the older
-// check's thread has ended when AbortSlew returns, before its own check starts. The spawn seam keeps each check's
-// thread alive for 1 s after its body returns, so only a join waits for it.
+// check's thread has ended before its own check starts. On the frozen task clock the older check waits between its
+// status polls until it is told to stop: reaped, it has ended when the next check is spawned; only superseded (the slot
+// spawns the new thread first), it is still running then.
 // Kills: :4671 `stop_verify_.cancel_all_and_join();` removed from reap_slew_dispatch() (the older check is only
 // superseded, never joined).
 TEST_CASE("iOptron AbortSlew - the stop check of an earlier AbortSlew has ended when the next AbortSlew returns",
@@ -214,20 +215,24 @@ TEST_CASE("iOptron AbortSlew - the stop check of an earlier AbortSlew has ended 
 
     std::atomic<int> spawned{0};
     std::atomic<int> exited{0};
+    std::atomic<int> exited_at_second_spawn{-1};
+    std::atomic<std::thread::id> first{};
     io::set_stop_verify_spawn_for_testing(*driver, [&](std::function<void()> run) {
-        ++spawned;
-        return std::thread([&, run = std::move(run)] {
+        if (++spawned == 2) exited_at_second_spawn = exited.load();
+        std::thread t([&, run = std::move(run)] {
             run();
-            std::this_thread::sleep_for(1s);
             ++exited;
         });
+        if (spawned == 1) first = t.get_id();
+        return t;
     });
 
     REQUIRE_NOTHROW(driver->abort_slew());
     REQUIRE(spawned.load() == 1);
+    REQUIRE(clock.wait_for_waiter_thread(first.load(), 5s));  // the check waits between its polls
     REQUIRE_NOTHROW(driver->abort_slew());
-    CHECK(exited.load() == 1);
     CHECK(spawned.load() == 2);
+    CHECK(exited_at_second_spawn.load() == 1);
     driver->set_connected(false);
     CHECK(exited.load() == 2);
 }

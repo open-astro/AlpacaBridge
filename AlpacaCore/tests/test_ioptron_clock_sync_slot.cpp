@@ -59,13 +59,14 @@ ioptron::ConnectionInfo endpoint(int port) {
 
 // A hook the body blocks in until release(), for at most 20 s of real time as Latch::block() is, so a case that fails
 // before its release() cannot hang in the driver's join of the blocked body (#3149); entered() reports it got there.
+// release() fails the case, naming the gate, when the body ran on after the 20 s instead (#3618).
 class Gate {
 public:
     void block() {
         std::unique_lock<std::mutex> lock(mutex_);
         entered_ = true;
         cv_.notify_all();
-        static_cast<void>(cv_.wait_for(lock, std::chrono::seconds(20), [this] { return released_; }));
+        if (!cv_.wait_for(lock, std::chrono::seconds(20), [this] { return released_; })) timed_out_ = true;
         finished_ = true;
     }
     bool wait_entered() {
@@ -73,9 +74,14 @@ public:
         return cv_.wait_for(lock, std::chrono::seconds(5), [this] { return entered_; });
     }
     void release() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        released_ = true;
-        cv_.notify_all();
+        bool late = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            released_ = true;
+            late = timed_out_;
+            cv_.notify_all();
+        }
+        if (late) FAIL_CHECK("Gate: the clock sync body ran on after its 20 s hold, before release()");
     }
     bool finished() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -88,6 +94,7 @@ private:
     bool entered_ = false;
     bool released_ = false;
     bool finished_ = false;
+    bool timed_out_ = false;
 };
 
 // The ":GUT#" reply for a mount clock at `utc` (v3.10: sign, timezone, DST, then UTC ms since J2000).

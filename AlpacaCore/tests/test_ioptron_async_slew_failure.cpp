@@ -98,7 +98,8 @@ public:
     // the stale worker's rejection is on. Without that order the second worker's reset could land first and leave
     // its own GOTO rejected (CI, 2026-12-10).
     // Both waits are bounded, as Latch::block() is: a case whose REQUIRE fails while a worker is held here unwinds
-    // into the driver's destructor, which joins that worker, so an unbounded wait hung the binary (#3149).
+    // into the driver's destructor, which joins that worker, so an unbounded wait hung the binary (#3149). A wait that
+    // runs out is reported by name on the test thread: the hold by release(), the order wait by the destructor (#3618).
     void before_worker_lock(alpacacore::test::FakeIoptronMount& mount) {
         std::unique_lock<std::mutex> lock(mutex_);
         const int call = ++calls_;
@@ -107,12 +108,14 @@ public:
         if (pause) {
             entered_ = true;
             cv_.notify_all();
-            static_cast<void>(cv_.wait_for(lock, kHold, [&] { return released_; }));
+            if (!cv_.wait_for(lock, kHold, [&] { return released_; })) hold_timed_out_ = true;
         }
         const bool reject = pause && reject_after_release_;
         const bool accept = !pause && call == 2 && accept_second_;
         if (accept) {
-            static_cast<void>(cv_.wait_for(lock, kHold, [&] { return !reject_after_release_ || reject_applied_; }));
+            if (!cv_.wait_for(lock, kHold, [&] { return !reject_after_release_ || reject_applied_; })) {
+                order_timed_out_ = true;
+            }
         }
         lock.unlock();
         if (reject) {
@@ -130,9 +133,24 @@ public:
     }
 
     void release() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        released_ = true;
-        cv_.notify_all();
+        bool late = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            released_ = true;
+            late = hold_timed_out_;
+            cv_.notify_all();
+        }
+        if (late) FAIL_CHECK("WorkerGate: the held worker ran on after its 20 s hold, before release()");
+    }
+
+    // Declared before the driver in every case, so its workers are joined by now.
+    ~WorkerGate() {
+        bool late = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            late = order_timed_out_;
+        }
+        if (late) FAIL_CHECK("WorkerGate: the second worker waited 20 s for the stale worker's rejection");
     }
 
 private:
@@ -146,6 +164,8 @@ private:
     bool accept_second_ = false;
     bool entered_ = false;
     bool released_ = false;
+    bool hold_timed_out_ = false;
+    bool order_timed_out_ = false;
 };
 
 class SlewHandoffGate {
@@ -163,8 +183,9 @@ public:
         if (reaps_ == 1) {
             first_reap_entered_ = true;
             cv_.notify_all();
-            // Bounded as WorkerGate's hold is, so a case that fails before release_first() cannot hang (#3149).
-            static_cast<void>(cv_.wait_for(lock, std::chrono::seconds(20), [&] { return release_first_; }));
+            // Bounded as WorkerGate's hold is, so a case that fails before release_first() cannot hang (#3149);
+            // release_first() reports a hold that ran out (#3618).
+            if (!cv_.wait_for(lock, std::chrono::seconds(20), [&] { return release_first_; })) first_timed_out_ = true;
         }
     }
 
@@ -184,9 +205,14 @@ public:
     }
 
     void release_first() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        release_first_ = true;
-        cv_.notify_all();
+        bool late = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            release_first_ = true;
+            late = first_timed_out_;
+            cv_.notify_all();
+        }
+        if (late) FAIL_CHECK("SlewHandoffGate: the first reap ran on after its 20 s hold, before release_first()");
     }
 
 private:
@@ -196,6 +222,7 @@ private:
     int reaps_ = 0;
     bool first_reap_entered_ = false;
     bool release_first_ = false;
+    bool first_timed_out_ = false;
 };
 
 // Threw only for the driver-specific DriverException (0x500) the #575 contract

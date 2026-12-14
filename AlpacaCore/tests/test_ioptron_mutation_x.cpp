@@ -204,13 +204,9 @@ TEST_CASE("iOptron iGuider Camera Driver - a Disconnect wakes the stream worker 
     Rig rig;
     rig.connect();
     auto& camera = *rig.camera;
-    // The body runs once the Disconnect has closed the session (no seam marks that moment; 100 ms is ample), so it
-    // never takes the frame. A body that ran sooner would only make the case pass on a mutant, never fail it.
-    rig.hand_a_frame_no_body_takes([&] {
-        if (camera.get_connected()) return false;
-        std::this_thread::sleep_for(100ms);
-        return true;
-    });
+    // The body runs once the Disconnect has closed the session (its state left Exposing), so it never takes the frame.
+    rig.hand_a_frame_no_body_takes(
+        [&] { return ioptron::iguider_session_state_for_testing(camera) != CameraState::Exposing; });
     std::atomic<bool> done{false};
     std::thread disconnect([&] {
         camera.set_connected(false);
