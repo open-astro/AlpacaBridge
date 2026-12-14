@@ -154,19 +154,6 @@ void jog(alpacacore::TelescopeDriver& driver, FakeTaskClock& clock, MotionBoundT
     REQUIRE(clock.wait_for_waiter_thread(cap.current(), std::chrono::seconds(5)));
 }
 
-// Steps the clock 250 ms at a time, letting every woken body settle, until done() or `limit` has passed.
-bool advance_verify_until(FakeTaskClock& clock, const std::function<bool()>& done,
-                          std::chrono::seconds limit = std::chrono::seconds(8)) {
-    for (auto spent = std::chrono::milliseconds(0); spent <= limit; spent += 250ms) {
-        if (done()) return true;
-        const auto waits = clock.wait_count();
-        clock.advance(250ms);
-        clock.wait_for_woken_settled(std::chrono::seconds(5));
-        clock.wait_for_wait_count(waits + 1, 50ms);
-    }
-    return done();
-}
-
 bool wait_for_goto_dispatch(const FakeIoptronMount& mount, int before) {
     return wait_until([&] { return mount.count(":MS1#") > before; }, std::chrono::seconds(5));
 }
@@ -646,6 +633,8 @@ TEST_CASE("iOptron telescope - a GOTO bound stop whose Tracking restore fails jo
     mount.set_goto_tracks_off(true);
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
+    alpacacore::test::MotionWorker check;
+    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
     age_past_connect_grace(clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);
@@ -657,6 +646,7 @@ TEST_CASE("iOptron telescope - a GOTO bound stop whose Tracking restore fails jo
     fault.arm();
     advance_polling(clock, std::chrono::seconds(77));
     REQUIRE(wait_until([&] { return mount.count(":Q#") == 1; }));
+    REQUIRE(check.parked(clock));
     REQUIRE(advance_verify_until(clock,
                                  [&] { return contains(slewing_failure(*driver), "Tracking could not be restored"); }));
     const std::string failure = slewing_failure(*driver);
@@ -1318,6 +1308,8 @@ TEST_CASE("iOptron telescope - after a verified GOTO bound stop the held frame r
     mount.set_goto_tracks_off(true);
     FakeTaskClock clock;
     auto driver = hold_driver(mount, clock);
+    alpacacore::test::MotionWorker check;
+    io::set_stop_verify_spawn_for_testing(*driver, check.spawn());
     age_past_connect_grace(clock);
     MotionBoundThread watchdog;
     watchdog.attach(*driver);
@@ -1329,15 +1321,17 @@ TEST_CASE("iOptron telescope - after a verified GOTO bound stop the held frame r
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
     const int restores = mount.count(":ST1#");
     advance_polling(clock, std::chrono::seconds(76));
-    bool restored = false;
-    for (int i = 0; i < 400 && !restored; ++i) {
-        const auto waits = clock.wait_count();
+    // Keep the 50 ms grid so the restore still lands between state polls.
+    bool checking = false;
+    for (int i = 0; i < 400 && mount.count(":ST1#") == restores; ++i) {
         clock.advance(50ms);
-        clock.wait_for_woken_settled(std::chrono::seconds(5));
-        clock.wait_for_wait_count(waits + 1, 50ms);
-        restored = mount.count(":ST1#") > restores;
+        REQUIRE(clock.wait_for_woken_settled(5s));
+        if (!checking && mount.count(":Q#") > 0) {
+            REQUIRE(check.parked(clock));
+            checking = true;
+        }
     }
-    REQUIRE(restored);
+    REQUIRE(mount.count(":ST1#") > restores);
     REQUIRE(mount.count(":Q#") == 1);
     REQUIRE(contains(slewing_failure(*driver), "did not end within 77 s"));
     CHECK_NOTHROW(driver->set_site_longitude(-70.0));
