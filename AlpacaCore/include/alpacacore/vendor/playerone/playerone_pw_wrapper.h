@@ -62,6 +62,10 @@ public:
     std::string get_sdk_version() override;
     int get_api_version();  // not part of the PlayerOnePWSDK seam
 
+    // The sysfs root the USB presence check reads (default "/sys"); tests point it at a directory tree they build.
+    // Set it before any wheel is opened.
+    void set_sysfs_root_for_testing(std::string root);
+
 private:
     class Impl;
     std::unique_ptr<Impl> pimpl_;
