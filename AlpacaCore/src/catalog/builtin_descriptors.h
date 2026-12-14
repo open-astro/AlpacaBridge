@@ -91,6 +91,8 @@ void register_ioptron_schema(DeviceCatalog& catalog);
 void register_ioptron_factory(DeviceCatalog& catalog);
 void register_jackery_schema(DeviceCatalog& catalog);
 void register_jackery_factory(DeviceCatalog& catalog);
+void register_conditions_schema(DeviceCatalog& catalog);
+void register_conditions_factory(DeviceCatalog& catalog);
 // The iOptron iCAM camera is a rebadged Player One: its factory is defined in
 // playerone_catalog.cpp and registered under ALPACACORE_ENABLE_PLAYERONE.
 void register_ioptron_icam_factory(DeviceCatalog& catalog);

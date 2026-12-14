@@ -27,6 +27,10 @@
     "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "network", "protocol": "nexstar", "alignmentMode": "auto", "host": "Example", "tcpPort": 27, "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5},
     "protocol=nexstar": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "celestron", "connectionType": "auto", "protocol": "nexstar", "alignmentMode": "auto", "apertureDiameter": 0.0275, "focalLength": 0.0275, "allowRawMotionCommands": true, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5}
   },
+  "conditions/safetymonitor": {
+    "defaults": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "conditions", "connectionType": null, "weatherDevice": 0, "cloudDevice": -1, "maxCloudCover": 50, "maxWindSpeed": 10, "maxWindGust": 15, "maxHumidity": 95, "holdOffMinutes": 15, "maxWeatherAgeMinutes": 30, "maxCloudAgeMinutes": 15, "pollIntervalSeconds": 30},
+    "filled": {"deviceType": "safetymonitor", "deviceNumber": 2, "vendor": "conditions", "connectionType": null, "weatherDevice": 27.5, "cloudDevice": 27.5, "maxCloudCover": 27.5, "maxWindSpeed": 27.5, "maxWindGust": 27.5, "maxHumidity": 27.5, "holdOffMinutes": 27.5, "maxWeatherAgeMinutes": 27.5, "maxCloudAgeMinutes": 27.5, "pollIntervalSeconds": 27.5}
+  },
   "deepskydad/covercalibrator": {
     "defaults": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "deepskydad", "connectionType": "auto", "panelIndex": 0},
     "filled": {"deviceType": "covercalibrator", "deviceNumber": 2, "vendor": "deepskydad", "connectionType": "auto", "panelIndex": 27.5},
