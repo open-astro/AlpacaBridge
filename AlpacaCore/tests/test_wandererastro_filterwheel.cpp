@@ -488,7 +488,8 @@ TEST_CASE("FakeSerialStreamer - the fixed frame ignores a move command by defaul
 // not reported its slot within 30 s now fails, and Position raises that until the next move or a reconnect.
 // Falsified by: wandererastro_filterwheel_driver.cpp get_position() without the kMoveArrivalTimeout check (Position
 // reads -1 past the deadline); set_position()'s already-there return not clearing move_fault_ (the move to the
-// current slot still throws); the connect body in set_connected() not clearing it (the reconnected wheel still throws).
+// current slot still throws); set_position()'s move path not clearing it (a move to another slot straight after
+// the failure still throws); the connect body in set_connected() not clearing it (the reconnected wheel still throws).
 TEST_CASE("WandererAstro FilterWheel Driver - a move that never arrives fails after 30 s and the next move clears it",
           "[wandererastro][filterwheel][unit][fake][issue3469]") {
     alpacacore::test::FakeTaskClock clock;                                                 // outlives the driver
@@ -529,6 +530,14 @@ TEST_CASE("WandererAstro FilterWheel Driver - a move that never arrives fails af
     CHECK(driver->get_position() == 2);
     // A new move to the slot it cannot reach is in progress again, not the old failure.
     driver->set_position(5);
+    CHECK(driver->get_position() == -1);
+    for (int i = 0; i < 4; ++i) {
+        step(std::chrono::milliseconds(7500));
+    }
+    step(std::chrono::milliseconds(1));
+    require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    // A move to another slot straight after the failure is in progress again, not the old failure.
+    driver->set_position(4);
     CHECK(driver->get_position() == -1);
     for (int i = 0; i < 4; ++i) {
         step(std::chrono::milliseconds(7500));
