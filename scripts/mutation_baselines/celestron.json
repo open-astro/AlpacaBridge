@@ -3108,7 +3108,7 @@
     "mutator": "cxx_assign_const",
     "line": "socket_fd_ = -1;",
     "classification": "equivalent",
-    "reason": "Both -1 and -2 mark an invalid socket. disconnect_network() closes only a nonnegative descriptor and the next network connection overwrites it."
+    "reason": "Both -1 and -2 mark an invalid socket. disconnect_network() closes only a nonnegative descriptor and the next network connection overwrites it. Keep this entry if the comparison suggests pruning. The ID survived a separate full replay despite two failures under parallel load."
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",

@@ -294,8 +294,10 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   to start last. A timeout costs ten clean runs (93 minutes). The largest row needs about
   300 minutes for mutations. Allow another 19 for warm-up and baseline and 10 for setup and build.
   Check the first hosted run against the 360-minute limit before changing the split.
-  Keep the CGX resolver gap in the baseline even when the runner tries IPv6 first. If the IPv4
-  fake answers first, the connection succeeds before the check for cancellation between addresses.
+  Keep two entries if the comparison suggests pruning them. The CGX resolver gap depends on
+  address order. When the IPv4 fake answers first, the connection succeeds before the cancellation
+  check. The NexStar socket reset (`celestron_protocol_wrapper.cpp:1114`) survived a separate full
+  replay. Both negative descriptor values mean the socket is closed.
 - OnStep (#3546) uses five rows for the telescope and five for the protocol, accessories and catalog.
   Each uses 16 workers, 768M per test and a 330-minute job limit. The build enables libstdc++ assertions.
   These catch invalid indices in the two axis flags and the status string, where an unchecked read could
