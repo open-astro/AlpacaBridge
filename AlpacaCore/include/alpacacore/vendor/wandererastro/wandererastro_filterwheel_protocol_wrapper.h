@@ -209,6 +209,8 @@ public:
      *
      * The wheel keeps streaming its old slot when its 12 V is off, so the move never reports its slot; once the
      * driver fails it, silence is held to the idle limit again. Logically const: it only ends a pending allowance.
+     * The driver calls it with its state_mutex_ held, so it must stay I/O-free: it takes only the session's leaf
+     * state lock and sends nothing.
      */
     void end_pending_move() const;
 
