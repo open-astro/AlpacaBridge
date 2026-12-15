@@ -54,13 +54,13 @@ Config select_port(const std::vector<Info>& ports, int index, const char* device
     }
     const auto& port = ports[static_cast<std::size_t>(index)];
     ALPACA_LOG_INFO("WandererAstro", "Auto-detected " + port.model + " at " + port.port_path);
-    Config config;
-    config.serial_port = port.port_path;
-    if constexpr (requires { config.scan_frame = port.scan_frame; }) {
-        config.scan_frame = port.scan_frame;  // the scan's frame seeds the Connect while fresh (kScanFrameMaxAge)
-        config.scan_frame_at = port.scan_frame_at;
+    if constexpr (requires(Config c) { c.scan_frame; }) {
+        // The scan's frame seeds the Connect while fresh (kScanFrameMaxAge).
+        return Config{
+            .serial_port = port.port_path, .scan_frame = port.scan_frame, .scan_frame_at = port.scan_frame_at};
+    } else {
+        return Config{.serial_port = port.port_path};
     }
-    return config;
 }
 
 template <typename Protocol, typename Config>
