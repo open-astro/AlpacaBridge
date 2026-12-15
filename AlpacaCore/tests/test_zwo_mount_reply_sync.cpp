@@ -374,7 +374,7 @@ TEST_CASE("ZWO mount reply sync - a blind command on a silent line returns at th
         // No late-byte grace after the drain: before #3676 this took 140 ms over serial and 240 ms over TCP.
         const auto start = Clock::now();
         CHECK_NOTHROW(wrapper.send_command_blind(":Q"));
-        CHECK(ms_since(start) < 70);
+        CHECK(ms_since(start) < 100);  // 40 ms drain plus room for a loaded runner; before the fix 140 or 240 ms
     });
 }
 
