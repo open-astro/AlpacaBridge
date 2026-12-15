@@ -246,7 +246,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 <details>
 <summary><strong>ZWO Driver Notes</strong></summary>
 
-- **SDK**: ZWO ASI Camera SDK Version 1.41 (build target)
+- **SDK**: ZWO ASI Camera SDK Version 1.42 (build target)
 - **Connection**: USB (requires libusb-1.0)
 - **ASI533MC Pro and ASI120MM Mini validation**: both re-validated with ConformU 4.6.0-rc.1 on Linux arm64 with ASI Camera SDK 1.41, 2026-12-05, on AlpacaBridge 6.0.0-beta.8 (tag `v6.0.0-beta.8`, `8bfe5b2a4`): 0 errors, 0 issues, all members within timing targets.
 - **ASI178MC validation**: ConformU 4.5.2 on a user's Raspberry Pi 5 (Debian 13, AlpacaBridge 5.1.0 nightly `g7f037d8`, 2026-10-18, issue #1299): 0 errors, 0 issues, all members within timing targets.
@@ -497,7 +497,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel de
 <details>
 <summary><strong>ZWO FilterWheel Driver Notes</strong></summary>
 
-- **SDK**: ZWO EFW SDK Version 1.8.4 (build target)
+- **SDK**: ZWO EFW SDK Version 1.8.6 (build target)
 - **Connection**: USB (requires libusb-1.0)
 - **USB replug**: Rig check 2026-11-03 (issue #1668; Raspberry Pi CM4 on a StellaVita board, Debian 13 trixie arm64, a ZWO EFW 7-slot wheel on USB 2, a test build of the #1668 branch): the connect left Position at its slot (no -1 for 10 s); a cable pull was answered by `EFW_ERROR_REMOVED` on the next `Position` read, which dropped the link at once (`Connected` false, `DeviceState` empty, one WARN with the serial and the last position); after the replug one Connect, with no Disconnect first, rebound the wheel by serial on its new USB device number, the connect moved nothing, and a move to slot 4 completed. This wheel answers `EFWGetPosition` before an open but refuses `EFWGetProperty` until it is open (a code outside the SDK enum), so the enumeration lists a slot by its id when its property read fails before the open (`read_zwo_efw_slots()`); the released 5.0.2 connected it the same way, and `main` before #1668 skipped it ("No ZWO EFW wheels detected").
 - **6.0 rig check**: 2026-11-28 (issue #2116; Orange Pi 6, Armbian trixie arm64, a second ZWO EFW 7-slot wheel, firmware 3.0.9, the `v6.0.0-beta.6` release `.deb`): this wheel also refuses `EFWGetProperty` before the open and is listed by its id; a cable pull dropped the link at the next `Position` read, one Connect after the replug rebound it by serial, and three Disconnect/Connect rounds at Position 3 moved nothing (the replug itself power-cycles the USB-powered wheel, which homes to its first slot, Position 0). `Position` answered in under 2 ms throughout a full-span move (#1072), and the management listing shows the firmware once connected (#2077).
@@ -659,7 +659,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 <details>
 <summary><strong>ZWO Focuser Driver Notes</strong></summary>
 
-- **SDK**: ZWO EAF Focuser SDK Version 1.8.1 (build target)
+- **SDK**: ZWO EAF Focuser SDK Version 1.8.5 (build target)
 - **Connection**: USB (requires libusb-1.0)
 - **EAF Pro Bluetooth**: The ZWO EAF Pro Bluetooth version will only currently work with USB connection. Bluetooth support is not yet implemented.
 - **EAF and EAFN**: the EAFN (EAF Robotic Focuser, SKU ZWO-EAFN) is served by the same driver with the same configuration as the EAF; there is no model selector. `Name` is `ZWO ` plus the model `EAFGetType()` reads at connect (`ZWO EAFN` on the rig's EAFN, whose `EAF_INFO` name reads `EAF`), falling back to the `EAF_INFO` name (decision 0024).
@@ -776,7 +776,7 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device
 <details>
 <summary><strong>ZWO Rotator Driver Notes</strong></summary>
 
-- **SDK**: ZWO CAA SDK Version 1.5.9 (build target)
+- **SDK**: ZWO CAA SDK Version 1.6.1 (build target)
 - **Connection**: USB (requires libusb-1.0)
 - **ConformU**: validated with ConformU 4.2.1. The committed report is from ConformU 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against the `v6.0.0-beta.8` release `.deb`, 2026-12-05: 0 errors, 0 issues, 0 timing issues.
 - **6.0 cross-cutting check (#2145)**: while disconnected every operational member answers `NotConnected` and `DeviceState` is an empty list (#1478). With the USB cable pulled, the driver saw the removal 25 ms after the kernel and `Connected` went false at once, with `Position` answering "was removed from USB; Connect again"; after the replug one Connect reopened it in 2.1 s at the same angle (decision 0009, #1723).
