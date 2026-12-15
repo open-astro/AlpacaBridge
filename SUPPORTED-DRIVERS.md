@@ -482,9 +482,9 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the FilterWheel de
 <summary><strong>WandererAstro FilterWheel Driver Notes</strong></summary>
 
 - **Protocol**: ASCII serial over CH340 USB-serial, 19200 8N1 (streamed 'A'-delimited status frames; no SDK)
-- **Connection**: USB serial for control; the motor needs the separate 12 V DC input connected (moves silently do nothing without it)
+- **Connection**: USB serial for control; the motor needs the separate 12 V DC input connected (without it the wheel acks a move and never turns; the driver fails that move after 30 s, #3469)
 - **Tested model**: SFW36S 8x36mm (reports as `WSFW368`, firmware 20260124) on Linux arm64 — the SFW50/SFW50S (`WSFW508`) share the same 8-slot protocol
-- **ConformU**: validated with ConformU 4.4.0. The committed report is from ConformU 4.6.0-rc.1 (build 56430) on the ToupTek StellaVita (Raspberry Pi CM4) over localhost against a 6.0.0-beta.8 build of this fix, 2026-12-05: 0 errors, 0 issues, 0 timing issues.
+- **ConformU**: validated with ConformU 4.4.0. The 6.0 run (ConformU 4.6.0-rc.1 build 56430 on the ToupTek StellaVita, Raspberry Pi CM4, over localhost, against a 6.0.0-beta.8 build, 2026-12-05) had 0 errors, 0 issues and 0 timing issues. The committed report is the 7.0 run (#3469, below).
 - **Minimum firmware**: 20260124 (older firmware predates the status-stream protocol; update via WandererEmpire)
 - **Homing at connect**: the driver sends the automatic calibration command (`1500002`) once per connect, matching the vendor's INDI reference. The wheel homes at the start of the next move, so the first move after a connect takes longer: up to 19 s on the SFW36S, against under 7 s for later moves.
 - **Position** reports −1 while the wheel is rotating, per the ASCOM IFilterWheelV3 contract.
