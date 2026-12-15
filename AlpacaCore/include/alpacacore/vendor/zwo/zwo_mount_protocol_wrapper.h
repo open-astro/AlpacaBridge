@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/util/tcp_connect.h>
 
 #include <chrono>
@@ -43,7 +44,7 @@ struct ZWODeviceInfo {
     std::string host;        // network transport
     int tcp_port = 4030;     // network transport
     std::string model_name;  // e.g. "AM5N" from :GVP
-    std::string label;       // by-id symlink name, or "WiFi"
+    std::string label;       // by-id symlink name, the port for a raw node, or "WiFi AP"
 };
 
 struct ConnectionInfo {
@@ -61,23 +62,24 @@ struct ConnectionInfo {
     int response_timeout_ms = 5000;
 };
 
-// Enumerate ZWO mounts reachable on this host: USB serial (/dev/serial/by-id
-// entries naming ZWO, probed with :GVP) and the mount's WiFi access point
-// (192.168.4.1:4030 per the protocol docs). Returns the found devices with
-// their model names. Used by ConnectionType::Auto.
-std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms = 1500);
-// Where that scan looks. The defaults are the real ones; a test points them at a temporary by-id tree, a fallback
-// prefix of its own and a loopback mount (#2895).
-struct ZwoMountScanPaths {
-    std::string serial_by_id = "/dev/serial/by-id";
-    std::string acm_prefix = "/dev/ttyACM";  // ports <prefix>0 to <prefix>3, probed when by-id finds no mount
-    std::string wifi_host = "192.168.4.1";
-    int wifi_port = 4030;
+/// The USB descriptor tokens of a ZWO mount's own USB port: the raw-node filter of the scan below matches them, and
+/// the catalog registers them as the telescope's USB identity for the attacheddevices listing (#2312).
+const std::vector<std::string>& zwo_mount_usb_tokens();
+
+/// The mount's Wi-Fi endpoint Auto probes after the serial scan. The defaults are the hand controller's access
+/// point (protocol docs: 192.168.4.1, TCP 4030); a test points it at a loopback mount.
+struct ZwoWifiTarget {
+    std::string host = "192.168.4.1";
+    int port = 4030;
 };
-std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoMountScanPaths& paths);
-// Candidate-input seam: runs the production probes without scanning real ports or the mount AP.
-std::vector<ZWODeviceInfo> enumerate_zwo_mounts(const std::vector<ZWODeviceInfo>& candidates,
-                                                int probe_timeout_ms = 1500);
+
+/// Enumerate ZWO mounts reachable on this host for ConnectionType::Auto: the shared serial scan
+/// (util::scan_serial_ports, decision 0029) over @p roots, then the Wi-Fi endpoint. Serial results come first,
+/// in scan order (a port a connected ZWO mount holds keeps its place with no model), then Wi-Fi.
+/// @p probe_timeout_ms bounds each reply wait of a probe, serial and Wi-Fi alike.
+std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms = 1500,
+                                                const catalog::AttachedDeviceRoots& roots = {},
+                                                const ZwoWifiTarget& wifi = {});
 
 enum class MountMode {
     Unknown,
@@ -139,9 +141,10 @@ public:
     // Driver links require identity admission under the I/O lock; raw transport users keep the default mode.
     // @p resolver looks up a host name for the explicit network connect (default getaddrinfo); a test injects a slow
     // one. The network connect budget covers lookup, ownership and the TCP handshake together (#2711).
-    explicit ZWOMountProtocolWrapper(bool require_identity = false,
-                                     std::optional<std::vector<ZWODeviceInfo>> discovery_candidates = std::nullopt,
-                                     util::TcpResolver resolver = {}, int network_connect_timeout_ms = 7000);
+    // @p roots and @p wifi are where ConnectionType::Auto looks (enumerate_zwo_mounts); the defaults are the real ones.
+    explicit ZWOMountProtocolWrapper(bool require_identity = false, catalog::AttachedDeviceRoots roots = {},
+                                     ZwoWifiTarget wifi = {}, util::TcpResolver resolver = {},
+                                     int network_connect_timeout_ms = 7000);
     ~ZWOMountProtocolWrapper();
     ZWOMountProtocolWrapper(const ZWOMountProtocolWrapper&) = delete;
     ZWOMountProtocolWrapper& operator=(const ZWOMountProtocolWrapper&) = delete;
