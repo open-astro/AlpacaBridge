@@ -1013,26 +1013,24 @@ TEST_CASE("ZWO SyncToCoordinates sends its own pair, not a target set earlier",
     CHECK(saw_pair);
 }
 
-TEST_CASE("ZWO telescope clock - FindHome publishes completion only when the forced slew window ends",
-          "[zwo][telescope][unit][clock]") {
-    const auto duration = GENERATE(0ms, 6000ms);
+// decision 0022 rule 3 (#3693): the first stopped status after ":hC" lands the FindHome, at once or after the move,
+// never at the end of the 5 s window. Slewing is true from the command to that status (rule 2).
+TEST_CASE("ZWO telescope clock - FindHome lands on the first stopped status, not at the 5 s window (#3693)",
+          "[zwo][telescope][unit][clock][hold-window]") {
+    const auto duration = GENERATE(0ms, 3000ms);
+    CAPTURE(duration);
     Rig rig;
     rig.connect();
     rig.mount.set_slew_duration(duration);
     rig.advance(250ms);
     CHECK_FALSE(rig.driver->get_slewing());
     rig.driver->find_home();
-    if (duration > 0ms) rig.mount.override_reply(":GU", "NHG", 3);  // stale home/stopped startup replies
-    rig.advance(250ms);
-    CHECK(rig.driver->get_slewing());
+    CHECK(rig.driver->get_slewing());  // before any status: the window
     CHECK_FALSE(rig.driver->get_at_home());
-    for (int i = 0; i < 17; ++i) rig.advance(250ms);  // 4.5 s since the command
-    CHECK(rig.driver->get_slewing());
-    CHECK_FALSE(rig.driver->get_at_home());
-    for (int i = 0; i < 4; ++i) rig.advance(250ms);  // 5.5 s
-    CHECK(rig.driver->get_slewing() == (duration > 5500ms));
-    CHECK(rig.driver->get_at_home() == (duration <= 5500ms));
-    for (int i = 0; i < 4; ++i) rig.advance(250ms);  // 6.5 s
+    rig.advance(250ms);  // the first status after ":hC"
+    CHECK(rig.driver->get_slewing() == (duration > 0ms));
+    CHECK(rig.driver->get_at_home() == (duration == 0ms));
+    for (int i = 0; i < 13; ++i) rig.advance(250ms);  // 3.5 s since the command
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK(rig.driver->get_at_home());
 }
@@ -1132,15 +1130,15 @@ TEST_CASE("ZWO telescope clock - an active jog suppresses a stale Home flag afte
     rig.driver->move_axis(axis, 0.0);
 }
 
-TEST_CASE("ZWO telescope clock - Home completion needs a final pair after the startup guard",
-          "[zwo][telescope][unit][clock]") {
+// #3693: the stopped ":GU#" alone does not land a FindHome; the RA/Dec pair of the same poll must answer first.
+TEST_CASE("ZWO telescope clock - Home completion needs the final pair after the first stopped status (#3693)",
+          "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;
     rig.connect();
     rig.mount.set_slew_duration(0ms);
     rig.driver->find_home();
-    for (int i = 0; i < 19; ++i) rig.advance(250ms);  // 4.75 s
     rig.mount.hold_reply(":GR");
-    rig.clock.advance(250ms);  // the startup guard expires while the final pair is held
+    rig.clock.advance(250ms);  // the first status after ":hC" reads stopped while the final pair is held
     REQUIRE(rig.mount.wait_until_held(kReal));
     CHECK(rig.driver->get_slewing());
     CHECK_FALSE(rig.driver->get_at_home());
@@ -1150,8 +1148,10 @@ TEST_CASE("ZWO telescope clock - Home completion needs a final pair after the st
     CHECK(rig.driver->get_at_home());
 }
 
-TEST_CASE("ZWO telescope clock - pending Park suppresses a stale Home flag after the guard",
-          "[zwo][telescope][unit][clock]") {
+// #3693: with no hold-window wait, the Park is judged from its first status; until ":Gps#" answers, the stale Home
+// flag stays hidden, and an AM5N that never moves is parked after kParkMotionSettle (2 s), not at 5 s.
+TEST_CASE("ZWO telescope clock - pending Park suppresses a stale Home flag until it is judged (#3693)",
+          "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;
     rig.connect();
     rig.mount.set_slew_duration(0ms);
@@ -1161,9 +1161,9 @@ TEST_CASE("ZWO telescope clock - pending Park suppresses a stale Home flag after
     rig.mount.override_reply(":GU", "NHG");
     rig.mount.override_reply(":Gps", "1");
     rig.driver->park();
-    for (int i = 0; i < 19; ++i) rig.advance(250ms);  // 4.75 s since Park
+    for (int i = 0; i < 7; ++i) rig.advance(250ms);  // 1.75 s since Park
     rig.mount.hold_reply(":Gps");
-    rig.clock.advance(250ms);  // stopped mandatory pair accepted, Park evaluation still pending
+    rig.clock.advance(250ms);  // 2 s: stopped mandatory pair accepted, Park evaluation still pending
     REQUIRE(rig.mount.wait_until_held(kReal));
     CHECK(rig.driver->get_slewing());
     CHECK_FALSE(rig.driver->get_at_home());
@@ -1174,19 +1174,22 @@ TEST_CASE("ZWO telescope clock - pending Park suppresses a stale Home flag after
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
-TEST_CASE("ZWO telescope clock - SlewToCoordinatesAsync reports Slewing for the 5 s forced window and not after",
-          "[zwo][telescope][unit][clock]") {
+// decision 0022 rules 2 and 3 (#3693): Slewing is true from the call's return; the first stopped status after ":MS"
+// acceptance lands the GOTO, well inside the 5 s window it no longer waits for.
+TEST_CASE("ZWO telescope clock - a GOTO the mount reports stopped lands on that status, not at the 5 s window (#3693)",
+          "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;
     rig.connect();
     rig.mount.set_slew_duration(0ms);  // the mount reports idle at once
     const auto start = rig.clock.now();
     rig.driver->slew_to_coordinates_async(6.0, 30.0);
+    CHECK(rig.driver->get_slewing());
     REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
     rig.await_poll_resumed();
-    rig.advance_until([&] { return rig.clock.now() - start >= 4750ms; }, 50ms, 5s);
-    CHECK(rig.driver->get_slewing());
-    rig.advance_until([&] { return rig.clock.now() - start >= 5500ms; }, 50ms, 1s);
+    rig.advance(250ms);
+    CHECK(rig.clock.now() - start < 2s);
     CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(std::abs(rig.driver->get_right_ascension() - 6.0) < 1e-6);
 }
 
 // decision 0022 rules 2 and 3 (#3329): the mount's stopped status after motion lands the GOTO, not the 5 s window,
@@ -1254,35 +1257,30 @@ TEST_CASE("ZWO hold window - a FindHome lands on the mount's status before the 5
     CHECK(rig.mount.wait_for_count(":Mgn", 1, kReal));
 }
 
-TEST_CASE("ZWO telescope clock - Park publishes completion only when the forced slew window ends",
-          "[zwo][telescope][unit][clock]") {
-    const auto duration = GENERATE(0ms, 6000ms);
+// decision 0022 rule 3 (#3693): a Park completes on the first ":Gps#" that reports it parked, at once or after the
+// move, never at the end of the 5 s window. An AM5 reads 1 until its axes stop, then 2 (#3448).
+TEST_CASE("ZWO telescope clock - a Park lands on the first :Gps# that reports it parked, not at the 5 s window (#3693)",
+          "[zwo][telescope][unit][clock][hold-window]") {
+    const auto duration = GENERATE(0ms, 3000ms);
     const std::string model = GENERATE("AM5N", "AM5");  // explicit :Gps=2 completion holds on every model
+    CAPTURE(duration, model);
     Rig rig(model);
     rig.connect();
     rig.mount.set_slew_duration(duration);
     rig.advance(250ms);
     rig.driver->park();
-    if (duration > 0ms) {
-        rig.mount.override_reply(":GU", "NG", 3);  // firmware has not published motion yet
-        rig.mount.override_reply(":Gps", "2", 3);
-    }
-    rig.advance(250ms);
-    CHECK_FALSE(rig.driver->get_at_park());
     CHECK(rig.driver->get_slewing());
-    for (int i = 0; i < 17; ++i) rig.advance(250ms);  // 4.5 s since the command
-    CHECK(rig.driver->get_slewing());
-    CHECK_FALSE(rig.driver->get_at_park());
-    for (int i = 0; i < 4; ++i) rig.advance(250ms);  // 5.5 s
-    CHECK(rig.driver->get_slewing() == (duration > 5500ms));
-    CHECK(rig.driver->get_at_park() == (duration <= 5500ms));
-    for (int i = 0; i < 4; ++i) rig.advance(250ms);  // 6.5 s
+    rig.advance(250ms);  // the first status after ":hP"
+    CHECK(rig.driver->get_at_park() == (duration == 0ms));
+    CHECK(rig.driver->get_slewing() == (duration > 0ms));
+    for (int i = 0; i < 13; ++i) rig.advance(250ms);  // 3.5 s since the command
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK(rig.driver->get_at_park());
 }
 
-TEST_CASE("ZWO telescope clock - inferred Park completion waits for the forced slew window",
-          "[zwo][telescope][unit][clock]") {
+// #3693: with no ":Gps#" answer, a still AM5N is inferred parked after kParkMotionSettle (2 s), not at the 5 s window.
+TEST_CASE("ZWO telescope clock - inferred Park completion waits 2 s of stillness, not the 5 s window (#3693)",
+          "[zwo][telescope][unit][clock][hold-window]") {
     // "e1" is the AM5N's answer to the unsupported query; "" is a mount that never answers it. Park stops tracking
     // first (#2097), so a silent ":Gps#" runs with tracking off (#2103). It goes silent after Park's own status read:
     // with a timeout under the 600 ms owed-reply bound, a ":GU#" inside a silent ":Gps#"'s owed window times out.
@@ -1297,11 +1295,7 @@ TEST_CASE("ZWO telescope clock - inferred Park completion waits for the forced s
     for (int i = 0; i < 7; ++i) rig.advance(250ms);  // 1.75 s since the command
     CHECK_FALSE(rig.driver->get_at_park());
     CHECK(rig.driver->get_slewing());  // the park command is still active
-    rig.advance(250ms);
-    rig.advance(250ms);  // 2.25 s
-    CHECK_FALSE(rig.driver->get_at_park());
-    CHECK(rig.driver->get_slewing());
-    for (int i = 0; i < 13; ++i) rig.advance(250ms);  // 5.5 s
+    for (int i = 0; i < 7; ++i) rig.advance(250ms);  // 3.5 s
     CHECK(rig.driver->get_at_park());
     CHECK_FALSE(rig.driver->get_slewing());
 }
@@ -1328,6 +1322,23 @@ TEST_CASE("ZWO telescope clock - a silent :Gps with tracking off never reads as 
     CHECK(std::find(gps, sent.end(), ":GU") != sent.end());  // a status query followed the silent one
 }
 
+// decision 0022 rule 2 (#3693): a Park the mount ignores fails at kParkMotionSettle (2 s), and that failure ends its
+// slew window: a PulseGuide right after is not refused as "a slew, park or home is running" for the rest of 5 s.
+TEST_CASE("ZWO telescope clock - a Park the mount ignores ends its slew window when it fails (#3693)",
+          "[zwo][telescope][unit][clock][park][hold-window]") {
+    Rig rig("AM5");
+    rig.connect();
+    rig.mount.set_slew_duration(0ms);  // ":hP" lands at once: ":GU" never reports motion
+    rig.mount.override_reply(":Gps", "0");
+    rig.advance(250ms);
+    rig.driver->park();
+    for (int i = 0; i < 10; ++i) rig.advance(250ms);  // 2.5 s: the Park has failed, inside the old 5 s window
+    CHECK_THROWS(rig.driver->get_at_park());          // the failure is kept
+    rig.driver->set_tracking(true);
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(0, 100));
+    CHECK(rig.mount.wait_for_count(":Mgn", 1, kReal));
+}
+
 // #2097: an AM5 on firmware 1.8.8 ignores ":hP#": no motion, ":Gps#" stays 0. Only the AM5N infers a park from
 // stillness; elsewhere, a Park the mount says it has not done fails, and both completion properties keep the error.
 TEST_CASE("ZWO telescope clock - a Park the mount ignores fails instead of inferring park (#2097)",
@@ -1340,14 +1351,14 @@ TEST_CASE("ZWO telescope clock - a Park the mount ignores fails instead of infer
     rig.mount.override_reply(":Gps", reply);
     rig.advance(250ms);
     rig.driver->park();
-    for (int i = 0; i < 19; ++i) {  // to 4.75 s: the start guard keeps the Park pending
+    for (int i = 0; i < 7; ++i) {  // to 1.75 s: kParkMotionSettle keeps the Park pending
         rig.advance(250ms);
         CHECK_FALSE(rig.driver->get_at_park());
         CHECK(rig.driver->get_slewing());
     }
     const int gps_before = rig.mount.count(":Gps");
-    for (int i = 0; i < 3; ++i) rig.advance(250ms);  // 5.5 s: the guard has ended
-    CHECK(rig.mount.count(":Gps") > gps_before);     // the poll judged the Park after the guard
+    for (int i = 0; i < 3; ++i) rig.advance(250ms);  // 2.5 s: the settle has ended
+    CHECK(rig.mount.count(":Gps") > gps_before);     // the poll judged the Park after the settle
     CHECK_FALSE(rig.mount.slewing());                // and the mount never moved
     for (int read = 0; read < 2; ++read) {
         try {
@@ -1659,11 +1670,10 @@ TEST_CASE("ZWO hold window - a MoveAxis, FindHome or Park whose command fails le
     CHECK(rig.mount.count(initiator.label) == 0);
 }
 
-// The failed command gives back the window it replaced, not a cleared one: an accepted GOTO the fence does not stop
-// still owns it, so Slewing stays true for the GOTO's hold although the mount already reports idle.
-// Falsified by: zwo_telescope_driver.cpp restore_slew_hold(): slew_hold_.clear() in place of slew_hold_ = arm.before,
-// so the failed command also ends the accepted GOTO's window.
-TEST_CASE("ZWO hold window - a failed MoveAxis, FindHome or Park keeps an accepted GOTO's window (#1834)",
+// decision 0022 rule 3 (#3693): a failed MoveAxis, FindHome or Park fences an accepted GOTO (goto_active_ false), so
+// the window it gives back has no owner left: Slewing then follows the mount, which lands the 1 s move at about 1 s,
+// not at the end of the GOTO's 5 s window.
+TEST_CASE("ZWO hold window - a GOTO fenced by a failed MoveAxis, FindHome or Park lands on the mount's status (#3693)",
           "[zwo][telescope][unit][clock][hold-window]") {
     const auto initiator =
         GENERATE(HoldInitiator{"MoveAxis", ":Rv"}, HoldInitiator{"FindHome", ":hC"}, HoldInitiator{"Park", ":hP"});
@@ -1673,16 +1683,16 @@ TEST_CASE("ZWO hold window - a failed MoveAxis, FindHome or Park keeps an accept
         if (name == initiator.label) throw injected_send_failure();
     });
     rig.connect();
-    rig.mount.set_slew_duration(0ms);  // the mount reports idle at once: only the window says Slewing
+    rig.mount.set_slew_duration(1s);
+    const auto start = rig.clock.now();
     rig.driver->slew_to_coordinates_async(6.0, 30.0);
     REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
     rig.await_poll_resumed();  // the GOTO body has accepted ":MS" and armed its 5 s window
     REQUIRE(rig.driver->get_slewing());
     REQUIRE_THROWS(run_initiator(*rig.driver, initiator.name));
-    // Two poll cycles publish a fresh frame from the idle mount: only an open window still forces it to moving.
-    rig.advance(250ms);
-    rig.advance(250ms);
-    CHECK(rig.driver->get_slewing());
+    CHECK(rig.driver->get_slewing());  // the mount still moves
+    rig.advance_until([&] { return rig.clock.now() - start >= 2s; }, 250ms, 3s);
+    CHECK_FALSE(rig.driver->get_slewing());  // the mount stopped at 1 s, inside the old 5 s window
 }
 
 // A rejected ":MS" started no slew, so the GOTO body ends its window when it keeps the failure, as a stopped body
@@ -1803,13 +1813,14 @@ TEST_CASE("ZWO hold window - a MoveAxis stop ends an accepted GOTO's window (#18
     CAPTURE(axis);
     Rig rig;
     rig.connect();
-    rig.mount.set_slew_duration(0ms);  // the mount reports idle at once: only the window says Slewing
+    rig.mount.set_slew_duration(
+        10s);  // still slewing when the stop's ":Q" ends the move (#3693: a stopped status lands)
     rig.driver->slew_to_coordinates_async(6.0, 30.0);
     REQUIRE(rig.mount.wait_for_count(":MS", 1, kReal));
     rig.await_poll_resumed();  // the GOTO body has accepted ":MS" and armed its 5 s window
     REQUIRE(rig.driver->get_slewing());
     rig.driver->move_axis(axis, 0.0);
-    // Two poll cycles publish a fresh frame from the idle mount: only an open window would still force it to moving.
+    // Two poll cycles publish a fresh frame from the stopped mount: only an open window would still force it to moving.
     rig.advance(250ms);
     rig.advance(250ms);
     CHECK_FALSE(rig.driver->get_slewing());
