@@ -378,7 +378,7 @@ private:
     void ensure_connected() const {
         ensure_still_connected();
         if (!protocol_.link_alive()) {
-            throw AlpacaException("Filter wheel link lost; set Connected false then true to reconnect",
+            throw AlpacaException("Filter wheel link lost; Connect again once the wheel is back",
                                   AlpacaError::NotConnected);
         }
     }

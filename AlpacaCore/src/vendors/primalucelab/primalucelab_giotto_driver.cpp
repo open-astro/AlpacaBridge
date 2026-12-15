@@ -376,7 +376,7 @@ private:
             throw AlpacaException("PrimaLuceLab GIOTTO not connected", AlpacaError::NotConnected);
         }
         if (!link_up()) {
-            throw AlpacaException("PrimaLuceLab GIOTTO link lost; set Connected false then true to reconnect",
+            throw AlpacaException("PrimaLuceLab GIOTTO link lost; Connect again once the panel is back",
                                   AlpacaError::NotConnected);
         }
     }

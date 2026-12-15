@@ -256,7 +256,7 @@ private:
 
     void throw_if_lost() const {
         if (lost_.load()) {
-            throw AlpacaException(config_.log_tag + " link lost; set Connected false then true to reconnect",
+            throw AlpacaException(config_.log_tag + " link lost; Connect again once the device is back",
                                   AlpacaError::NotConnected);
         }
     }
@@ -294,7 +294,7 @@ private:
         const auto reading = snapshot_.read();
         if (reading.has_value() && clock_.now() - reading->measured_at >= config_.loss_bound && latch_lost(epoch)) {
             ALPACA_LOG_ERROR(config_.log_tag, "Link lost: no state frame published for " + loss_bound_text() +
-                                                  "; set Connected false then true to reconnect");
+                                                  "; Connect again once the device is back");
         }
     }
 
@@ -316,7 +316,7 @@ private:
         }
         if (lost && latch_lost(epoch)) {
             ALPACA_LOG_ERROR(config_.log_tag, "Link lost: no answer to the state poll for " + loss_bound_text() +
-                                                  "; set Connected false then true to reconnect");
+                                                  "; Connect again once the device is back");
         }
     }
 

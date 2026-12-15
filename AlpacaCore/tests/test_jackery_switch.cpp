@@ -484,7 +484,7 @@ TEST_CASE("Jackery Switch Driver - a silent unit faults the readings while the m
         rig.poll();
         CHECK_FALSE(sw.get_connected());
         CHECK(alpaca_error_message([&] { (void)sw.get_switch_value(0); }, AlpacaError::NotConnected) ==
-              "Jackery link lost; set Connected false then true to reconnect");
+              "Jackery link lost; Connect again once the power station is back");
         require_alpaca_error([&] { (void)sw.get_switch_name(0); }, AlpacaError::NotConnected);
         require_alpaca_error([&] { sw.set_switch(0, true); }, AlpacaError::NotConnected);
         CHECK(sw.get_max_switch() == 6);
