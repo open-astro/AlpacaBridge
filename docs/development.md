@@ -299,9 +299,19 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   result. The filter leaves named locals and indirect calls alone.
   For example, a tracking update and a switch link check survived in some runs and failed in others.
   Recheck the failing assertion or crash before pruning an entry with conflicting results.
-- Celestron, Sky-Watcher and ZWO still need faster tests or smaller shards before they can run weekly
-  (#3166, #3255, #3274). The original Celestron and Sky-Watcher trials took 935 and 1205 seconds per
-  test binary. A job that reaches the hosted time limit writes no report.
+- Issue #3274 tracks the remaining drivers and hosted timings. The original Celestron and Sky-Watcher
+  trials took 935 and 1205 seconds per test binary (#3166, #3255). A job that reaches the hosted
+  time limit writes no report.
+- ZWO (#3674) runs the camera, EAF, EFW and CAA SDK wrappers in `alpacacore_zwo_c_api_tests`.
+  Only this binary replaces the SDK entry points with fakes. The main `alpacacore_tests` binary
+  owns every other file, including the shared camera, switch and camera identity sources. To check
+  the split when either suite changes, run both on the shared sources and compare the full mutant
+  IDs. A kill in the other binary disappears if the owning suite does not catch the same edit.
+  Each mutation belongs to one row because the comparison concatenates the reports.
+  The twelve main rows use the measured time per mutant on arm64. Each estimate adds a third
+  to the total worker time divided by 16, then adds the longest single run. A row with a timeout
+  allows 79 minutes for that last run (ten times the slowest clean run of 475 seconds).
+  Check the first hosted run against the 360-minute limit. The separate SDK row has a 90-minute limit.
 - A manual run takes a `vendors` input (space-separated vendor names, empty for every row). A row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
