@@ -3909,8 +3909,8 @@ TEST_CASE("iOptron zero search - the poll's status read past the bound stops the
 }
 
 // The GOTO trim (HAE16 EQ, a 12 arcsec settle) holds Slewing for its pulse plus 500 ms: about 2.1 s at the
-// default guide rate, so true at 2.0 s and false at the first poll after it (a frame sampled inside the hold never
-// ends it).
+// default guide rate, so true at 2.0 s (a frame sampled inside the hold never ends it). The first poll after it
+// starts the settle pair again (#3449), and the GOTO lands 500 ms later.
 TEST_CASE("iOptron hold window - the GOTO trim holds Slewing for its pulse",
           "[ioptron][telescope][unit][fake][hold-window]") {
     FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/12.0);
@@ -3921,11 +3921,15 @@ TEST_CASE("iOptron hold window - the GOTO trim holds Slewing for its pulse",
     driver->slew_to_coordinates_async(12.0, 20.0);
     REQUIRE(wait_for_goto_dispatch(mount));
     advance_polling(clock, std::chrono::seconds(5));
-    CHECK(driver->get_slewing());  // the trim goes out
+    CHECK(driver->get_slewing());  // the first settle sample
+    poll_ticks(clock, 2);          // 500 ms on, the second agrees: the trim goes out
+    CHECK(driver->get_slewing());
     REQUIRE(mount.count(":ZQ") == 1);
     advance_polling(clock, std::chrono::milliseconds(2000));
     CHECK(driver->get_slewing());
     advance_polling(clock, std::chrono::milliseconds(450));
+    CHECK(driver->get_slewing());  // past the hold: the first sample of the settle after the trim
+    poll_ticks(clock, 2);
     CHECK_FALSE(driver->get_slewing());
     CHECK(mount.count(":ZQ") == 1);
     driver->set_connected(false);
@@ -4814,7 +4818,8 @@ TEST_CASE("iOptron Telescope Driver - no settle trim during a PulseGuide after a
 
     driver->slew_to_coordinates_async(13.0, 20.0);
     REQUIRE(wait_for_goto_dispatch(mount));
-    advance_polling(clock, std::chrono::seconds(10));
+    // The settle pair (5 s, 10 s: the trim), the hold of the trim, then the settle pair again (15 s, 20 s: landed).
+    advance_polling(clock, std::chrono::seconds(20));
     (void)driver->get_right_ascension();
     const auto zq_before = mount.count(":ZQ");
     driver->pulse_guide(0, 2704);
@@ -5697,8 +5702,8 @@ TEST_CASE("iOptron GOTO deadline - a mount set to a lower maximum slewing speed 
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
     advance_polling(clock, std::chrono::seconds(90));
     CHECK(mount.count(":Q#") == 0);
-    mount.set_system_status(1);  // landed on the target, tracking
-    advance_polling(clock, std::chrono::seconds(5));
+    mount.set_system_status(1);                       // landed on the target, tracking
+    advance_polling(clock, std::chrono::seconds(6));  // two polls: the HAE16 settle pair (#3449)
     CHECK(mount.count(":Q#") == 0);
     CHECK(slewing_failure(*driver).empty());
     CHECK_FALSE(driver->get_slewing());
@@ -5741,8 +5746,8 @@ TEST_CASE("iOptron GOTO deadline - a maximum slewing speed lowered after the con
     advance_polling(clock, std::chrono::seconds(90));
     CHECK(mount.count(":Q#") == 0);
     CHECK(slewing_failure(*driver).empty());
-    mount.set_system_status(alt_az ? 0 : 1);  // landed on the target
-    advance_polling(clock, std::chrono::seconds(5));
+    mount.set_system_status(alt_az ? 0 : 1);          // landed on the target
+    advance_polling(clock, std::chrono::seconds(6));  // two polls: the HAE16 settle pair (#3449)
     CHECK(mount.count(":Q#") == 0);
     CHECK(slewing_failure(*driver).empty());
     CHECK_FALSE(driver->get_slewing());
@@ -5800,8 +5805,8 @@ TEST_CASE("iOptron GOTO deadline - a maximum slewing speed raised after the conn
     REQUIRE(clock.wait_for_waiter_thread(watchdog.current(), std::chrono::seconds(5)));
     advance_polling(clock, std::chrono::seconds(60));
     CHECK(mount.count(":Q#") == 0);
-    mount.set_system_status(1);  // landed on the target, tracking
-    advance_polling(clock, std::chrono::seconds(5));
+    mount.set_system_status(1);                       // landed on the target, tracking
+    advance_polling(clock, std::chrono::seconds(6));  // two polls: the HAE16 settle pair (#3449)
     REQUIRE_FALSE(driver->get_slewing());
 
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(0.0, -80.0));
@@ -6173,6 +6178,220 @@ TEST_CASE("iOptron async landing gate - a deadline stop the mount ignored once i
     CHECK(advance_verify_until(clock, [&] { return mount.count(":Q#") >= 2; }));
     // Issue #2762: the equatorial GOTO's verified stop ends with Tracking on.
     CHECK(advance_verify_until(clock, [&] { return mount.count(":ST1#") == restores_before + 1; }));
+    driver->set_connected(false);
+}
+
+// Issue #3449 (HAE29C EQ, 7.0.0~beta2, ConformU 4.6.0-rc.1 SyncToCoordinates): the status reads stopped about 0.3 s
+// before the final RA creep of a GOTO ends. The first stopped sample was 1.2 arcsec from the target (under the 5 arcsec
+// trim floor), the next 13.65 arcsec east, and the mount then stayed there. Landing on the first stopped status left
+// the GOTO 14 arcsec east with no trim; the settle gate waits for two samples 500 ms apart that agree, then trims the
+// settled residual once and lands on the target.
+TEST_CASE("iOptron settle gate - a HAE29C GOTO that reads stopped while RA still creeps trims the settled residual",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/1.2);  // the first stopped sample of the trace
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    const auto east_of_target = [](double arcsec) { return 12.0 + arcsec / (15.0 * 3600.0); };
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(12.0, 20.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);  // slewing
+    poll_ticks(clock, 2);
+    CHECK(driver->get_slewing());
+    mount.set_system_status(1);  // reads stopped (tracking) at +1.2 arcsec; the RA has yet to creep
+    poll_ticks(clock, 1);
+    CHECK(driver->get_slewing());                     // first sample: not settled
+    mount.set_position(east_of_target(13.65), 20.0);  // the creep, one poll after the first stopped read
+    poll_ticks(clock, 1);
+    CHECK(driver->get_slewing());  // under the 500 ms gap
+    poll_ticks(clock, 1);
+    CHECK(driver->get_slewing());                    // 500 ms on, 12.45 arcsec from the first sample: still moving
+    mount.set_position(east_of_target(14.0), 20.0);  // tracking jitter
+    poll_ticks(clock, 1);
+    CHECK(driver->get_slewing());
+    CHECK(mount.count(":ZQ") == 0);  // nothing measured on a moving mount
+    CHECK(mount.count(":ZS") == 0);
+    poll_ticks(clock, 1);          // 500 ms on, 0.35 arcsec apart: settled at +14 arcsec
+    CHECK(driver->get_slewing());  // the trim pulse is part of the GOTO
+    // One westward (RA-) trim sized for the settled 14 arcsec at the default 0.50x guide rate: 14 / 7.52 = 1861 ms.
+    CHECK(mount.count(":ZQ") == 1);
+    CHECK(mount.count(":ZQ01861#") == 1);
+    CHECK(mount.count(":ZS") == 0);
+
+    // The fake's trim closes the residual; the mount settles again before the GOTO lands.
+    const auto land_by = clock.now() + std::chrono::seconds(10);
+    while (driver->get_slewing() && clock.now() < land_by) poll_ticks(clock, 1);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(slewing_failure(*driver).empty());
+    CHECK(mount.count(":ZQ") == 1);
+    CHECK(mount.count(":ZS") == 0);
+    CHECK(mount.count(":Q#") == 0);
+    CHECK(std::abs(driver->get_right_ascension() - 12.0) * 15.0 * 3600.0 < 1.0);
+    driver->set_connected(false);
+}
+
+// Issue #3449: the settle gate is bounded by the GOTO's deadline, as the landing gate is (#2769): a HAE29C whose
+// position never settles after its status reads stopped gets no trim, keeps Slewing true, and is stopped at the
+// deadline with an error that Slewing raises.
+TEST_CASE("iOptron settle gate - a HAE29C GOTO whose position never settles is stopped at its deadline",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/1.2);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    // Refused: the case is about the gate's own bound, run by the state poll, not the watchdog's status read.
+    io::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(12.0, 20.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);
+    poll_ticks(clock, 2);
+    mount.set_position_drift_per_read(10.0);  // reads stopped, but RA creeps 10 arcsec per poll and never settles
+    mount.set_system_status(1);
+    poll_ticks(clock, 4);
+    CHECK(driver->get_slewing());
+    advance_polling(clock, std::chrono::seconds(60));
+    CHECK(driver->get_slewing());
+    CHECK(mount.count(":ZQ") == 0);  // never measured, so never trimmed
+    CHECK(mount.count(":ZS") == 0);
+    CHECK(mount.count(":Q#") == 0);
+    advance_polling(clock, std::chrono::seconds(20));  // past the GOTO's 77 s deadline
+    // The bound's text, or, once the stop check (#2760) has resent its stops to a position that never reads still,
+    // the check's own failure.
+    const std::string failure = slewing_failure(*driver);
+    CHECK((contains(failure, "did not settle within 77 s") || contains(failure, "still reports motion")));
+    CHECK(mount.count(":Q#") >= 1);
+    CHECK(mount.count(":ZQ") == 0);
+    driver->set_connected(false);
+}
+
+// Issue #3449: an Alt/Az GOTO runs with Tracking off (#1377), so once it lands untracked its RA reading gains the
+// sidereal rate (about 15 arcsec/s) while the mount is at rest. The settle gate and the trim need a frame that reads
+// tracking, so an untracked landing ends on its first stopped status (as since #3328): no stop, no stored error and no
+// trim pulse. Gated as RA, no two samples 500 ms apart would ever agree (7.5 arcsec), and the GOTO would be stopped at
+// its deadline; a trim would pulse against sky rotation.
+TEST_CASE("iOptron settle gate - a HAE29C Alt/Az GOTO that lands untracked lands at once with no trim",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(0);  // an Alt/Az slew needs Tracking off
+    mount.set_position(0.0, -80.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    REQUIRE_NOTHROW(driver->slew_to_alt_az_async(80.0, 120.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);  // slewing
+    poll_ticks(clock, 2);
+    CHECK(driver->get_slewing());
+    // Landed and untracked: each 250 ms poll reads the RA 3.76 arcsec higher, the sidereal rate.
+    mount.set_position_drift_per_read(3.76);
+    mount.set_system_status(0);
+    poll_ticks(clock, 1);
+    CHECK_FALSE(driver->get_slewing());
+    poll_ticks(clock, 4);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(slewing_failure(*driver).empty());
+    CHECK(mount.count(":Q#") == 0);
+    CHECK(mount.count(":ZQ") == 0);
+    CHECK(mount.count(":ZS") == 0);
+    driver->set_connected(false);
+}
+
+// Issue #3449, #2504: on a goto_refine_active() mount the settle wait is part of the GOTO. The status already reads
+// stopped (goto_seen_stopped_) while Slewing stays true, so a client pulse there is refused: accepted, the #843 pulse
+// mask would read Slewing false for it and true again after, and the trim measured after it would undo the pulse.
+TEST_CASE("iOptron settle gate - PulseGuide is refused during a HAE29C GOTO's settle wait and accepted once it lands",
+          "[ioptron][telescope][unit][fake][pulseguide][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/12.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(12.0, 20.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);  // slewing
+    poll_ticks(clock, 2);
+    mount.set_system_status(1);  // reads stopped (tracking), 12 arcsec east
+    poll_ticks(clock, 1);        // the first settle sample
+    const int pulses = mount.count(":Z");
+    require_alpaca_error([&] { driver->pulse_guide(2, 1000); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(mount.count(":Z") == pulses);
+    CHECK_FALSE(driver->get_is_pulse_guiding());
+    CHECK(driver->get_slewing());
+
+    // Through the settle pair, the trim and the settle after it, Slewing stays true and every pulse is refused.
+    bool landed = false;
+    for (int tick = 0; tick < 40 && !landed; ++tick) {
+        poll_ticks(clock, 1);
+        landed = !driver->get_slewing();
+        if (!landed) {
+            require_alpaca_error([&] { driver->pulse_guide(2, 1000); }, alpacacore::AlpacaError::InvalidOperation);
+        }
+    }
+    REQUIRE(landed);
+    CHECK(slewing_failure(*driver).empty());
+    CHECK(mount.count(":Z") == pulses + 1);  // the trim alone
+    CHECK(mount.count(":ZQ") == 1);
+    CHECK(mount.count(":ZS") == 0);
+
+    // Landed: the client's pulse is accepted, and Slewing stays false.
+    driver->pulse_guide(2, 1000);
+    CHECK(mount.count(":ZS") == 1);
+    CHECK(driver->get_is_pulse_guiding());
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+// Issue #3449, #2765: driver_motion_active_locked() counts a goto_refine_active() mount's settle wait as GOTO motion,
+// so a site write there is refused (it would change the limit maths of a GOTO that has not landed) and goes through
+// once the GOTO lands. The status reads stopped (tracking) for the whole wait, so the status check alone lets it by.
+TEST_CASE("iOptron settle gate - a site write is refused during a HAE29C GOTO's settle wait and accepted once it lands",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/12.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    const double latitude = driver->get_site_latitude();
+    const double nearby = latitude + (latitude >= 0.0 ? -0.5 : 0.5);  // toward the equator, same hemisphere
+    REQUIRE(std::abs(latitude) > 1.0);
+    const int sla = mount.count(":SLA");
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(12.0, 20.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);  // slewing
+    poll_ticks(clock, 2);
+    mount.set_system_status(1);  // reads stopped (tracking), 12 arcsec east
+    poll_ticks(clock, 1);        // the first settle sample
+    require_alpaca_error([&] { driver->set_site_latitude(nearby); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(mount.count(":SLA") == sla);
+    CHECK(driver->get_slewing());
+
+    // Through the settle pair, the trim and the settle after it, every site write is refused.
+    bool landed = false;
+    for (int tick = 0; tick < 40 && !landed; ++tick) {
+        poll_ticks(clock, 1);
+        landed = !driver->get_slewing();
+        if (!landed) {
+            require_alpaca_error([&] { driver->set_site_latitude(nearby); }, alpacacore::AlpacaError::InvalidOperation);
+        }
+    }
+    REQUIRE(landed);
+    CHECK(slewing_failure(*driver).empty());
+    CHECK(mount.count(":SLA") == sla);
+
+    // Landed: the same write is accepted and goes to the mount.
+    REQUIRE_NOTHROW(driver->set_site_latitude(nearby));
+    CHECK(mount.count(":SLA") == sla + 1);
+    CHECK(driver->get_site_latitude() == Catch::Approx(nearby).margin(1e-4));
     driver->set_connected(false);
 }
 
@@ -6879,10 +7098,8 @@ TEST_CASE("iOptron goto-safety - PulseGuide on the jogging axis is refused and t
     }
 }
 
-// Issue #2504, the settle trim boundary (HAE16, 0012, lands 12" off so a trim is due): a pulse while the GOTO has
-// not been seen stopped is refused; once PulseGuide's own status read sees the mount stopped, the client's pulse is
-// accepted and takes over from the trim that has not gone out (#2063).
-// Falsified by: ioptron_telescope_driver.cpp pulse_guide() refusing on slew_in_progress_ alone (the stop seen leg).
+// Issue #2504, the settle trim boundary (HAE16, 0012, lands 12" off so a trim is due): a pulse is refused while the
+// GOTO dispatches, through its settle wait (#3449) and while its trim runs, and accepted once the poll has landed it.
 TEST_CASE(
     "iOptron goto-safety - PulseGuide refused until the poll has trimmed and landed the GOTO, accepted after (#2504)",
     "[ioptron][telescope][unit][fake][pulseguide][goto-safety]") {
@@ -6898,14 +7115,20 @@ TEST_CASE(
     require_alpaca_error([&] { driver->pulse_guide(3, 3000); }, alpacacore::AlpacaError::InvalidOperation);
     CHECK(mount.count(":Z") == pulses);
 
-    // The fake landed 12" off and reads stopped: the poll's first tick past the dispatch window sends the trim, which
-    // is part of the GOTO, so a pulse is still refused while it runs.
+    // The fake landed 12" off and reads stopped: the poll's first tick past the dispatch window takes the first settle
+    // sample (#3449); 500 ms on the second agrees and the trim goes out, which is part of the GOTO, so a pulse is
+    // still refused while it runs.
     advance_polling(clock, std::chrono::seconds(5));
+    CHECK(mount.count(":ZQ") == 0);
+    require_alpaca_error([&] { driver->pulse_guide(3, 3000); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(mount.count(":Z") == pulses);
+    poll_ticks(clock, 2);
     CHECK(mount.count(":ZQ") == 1);
     require_alpaca_error([&] { driver->pulse_guide(3, 3000); }, alpacacore::AlpacaError::InvalidOperation);
-    // Past the trim's hold the poll sees the mount stopped on its target and ends the GOTO: the pulse is accepted.
+    // Past the trim's hold the poll's settle pair finds the mount stopped on its target and ends the GOTO: the pulse
+    // is accepted.
     advance_polling(clock, std::chrono::seconds(3));
-    poll_ticks(clock, 1);
+    poll_ticks(clock, 2);
     driver->pulse_guide(3, 3000);
     CHECK(mount.count(":Z") == pulses + 2);
     CHECK(driver->get_is_pulse_guiding());
