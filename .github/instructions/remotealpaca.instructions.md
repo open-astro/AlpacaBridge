@@ -454,7 +454,10 @@ exposures run until `finish_exposure()` or StopExposure and whose image it serve
 `FakeTaskClock`. The contract sweep's snapshot
 rig for the SafetyMonitor states `IsSafe`'s lost answer in `SnapshotRig::lost_answer`.
 
-ConformU against the ASCOM Alpaca Simulators (OmniSim) runs on the rig host. The fake rows in
+ConformU against the ASCOM Alpaca Simulators (OmniSim) runs on the rig host. For the Switch run, set `Duration Switch0`
+to 0 and add `NumSwitches` = 10 in the simulators' switch profile (without `NumSwitches` they load their defaults), and
+restore the profile afterwards: the default 3 s switch misses ConformU's `SetSwitch` target by itself. The simulators'
+telescope can hold the rig's real site, so redact its report (`/conformu` step 6b0). The fake rows in
 `scripts/conformu_fake_runs.tsv` run the driver over `AlpacaUpstreamScript` through `FakeHttpClient`.
 The ObservingConditions and SafetyMonitor factories in `conformu_observingconditions_factories.h` run the
 driver's poll on the real task clock. The CoverCalibrator factory in `conformu_covercalibrator_factories.h`
