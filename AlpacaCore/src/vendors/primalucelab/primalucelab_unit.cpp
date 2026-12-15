@@ -103,8 +103,13 @@ PrimaLuceUnitInfo UnitLink::connect(const PrimaLuceConnectionConfig& config,
             }
         } catch (const AlpacaException& e) {
             if (!t->port_open()) throw;  // the port went away during the handshake
-            ALPACA_LOG_WARN(kLog, noun + " handshake attempt " + std::to_string(attempt + 1) + " on " + port +
-                                      " failed: " + e.what());
+            std::string message = noun + " handshake attempt ";
+            message += std::to_string(attempt + 1);
+            message += " on ";
+            message += port;
+            message += " failed: ";
+            message += e.what();
+            ALPACA_LOG_WARN(kLog, message);
         }
     }
     if (!answered) {
