@@ -315,8 +315,9 @@ public:
         if (!opened_.load() || lost_.load()) return;
         if (!link_.note_unplugged()) return;
         try {
-            // The SerialLink latch reports a node once, so this runs once: the text mark_opened() set aside (the one
-            // that latch keeps) moves in, and the latch allocates nothing.
+            // The SerialLink latch reports a node once, so this runs once: the text mark_opened() set aside moves in,
+            // and the latch allocates nothing. SerialLink keeps an errno text that note_error() stored just before
+            // its lost() flag, so when an exchange's hangup and this check race, this text can win over the errno one.
             if (!latch_loss(std::move(unplugged_fault_))) return;  // an exchange's loss got there first and logged it
             release_pending_.store(true);
             if (!release_lost_port()) {
@@ -327,8 +328,9 @@ public:
             ALPACA_LOG_ERROR(kLog,
                              "Link lost on " + port_ + ": " + util::serial_link_unplugged_text() + " (port released)");
         } catch (...) {
-            // A log line that threw (the loss is latched by then) or a lock that failed: link_alive() must read false
-            // whatever threw, and the next call that finds the I/O lock free releases the port.
+            // A log line that threw finds the loss latched and the release done or pending already, so these stores
+            // repeat it. They matter for a throw before the latch (a fault_mutex_ lock that failed, which no test can
+            // cause): link_alive() must read false, and the next call that finds the I/O lock free releases the port.
             lost_.store(true);
             release_pending_.store(true);
         }

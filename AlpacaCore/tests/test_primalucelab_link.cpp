@@ -268,9 +268,11 @@ TEST_CASE("PrimaLuceLab link - a pull found while a command holds the port reads
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));
 }
 
+// Proves the catch's shape only: the loss is latched and the port released before the log line throws, so the stores
+// in the catch body repeat what is already set (they serve a throw before the latch, which no test can cause).
 // Falsified by: primalucelab_transport.cpp note_unplugged() catching only std::bad_alloc in place of catch (...) (a log
 // sink that throws at the loss escapes the noexcept node check and ends the process).
-TEST_CASE("PrimaLuceLab link - a log line that throws at an idle pull still leaves the link lost and released",
+TEST_CASE("PrimaLuceLab link - a log line that throws at an idle pull does not escape the node check",
           "[primalucelab][link][unit][issue3481]") {
     using alpacacore::logging::LogLevel;
     RegistryReset reset;
