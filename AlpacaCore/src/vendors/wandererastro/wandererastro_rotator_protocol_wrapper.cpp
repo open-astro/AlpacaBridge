@@ -695,14 +695,12 @@ private:
 
     // A loss latched while io_mutex_ was busy (issue #3481): the holder may end without touching the dead fd (a
     // command whose write had already gone, connect() past its own check), so the next getter that finds io_mutex_
-    // free releases the port, and so does the next command (ensure_connected_locked). Never waits on io_mutex_.
+    // free releases the port, and so does the next command (ensure_connected_locked). Never waits on io_mutex_, and
+    // nothing here throws (try_lock, the atomics and SerialLink::close() are noexcept), so it needs no catch.
     void release_lost_port() noexcept {
-        try {
-            std::unique_lock<std::mutex> lock(io_mutex_, std::try_to_lock);
-            if (lock.owns_lock() && connected_ && link_lost_.load() && serial_link_) {
-                release_port_locked();
-            }
-        } catch (...) {  // NOLINT(bugprone-empty-catch): a getter must not throw; the next getter retries
+        std::unique_lock<std::mutex> lock(io_mutex_, std::try_to_lock);
+        if (lock.owns_lock() && connected_ && link_lost_.load() && serial_link_) {
+            release_port_locked();
         }
     }
 
