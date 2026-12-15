@@ -14,13 +14,19 @@
 // the status, temperature and command reads with a unit that refuses, garbles, stays silent or answers late.
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
+#include <alpacacore/util/serial_link.h>
+#include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "catch2_compat.h"
@@ -220,6 +226,72 @@ TEST_CASE("PrimaLuceLab link - a hangup while the reply is awaited loses the lin
     require_alpaca_error([&] { (void)link->focuser_max_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(link->link_alive());
     CHECK_FALSE(link->link_fault().empty());
+}
+
+// Falsified by: primalucelab_transport.cpp release_lost_port() taking the I/O lock without std::try_to_lock (the node
+// check waits for the exchange that holds it, and releases the port itself).
+TEST_CASE("PrimaLuceLab link - a pull found while a command holds the port reads lost at once, released when free",
+          "[primalucelab][link][unit][issue3481]") {
+    using alpacacore::logging::LogLevel;
+    RegistryReset reset;
+    FakePrimaLuceLab fake;
+    auto link = open_link(fake);
+    const std::string node = fake.slave_path();
+    REQUIRE(alpacacore::util::is_serial_port_in_use(node));
+    alpacacore::test::Latch in_command;
+    std::atomic<bool> hold{true};
+    std::atomic<int> released_when_free{0};
+    alpacacore::test::CaseLogSink sink(LogLevel::Trace, [&](LogLevel, std::string_view m) {
+        // The exchange logs its request under the I/O lock before it touches the fd: the command waits there.
+        if (m.rfind("Request: ", 0) == 0 && hold.exchange(false)) in_command.block();
+        if (m.find("(port released when free)") != std::string_view::npos) ++released_when_free;
+    });
+    int code = 0;
+    std::thread command([&] { code = alpacacore::test::worker_code_of([&] { (void)link->focuser_stop(); }); });
+    REQUIRE(in_command.wait_entered());
+    fake.unplug();
+    // devpts removes the node once the last reference to the master is gone, which can lag the sever a little.
+    CHECK(alpacacore::test::wait_until([&] { return !std::filesystem::exists(node); }, std::chrono::seconds(2)));
+    bool alive = true;
+    const auto took = alpacacore::test::timed([&] { alive = link->link_alive(); });
+    const bool held_meanwhile = alpacacore::util::is_serial_port_in_use(node);
+    in_command.release();
+    command.join();
+
+    CHECK_FALSE(alive);
+    CHECK(took < std::chrono::seconds(1));  // the node check never waits on the exchange (decision 0016)
+    CHECK(released_when_free.load() == 1);
+    CHECK(held_meanwhile);  // the command held the I/O lock, so the node check left the port to it
+    CHECK(code == AlpacaError::NotConnected);
+    CHECK(link->link_fault() == alpacacore::util::serial_link_unplugged_text());  // the node check latched first
+    CHECK_FALSE(link->link_alive());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));
+}
+
+// Falsified by: primalucelab_transport.cpp note_unplugged() catching only std::bad_alloc in place of catch (...) (a log
+// sink that throws at the loss escapes the noexcept node check and ends the process).
+TEST_CASE("PrimaLuceLab link - a log line that throws at an idle pull still leaves the link lost and released",
+          "[primalucelab][link][unit][issue3481]") {
+    using alpacacore::logging::LogLevel;
+    RegistryReset reset;
+    FakePrimaLuceLab fake;
+    auto link = open_link(fake);
+    const std::string node = fake.slave_path();
+    std::atomic<int> thrown{0};
+    {
+        alpacacore::test::CaseLogSink sink(LogLevel::Error, [&](LogLevel, std::string_view m) {
+            if (m.find("Link lost") == std::string_view::npos) return;
+            ++thrown;
+            throw std::runtime_error("log sink failed");
+        });
+        fake.unplug();
+        // devpts removes the node once the last reference to the master is gone, which can lag the sever a little.
+        CHECK(alpacacore::test::wait_until([&] { return !link->link_alive(); }, std::chrono::seconds(2)));
+    }
+    CHECK(thrown.load() == 1);
+    CHECK(link->link_fault() == alpacacore::util::serial_link_unplugged_text());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(node));  // released before the log line threw
+    require_alpaca_error([&] { (void)link->focuser_stop(); }, AlpacaError::NotConnected);
 }
 
 // Falsified by: primalucelab_protocol_wrapper.cpp acquire() holding registry_mutex() across the PrimaLuceLink open

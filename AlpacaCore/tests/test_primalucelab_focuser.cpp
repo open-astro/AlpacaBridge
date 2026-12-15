@@ -777,6 +777,31 @@ TEST_CASE("PrimaLuceLab Focuser Driver - temperature and halt failures keep thei
     }
 }
 
+// Falsified by: primalucelab_focuser_driver.cpp halt() or move() swallowing the NotConnected of a command whose own
+// exchange met the hangup (the rethrow in either catch removed).
+TEST_CASE("PrimaLuceLab Focuser Driver - a hangup inside the Move or Halt command fails it with NotConnected",
+          "[primalucelab][focuser][link-lost]") {
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
+    FakePrimaLuceLab fake;
+    auto driver = connected_focuser(fake, clock);
+    // The node is still there when the member starts, so the node check passes it and the command's own exchange
+    // finds the loss: the cable pulled while the command is on the wire.
+    fake.hang_up_on_next_request();
+    SECTION("Move") {
+        require_alpaca_error([&] { driver->move(2000); }, AlpacaError::NotConnected);
+        CHECK(fake.count("\"GOTO\"") == 1);
+    }
+    SECTION("Halt") {
+        require_alpaca_error([&] { driver->halt(); }, AlpacaError::NotConnected);
+        CHECK(fake.count("\"MOT_STOP\"") == 1);
+    }
+    CHECK_FALSE(driver->get_connected());
+    // The exchange's errno text, not the node check's: the loss came from the command.
+    CHECK(contains(driver->get_link_fault(), "errno"));
+    driver->set_connected(false);
+}
+
 // Falsified by: primalucelab_focuser_driver.cpp move() treating an unanswered GOTO as refused, or throwing for a
 // refused GOTO while the focuser already stands at the target.
 TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered GOTO is watched, a refused one at the target is no error",

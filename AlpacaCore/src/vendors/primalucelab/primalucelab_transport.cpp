@@ -291,6 +291,8 @@ public:
         std::lock_guard<std::mutex> lock(io_mutex_);
 #ifndef _WIN32
         link_.clear_loss();  // a hangup the handshake retries absorbed is not a loss
+        // The text note_unplugged() latches, allocated here so that latch allocates nothing.
+        unplugged_fault_ = util::serial_link_unplugged_text();
 #endif
         opened_.store(true);
     }
@@ -313,21 +315,20 @@ public:
         if (!opened_.load() || lost_.load()) return;
         if (!link_.note_unplugged()) return;
         try {
-            const std::string reason = link_.fault();
-            if (!latch_loss(reason)) return;  // an exchange's loss got there first and logged it
+            // The SerialLink latch reports a node once, so this runs once: the text mark_opened() set aside (the one
+            // that latch keeps) moves in, and the latch allocates nothing.
+            if (!latch_loss(std::move(unplugged_fault_))) return;  // an exchange's loss got there first and logged it
             release_pending_.store(true);
             if (!release_lost_port()) {
-                ALPACA_LOG_ERROR(kLog, "Link lost: " + reason + " (port released when free)");
+                ALPACA_LOG_ERROR(kLog,
+                                 "Link lost: " + util::serial_link_unplugged_text() + " (port released when free)");
                 return;
             }
-            ALPACA_LOG_ERROR(kLog, "Link lost on " + port_ + ": " + reason + " (port released)");
+            ALPACA_LOG_ERROR(kLog,
+                             "Link lost on " + port_ + ": " + util::serial_link_unplugged_text() + " (port released)");
         } catch (...) {
-            // The SerialLink latch reports a node once: link_alive() must read false, with a fault to show, whatever
-            // the copy or the log did.
-            try {
-                (void)latch_loss(util::serial_link_unplugged_text());
-            } catch (...) {  // NOLINT(bugprone-empty-catch): lost_ is set below
-            }
+            // A log line that threw (the loss is latched by then) or a lock that failed: link_alive() must read false
+            // whatever threw, and the next call that finds the I/O lock free releases the port.
             lost_.store(true);
             release_pending_.store(true);
         }
@@ -473,10 +474,10 @@ private:
 
     // Latch the loss with @p reason; true only for the call that set it. The check and the set are one step under
     // fault_mutex_, so a getter's node check and an exchange's hangup never both latch and log (issue #3481).
-    bool latch_loss(const std::string& reason) {
+    bool latch_loss(std::string reason) {
         std::lock_guard<std::mutex> lock(fault_mutex_);
         if (lost_.load()) return false;
-        fault_ = reason;
+        fault_ = std::move(reason);
         lost_.store(true);
         return true;
     }
@@ -607,6 +608,9 @@ private:
     mutable std::mutex fault_mutex_;       // leaf: the loss reason and its latch, never held across an exchange
     std::string fault_;
 #ifndef _WIN32
+    // util::serial_link_unplugged_text(), set by mark_opened() under io_mutex_ before opened_; note_unplugged() moves
+    // it into fault_ after reading opened_, on the one call the SerialLink latch lets through (#3481).
+    std::string unplugged_fault_;
     util::SerialLink link_;
 #endif
 };
