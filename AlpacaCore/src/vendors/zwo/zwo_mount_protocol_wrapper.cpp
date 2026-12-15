@@ -432,8 +432,9 @@ const std::vector<std::string>& zwo_mount_usb_tokens() {
     // "ZWO" matches the by-id name and the descriptor strings (usb-ZWO_Systems_ZWO_Device_<serial>-if00).
     // "03c3" is ZWO's USB vendor ID. The AM5 is 03c3:4001, a cdc_acm tty: INDIGO's udev rule names it ZWO_AM5
     // (indigo_drivers/mount_lx200/99-indigo_lx200.rules). AM3 and AM7 product IDs are not known yet; the vendor ID
-    // covers them, and ZWO's cameras, EAF and EFW share 03c3 but create no tty node. The AM5 reports the placeholder
-    // USB serial "123456", so two AM5s share one by-id name and only the raw 03c3 walk finds the second (#3583).
+    // covers them, and ZWO's cameras, EAF and EFW share 03c3 but create no tty node. The AM5 tested reports the
+    // placeholder USB serial "123456"; if other units do too, two AM5s share one by-id name and only the raw 03c3 walk
+    // finds the second (#3583).
     static const std::vector<std::string> tokens{"ZWO", "03c3"};
     return tokens;
 }
