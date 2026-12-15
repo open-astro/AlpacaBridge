@@ -33,7 +33,9 @@
 // The same fake answers the iEFW filter wheel (model 99 or 98) with its own commands, so the wheel
 // driver can run over it: :FW1# -> "<12 chars>#" firmware, :WP# -> "n#" slot or "-1#" while moving,
 // :WM<2d># -> "1" move, :WF<2d># -> "+00000#" stored offset (set_stored_offset()). A move reads -1 for
-// wheel_moving_polls() :WP# polls, then the target. fail_wheel_position(true) makes :WP# answer "ERR#" (a reply the
+// wheel_moving_polls() :WP# polls, then the target; set_wheel_ignores_moves(true) acks :WM and stays on its slot (a
+// wheel with no motor power, issue #3469). A move to a slot that settles at once (or with no moving polls) ends
+// any move still in progress, as the real wheel does. fail_wheel_position(true) makes :WP# answer "ERR#" (a reply the
 // wrapper cannot parse, so the read throws at once rather than after the serial timeout).
 
 #include <poll.h>
@@ -116,6 +118,7 @@ public:
     /// :WP# polls that answer -1 after a :WM move to a different slot (default 0: the move settles at once).
     void set_wheel_moving_polls(int polls) { wheel_moving_polls_.store(polls); }
     void fail_wheel_position(bool fail) { fail_wp_.store(fail); }
+    void set_wheel_ignores_moves(bool ignore) { ignore_moves_.store(ignore); }
     /// While true, :FI# reports the focuser moving whatever its position: a motor still running after the move
     /// (the default reports it stopped on the first poll).
     void set_focuser_moving(bool moving) { focuser_moving_.store(moving); }
@@ -206,9 +209,12 @@ private:
         } else if (cmd.rfind(":WM", 0) == 0) {
             const int target = std::atoi(cmd.c_str() + 3);
             wheel_target_.store(target);
-            if (wheel_moving_polls_.load() > 0 && target != wheel_slot_.load()) {
+            if (ignore_moves_.load()) {
+                moving_left_.store(0);  // acked, never moves: :WP# keeps answering the old slot
+            } else if (wheel_moving_polls_.load() > 0 && target != wheel_slot_.load()) {
                 moving_left_.store(wheel_moving_polls_.load());
             } else {
+                moving_left_.store(0);  // a new move replaces one still in progress
                 wheel_slot_.store(target);
             }
             std::snprintf(reply, sizeof(reply), "1");
@@ -245,6 +251,7 @@ private:
     std::atomic<int> firmware_build_{100};
     std::array<std::atomic<int>, 8> stored_offsets_{};
     std::atomic<int> wheel_slot_{0};
+    std::atomic<bool> ignore_moves_{false};
     std::atomic<int> wheel_target_{0};
     std::atomic<int> wheel_moving_polls_{0};
     std::atomic<int> moving_left_{0};

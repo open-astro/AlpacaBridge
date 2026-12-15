@@ -498,6 +498,16 @@ neither camera. The rules:
   motion (ToupTek AFW) or a distinct moving state (Player One `PW_ERROR_IS_MOVING`)
   map directly onto it — pass it through; don't invent a separate is-moving flag, and
   never translate the SDK's moving-read into an exception on the read path.
+- **A driver that waits for its own commanded target bounds the wait** (issue #3469): once the
+  driver has sent a move and holds `-1` until the wheel reports that slot, a move that has not
+  reported it within a deadline has failed, whether the wheel meanwhile answers another slot or
+  `-1`. `Position` then throws `DriverException` naming the target and what the wheel reports,
+  and keeps throwing until the next move or a reconnect, never `-1` (the async rule); `DeviceState`
+  omits `Position`; `Connected` and the link fault are untouched, as every read was answered.
+  Size the deadline from the slowest rig move: 30 s for the WandererAstro SFW (19.1 s homing
+  move) and the iOptron iEFW (3.5 s). A wheel the driver keeps no target for (ZWO EFW, Player
+  One, ToupTek AFW) is passed through as above. Known exception: the QHY integrated CFW ends a
+  move that rests 2 s on another slot by reporting that slot, with a WARN (issue #777).
 - **Names must be non-empty** — default `"Filter 1..N"`; names and focus offsets are
   settable while disconnected.
 - **Slot data lives in `util::FilterWheelSlots`** (`filterwheel_slots.h`, issue #1991): the
