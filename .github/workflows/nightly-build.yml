@@ -309,9 +309,9 @@ jobs:
         # from CXXFLAGS / LDFLAGS on a fresh configure and run_all_tests.sh wipes
         # its build tree first. -fno-sanitize-recover makes detected UB a hard failure.
         # lld: with every vendor ON the ASan binary's text passed BFD ld's reach for its aarch64 long-branch stubs
-        # (R_AARCH64_CALL26 truncated, nightlies of 2026-12-07). gold linked it, but in its binary the call from
-        # FakeIoptronSerial's constructor to the std::string move constructor arrived in _M_get_allocator (#3654).
-        # lld places its own range-extension thunks.
+        # (R_AARCH64_CALL26 truncated, nightlies of 2026-12-07). gold linked it, but its binary's UBSan trace showed
+        # FakeIoptronSerial's constructor calling _M_get_allocator, where the code calls the std::string move
+        # constructor (#3654; not reproduced with gold 2.44 locally). lld places its own range-extension thunks.
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
