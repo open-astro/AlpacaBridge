@@ -754,3 +754,139 @@ TEST_CASE("Serial port claim - a port a probe holds is refused with a try-again 
           "Serial port /dev/ttyUSB3 is busy: the SynScan hand controller check auto-detect scan is still probing it. "
           "Try again in a few seconds.");
 }
+
+// ---------------------------------------------------------------------------
+// note_unplugged() (issue #3481, decision 0009 point 2a): a removed device
+// node is a lost link, found with no I/O on the fd.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A by-id style link to a pty, removed with the test.
+struct NodeLink {
+    std::filesystem::path path;
+    explicit NodeLink(const std::string& target) {
+        static std::atomic<int> serial{0};
+        path = std::filesystem::temp_directory_path() /
+               ("alpacacore-node-" + std::to_string(::getpid()) + "-" + std::to_string(serial.fetch_add(1)));
+        std::filesystem::create_symlink(target, path);
+    }
+    void point_at(const std::string& target) const {
+        std::filesystem::remove(path);
+        std::filesystem::create_symlink(target, path);
+    }
+    ~NodeLink() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    NodeLink(const NodeLink&) = delete;
+    NodeLink& operator=(const NodeLink&) = delete;
+};
+
+}  // namespace
+
+// Falsified by: serial_link.h note_unplugged() never latching (returning false whatever the node checks say)
+TEST_CASE("Serial link - a removed device node is a lost link with no I/O", "[serial][serial_link][issue3481]") {
+    alpacacore::test::PtyPair pty("link-node-gone");
+    NodeLink node(pty.slave_path());  // opened through a by-id style link, as a configured port usually is
+    auto link = SerialLink::open(node.path.string(), SerialClaimKind::Link, "Gemini flat panel", raw_9600);
+    REQUIRE(link);
+    CHECK_FALSE(link.note_unplugged());  // the node is there
+    CHECK_FALSE(link.lost());
+
+    pty.sever();                   // the kernel removes the pty's node, as it removes /dev/ttyUSB0 on a pull
+    CHECK(link.note_unplugged());  // this call set the latch
+    CHECK(link.lost());
+    CHECK(link.fault() == alpacacore::util::serial_link_unplugged_text());
+    CHECK_FALSE(link.note_unplugged());  // only once
+    CHECK(link.lost());
+}
+
+// Falsified by: serial_link.h watch_node() keeping the path as opened instead of its realpath() (udev moving a by-id
+// link to another adapter would read as a pull of a working device)
+TEST_CASE("Serial link - a by-id link that moves to another adapter is not a loss",
+          "[serial][serial_link][issue3481]") {
+    alpacacore::test::PtyPair pty("link-node-held");
+    alpacacore::test::PtyPair other("link-node-other");
+    NodeLink node(pty.slave_path());
+    auto link = SerialLink::open(node.path.string(), SerialClaimKind::Link, "QHY CFW3", raw_9600);
+    REQUIRE(link);
+    node.point_at(other.slave_path());  // two adapters with one empty serial number share a by-id name
+    CHECK_FALSE(link.note_unplugged());
+    std::filesystem::remove(node.path);  // the link gone too: the node the fd opened is still there
+    CHECK_FALSE(link.note_unplugged());
+    CHECK_FALSE(link.lost());
+}
+
+// Falsified by: serial_link.h close() not clearing the node watch (a link closed on Disconnect latches a loss when
+// the adapter is pulled afterwards)
+TEST_CASE("Serial link - a closed link never becomes lost when its node goes", "[serial][serial_link][issue3481]") {
+    alpacacore::test::PtyPair pty("link-node-closed");
+    auto link = SerialLink::open(pty.slave_path(), SerialClaimKind::Link, "Gemini flat panel", raw_9600);
+    REQUIRE(link);
+    link.close();
+    pty.sever();
+    CHECK_FALSE(link.note_unplugged());
+    CHECK_FALSE(link.lost());
+    CHECK(link.fault().empty());
+}
+
+// Falsified by: serial_link.h take_verdict() not moving the node watch (a link moved into the wrapper's member never
+// notices its node going)
+TEST_CASE("Serial link - a moved link keeps watching its node", "[serial][serial_link][issue3481]") {
+    alpacacore::test::PtyPair pty("link-node-moved");
+    SerialLink held;
+    held = SerialLink::open(pty.slave_path(), SerialClaimKind::Link, "Gemini flat panel", raw_9600);
+    REQUIRE(held);
+    pty.sever();
+    CHECK(held.note_unplugged());
+    CHECK(held.lost());
+}
+
+// Falsified by: serial_link.h node_gone() treating any failed stat() as a gone node (an EACCES on the canonical
+// path would read as a pull of a working device)
+TEST_CASE("Serial link - a node stat that fails for another reason latches nothing",
+          "[serial][serial_link][issue3481]") {
+    using alpacacore::util::node_stat_syscall_for_testing;
+    alpacacore::test::PtyPair pty("link-node-stat");
+    auto link = SerialLink::open(pty.slave_path(), SerialClaimKind::Link, "Gemini flat panel", raw_9600);
+    REQUIRE(link);
+    struct RestoreStat {
+        alpacacore::util::NodeStatFn previous;
+        ~RestoreStat() { node_stat_syscall_for_testing().store(previous); }
+    } restore{node_stat_syscall_for_testing().exchange([](const char*, struct stat*) -> int {
+        errno = EACCES;
+        return -1;
+    })};
+    CHECK_FALSE(link.note_unplugged());  // a refused stat() proves nothing
+    CHECK_FALSE(link.lost());
+    CHECK(link.fault().empty());
+
+    node_stat_syscall_for_testing().store([](const char*, struct stat*) -> int {
+        errno = ENOENT;
+        return -1;
+    });
+    CHECK(link.note_unplugged());  // the same check reporting the node gone does latch
+    CHECK(link.fault() == alpacacore::util::serial_link_unplugged_text());
+}
+
+// Falsified by: serial_link.h take_verdict() not moving fault_unplugged_ (a lost link moved into the wrapper's member
+// reads Connected false with an empty fault text)
+TEST_CASE("Serial link - a moved link keeps the unplugged fault text until clear_loss",
+          "[serial][serial_link][issue3481]") {
+    alpacacore::test::PtyPair pty("link-node-moved-text");
+    auto link = SerialLink::open(pty.slave_path(), SerialClaimKind::Link, "Gemini flat panel", raw_9600);
+    REQUIRE(link);
+    pty.sever();
+    REQUIRE(link.note_unplugged());
+    CHECK(link.note_error(EIO));  // a later loss errno keeps the first verdict's text
+    SerialLink held;
+    held = std::move(link);
+    CHECK(held.lost());
+    CHECK(held.fault() == alpacacore::util::serial_link_unplugged_text());
+    held.close();  // the port release after a loss keeps why it was lost
+    CHECK(held.fault() == alpacacore::util::serial_link_unplugged_text());
+    held.clear_loss();
+    CHECK_FALSE(held.lost());
+    CHECK(held.fault().empty());
+}

@@ -110,7 +110,9 @@ bool probe_primalucelab_port(const std::string& port_path, std::string& modname)
  *
  * Every exchange runs under the session's I/O lock, the per-link lock of decision 0016. A hangup, or a loss
  * errno on a write or read, loses the link at once for both devices (decision 0009 rule 2): the port is
- * released, link_alive() turns false and the reason is kept for link_fault().
+ * released, link_alive() turns false and the reason is kept for link_fault(). link_alive() also checks that the
+ * device node is still there, so a pull with no exchange under way loses the link too (issue #3481). It only
+ * try-locks the I/O lock, never waits on it, and must not be called with it held (a lose_link_if() stale() callback).
  */
 class PrimaLuceLink {
 public:

@@ -111,7 +111,8 @@ bool probe_ifr_port(const std::string& port_path, IfrDeviceInfo& info);
  * Every exchange runs under the session's I/O lock, the per-link lock of decision 0016; nothing else is held
  * across the wire. A hangup, or EIO/ENXIO/ENODEV/EBADF on a write, loses the link at once for both devices
  * (decision 0009 rule 2): the port is released, link_alive() turns false and the reason is kept for
- * link_fault(). The next acquire() then opens a fresh session.
+ * link_fault(). So does a node removed while idle, found by link_alive() itself (issue #3481). The next acquire()
+ * then opens a fresh session.
  */
 class IfrLink {
 public:
@@ -128,7 +129,9 @@ public:
     /// The handshake and firmware read at open. Fixed for the session's life.
     const IfrDeviceInfo& info() const noexcept { return info_; }
 
-    /// False once an exchange has seen the port gone. Lock-free.
+    /// False once an exchange has seen the port gone, or the device node the session opened is gone (issue #3481:
+    /// util::SerialLink::note_unplugged(), no I/O on the fd). Never waits on the I/O lock: the node check releases
+    /// the port only when no other thread holds it, else the next holder or liveness read does.
     bool link_alive() const noexcept;
     /// Why the link was lost ("iFR serial link lost (errno N)"), or empty. Never waits on the wire.
     std::string link_fault() const;

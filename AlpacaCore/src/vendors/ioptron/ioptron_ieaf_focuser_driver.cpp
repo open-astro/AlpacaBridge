@@ -95,8 +95,11 @@ public:
     // to disconnect; a lost link hides it (the wrapper's lock-free latch), so
     // the web UI never shows firmware beside Connected false.
     std::optional<std::string> get_device_firmware() const override {
+        // This read may be the node check that finds a pull (issue #3481): link_up() runs it, and stamps a loss,
+        // before firmware_mutex_ is taken, so any port release runs with no driver lock held.
+        (void)link_up();
         std::lock_guard<std::mutex> lock(firmware_mutex_);
-        if (firmware_.empty() || !protocol_.link_alive()) {
+        if (firmware_.empty() || protocol_.link_loss_latched()) {
             return std::nullopt;
         }
         return firmware_;
@@ -105,9 +108,10 @@ public:
     int get_interface_version() const override { return 4; }
 
     // Connected follows the serial link (decision 0009 rule 2): once an exchange
-    // has seen the port gone the wrapper latches the loss and releases the port.
-    // Both reads are lock-free.
-    bool get_connected() const override { return connected_.load() && protocol_.link_alive(); }
+    // has seen the port gone, or the node check found the device node gone with
+    // no command under way (issue #3481), the wrapper latches the loss and
+    // releases the port. Neither read waits on the wire.
+    bool get_connected() const override { return connected_.load() && link_up(); }
 
     // Decision 0009 rule 5: the loss reason, kept after the link is lost; never waits on the wire.
     std::string get_link_fault() const override { return protocol_.link_fault(); }
@@ -234,7 +238,7 @@ public:
         // contract precedence rule is that only parameter/range validation
         // precedes it -- every other property throws NotConnected when
         // disconnected, with no early return that skips it. ensure_connected()
-        // is a lock-free atomic read, so this costs a getter nothing.
+        // never waits on the wire, so this costs a getter nothing.
         ensure_connected();
         return false;
     }
@@ -287,11 +291,25 @@ private:
         const IeafFocuserDriver& driver;
         ~LossStamp() {
             std::lock_guard<std::mutex> lock(driver.firmware_mutex_);
-            if (driver.connected_.load() && !driver.protocol_.link_alive()) {
+            // The latch only, not link_alive(): its node check may take the wrapper's I/O lock and close the port,
+            // which must not run under this state lock (issue #3481). The exchange that lost the link latched it.
+            if (driver.connected_.load() && driver.protocol_.link_loss_latched()) {
                 driver.link_lost_at_.note(driver.clock_.now());
             }
         }
     };
+
+    // protocol_.link_alive() also runs the node check (issue #3481), so a getter with no operation under way can be
+    // the read that finds a pull: stamp it then (first wins), as LossStamp does after an operation. link_alive() runs
+    // first with no driver lock held (it may take the wrapper's I/O lock to release the port); the stamp re-checks
+    // connected_ and the latch under firmware_mutex_ for the same reason as LossStamp's, so a Connect that relinked
+    // in between is never stamped. Caller holds none of the driver's locks.
+    bool link_up() const {
+        if (protocol_.link_alive()) return true;
+        std::lock_guard<std::mutex> lock(firmware_mutex_);
+        if (connected_.load() && protocol_.link_loss_latched()) link_lost_at_.note(clock_.now());
+        return false;
+    }
 
     IeafStatus cached_status() const {
         const LossStamp loss_stamp{*this};
@@ -310,13 +328,14 @@ private:
     }
 
     // NotConnected while disconnected and once the wrapper has seen the port
-    // gone (decision 0009 rule 3); lock-free, and checked before the status
-    // cache, so a frame from before the loss is never served.
+    // gone (decision 0009 rule 3); never waits on the wire (only a lost link
+    // takes firmware_mutex_ to stamp), and checked before the status cache, so
+    // a frame from before the loss is never served.
     void ensure_connected() const {
         if (!connected_.load()) {
             throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
         }
-        if (!protocol_.link_alive()) {
+        if (!link_up()) {
             throw AlpacaException("Focuser link lost; Connect again once the focuser is back",
                                   AlpacaError::NotConnected);
         }
@@ -361,7 +380,7 @@ private:
     mutable std::mutex firmware_mutex_;
     // Guards set_connected() against a concurrent set_connected() only (#528).
     std::mutex transition_mutex_;
-    std::string firmware_;    // captured at connect; web-UI only (guarded by firmware_mutex_)
+    std::string firmware_;  // captured at connect; web-UI only (guarded by firmware_mutex_)
     std::atomic<bool> unlisted_model_{false};
     std::string model_name_;  // "iEAF" / "iAFS2/3" from config; fixed after construction
     mutable std::mutex status_mutex_;
