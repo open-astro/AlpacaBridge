@@ -23,10 +23,10 @@ Protocol documentation: `AlpacaCore/external/SynScan/SkyWatcher_Motor_Controller
 
 Connection types: Serial (the mount's own USB port or an EQDIR-class adapter, 8N1; the scan probes
 9600 then 115200 per port, because an EQ board's built-in PL2303 port answers only at 115200,
-so a silent Prolific/FTDI/CH340-class port costs about 3.3 s per scan: 1.5 s at 9600, the
+so a silent Prolific/FTDI/CH340-class port takes about 3.3 s to probe: 1.5 s at 9600, the
 300 ms SynScan echo guard, 1.5 s at 115200, each read bounded by `poll(POLLIN)` against its
-deadline so a port that ignores `VTIME` cannot stretch it; multiplied by every such adapter on the
-rig; #403 records the measurement) and Network (built-in Wi-Fi module,
+deadline so a port that ignores `VTIME` cannot stretch it; `util::scan_serial_ports()` probes the
+ports concurrently, so several silent adapters do not add up; #403 records the measurement) and Network (built-in Wi-Fi module,
 **UDP** port 11880 — one command per datagram, one reply per datagram; AP-mode address
 192.168.4.1). The wrapper retransmits up to 3 times on UDP timeout and drains stale
 datagrams before each send so replies cannot get off-by-one.
@@ -229,8 +229,8 @@ datagrams before each send so replies cannot get off-by-one.
   stamp) ONLY when the status reports not-initialized — never re-stamp an aligned session.
 - **Wave USB port is STM32 CDC-ACM** (`0483:5740`, `/dev/ttyACM*`, by-id name
   `usb-STMicroelectronics_STM32_Virtual_ComPort_...`), NOT a ttyUSB bridge chip. The
-  auto-detect scan must include STM32/STMicroelectronics in the candidate filters and probe
-  `/dev/ttyACM0-9` as well as `/dev/ttyUSB0-9`. Baud rate is irrelevant on CDC-ACM.
+  auto-detect scan must include STM32/STMicroelectronics in the candidate filters and cover
+  `/dev/ttyACM*` as well as `/dev/ttyUSB*` (the shared scan lists every ttyUSB node before any ttyACM node). Baud rate is irrelevant on CDC-ACM.
   Hardware-verified: `:e1` on the Wave 100i replies `=033A44` (MC firmware 3.58.68).
 - **Park and MoveAxis(axis, 0) are asynchronous initiators** (ConformU 4.5 STANDARD timing,
   1 s target): a blocking park slew (19 s) and a blocking stop-and-wait in MoveAxis(0)
@@ -784,7 +784,7 @@ against its checklist, 2026-09-06:
   in the registry BEFORE opening it and releases it in `disconnect_locked()`. Since #1202
   every serial wrapper does this through `util::SerialLink`, and the probe holds a Probe
   claim for its whole duration, which closes the TOCTOU window the post-`open()` re-check
-  only narrowed.
+  only narrowed. Since #3582 the scan is `util::scan_serial_ports()`.
 - [x] Pier side / meridian handling for GEMs in the southern hemisphere — open-astro#261.
   Audit (2026-09-09, no hardware): unlike the RA/Dec direction bugs above, the branch that
   drives `SideOfPier`/`DestinationSideOfPier` is chosen purely from the sign of hour angle
