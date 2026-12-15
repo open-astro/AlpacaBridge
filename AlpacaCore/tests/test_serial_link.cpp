@@ -842,3 +842,51 @@ TEST_CASE("Serial link - a moved link keeps watching its node", "[serial][serial
     CHECK(held.note_unplugged());
     CHECK(held.lost());
 }
+
+// Falsified by: serial_link.h node_gone() treating any failed stat() as a gone node (an EACCES on the canonical
+// path would read as a pull of a working device)
+TEST_CASE("Serial link - a node stat that fails for another reason latches nothing",
+          "[serial][serial_link][issue3481]") {
+    using alpacacore::util::node_stat_syscall_for_testing;
+    alpacacore::test::PtyPair pty("link-node-stat");
+    auto link = SerialLink::open(pty.slave_path(), SerialClaimKind::Link, "Gemini flat panel", raw_9600);
+    REQUIRE(link);
+    struct RestoreStat {
+        alpacacore::util::NodeStatFn previous;
+        ~RestoreStat() { node_stat_syscall_for_testing().store(previous); }
+    } restore{node_stat_syscall_for_testing().exchange([](const char*, struct stat*) -> int {
+        errno = EACCES;
+        return -1;
+    })};
+    CHECK_FALSE(link.note_unplugged());  // a refused stat() proves nothing
+    CHECK_FALSE(link.lost());
+    CHECK(link.fault().empty());
+
+    node_stat_syscall_for_testing().store([](const char*, struct stat*) -> int {
+        errno = ENOENT;
+        return -1;
+    });
+    CHECK(link.note_unplugged());  // the same check reporting the node gone does latch
+    CHECK(link.fault() == alpacacore::util::serial_link_unplugged_text());
+}
+
+// Falsified by: serial_link.h take_verdict() not moving fault_unplugged_ (a lost link moved into the wrapper's member
+// reads Connected false with an empty fault text)
+TEST_CASE("Serial link - a moved link keeps the unplugged fault text until clear_loss",
+          "[serial][serial_link][issue3481]") {
+    alpacacore::test::PtyPair pty("link-node-moved-text");
+    auto link = SerialLink::open(pty.slave_path(), SerialClaimKind::Link, "Gemini flat panel", raw_9600);
+    REQUIRE(link);
+    pty.sever();
+    REQUIRE(link.note_unplugged());
+    CHECK(link.note_error(EIO));  // a later loss errno keeps the first verdict's text
+    SerialLink held;
+    held = std::move(link);
+    CHECK(held.lost());
+    CHECK(held.fault() == alpacacore::util::serial_link_unplugged_text());
+    held.close();  // the port release after a loss keeps why it was lost
+    CHECK(held.fault() == alpacacore::util::serial_link_unplugged_text());
+    held.clear_loss();
+    CHECK_FALSE(held.lost());
+    CHECK(held.fault().empty());
+}

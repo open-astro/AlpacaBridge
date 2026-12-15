@@ -84,6 +84,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -348,6 +349,19 @@ inline std::string serial_link_lost_text(int err) { return "Serial link lost (er
 /// The fault text a serial link keeps when its device node went away before any I/O failed.
 inline std::string serial_link_unplugged_text() { return "Serial link lost (device node gone)"; }
 
+/**
+ * @brief Test seam for SerialLink::note_unplugged(): the stat() it calls on the canonical node path.
+ *
+ * Null, the default, is the system call. No pty makes stat() of its /dev/pts node fail with
+ * anything but ENOENT, so the "a failed stat() proves nothing" path (EACCES, ENOMEM) has no
+ * hardware-free test without it. A test installs one, and resets it to null before it ends.
+ */
+using NodeStatFn = int (*)(const char* path, struct stat* buf);
+inline std::atomic<NodeStatFn>& node_stat_syscall_for_testing() {
+    static std::atomic<NodeStatFn> fn{nullptr};
+    return fn;
+}
+
 /// 8N1, raw, no flow control, CLOCAL|CREAD, at @p baud: the shape almost every
 /// wrapper builds by hand. Callers that need more (HUPCL off, RTS/CTS) start
 /// from this and adjust.
@@ -524,7 +538,7 @@ public:
         if (!lost_.load(std::memory_order_acquire)) {
             {
                 std::lock_guard<std::mutex> lock(fault_mutex_);
-                if (fault_.empty()) fault_ = serial_link_lost_text(err);
+                if (fault_.empty() && !fault_unplugged_) fault_ = serial_link_lost_text(err);
             }
             lost_.store(true, std::memory_order_release);
             if (err == EBADF) {
@@ -561,14 +575,15 @@ public:
      */
     bool note_unplugged() noexcept {
         if (lost_.load(std::memory_order_acquire)) return false;
-        std::string path;
+        std::shared_ptr<const std::string> path;
         dev_t rdev{};
         ino_t ino{};
         std::uint64_t watch = 0;
         bool unlinked = false;
-        try {
+        {
+            // Nothing in here allocates: the path is a shared copy, so the stat() below runs without the lock.
             std::lock_guard<std::mutex> lock(fault_mutex_);
-            if (node_watch_ == 0) return false;
+            if (node_watch_ == 0 || !node_path_) return false;
             // close() clears the watch under this lock before it closes the fd, so the fd is still ours here.
             struct stat held {};
             unlinked = ::fstat(node_fd_, &held) == 0 && held.st_nlink == 0;
@@ -576,39 +591,28 @@ public:
             rdev = node_rdev_;
             ino = node_ino_;
             watch = node_watch_;
-        } catch (...) {
-            return false;
         }
-        if (!unlinked) {
-            struct stat now {};
-            if (::stat(path.c_str(), &now) == 0) {
-                if (now.st_rdev == rdev && now.st_ino == ino) return false;
-            } else if (errno != ENOENT && errno != ENOTDIR) {
-                return false;
-            }
-        }
-        try {
-            std::lock_guard<std::mutex> lock(fault_mutex_);
-            // A Disconnect, a close or a relink since the copy above owns the verdict now.
-            if (node_watch_ != watch || lost_.load(std::memory_order_acquire)) return false;
-            if (fault_.empty()) fault_ = serial_link_unplugged_text();
-            lost_.store(true, std::memory_order_release);
-        } catch (...) {
-            return false;
-        }
+        if (!unlinked && !node_gone(path->c_str(), rdev, ino)) return false;
+        std::lock_guard<std::mutex> lock(fault_mutex_);
+        // A Disconnect, a close or a relink since the copy above owns the verdict now.
+        if (node_watch_ != watch || lost_.load(std::memory_order_acquire)) return false;
+        // A flag, not the text: fault() builds serial_link_unplugged_text(), so the latch never allocates.
+        if (fault_.empty()) fault_unplugged_ = true;
+        lost_.store(true, std::memory_order_release);
         return true;
     }
 
     /// The text that set lost(), kept after close() until clear_loss() or a new link moved in; empty while not lost.
     std::string fault() const {
         std::lock_guard<std::mutex> lock(fault_mutex_);
-        return fault_;
+        return fault_unplugged_ ? serial_link_unplugged_text() : fault_;
     }
 
     /// Forget the verdict: an explicit Disconnect (decision 0009 rule 5). Does not close the fd.
     void clear_loss() noexcept {
         std::lock_guard<std::mutex> lock(fault_mutex_);
         fault_.clear();
+        fault_unplugged_ = false;
         lost_.store(false, std::memory_order_release);
     }
 
@@ -620,7 +624,7 @@ public:
             std::lock_guard<std::mutex> lock(fault_mutex_);
             node_watch_ = 0;
             node_fd_ = -1;
-            node_path_.clear();
+            node_path_.reset();
         }
         if (fd_ >= 0) {
             {
@@ -654,14 +658,25 @@ private:
         return true;
     }
 
+    // True when the canonical node @p path no longer exists or names another node than (@p rdev, @p ino). A stat()
+    // that fails for any other reason (EACCES, ENOMEM) proves nothing: false.
+    static bool node_gone(const char* path, dev_t rdev, ino_t ino) noexcept {
+        struct stat now {};
+        const NodeStatFn stat_fn = node_stat_syscall_for_testing().load();
+        if ((stat_fn != nullptr ? stat_fn(path, &now) : ::stat(path, &now)) == 0) {
+            return now.st_rdev != rdev || now.st_ino != ino;
+        }
+        return errno == ENOENT || errno == ENOTDIR;
+    }
+
     // Remember the node the fd opened, for note_unplugged(): its canonical path (a by-id link resolved now, so the
     // link moving later is not a loss), device number and inode. A failed fstat() leaves the watch off.
     void watch_node() {
         struct stat held {};
         if (::fstat(fd_, &held) != 0) return;
-        std::string canonical = path_;
+        auto canonical = std::make_shared<std::string>(path_);
         if (char* resolved = ::realpath(path_.c_str(), nullptr)) {
-            canonical = resolved;
+            *canonical = resolved;
             std::free(resolved);
         }
         static std::atomic<std::uint64_t> next_watch{1};
@@ -675,7 +690,8 @@ private:
 
     void take_verdict(SerialLink& other) noexcept {
         std::string text;
-        std::string node_path;
+        bool unplugged = false;
+        std::shared_ptr<const std::string> node_path;
         dev_t node_rdev{};
         ino_t node_ino{};
         int node_fd = -1;
@@ -685,8 +701,9 @@ private:
             node_fd = std::exchange(other.node_fd_, -1);
             text = std::move(other.fault_);
             other.fault_.clear();
+            unplugged = std::exchange(other.fault_unplugged_, false);
             node_path = std::move(other.node_path_);
-            other.node_path_.clear();
+            other.node_path_.reset();
             node_rdev = other.node_rdev_;
             node_ino = other.node_ino_;
             node_watch = std::exchange(other.node_watch_, 0);
@@ -694,6 +711,7 @@ private:
         const bool lost = other.lost_.exchange(false);
         std::lock_guard<std::mutex> lock(fault_mutex_);
         fault_ = std::move(text);
+        fault_unplugged_ = unplugged;
         node_path_ = std::move(node_path);
         node_rdev_ = node_rdev;
         node_ino_ = node_ino;
@@ -709,11 +727,13 @@ private:
     // A leaf: held only to copy the text or the node watch in or out, never across I/O.
     mutable std::mutex fault_mutex_;
     std::string fault_;
+    // Set instead of fault_ when note_unplugged() latched first: fault() reads it as serial_link_unplugged_text().
+    bool fault_unplugged_ = false;
     // The node the fd opened (note_unplugged()), under fault_mutex_. node_watch_ is 0 while closed and unique per
     // open, so a latch never lands on a link that was closed or replaced after its stat(). node_fd_ is fd_, copied
     // under the lock so the check never reads fd_ while the owner moves or closes it.
     int node_fd_ = -1;
-    std::string node_path_;
+    std::shared_ptr<const std::string> node_path_;
     dev_t node_rdev_{};
     ino_t node_ino_{};
     std::uint64_t node_watch_ = 0;
