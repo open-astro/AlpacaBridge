@@ -55,8 +55,8 @@ struct StreamDevice {
 
 /// How old a scan's frame may be, when it lands, and still seed a Connect: the box probe's window (one 3.23 s
 /// WandererBox frame period plus margin), so a seed is about as old as the cache the reader keeps between two box
-/// frames. An older frame (a scan that probed other ports after it, or an open that waited behind another scan's
-/// probe of the port) is dropped and the Connect waits for a frame of its own.
+/// frames. An older frame (a scan that waited for a slower probe of another port, or an open that waited behind another
+/// scan's probe of the port) is dropped and the Connect waits for a frame of its own.
 inline constexpr std::chrono::milliseconds kScanFrameMaxAge{3500};
 
 /// True when a scan frame read at @p read_at may seed a Connect (kScanFrameMaxAge). Read only with a frame in hand:

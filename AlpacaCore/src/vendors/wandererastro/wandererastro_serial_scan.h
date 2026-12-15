@@ -67,6 +67,7 @@ template <typename Protocol, typename Config>
 std::string connect_serial(Protocol& protocol, Config& config, bool& resolved,
                            const util::ConnectionResolver<Config>& resolver) {
     // A seed serves only the Connect whose scan read it: the remembered port can be another product's by the next one.
+    // Before connect_resolved(), whose resolver sets this Connect's own seed.
     if constexpr (requires { config.scan_frame.reset(); }) config.scan_frame.reset();
     std::string model;
     util::connect_resolved(
