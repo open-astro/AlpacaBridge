@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Run fresh ZWO AM sequences. Replay a downloaded failure on the same revision:
+"""Run fresh sequences of one mount. Replay a downloaded failure on the same revision:
 
 python3 scripts/nightly_mount_sequences.py PATH/TO/alpacacore_tests --replay failure.json
 """
@@ -34,19 +34,19 @@ def shrink(steps, reproduces):
     return steps
 
 
-def run(binary, seed, steps=None):
-    env = dict(os.environ, ZWO_AM_SEED=str(seed))
-    env.pop("ZWO_AM_STEPS", None)
+def run(binary, mount, seed, steps=None):
+    env = dict(os.environ, MOUNT_SEQUENCE_SEED=str(seed))
+    env.pop("MOUNT_SEQUENCE_STEPS", None)
     if steps is not None:
-        env["ZWO_AM_STEPS"] = "\n".join(steps)
+        env["MOUNT_SEQUENCE_STEPS"] = "\n".join(steps)
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "result.xml"
-        result = subprocess.run([binary, "[zwo-sequence]", "-r", "xml", "-o", report],
+        result = subprocess.run([binary, f"[{mount}-sequence]", "-r", "xml", "-o", report],
                                 env=env, capture_output=True, timeout=90)
         root = ET.parse(report)
         if result.returncode == 0:
             if len(root.findall(".//TestCase")) != 1:
-                raise RuntimeError("Expected exactly one ZWO sequence case")
+                raise RuntimeError(f"Expected exactly one {mount} sequence case")
             return None, []
         # Catch2's Info contains the exact commands through the failing step.
         trace = [step for info in root.iter("Info")
@@ -63,13 +63,15 @@ def run(binary, seed, steps=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--replay", type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--mount", help="the vendor in the case's [<vendor>-sequence] tag")
+    source.add_argument("--replay", type=Path)
     parser.add_argument("--output", type=Path, default=Path("failure.json"))
     args = parser.parse_args()
     binary = args.binary.resolve()
     if args.replay:
         failure = json.loads(args.replay.read_text())
-        rule, trace = run(binary, failure["seed"], failure["steps"])
+        rule, trace = run(binary, failure["mount"], failure["seed"], failure["steps"])
         if not rule:
             print("Replay passed")
             return 0
@@ -84,22 +86,22 @@ def main():
     start = secrets.randbits(32)
     for index in range(128):
         seed = (start + index) % (1 << 32)
-        print(f"{index + 1}/128 ZWO_AM_SEED={seed}", flush=True)
+        print(f"{index + 1}/128 {args.mount} MOUNT_SEQUENCE_SEED={seed}", flush=True)
         # Keep a seed even if a crash or timeout prevents Catch2 from completing the report.
-        data = dict(seed=seed, steps=None, rule=None, revision=os.getenv("GITHUB_SHA"))
+        data = dict(mount=args.mount, seed=seed, steps=None, rule=None, revision=os.getenv("GITHUB_SHA"))
 
         def save(steps):
             data["steps"] = steps
             args.output.write_text(json.dumps(data, indent=2) + "\n")
 
         save(None)
-        rule, trace = run(binary, seed)
+        rule, trace = run(binary, args.mount, seed)
         if not rule:
             continue
         data["rule"] = rule
 
         def reproduces(candidate):
-            if run(binary, seed, candidate) != (rule, candidate):
+            if run(binary, args.mount, seed, candidate) != (rule, candidate):
                 return False
             save(candidate)
             return True

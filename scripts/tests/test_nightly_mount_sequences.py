@@ -1,6 +1,6 @@
 # Copyright (c) 2025-2026 Joey Troy and contributors
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Check the reducer in static CI and replay against the built fake mount on one vendor shard."""
+"""Check the reducer in static CI and replay against the built fake mounts on one vendor shard."""
 import contextlib
 import doctest
 import importlib.util
@@ -26,9 +26,10 @@ def load_tests(loader, tests, pattern):
 class NightlySequences(unittest.TestCase):
     def test_catch_report(self):
         def report(args, **kwargs):
-            self.assertEqual(kwargs["env"]["ZWO_AM_STEPS"], "Reconnect\nGoTo fault=late")
+            self.assertEqual(args[1], "[zwo-sequence]")
+            self.assertEqual(kwargs["env"]["MOUNT_SEQUENCE_STEPS"], "Reconnect\nGoTo fault=late")
             Path(args[-1]).write_text("""<Catch2TestRun><TestCase>
-                <Info>ZWO_AM_SEED=2097</Info><Info>1 Reconnect
+                <Info>MOUNT_SEQUENCE_SEED=2097</Info><Info>1 Reconnect
 2 GoTo fault=late</Info>
                 <Expression success="false" filename="/build/sequence.cpp" line="42">
                     <Original>count &gt; 0</Original><Expanded>0 &gt; 0</Expanded>
@@ -37,7 +38,7 @@ class NightlySequences(unittest.TestCase):
 
         steps = ["Reconnect", "GoTo fault=late"]
         with patch.object(subprocess, "run", report):
-            self.assertEqual(sequences.run("binary", 2097, steps),
+            self.assertEqual(sequences.run("binary", "zwo", 2097, steps),
                              (["sequence.cpp", "42", "Expression", "count > 0"], steps))
 
     def test_reduction_requires_same_rule_and_exact_trace(self):
@@ -48,16 +49,20 @@ class NightlySequences(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "failure.json"
             with patch.object(sequences, "run", side_effect=results), \
-                    patch("sys.argv", ["runner", "binary", "--output", str(output)]), \
+                    patch("sys.argv", ["runner", "binary", "--mount", "bisque", "--output", str(output)]), \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(sequences.main(), 1)
-            self.assertEqual(json.loads(output.read_text())["steps"], steps[1:])
+            failure = json.loads(output.read_text())
+            self.assertEqual((failure["mount"], failure["steps"]), ("bisque", steps[1:]))
 
-    @unittest.skipUnless("ZWO_SEQUENCE_BINARY" in os.environ, "requires the arm64 ZWO test binary")
+    @unittest.skipUnless("MOUNT_SEQUENCE_BINARY" in os.environ, "requires the arm64 all-vendors test binary")
     def test_replay(self):
-        binary = os.environ["ZWO_SEQUENCE_BINARY"]
+        binary = os.environ["MOUNT_SEQUENCE_BINARY"]
         jog = "MoveAxis axis=0"
-        self.assertEqual(sequences.run(binary, 2097, [jog, "PulseGuide direction=2 fault=repeated"]), (None, []))
+        for mount in ("zwo", "onstep", "ioptron", "bisque"):
+            with self.subTest(mount=mount):
+                self.assertEqual(
+                    sequences.run(binary, mount, 2097, [jog, "PulseGuide direction=2 fault=repeated"]), (None, []))
         for steps, reason in [
             ([jog, "PulseGuide direction=0"], "Invalid replay step"),
             (["AbortSlew (ignored, lost status)"], "Invalid replay step"),
@@ -67,7 +72,7 @@ class NightlySequences(unittest.TestCase):
             (["Reconnect"] * 19, "input.peek()"),
         ]:
             with self.subTest(steps=steps):
-                rule, _ = sequences.run(binary, 2097, steps)
+                rule, _ = sequences.run(binary, "zwo", 2097, steps)
                 self.assertIsNotNone(rule)
                 self.assertIn(reason, rule[-1])
 
