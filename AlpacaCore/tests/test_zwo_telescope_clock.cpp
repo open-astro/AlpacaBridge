@@ -1695,6 +1695,29 @@ TEST_CASE("ZWO hold window - a GOTO fenced by a failed MoveAxis, FindHome or Par
     CHECK_FALSE(rig.driver->get_slewing());  // the mount stopped at 1 s, inside the old 5 s window
 }
 
+// decision 0022 rule 2 (#3693): a MoveAxis that fails during a FindHome gives the window back to that search, which
+// still runs: Slewing stays true, the poll resumes, and the search lands on the mount's status as if no jog was tried.
+// Falsified by: zwo_telescope_driver.cpp move_axis(): removing poll_pause_.store(false) in the catch of the failed
+// send, so the poll stays paused and the FindHome never lands.
+TEST_CASE("ZWO hold window - a MoveAxis that fails during a FindHome leaves the search to land (#3693)",
+          "[zwo][telescope][unit][clock][hold-window]") {
+    Rig rig;
+    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name == ":Rv") throw injected_send_failure();
+    });
+    rig.connect();
+    rig.mount.set_slew_duration(3s);
+    rig.advance(250ms);
+    REQUIRE_FALSE(rig.driver->get_slewing());
+    rig.driver->find_home();
+    REQUIRE_THROWS(rig.driver->move_axis(0, 1.0));
+    CHECK(rig.driver->get_slewing());
+    CHECK(rig.mount.count(":Rv") == 0);
+    for (int i = 0; i < 14; ++i) rig.advance(250ms);  // 3.5 s since the command
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.driver->get_at_home());
+}
+
 // A rejected ":MS" started no slew, so the GOTO body ends its window when it keeps the failure, as a stopped body
 // does: the next poll publishes the mount's own Home flag instead of a forced "moving" frame for 5 s.
 // Falsified by: zwo_telescope_driver.cpp run_goto() fail(): removing slew_hold_.clear() in the branch that keeps the
