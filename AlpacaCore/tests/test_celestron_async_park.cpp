@@ -755,7 +755,7 @@ struct SupersedeRig {
     void release_tail() { tail->release(); }
     ~SupersedeRig() {
         release_tail();
-        driver->set_connected(false);
+        CHECK_NOTHROW(driver->set_connected(false));
     }
 };
 

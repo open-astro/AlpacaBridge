@@ -40,6 +40,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -52,6 +53,26 @@
 #include "fake_task_clock.h"
 
 namespace alpacacore::test {
+
+// Sets TZ for one case and restores it after.
+struct TimeZoneGuard {
+    explicit TimeZoneGuard(const char* zone) {
+        if (const char* old = std::getenv("TZ")) previous = old;
+        ::setenv("TZ", zone, 1);
+        ::tzset();
+    }
+    ~TimeZoneGuard() {
+        if (previous) {
+            ::setenv("TZ", previous->c_str(), 1);
+        } else {
+            ::unsetenv("TZ");
+        }
+        ::tzset();
+    }
+    TimeZoneGuard(const TimeZoneGuard&) = delete;
+    TimeZoneGuard& operator=(const TimeZoneGuard&) = delete;
+    std::optional<std::string> previous;
+};
 
 // Issue #2419: pins whether the host clock is trusted for a mount's own clock (util::HostClockTrust): the kernel
 // probe answers `synchronized` and the latch starts clear; both are restored on exit. A case whose mount sets its clock
@@ -154,6 +175,23 @@ struct Latch {
         cv.notify_all();
     }
 };
+
+// Declare the latch before the rig and the guard after it. On assertion unwind, the held worker
+// can then return before the rig joins it, with the latch alive for the whole join.
+struct ReleaseLatchOnExit {
+    Latch& latch;
+    ~ReleaseLatchOnExit() { latch.release(); }
+};
+
+// A thread factory whose bodies wait on `latch` before they run.
+inline auto spawn_held_by(Latch& latch) {
+    return [&latch](std::function<void()> body) {
+        return std::thread([&latch, body = std::move(body)] {
+            latch.block();
+            body();
+        });
+    };
+}
 
 // Fails the test case unless fn throws an AlpacaException with expected_code.
 // A bare CHECK_THROWS_AS(..., AlpacaException) passes for any code.
@@ -615,6 +653,43 @@ public:
 private:
     alpacacore::logging::LogSink previous_sink_;
     alpacacore::logging::LogLevel previous_level_;
+};
+
+// Record a case's log messages, optionally restricted to one component.
+class CaseLog {
+public:
+    explicit CaseLog(std::string component = {})
+        : sink_(logging::LogLevel::Debug, [state = state_, component = std::move(component)](
+                                              logging::LogLevel level, std::string_view tag, std::string_view message) {
+              if (!component.empty() && tag != component) return;
+              std::lock_guard<std::mutex> lock(state->mutex);
+              state->lines.emplace_back(level, message);
+          }) {}
+
+    int count(std::string_view text, std::optional<logging::LogLevel> level = {}) const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return static_cast<int>(std::count_if(state_->lines.begin(), state_->lines.end(), [&](const auto& line) {
+            return (!level || line.first == *level) && line.second.find(text) != std::string::npos;
+        }));
+    }
+
+    std::vector<std::string> lines(std::string_view prefix) const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        std::vector<std::string> out;
+        for (const auto& line : state_->lines) {
+            if (line.second.starts_with(prefix)) out.push_back(line.second);
+        }
+        return out;
+    }
+
+private:
+    // A worker can still hold a copy of the sink after the case restores the previous one.
+    struct State {
+        std::mutex mutex;
+        std::vector<std::pair<logging::LogLevel, std::string>> lines;
+    };
+    std::shared_ptr<State> state_ = std::make_shared<State>();
+    CaseLogSink sink_;
 };
 
 }  // namespace alpacacore::test

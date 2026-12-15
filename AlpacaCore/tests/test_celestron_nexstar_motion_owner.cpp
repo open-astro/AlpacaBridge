@@ -68,7 +68,7 @@ struct NexstarRig {
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         cel::set_status_poll_paused_for_testing(*driver, true);  // the poll sends nothing of its own
     }
-    ~NexstarRig() { driver->set_connected(false); }
+    ~NexstarRig() { CHECK_NOTHROW(driver->set_connected(false)); }
 };
 
 // Steps the fake clock `span` in 250 ms steps, each settled.

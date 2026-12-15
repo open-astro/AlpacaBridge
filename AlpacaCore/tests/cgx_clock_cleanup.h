@@ -46,7 +46,8 @@ std::unique_ptr<TelescopeDriver> create_cgx_telescope_poll_held(Args&&... args) 
 }
 
 // Drain before asserting: a future's destructor cannot join a virtual sleeper unaided.
-inline void drain_cgx_clock_task(std::future<void>& task, FakeTaskClock& clock) {
+template <typename T>
+void drain_cgx_clock_task(std::future<T>& task, FakeTaskClock& clock) {
     using namespace std::chrono_literals;
     const auto watchdog = std::chrono::steady_clock::now() + 10s;
     while (task.wait_for(1ms) != std::future_status::ready) {

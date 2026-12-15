@@ -2190,7 +2190,7 @@ struct SlowMountDriver {
         cel::set_status_poll_paused_for_testing(*driver, true);
         st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
     }
-    ~SlowMountDriver() { driver->set_connected(false); }
+    ~SlowMountDriver() { CHECK_NOTHROW(driver->set_connected(false)); }
 };
 
 }  // namespace
@@ -2362,7 +2362,8 @@ TEST_CASE("Celestron FindHome - the failure stops are skipped when a new goto to
 // stay pending and go out on a later poll tick, once the sync is done.
 TEST_CASE("Celestron FindHome - the failure stops still go out when a sync held the initiator lock",
           "[celestron][telescope][snapshot][iolock]") {
-    const bool new_session = GENERATE(false, true);
+    enum class Next { Poll, Reconnect, AbortThenRefusedPark };
+    const auto next = GENERATE(Next::Poll, Next::Reconnect, Next::AbortThenRefusedPark);
     FakeTaskClock clock;
     auto st = std::make_shared<SnapshotMount>();
     alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
@@ -2370,6 +2371,12 @@ TEST_CASE("Celestron FindHome - the failure stops still go out when a sync held 
     auto driver = snapshot_driver(server, clock);
     REQUIRE(driver->get_connected());
     cel::set_status_poll_paused_for_testing(*driver, true);
+    if (next == Next::AbortThenRefusedPark) {
+        const int destination =
+            driver->get_destination_side_of_pier(driver->get_right_ascension(), driver->get_declination());
+        REQUIRE((destination == 0 || destination == 1));
+        st->pier = destination == 0 ? 'W' : 'E';
+    }
     driver->find_home();
     st->level_mute = true;
     CHECK(cel::poll_status_now_for_testing(*driver));
@@ -2390,10 +2397,20 @@ TEST_CASE("Celestron FindHome - the failure stops still go out when a sync held 
     REQUIRE(syncer.joinable());
     syncer.join();
     std::atomic<int> attempts{0};
-    if (new_session) {
+    if (next == Next::Reconnect) {
         driver->set_connected(false);
         st->level_mute = false;
         driver->set_connected(true);
+    }
+    if (next == Next::AbortThenRefusedPark) {
+        // Abort took the axes, so a failed Park start must not revive the deferred stop from FindHome.
+        driver->abort_slew();
+        cel::set_slew_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        });
+        const auto message =
+            alpacacore::test::alpaca_error_message([&] { driver->park(); }, alpacacore::AlpacaError::DriverException);
+        REQUIRE(message.find("could not start a background thread") != std::string::npos);
     }
     cel::set_failure_stop_hook_for_testing(*driver, [&] { ++attempts; });
     const int stops_before = st->m_count.load();
@@ -2401,8 +2418,8 @@ TEST_CASE("Celestron FindHome - the failure stops still go out when a sync held 
         (void)cel::poll_status_now_for_testing(*driver);
     }
     cel::set_failure_stop_hook_for_testing(*driver, nullptr);
-    CHECK(attempts.load() == (new_session ? 0 : 1));
-    CHECK(st->m_count.load() - stops_before == (new_session ? 0 : 1));
+    CHECK(attempts.load() == (next == Next::Reconnect ? 0 : 1));
+    CHECK(st->m_count.load() - stops_before == (next == Next::Poll ? 1 : 0));
     driver->set_connected(false);
 }
 
@@ -2761,7 +2778,7 @@ struct SerialLinkRig {
                                                            cel::CelestronAlignmentSetting::Auto, clock);
     }
     ~SerialLinkRig() {
-        if (driver) driver->set_connected(false);  // the wrapper is a process-wide singleton
+        if (driver) CHECK_NOTHROW(driver->set_connected(false));  // the wrapper is a process-wide singleton
     }
     SerialLinkRig(const SerialLinkRig&) = delete;
     SerialLinkRig& operator=(const SerialLinkRig&) = delete;
@@ -4552,7 +4569,7 @@ struct HandsetRig {
                                                            std::nullopt, cel::CelestronAlignmentSetting::Auto, clock);
     }
     ~HandsetRig() {
-        if (driver && driver->get_connected()) driver->set_connected(false);
+        if (driver && driver->get_connected()) CHECK_NOTHROW(driver->set_connected(false));
     }
     HandsetRig(const HandsetRig&) = delete;
     HandsetRig& operator=(const HandsetRig&) = delete;
