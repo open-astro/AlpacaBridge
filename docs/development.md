@@ -311,7 +311,9 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   The twelve main rows use the measured time per mutant on arm64. Each estimate adds a third
   to the total worker time divided by 16, then adds the longest single run. A row with a timeout
   allows 79 minutes for that last run (ten times the slowest clean run of 475 seconds).
-  Check the first hosted run against the 360-minute limit. The separate SDK row has a 90-minute limit.
+  In [run 49619729990](https://github.com/open-astro/AlpacaBridge/actions/runs/49619729990)
+  the longest main row (mount-2) took 183 minutes of its 360-minute limit. The separate SDK row
+  took under three minutes of its 90-minute limit.
 - A manual run takes a `vendors` input (space-separated vendor names, empty for every row). A row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
