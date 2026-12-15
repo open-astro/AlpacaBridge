@@ -18,6 +18,7 @@
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_protocol_wrapper.h>
@@ -100,6 +101,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Device metadata", "[primalucelab][focus
 TEST_CASE("PrimaLuceLab Focuser Driver - Device specifics once connected", "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     auto driver = connected_focuser(fake, clock);
 
     CHECK(driver->get_name() == "PrimaLuceLab ESATTO2");
@@ -127,6 +129,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Device specifics once connected", "[pri
 TEST_CASE("PrimaLuceLab Focuser Driver - Temperature prefers the external probe", "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     fake.set_external_temperature("-3.50");
     auto driver = connected_focuser(fake, clock);
     CHECK(driver->get_temperature() == Catch::Approx(-3.5));
@@ -137,10 +140,42 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Temperature prefers the external probe"
     CHECK(driver->get_temperature() == Catch::Approx(18.25));
 }
 
+TEST_CASE("PrimaLuceLab Focuser Driver - DeviceState after Connect uses the reading Connect took",
+          "[primalucelab][focuser][unit]") {
+    // A SESTO SENSO 3 SC answers each get in about 35 ms: a cold DeviceState's status frame, EXT_T and NTC_T took
+    // 0.10-0.135 s, past ConformU's 0.1 s target (#3620). Connect reads the temperature, so the probe check is behind.
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
+    fake.set_modname("SESTOSENSO3");
+    auto driver = connected_focuser(fake, clock);
+    const int ext_t = fake.count("\"EXT_T\"");
+    const int ntc_t = fake.count("\"NTC_T\"");
+
+    SECTION("right after Connect: all of it from the frame and the reading Connect took") {
+        const auto before = fake.requests().size();
+        CHECK_FALSE(driver->get_device_state().empty());
+        CHECK(fake.requests().size() == before);
+    }
+    SECTION("past the status cache: the status frame, no temperature exchange") {
+        next_poll(clock);
+        CHECK_FALSE(driver->get_device_state().empty());
+        CHECK(fake.count("\"EXT_T\"") == ext_t);
+        CHECK(fake.count("\"NTC_T\"") == ntc_t);
+    }
+    SECTION("past the temperature cache too: the motor sensor only, no EXT_T") {
+        clock.advance(std::chrono::seconds(3));
+        CHECK_FALSE(driver->get_device_state().empty());
+        CHECK(fake.count("\"EXT_T\"") == ext_t);
+        CHECK(fake.count("\"NTC_T\"") == ntc_t + 1);
+    }
+}
+
 TEST_CASE("PrimaLuceLab Focuser Driver - StepSize only where the vendor publishes one",
           "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     SECTION("the ESATTO 3.5\" LP") {
         fake.set_modname("ESATTO35LP");
         auto driver = connected_focuser(fake, clock);
@@ -165,6 +200,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - A move outside 0..MaxStep goes to that 
           "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     fake.set_focuser_polls(0);
     auto driver = connected_focuser(fake, clock);
 
@@ -181,6 +217,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - A move outside 0..MaxStep goes to that 
 TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     fake.set_focuser_polls(2);
     auto driver = connected_focuser(fake, clock);
     CHECK(driver->get_is_moving() == false);  // idle after connect
@@ -268,9 +305,47 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
     }
 }
 
+// A SESTO SENSO 3 SC took a GOTO sent 14 ms after the frame that showed it at the last target, and ran the whole
+// move at its final-approach creep speed (about 14 steps/s; fork rig 2026-12-12, ConformU "Moving back to starting
+// position", #3600). A move that follows an arrival waits until kArrivalQuiet (250 ms) has passed since it.
+// Falsified by: primalucelab_focuser_driver.cpp move() sending the GOTO without waiting out the rest of the window.
+TEST_CASE("PrimaLuceLab Focuser Driver - a move right after an arrival waits out the quiet window",
+          "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
+    fake.set_focuser_polls(2);
+    auto driver = connected_focuser(fake, clock);
+    driver->move(3000);
+    CHECK(driver->get_is_moving() == true);
+    next_poll(clock);
+    REQUIRE(driver->get_is_moving() == false);  // the frame at the target: the arrival
+    const auto arrived = clock.now();
+
+    SECTION("at once: the GOTO waits until 250 ms after the arrival") {
+        clock.advance(std::chrono::milliseconds(14));
+        driver->move(5000);
+        CHECK(clock.now() - arrived == std::chrono::milliseconds(250));
+        CHECK(fake.count("{\"req\":{\"cmd\":{\"MOT1\":{\"GOTO\":5000}}}}") == 1);
+    }
+    SECTION("past the window: no wait") {
+        clock.advance(std::chrono::milliseconds(300));
+        const auto before = clock.now();
+        driver->move(5000);
+        CHECK(clock.now() == before);
+    }
+    SECTION("only the move after the arrival waits") {
+        driver->move(5000);
+        const auto before = clock.now();
+        driver->move(6000);  // a retarget while the first is under way: no arrival in between
+        CHECK(clock.now() == before);
+    }
+}
+
 TEST_CASE("PrimaLuceLab Focuser Driver - Unsupported members", "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     auto driver = connected_focuser(fake, clock);
 
     require_alpaca_error([&] { driver->set_temp_comp(true); }, AlpacaError::PropertyNotImplemented);
@@ -283,6 +358,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Unsupported members", "[primalucelab][f
 TEST_CASE("PrimaLuceLab Focuser Driver - the vendor driver's connect checks", "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     auto driver = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
 
     SECTION("firmware below 3.05.21 is refused, and the message names the minimum") {
@@ -319,6 +395,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - the vendor's reply markers and firmware
           "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     fake.set_markers(true);
     fake.set_err_lines(true);
     fake.set_focuser_polls(0);
@@ -334,6 +411,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - the vendor's reply markers and firmware
 TEST_CASE("PrimaLuceLab - the focuser and the ARCO share one session", "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     auto focuser = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
     auto rotator = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
 
@@ -356,6 +434,7 @@ TEST_CASE("PrimaLuceLab - the focuser and the ARCO share one session", "[primalu
 TEST_CASE("PrimaLuceLab - a disabled ARCO port refuses the rotator, not the focuser", "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     fake.set_arco_enabled(false);
     auto focuser = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
     auto rotator = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
@@ -372,6 +451,7 @@ TEST_CASE("PrimaLuceLab - a disabled ARCO port refuses the rotator, not the focu
 TEST_CASE("PrimaLuceLab - a pulled cable loses the link for both devices", "[primalucelab][focuser][link-lost]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     auto focuser = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
     auto rotator = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
     focuser->set_connected(true);
@@ -392,10 +472,67 @@ TEST_CASE("PrimaLuceLab - a pulled cable loses the link for both devices", "[pri
     CHECK(focuser->get_link_fault().empty());  // decision 0009 rule 5
 }
 
+// Falsified by: primalucelab_protocol_wrapper.cpp PrimaLuceLink::link_alive() returning impl_->io.link_alive()
+// without impl_->io.note_unplugged() (an idle unit keeps Connected true until the next command, issue #3481)
+TEST_CASE("PrimaLuceLab - an idle pull reads Connected false for both devices before any command",
+          "[primalucelab][focuser][rotator][link-lost][issue3481]") {
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
+    FakePrimaLuceLab fake;
+    FakePrimaLuceLab replugged;
+    alpacacore::test::ReplugPort port(fake);
+    auto focuser = pll::create_primalucelab_focuser(0, port.path.string(), clock);
+    auto rotator = pll::create_primalucelab_rotator(0, port.path.string(), clock);
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    REQUIRE(rotator->get_connected());
+    const std::string old_pts = fake.slave_path();
+    REQUIRE(alpacacore::util::is_serial_port_in_use(old_pts));
+    clock.advance(std::chrono::seconds(1));
+    const auto lost_at = clock.now();
+
+    fake.unplug();  // nothing is on the wire: only the node is gone
+    // devpts removes /dev/pts/N once the last reference to the master is gone, which can lag the sever a little.
+    CHECK(alpacacore::test::wait_until([&] { return !focuser->get_connected(); }, std::chrono::seconds(2)));
+    CHECK_FALSE(rotator->get_connected());  // one session: the ARCO reads the same verdict
+    // Only the node check sets this text: an exchange that met the dead fd would have kept its errno text.
+    CHECK(focuser->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+    CHECK(rotator->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+    // The getter released the port: no exchange held the I/O lock, so no claim is left on the dead node.
+    CHECK(alpacacore::test::wait_until([&] { return !alpacacore::util::is_serial_port_in_use(old_pts); },
+                                       std::chrono::milliseconds(1000)));
+    clock.advance(std::chrono::seconds(5));
+    require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { focuser->move(2000); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { rotator->move_absolute(90.0); }, AlpacaError::NotConnected);
+    CHECK(focuser->get_device_state().empty());
+    CHECK(rotator->get_device_state().empty());
+    // Each device stamped the loss when its Connected read found it, not when a later member failed.
+    CHECK(pll::consume_primalucelab_focuser_link_lost_at_for_testing(*focuser) == lost_at);
+    CHECK(pll::consume_primalucelab_rotator_link_lost_at_for_testing(*rotator) == lost_at);
+
+    // Only a client Connect reopens it, with no Disconnect first; the ARCO joins the new session.
+    port.replug(replugged);
+    CHECK_FALSE(focuser->get_connected());
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    REQUIRE(rotator->get_connected());
+    CHECK(replugged.handshakes() == 1);
+    CHECK(focuser->get_link_fault().empty());
+    CHECK(rotator->get_link_fault().empty());
+    focuser->set_connected(false);
+    rotator->set_connected(false);
+    pll::reset_primalucelab_link_registry_for_testing();
+}
+
 TEST_CASE("PrimaLuceLab - a unit that stops answering faults, then loses the link for both devices",
           "[primalucelab][focuser][link-lost]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     auto focuser = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
     auto rotator = pll::create_primalucelab_rotator(0, fake.slave_path(), clock);
     focuser->set_connected(true);
@@ -446,6 +583,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a unit that refuses GOTO is moved with 
           "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     fake.set_goto_refused(true);
     fake.set_focuser_polls(0);
     auto driver = connected_focuser(fake, clock);
@@ -464,6 +602,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a unit that refuses GOTO is moved with 
 TEST_CASE("PrimaLuceLab Focuser Driver - a SESTO SENSO 3 is named by its submodel", "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     fake.set_modname("SESTOSENSO3");
     fake.set_firmware("1.02.04");
     fake.set_submodel("SESTOSENSO3SC");
@@ -483,6 +622,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a SESTO SENSO 3 is named by its submode
 TEST_CASE("PrimaLuceLab Focuser Driver - a status frame is one request where the unit allows it",
           "[primalucelab][focuser][unit]") {
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     SECTION("a unit that answers both keys") {
         FakePrimaLuceLab fake;
         fake.set_two_key_gets(true);
@@ -508,13 +648,14 @@ TEST_CASE("PrimaLuceLab Focuser Driver - no external probe is looked for on ever
           "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     auto driver = connected_focuser(fake, clock);
     for (int i = 0; i < 5; ++i) {
         clock.advance(std::chrono::seconds(3));
         CHECK(driver->get_temperature() == Catch::Approx(18.25));
     }
     CHECK(fake.count("\"EXT_T\"") == 1);
-    CHECK(fake.count("\"NTC_T\"") == 5);
+    CHECK(fake.count("\"NTC_T\"") == 6);  // the reading Connect takes (#3620), then one a refill
 }
 
 // ESATTO 2 on the fork rig (2026-12-06): a status get came back with its first 65 bytes missing, the read failed and
@@ -522,6 +663,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - no external probe is looked for on ever
 // primalucelab_protocol_wrapper.cpp exchange_get_locked() not asking a get again after a reply that is not JSON.
 TEST_CASE("PrimaLuceLab Focuser Driver - a garbled reply is asked again", "[primalucelab][focuser][unit]") {
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     for (const bool two_key : {true, false}) {
         FakePrimaLuceLab fake;
         fake.set_two_key_gets(two_key);
@@ -543,6 +685,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a garbled reply is asked again", "[prim
 // primalucelab_protocol_wrapper.cpp exchange_get_locked() not asking an unanswered get again.
 TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered get is asked again", "[primalucelab][focuser][unit]") {
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     for (const bool two_key : {true, false}) {
         FakePrimaLuceLab fake;
         fake.set_two_key_gets(two_key);
@@ -565,6 +708,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered get is asked again", "[pr
 TEST_CASE("PrimaLuceLab Focuser Driver - a late reply to an earlier request is skipped",
           "[primalucelab][focuser][unit]") {
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     FakePrimaLuceLab fake;
     auto driver = connected_focuser(fake, clock);
     clock.advance(std::chrono::seconds(3));
@@ -584,6 +728,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a failed connect still names the unit i
     fake.set_modname("SESTOSENSO3");
     fake.set_firmware("1.0.3");
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     auto driver = pll::create_primalucelab_focuser(0, fake.slave_path(), clock);
     CHECK_THROWS(driver->set_connected(true));
     CHECK(driver->get_name().find("SESTO") != std::string::npos);
@@ -594,6 +739,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a failed connect still names the unit i
 TEST_CASE("PrimaLuceLab Focuser Driver - temperature and halt failures keep their error",
           "[primalucelab][focuser][unit]") {
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     SECTION("no probe and no motor sensor") {
         FakePrimaLuceLab fake;
         fake.set_motor_temperature("NC");
@@ -604,12 +750,56 @@ TEST_CASE("PrimaLuceLab Focuser Driver - temperature and halt failures keep thei
         FakePrimaLuceLab fake;
         auto driver = connected_focuser(fake, clock);
         fake.unplug();
+        clock.advance(std::chrono::seconds(3));  // past the reading Connect took (#3620)
         require_alpaca_error([&] { (void)driver->get_temperature(); }, AlpacaError::NotConnected);
+    }
+    SECTION("a pulled cable with an external probe plugged in") {
+        // EXT_T is read on every reading, so the pulled cable shows on EXT_T, not NTC_T.
+        FakePrimaLuceLab fake;
+        fake.set_external_temperature("-3.50");
+        auto driver = connected_focuser(fake, clock);
+        fake.unplug();
+        clock.advance(std::chrono::seconds(3));  // past the reading Connect took (#3620)
+        require_alpaca_error([&] { (void)driver->get_temperature(); }, AlpacaError::NotConnected);
+    }
+    SECTION("a refused EXT_T falls back to the motor's NTC_T") {
+        FakePrimaLuceLab fake;
+        fake.set_motor_temperature("18.25");
+        fake.refuse_key("EXT_T");
+        auto driver = connected_focuser(fake, clock);
+        CHECK(driver->get_temperature() == Catch::Approx(18.25));
+    }
+    SECTION("a pulled cable during halt") {
         FakePrimaLuceLab fake2;
         auto driver2 = connected_focuser(fake2, clock);
         fake2.unplug();
         require_alpaca_error([&] { driver2->halt(); }, AlpacaError::NotConnected);
     }
+}
+
+// Falsified by: primalucelab_focuser_driver.cpp halt() or move() swallowing the NotConnected of a command whose own
+// exchange met the hangup (the rethrow in either catch removed).
+TEST_CASE("PrimaLuceLab Focuser Driver - a hangup inside the Move or Halt command fails it with NotConnected",
+          "[primalucelab][focuser][link-lost]") {
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
+    FakePrimaLuceLab fake;
+    auto driver = connected_focuser(fake, clock);
+    // The node is still there when the member starts, so the node check passes it and the command's own exchange
+    // finds the loss: the cable pulled while the command is on the wire.
+    fake.hang_up_on_next_request();
+    SECTION("Move") {
+        require_alpaca_error([&] { driver->move(2000); }, AlpacaError::NotConnected);
+        CHECK(fake.count("\"GOTO\"") == 1);
+    }
+    SECTION("Halt") {
+        require_alpaca_error([&] { driver->halt(); }, AlpacaError::NotConnected);
+        CHECK(fake.count("\"MOT_STOP\"") == 1);
+    }
+    CHECK_FALSE(driver->get_connected());
+    // The exchange's errno text, not the node check's: the loss came from the command.
+    CHECK(contains(driver->get_link_fault(), "errno"));
+    driver->set_connected(false);
 }
 
 // Falsified by: primalucelab_focuser_driver.cpp move() treating an unanswered GOTO as refused, or throwing for a
@@ -618,6 +808,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered GOTO is watched, a refuse
           "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     auto driver = connected_focuser(fake, clock);
     fake.garble_next_reply(8);
     REQUIRE_NOTHROW(driver->move(1500));  // no readable "done": the move is watched through the status frame
@@ -633,6 +824,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered GOTO is watched, a refuse
 TEST_CASE("PrimaLuceLab Focuser Driver - factories, the index resolver and the reason an asynchronous Connect failed",
           "[primalucelab][focuser][unit]") {
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     require_alpaca_error([&] { (void)pll::create_primalucelab_focuser_deferred(0, {}, clock); },
                          AlpacaError::InvalidValue);
     auto driver = pll::create_primalucelab_focuser_deferred(
@@ -719,6 +911,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a move refused by both commands is an e
           "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     auto driver = connected_focuser(fake, clock);
     fake.set_goto_refused(true);
     fake.refuse_key("MOVE_ABS");
@@ -737,6 +930,7 @@ TEST_CASE("PrimaLuceLab - a lost link is stamped once on the task clock and the 
           "[primalucelab][focuser][rotator][link-lost]") {
     const auto one = std::chrono::seconds(1);
     FakeTaskClock clock;
+    clock.set_sleeps_advance(true);  // a move right after an arrival sleeps on it (#3600)
     FakePrimaLuceLab first;
     FakePrimaLuceLab second;
     FakePrimaLuceLab third;

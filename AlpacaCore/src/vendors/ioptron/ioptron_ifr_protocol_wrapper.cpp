@@ -237,7 +237,18 @@ public:
         return info;
     }
 
-    bool link_alive() const noexcept { return !lost_.load(); }
+    // The iFR has no poll, so a pull with no exchange under way fails nothing; the node check finds it here, so
+    // Connected reads false for both devices at once (issue #3481, decision 0009 point 2a). It stat()s the node the
+    // session opened, with no fd I/O, and never waits on the I/O lock. It never stamps: each device stamps when one
+    // of its operations finds the session lost (decision 0016 rule 3).
+    bool link_alive() noexcept {
+        if (link_.note_unplugged()) {
+            lose_unplugged_link();
+        } else if (release_owed_.load()) {
+            release_unplugged_port();
+        }
+        return !lost_.load();
+    }
 
     std::string link_fault() const {
         std::lock_guard<std::mutex> lock(fault_mutex_);
@@ -246,11 +257,14 @@ public:
 
     bool lose_link_if(const std::function<bool()>& stale, const std::string& reason) {
         std::lock_guard<std::mutex> lock(io_mutex_);
-        if (lost_.load()) return true;
+        if (lost_.load()) {
+            if (release_owed_.load()) close_locked();  // a release the node check could not take (#3481)
+            return true;
+        }
         if (!opened_ || !stale()) return false;
-        ALPACA_LOG_ERROR("iOptron", "iFR link lost on " + port_ + ": " + reason + " (port released)");
-        set_fault(reason);
-        lost_.store(true);
+        if (latch_lost(reason)) {
+            ALPACA_LOG_ERROR("iOptron", "iFR link lost on " + port_ + ": " + reason + " (port released)");
+        }
         close_locked();
         return true;
     }
@@ -304,29 +318,67 @@ public:
 private:
     bool link_open_locked() const { return static_cast<bool>(link_); }
 
-    void ensure_open_locked() const {
+    void ensure_open_locked() {
         if (lost_.load() || !link_open_locked()) {
+            if (release_owed_.load()) close_locked();  // a release the node check could not take (#3481)
             throw AlpacaException("iFR link lost; Connect again once the unit is back", AlpacaError::NotConnected);
         }
     }
 
     void close_locked() {
+        release_owed_.store(false);
         link_.close();  // releases TIOCEXCL and the registry claim; a no-op once closed
     }
 
-    void set_fault(const std::string& text) {
+    // The first loss wins: keep its reason and turn link_alive() false. False when the session was already lost, so
+    // an exchange's loss and the node check (#3481) racing each other log once and keep one text.
+    bool latch_lost(const std::string& reason) {
         std::lock_guard<std::mutex> lock(fault_mutex_);
-        fault_ = text;
+        if (lost_.load()) return false;
+        fault_ = reason;
+        lost_.store(true);
+        return true;
+    }
+
+    // note_unplugged() latched the loss from a liveness read (#3481): keep the link's text, log it once and release
+    // the port now unless another thread holds the I/O lock. Then the next holder of the I/O lock releases it, and so
+    // does the next link_alive() that finds the lock free (decision 0009 rule 3, best effort). Never waits on the
+    // I/O lock. The session is published only after open() set opened_, so opened_ needs no check here.
+    void lose_unplugged_link() noexcept {
+        try {
+            // Owed before lost_ is published: a holder of the I/O lock that sees lost_ then sees the owed release
+            // too. A spurious flag (latch_lost() false) is harmless: close_locked() is idempotent and clears it.
+            release_owed_.store(true);
+            if (!latch_lost(link_.fault())) return;  // an exchange's loss got there first, logged and released it
+            std::unique_lock<std::mutex> lock(io_mutex_, std::try_to_lock);
+            if (!lock.owns_lock()) {
+                ALPACA_LOG_ERROR("iOptron", "iFR link lost: " + link_fault() + " (port released when free)");
+                return;
+            }
+            // port_ is read under the I/O lock only.
+            ALPACA_LOG_ERROR("iOptron", "iFR link lost on " + port_ + ": " + link_fault() + " (port released)");
+            close_locked();
+        } catch (...) {
+            // The link is gone whatever the text or the log did: Connected must read false, and a later
+            // link_alive() releases the port (close_locked() is idempotent).
+            release_owed_.store(true);
+            lost_.store(true);
+        }
+    }
+
+    // A release the I/O lock held off at the latch (#3481): retried by each liveness read until it lands, never
+    // waiting. Re-checked under the lock: an exchange's loss handler may have released it already.
+    void release_unplugged_port() noexcept {
+        std::unique_lock<std::mutex> lock(io_mutex_, std::try_to_lock);
+        if (lock.owns_lock() && release_owed_.load()) close_locked();
     }
 
     // The port is gone: decision 0009 rule 2 loses the link at once, for both devices. Release the port so a
     // replugged unit can be reopened by a fresh session, keep the reason, fail with NotConnected. During open()
     // nothing is latched: the session is never published and its port closes as it unwinds.
     [[noreturn]] void fail_link_locked(const std::string& reason) {
-        if (opened_ && !lost_.load()) {
+        if (opened_ && latch_lost(reason)) {
             ALPACA_LOG_ERROR("iOptron", "iFR link lost on " + port_ + ": " + reason + " (port released)");
-            set_fault(reason);
-            lost_.store(true);
         }
         close_locked();
         throw AlpacaException(reason, AlpacaError::NotConnected);
@@ -394,7 +446,10 @@ private:
     std::mutex io_mutex_;
     std::string port_;
     bool opened_ = false;  // guarded by io_mutex_; true once open() has succeeded
+    // Set by latch_lost() under fault_mutex_ and never cleared: a lost session is replaced by the next acquire().
     std::atomic<bool> lost_{false};
+    // The node check latched the loss but an exchange held the I/O lock: the port is still open (#3481).
+    std::atomic<bool> release_owed_{false};
     mutable std::mutex fault_mutex_;  // leaf: the loss reason only, never held across an exchange
     std::string fault_;
     util::SerialLink link_;

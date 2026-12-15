@@ -194,6 +194,7 @@ bool probe_box_port(const std::string& port_path, BoxPortInfo& info) {
 
     // 3.5 s covers one full frame period plus a mid-frame join.
     auto state = await_frame(probe.fd(), 3500);
+    const auto read_at = std::chrono::steady_clock::now();
 
     // Put back the HUPCL-clear settings if anything changed them, so DTR stays
     // asserted across the close below.
@@ -203,6 +204,8 @@ bool probe_box_port(const std::string& port_path, BoxPortInfo& info) {
     if (state.has_value()) {
         info.model = state->model;
         info.firmware_version = state->firmware_version;
+        info.scan_frame = std::move(state);
+        info.scan_frame_at = read_at;
         return true;
     }
     return false;
@@ -231,9 +234,11 @@ public:
                                   AlpacaError::InvalidValue);
         }
         // The controller streams unprompted; wait up to the configured timeout
-        // plus one frame period for the first complete frame.
-        const auto result = session_.handshake(config.serial_port, config.serial_timeout_s * 1000 + 3500,
-                                               frame_parser(), [] { return true; });
+        // plus one frame period for the first complete frame, unless the
+        // auto-detect scan's frame from this port is fresh enough to stand for it.
+        const auto result = session_.handshake(
+            config.serial_port, config.serial_timeout_s * 1000 + 3500, frame_parser(), [] { return true; },
+            detail::scan_seed(config.scan_frame, config.scan_frame_at, pending_));
         if (result != detail::StreamSession::Handshake::Ready) {
             throw AlpacaException(
                 "No WandererBox Pro V3 detected on " + config.serial_port + " (no status frame received)",

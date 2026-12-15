@@ -206,8 +206,8 @@ public:
         const CameraState state = get_camera_state();
         const double percent = get_percent_completed();
         if (state != CameraState::Exposing) {
-            throw AlpacaException("PercentCompleted is only valid while an exposure is in progress",
-                                  AlpacaError::InvalidOperation);
+            // The contract's answer outside Exposing, not a fault: the router logs it at DEBUG (#3570).
+            throw AlpacaException::asked_too_early("PercentCompleted is only valid while an exposure is in progress");
         }
         return std::clamp(percent, 0.0, 100.0);
     }

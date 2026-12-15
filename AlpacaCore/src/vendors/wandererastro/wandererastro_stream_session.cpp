@@ -54,7 +54,8 @@ StreamSession::StreamSession(util::TaskClock& clock, StreamDevice device) : cloc
 StreamSession::~StreamSession() { disconnect(); }
 
 StreamSession::Handshake StreamSession::handshake(const std::string& port, int timeout_ms,
-                                                  std::function<bool(char)> feed, const std::function<bool()>& ready) {
+                                                  std::function<bool(char)> feed, const std::function<bool()>& ready,
+                                                  const std::function<bool()>& seed) {
     {
         std::lock_guard<std::mutex> lock(io_mutex_);
         // While a session is live (or lost but not yet disconnected) the reader thread may still be joinable;
@@ -86,6 +87,13 @@ StreamSession::Handshake StreamSession::handshake(const std::string& port, int t
     }
     link_lost_.store(false);
     (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
+
+    // An auto-detect scan's frame lands as a read one would; a seed that is not ready (an SFW frame with no firmware
+    // date) stays in the cache until a frame read here replaces it.
+    if (seed) {
+        std::lock_guard<std::mutex> state_lock(state_mutex_);
+        if (seed() && device_.land() && ready()) return Handshake::Ready;
+    }
 
     Handshake result = Handshake::TimedOut;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);

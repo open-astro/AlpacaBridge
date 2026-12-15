@@ -1,0 +1,3 @@
+### Changed (docs)
+
+- **ZWO AM5 7.0 validation** (issue #3448). New ConformU 4.6.0-rc.1 reports for the AM5 over USB and over the handset's Wi-Fi, on the 7.0 code on Linux arm64 (0 errors, 0 issues, 0 timing issues), replace the 6.0 ones. The 7.0 hardware checks for the AM mount also passed on the same build: raw motion commands are refused unless the device allows them, MoveAxis stops after 10 s of client silence while a GoTo does not, PulseGuide is refused while the mount moves, GoTo, Park and FindHome report done when the mount arrives, jogging leaves Tracking as it was, a client UTCDate drives SiderealTime and the GoTo time write, and GuideRate setters refuse out-of-range rates. Site and clock values in both reports are redacted.

@@ -22,22 +22,30 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_focuser_driver.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_protocol_wrapper.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_rotator_driver.h>
 #include <alpacacore/version.h>
 #include <fcntl.h>
+#include <sys/types.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -74,6 +82,38 @@ std::unique_ptr<alpacacore::FocuserDriver> connected_focuser(FakeIoptronIfr& fak
 
 // The next read is a fresh :FI#.
 void next_poll(FakeTaskClock& clock) { clock.advance(kPastTtl); }
+
+// Installs @p fn as the write() or read() util::tty_write_all()/tty_read() call (serial_link.h) for one case, and
+// puts the one before it back.
+template <typename Fn>
+class ScopedTtySyscall {
+public:
+    ScopedTtySyscall(std::atomic<Fn>& slot, Fn fn) : slot_(slot), previous_(slot.exchange(fn)) {}
+    ~ScopedTtySyscall() { slot_.store(previous_); }
+    ScopedTtySyscall(const ScopedTtySyscall&) = delete;
+    ScopedTtySyscall& operator=(const ScopedTtySyscall&) = delete;
+
+private:
+    std::atomic<Fn>& slot_;
+    Fn previous_;
+};
+
+// Every write() fails with EIO: the adapter is gone but its node is still there.
+ssize_t eio_write(int /*fd*/, const void* /*data*/, std::size_t /*len*/) {
+    errno = EIO;
+    return -1;
+}
+
+// The first read() the exchange makes parks here until the case releases it; then every read() returns the '1' ack
+// the unit had sent before the pull, so the exchange completes on bytes it already had.
+std::atomic<alpacacore::test::Latch*> ifr_read_pause{nullptr};
+
+ssize_t paused_ack_read(int /*fd*/, void* buf, std::size_t len) {
+    if (auto* pause = ifr_read_pause.exchange(nullptr)) pause->block();
+    if (len == 0) return 0;
+    static_cast<char*>(buf)[0] = '1';
+    return 1;
+}
 
 }  // namespace
 
@@ -589,6 +629,189 @@ TEST_CASE("iOptron iFR - a pulled cable loses the link for both devices", "[iopt
     // A Disconnect drops the kept reason (decision 0009 rule 5).
     focuser->set_connected(false);
     CHECK(focuser->get_link_fault().empty());
+}
+
+// Issue #3481: an idle iFR kept Connected true on both devices until the next command.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp:316 delete the
+// link_.note_unplugged() branch from Impl::link_alive() (Connected stays true for the whole wait).
+TEST_CASE("iOptron iFR - an idle pull reads Connected false for both devices before any command",
+          "[ioptron][ifr][focuser][link-lost][issue3481]") {
+    const bool rotator_reads_first = GENERATE(false, true);
+    CAPTURE(rotator_reads_first);
+    FakeTaskClock clock;
+    FakeIoptronIfr fake;
+    FakeIoptronIfr replugged;
+    alpacacore::test::ReplugPort port(fake);
+    auto focuser = ifr::create_ifr_focuser(0, port.path.string(), "ifr3", clock);
+    auto rotator = ifr::create_ifr_rotator(0, port.path.string(), "ifr3", clock);
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    REQUIRE(rotator->get_connected());
+    const std::string old_pts = fake.slave_path();  // the session opens the canonical node behind the link
+    REQUIRE(alpacacore::util::is_serial_port_in_use(old_pts));
+
+    // Nothing is on the wire: only the node goes. The kernel removes /dev/pts/N once the last master reference is
+    // gone, so the first Connected read waits for it (bounded); without the node check it stays true throughout.
+    fake.unplug();
+    alpacacore::AlpacaDriver& first = rotator_reads_first ? static_cast<alpacacore::AlpacaDriver&>(*rotator) : *focuser;
+    alpacacore::AlpacaDriver& second =
+        rotator_reads_first ? static_cast<alpacacore::AlpacaDriver&>(*focuser) : *rotator;
+    REQUIRE(alpacacore::test::wait_until([&] { return !first.get_connected(); }, std::chrono::seconds(2)));
+    CHECK_FALSE(second.get_connected());  // the same session, already latched
+    CHECK(alpacacore::test::wait_until([&] { return !alpacacore::util::is_serial_port_in_use(old_pts); }));
+    CHECK(focuser->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+    CHECK(rotator->get_link_fault() == focuser->get_link_fault());
+    // A Connected read stamps nothing (decision 0016 rule 3); the first operation that finds the loss does.
+    CHECK_FALSE(ifr::consume_ifr_focuser_link_lost_at_for_testing(*focuser).has_value());
+    CHECK(focuser->get_device_state().empty());
+    CHECK(rotator->get_device_state().empty());
+    require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { focuser->move(2000); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)focuser->get_step_size(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)rotator->get_position(); }, AlpacaError::NotConnected);
+    require_alpaca_error([&] { rotator->move_absolute(90.0); }, AlpacaError::NotConnected);
+    CHECK(ifr::consume_ifr_focuser_link_lost_at_for_testing(*focuser) == clock.now());
+
+    // Only a client Connect reopens it, with no Disconnect first; the rotator joins the new session.
+    port.replug(replugged);
+    CHECK_FALSE(focuser->get_connected());
+    focuser->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    CHECK(focuser->get_link_fault().empty());
+    CHECK_FALSE(rotator->get_connected());
+    rotator->set_connected(true);
+    REQUIRE(rotator->get_connected());
+    CHECK(replugged.handshakes() == 1);
+    CHECK(focuser->get_position() == 1000);
+    REQUIRE_NOTHROW(focuser->set_connected(false));
+    REQUIRE_NOTHROW(rotator->set_connected(false));
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+// Issue #3481: a node check that finds the pull while an exchange holds the I/O lock never waits for it. The exchange
+// here has its ack byte and completes; the port is released by the next liveness read that finds the lock free.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp:319 delete the
+// release_unplugged_port() call from Impl::link_alive() (the port stays claimed after the exchange ends).
+TEST_CASE("iOptron iFR session - a pull found while an exchange holds the port releases it once the exchange ends",
+          "[ioptron][ifr][unit][link-lost][issue3481]") {
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    const std::string pts = fake.slave_path();
+    std::mutex errors_mutex;
+    std::vector<std::string> errors;
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 const std::lock_guard<std::mutex> lock(errors_mutex);
+                                                 errors.emplace_back(message);
+                                             });
+    alpacacore::test::Latch read_pause;
+    ifr_read_pause.store(&read_pause);
+    const ScopedTtySyscall<alpacacore::util::TtyReadFn> seam(alpacacore::util::tty_read_syscall_for_testing(),
+                                                             &paused_ack_read);
+    // The :FQ# ack is on the wire, so poll() wakes the exchange at once; its read() parks with the I/O lock held.
+    auto halt = std::async(std::launch::async, [&] { return link->focuser_halt(); });
+    REQUIRE(read_pause.wait_entered());
+    fake.unplug();
+    // The kernel removes /dev/pts/N once the master is closed; the first read after that latches the loss.
+    REQUIRE(alpacacore::test::wait_until([&] { return !link->link_alive(); }, std::chrono::seconds(2)));
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));  // the exchange holds the I/O lock: the release is owed
+    CHECK_FALSE(link->link_alive());                      // still held: this read neither waits nor releases
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));
+
+    read_pause.release();
+    CHECK(halt.get() == ifr::IfrAck::Accepted);           // the byte it had read completes the exchange
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));  // nothing on the exchange's path released the port
+    CHECK_FALSE(link->link_alive());                      // the I/O lock is free now: this read releases it
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(link->link_fault() == alpacacore::util::serial_link_unplugged_text());
+    {
+        const std::lock_guard<std::mutex> lock(errors_mutex);
+        CHECK(errors == std::vector<std::string>{"iFR link lost: " + alpacacore::util::serial_link_unplugged_text() +
+                                                 " (port released when free)"});
+    }
+    require_alpaca_error([&] { (void)link->focuser_status(); }, AlpacaError::NotConnected);
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+// Issue #3481: the node check's loss handler is noexcept. When its log throws, the link still reads lost and the
+// release it did not reach is taken by the next liveness read.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp:432 narrow the catch (...) in
+// lose_unplugged_link() to catch (const AlpacaException&) (the log's throw ends the run).
+TEST_CASE("iOptron iFR session - a pull whose loss log throws reads lost and releases the port on the next read",
+          "[ioptron][ifr][unit][link-lost][issue3481]") {
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    const std::string pts = fake.slave_path();
+    std::atomic<bool> thrown{false};
+    {
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Error, [&](alpacacore::logging::LogLevel, std::string_view message) {
+                if (message.rfind("iFR link lost on ", 0) == 0 && !thrown.exchange(true)) {
+                    throw std::runtime_error("log sink failed");
+                }
+            });
+        fake.unplug();
+        REQUIRE(alpacacore::test::wait_until([&] { return !link->link_alive(); }, std::chrono::seconds(2)));
+    }
+    CHECK(thrown.load());
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));  // the throw came before the release
+    CHECK_FALSE(link->link_alive());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(link->link_fault() == alpacacore::util::serial_link_unplugged_text());
+    require_alpaca_error([&] { (void)link->focuser_status(); }, AlpacaError::NotConnected);
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+// Decision 0009 rule 2: a write that fails with EIO while the device node is still there (the adapter is going and
+// udev has not removed its node yet) is a loss the exchange finds, not the node check. Each command rethrows it as
+// NotConnected, and both devices read Connected false.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp:177 delete the throw; in the
+// set_reverse() catch (...) (the Reverse whose write failed reads as done).
+TEST_CASE("iOptron iFR - a command whose write fails with EIO before the node goes loses the link for both devices",
+          "[ioptron][ifr][link-lost]") {
+    FakeIoptronIfr fake;
+    FakeTaskClock clock;
+    auto focuser = ifr::create_ifr_focuser(0, fake.slave_path(), "ifr3", clock);
+    auto rotator = ifr::create_ifr_rotator(0, fake.slave_path(), "ifr3", clock);
+    focuser->set_connected(true);
+    rotator->set_connected(true);
+    REQUIRE(focuser->get_connected());
+    REQUIRE(rotator->get_connected());
+
+    std::function<void()> command;
+    SECTION("focuser Halt") {
+        command = [&] { focuser->halt(); };
+    }
+    SECTION("rotator Reverse") {
+        command = [&] { rotator->set_reverse(true); };
+    }
+    SECTION("rotator MoveAbsolute") {
+        command = [&] { rotator->move_absolute(90.0); };
+    }
+    SECTION("rotator Halt") {
+        command = [&] { rotator->halt(); };
+    }
+    {
+        const ScopedTtySyscall<alpacacore::util::TtyWriteFn> seam(alpacacore::util::tty_write_syscall_for_testing(),
+                                                                  &eio_write);
+        require_alpaca_error(command, AlpacaError::NotConnected);
+    }
+    CHECK(std::filesystem::exists(fake.slave_path()));  // the node is still there: the exchange found the loss
+    CHECK_FALSE(focuser->get_connected());
+    CHECK_FALSE(rotator->get_connected());
+    CHECK(focuser->get_link_fault() == "iFR serial link lost (errno " + std::to_string(EIO) + ")");
+    CHECK(rotator->get_link_fault() == focuser->get_link_fault());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(fake.slave_path()));
+
+    focuser->set_connected(true);  // the unit answers again: a Connect opens a fresh session
+    REQUIRE(focuser->get_connected());
+    CHECK(fake.handshakes() == 2);
+    REQUIRE_NOTHROW(focuser->set_connected(false));
+    REQUIRE_NOTHROW(rotator->set_connected(false));
+    ifr::reset_ifr_link_registry_for_testing();
 }
 
 // Issue #2262: EBADF on the unit's own fd is a lost link for both devices, as on every serial vendor (the shared

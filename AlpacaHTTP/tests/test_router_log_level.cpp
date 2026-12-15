@@ -29,6 +29,7 @@
 #include <string_view>
 #include <vector>
 
+#include "route_table_stubs.h"
 #include "test_assert.h"
 
 namespace {
@@ -204,6 +205,49 @@ int main() {
         }
 
         alpacacore::management::DeviceRegistry::instance().unregister_device(alpacacore::DeviceType::Focuser, kNumber);
+    }
+
+    {
+        // case: an idle camera's PercentCompleted refusal logs at DEBUG and still answers InvalidOperation (#3570)
+        constexpr int kNumber = 9335;
+        auto camera = std::make_shared<route_table_stubs::CameraStub>(kNumber);
+        camera->set_connected(true);  // CameraStub reads Idle
+        EXPECT(alpacacore::management::DeviceRegistry::instance().register_device(camera));
+
+        std::vector<std::pair<alpacacore::logging::LogLevel, std::string>> captured;
+        std::mutex captured_mutex;
+        struct LoggingRestore {
+            alpacacore::logging::LogLevel level = alpacacore::logging::get_log_level();
+            alpacacore::logging::LogSink sink = alpacacore::logging::get_log_sink();
+            ~LoggingRestore() {
+                alpacacore::logging::set_log_sink(sink);
+                alpacacore::logging::set_log_level(level);
+            }
+        } logging_restore;
+        alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Debug);
+        alpacacore::logging::set_log_sink(
+            [&](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
+                std::lock_guard<std::mutex> lock(captured_mutex);
+                captured.emplace_back(level, std::string(message));
+            });
+
+        const auto resp = route_get(router, "/api/v1/camera/" + std::to_string(kNumber) + "/percentcompleted");
+        EXPECT(resp.status_code() == 200);
+        EXPECT(nlohmann::json::parse(resp.body()).value("ErrorNumber", 0) == alpacacore::AlpacaError::InvalidOperation);
+
+        {
+            std::lock_guard<std::mutex> lock(captured_mutex);
+            int matched = 0;
+            for (const auto& c : captured) {
+                if (c.second.find("PercentCompleted is only valid") != std::string::npos) {
+                    ++matched;
+                    EXPECT(c.first == alpacacore::logging::LogLevel::Debug);
+                }
+            }
+            EXPECT(matched == 1);
+        }
+
+        alpacacore::management::DeviceRegistry::instance().unregister_device(alpacacore::DeviceType::Camera, kNumber);
     }
 
     std::cout << "Router log level tests passed\n";

@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -168,8 +169,10 @@ public:
         if (!state_.start()) {
             const bool lost = !link_.link_alive();
             close();
-            throw AlpacaException(std::string(names_.device) +
-                                      (lost ? " link lost during connect" : " did not answer the first status poll"),
+            // The poll's own reason, so an ALTO without 12 V says so instead of reading as a dead link (#3601).
+            const std::string why = last_poll_error_.empty() ? " did not answer the first status poll"
+                                                             : "'s first status poll failed: " + last_poll_error_;
+            throw AlpacaException(names_.device + (lost ? " link lost during connect" : why),
                                   lost ? AlpacaError::NotConnected : AlpacaError::DriverException);
         }
         return info;
@@ -245,9 +248,12 @@ private:
 
     Status probe() {
         // An exchange that saw the port gone throws NotConnected and leaves the link's loss verdict set.
+        last_poll_error_.clear();
         try {
             return poll_();
-        } catch (...) {
+        } catch (const std::exception& e) {
+            // Every throw on the link is an std::exception; a catch (...) arm would be a line no test can reach.
+            last_poll_error_ = e.what();
             if (!link_.link_alive()) {
                 link_lost_at_.note(clock_.now());
                 state_.lose_link();
@@ -262,6 +268,8 @@ private:
     bool resolved_ = false;  // under the driver's transition_mutex_
     util::TaskClock& clock_;
     std::function<Status()> poll_;
+    // Written by probe() only. open() reads it when start() has failed, with no poll thread running.
+    std::string last_poll_error_;
     std::atomic<bool> connected_{false};
     Link link_;  // its own state is lock-free or under its own locks
 

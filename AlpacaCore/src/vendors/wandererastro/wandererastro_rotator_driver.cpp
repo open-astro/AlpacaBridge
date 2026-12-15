@@ -101,8 +101,9 @@ public:
     int get_interface_version() const override { return 4; }
 
     // Connected follows the serial link (decision 0009, issue #1989): once a
-    // command write or the move monitor has met a hangup, the wrapper has
-    // released the port. Both reads are lock-free.
+    // command write or the move monitor has met a hangup, or the device node
+    // is gone (issue #3481), the wrapper has latched the loss. Neither read
+    // waits on device I/O.
     bool get_connected() const override { return connected_.load() && protocol_.link_alive(); }
 
     // Decision 0009 point 5: the loss reason, kept after the link is lost

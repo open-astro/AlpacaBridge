@@ -11,7 +11,9 @@ ONE serial session (`primalucelab_protocol_wrapper.cpp`), the iOptron iFR shape 
 "iFR focuser-rotator"). The ARCO has no USB port of its own: it is reached only through the focuser it is plugged
 into. Catalog vendor `primalucelab`, both devices with the same three fields (`connectionType`, `portPath`,
 `primaluceIndex`, 0 to INT_MAX). Each port opens under its own lock (`PrimaLuceLink::acquire()`), so a unit in its
-handshake never holds up a Connect on another port.
+handshake never holds up a Connect on another port. The session is request/response with no poll, so an idle pull
+fails no exchange: since #3481 `link_alive()` also asks the link's `note_unplugged()` (the node gone, no I/O), and
+`Connected` reads false at once for both devices with the port released when the I/O lock is free.
 
 Two more devices are CoverCalibrators, each on its own USB port and its own link: the ALTO telescope cover motor
 (`primalucelab_alto_driver.cpp`, `primalucelab_alto_link.cpp`) and the GIOTTO flat field panel
@@ -48,7 +50,8 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   ESATTO 3.5" LP 0.010547 microns) and is `PropertyNotImplemented` for any other model, the 2" LP and the SESTO SENSO
   3 included (the vendor driver answers 0). `Temperature` is the external probe (`EXT_T`, `NC` or below -120 is none),
   else the motor's `NTC_T`, cached 2 s. Calibration, backlash, temperature compensation and the LED dimmer are never
-  sent.
+  sent. A move that follows an arrival the driver saw goes out no sooner than 250 ms after it: a SESTO SENSO 3 SC
+  ran a `GOTO` sent 14 ms after arriving at its final-approach creep speed (#3600).
 - **ARCO**: the refusal for a disabled ARCO port (`ARCO` 0) is the rotator's; INDI enables it, this driver does not.
   `POSITION_DEG` is the ARCO's own frame, -180..+180, positive counter-clockwise from behind; `MechanicalPosition` is
   it wrapped to 0..360. **The ARCO's frame is never moved**: `SYNC_POS` is not sent (Sync is a decision 0008 offset
@@ -56,7 +59,8 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   put it), and neither is `REVERSE` (INDI: the native reverse "has some bugs"); Reverse mirrors the angle in the
   driver and is kept across a reconnect, not a restart. A move is sent as the frame angle inside -180..+180, so it
   never turns through the stop. `StepSize` is 1 arcsec (the product page).
-- **ARCO moves**: IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
+- **ARCO moves**: the ARCO answers `MOVE_ABS {"DEG":d}` with `{"MOT2":{"DEG":"done"}}`, one level short of the
+  request; the transport's late-reply filter takes a reply that leaves out a level as this request's (#3598). IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
   (INDI's start grace), and a move that stops more than 0.01 deg off target reads moving for up to 3 s more while it
   settles (INDI's settle window); past that the driver logs how far off it stopped and reports it stopped.
   Halt keeps `TargetPosition` (the halted move's target) and opens no settle window.

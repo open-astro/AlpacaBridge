@@ -304,7 +304,7 @@ private:
 
     // The single fault text (decision 0009, point 5): the latched poll fault,
     // kept after the link is lost so the management listing says why. A HID error comes first:
-    // probe() keeps failing after it, and that poll fault must not replace the transport text.
+    // a poll fault that timeouts latched before the node vanished must not replace the transport text.
     std::string get_link_fault() const override {
         if (connected_.load() && !protocol_.link_alive()) return "HID transport error";
         auto fault = state_.fault();
@@ -336,14 +336,17 @@ private:
     }
 
     // The poll's one exchange, on the poll thread with no driver lock held
-    // (the protocol wrapper serialises it).
+    // (the protocol wrapper serialises it). A HID error, met by this exchange or
+    // by a Move or Halt since the last poll, ends the poll in this tick
+    // (decision 0009 rule 2a): stamped now (first wins), the transport released
+    // once by the on-lost callback, and no fault latched against a node that is gone.
     StateFrame probe() {
-        // A HID error already lost the link: release the transport and stop writing to the dead node
-        // (decision 0009, point 3). disconnect() keeps the latch, so link_alive() stays false.
+        // A Move or Halt already met the HID error: write nothing to the dead node. The on-lost disconnect()
+        // keeps the wrapper's latch, so link_alive() stays false until the next connect.
         if (!protocol_.link_alive()) {
             // Decision 0009 rule 3: stamped once, on the task clock, by the first poll that sees the HID error.
             link_lost_at_.note(clock_.now());
-            protocol_.disconnect();
+            state_.lose_link();
             throw AlpacaException("HID transport error", AlpacaError::NotConnected);
         }
         AstroasisProtocolWrapper::Status status;
@@ -351,7 +354,10 @@ private:
             status = protocol_.get_status();
         } catch (...) {
             // The exchange that met the HID error is the loss: stamp it here, not a poll later (first wins).
-            if (!protocol_.link_alive()) link_lost_at_.note(clock_.now());
+            if (!protocol_.link_alive()) {
+                link_lost_at_.note(clock_.now());
+                state_.lose_link();
+            }
             throw;
         }
         StateFrame frame;

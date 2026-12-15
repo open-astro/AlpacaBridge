@@ -157,8 +157,13 @@ public:
      * monitor, loses the link at once: the wrapper resets its cached state
      * and firmware date, keeps the reason and releases the port. There is no
      * silence latch and no staleness bound (request/response, silent between
-     * moves), so an idle pull is found by the next command. Lock-free.
-     * Cleared by the next connect() or disconnect().
+     * moves). An idle pull fails no I/O, so each call also checks that the
+     * device node the port opened is still there (issue #3481, decision 0009
+     * point 2a; the canonical node, so a by-id link that moves is not a
+     * loss); a node that is gone loses the link the same way,
+     * releasing the port unless the I/O lock is busy (then the next call that
+     * finds it free, or the next command, releases it). Never waits on device
+     * I/O or the I/O lock. Cleared by the next connect() or disconnect().
      */
     bool link_alive() const;
 

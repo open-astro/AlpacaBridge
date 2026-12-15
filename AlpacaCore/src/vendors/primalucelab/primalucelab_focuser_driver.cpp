@@ -42,6 +42,10 @@ constexpr auto kMoveHold = std::chrono::milliseconds(2000);
 // approach (ESATTO 2" LP: 216884, stopped, then 217418, the pause under 0.2 s). A stop short of the target is read as
 // that pause for this long before it counts as the end of the move (an end stop, a stall).
 constexpr auto kSettleHold = std::chrono::milliseconds(1500);
+// A SESTO SENSO 3 SC that takes a GOTO 14 ms after the frame showing it at the last target runs the whole move at
+// its final-approach creep speed (about 14 steps/s instead of 2500; fork rig 2026-12-12, #3600). A move that follows
+// an arrival goes out no sooner than this after it; a script's there-and-back a few hundred ms apart ran at full speed.
+constexpr auto kArrivalQuiet = std::chrono::milliseconds(250);
 // The vendor driver caches replies for 200 ms; a status frame is two exchanges.
 constexpr auto kStatusTtl = std::chrono::milliseconds(150);
 constexpr auto kTemperatureTtl = std::chrono::seconds(2);
@@ -138,6 +142,8 @@ public:
             port_ = link->port();
         }
         std::int32_t max_step = 0;
+        PrimaLuceFocuserStatus status{};
+        std::optional<double> temperature;
         try {
             // The travel from the unit's last calibration: the vendor driver's MaxStep and MaxIncrement.
             max_step = link->focuser_max_position();
@@ -148,7 +154,12 @@ public:
                                       AlpacaError::NotConnected);
             }
             // One frame before Connected is published, so every getter has an answer.
-            const PrimaLuceFocuserStatus status = link->focuser_status();
+            status = link->focuser_status();
+            // The temperature too, which also settles whether an external probe is plugged in: the first
+            // DeviceState after Connect then serves it from the cache, and a later reading costs one exchange,
+            // not two. A SESTO SENSO 3 SC answers each get in about 35 ms, and a cold DeviceState's three
+            // exchanges took 0.10-0.135 s, past ConformU's 0.1 s target (fork rig 2026-12-13, #3620).
+            temperature = link->focuser_temperature();
             ALPACA_LOG_INFO(kLog, link->info().modname + " focuser connected on " + link->port() + " at step " +
                                       std::to_string(status.position) + " of " + std::to_string(max_step));
         } catch (...) {
@@ -160,6 +171,8 @@ public:
         step_size_.store(primalucelab_step_size_microns(link->info().modname).value_or(0.0));
         status_cache_.reset();
         temperature_cache_.reset();
+        (void)status_cache_.get([&status] { return status; });
+        (void)temperature_cache_.get([&temperature] { return temperature; });
         session_.publish(std::move(link));
         connected_.store(true);
     }
@@ -181,6 +194,7 @@ public:
         if (!has_target_) return false;  // no move of ours in flight (connected idle, or after Halt)
         if (status.position == target_) {
             end_move_locked();
+            arrived_at_ = now;
             return false;
         }
         // Not started yet: the start hold answers until the motor runs or its deadline passes.
@@ -274,6 +288,7 @@ public:
         // A target outside 0..MaxStep goes to that limit: ConformU moves below 0 and above MaxStep and expects the
         // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, issue #2028).
         position = std::clamp(position, 0, std::max(max_step_.load(), 0));
+        wait_out_arrival_quiet();
         {
             // Armed before the command goes out (decision 0022 rule 2's shape).
             std::lock_guard<std::mutex> lock(mutex_);
@@ -362,6 +377,19 @@ private:
         throw_if_faulted();
     }
 
+    // The rest of kArrivalQuiet since the last arrival this driver saw, slept outside every lock (#3600).
+    void wait_out_arrival_quiet() {
+        std::chrono::nanoseconds rest{0};
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (arrived_at_) {
+                rest = kArrivalQuiet - (clock_.now() - *arrived_at_);
+                arrived_at_.reset();
+            }
+        }
+        if (rest > std::chrono::nanoseconds::zero()) clock_.sleep_for(rest);
+    }
+
     void clear_hold() {
         std::lock_guard<std::mutex> lock(mutex_);
         end_move_locked();
@@ -403,6 +431,8 @@ private:
     mutable util::HoldWindow settle_hold_;
     mutable bool settle_armed_ = false;  // the settle window was armed for this stop
     mutable bool has_target_ = false;    // a move of ours is in flight
+    // When get_is_moving() last saw a move of ours arrive; the next move() waits out kArrivalQuiet from it.
+    mutable std::optional<util::TaskClock::clock::time_point> arrived_at_;
     int target_ = 0;
     // Each cache's lock is held across its refill and then the session's I/O lock: cache -> I/O -> nothing else.
     mutable util::TtlStatusCache<PrimaLuceFocuserStatus> status_cache_;

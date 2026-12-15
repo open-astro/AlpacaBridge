@@ -109,8 +109,9 @@ public:
     }
 
     // Connected follows the serial link (issue #445 shape): once a transaction
-    // has seen the port die the wrapper latches link_lost_ and releases the fd.
-    // Both reads are lock-free; this stays a FAST-timing getter.
+    // has seen the port die, or the wrapper finds the device node gone with no
+    // command (issue #3481), the wrapper latches link_lost_ and releases the fd.
+    // Neither read waits on the wrapper's I/O lock; this stays a FAST-timing getter.
     bool get_connected() const override { return connected_.load() && protocol_.link_alive(); }
     std::string get_link_fault() const override { return protocol_.link_fault(); }
 
@@ -192,7 +193,7 @@ public:
         // Re-assert under the lock: a disconnect that landed since the check
         // above has cleared the cache, which must read NotConnected, not the
         // "position unknown" DriverException below (#1699).
-        ensure_connected();
+        ensure_still_connected();
         // -1 while a goto is in flight: the wheel is silent until it arrives,
         // and the move body publishes the arrival slot into the cache.
         if (pending_target_.has_value()) return -1;
@@ -227,7 +228,7 @@ public:
             // body for a wheel that is being disconnected (it would report
             // NotConnected from the body, or worse, run a real move after a
             // reconnect).
-            ensure_connected();
+            ensure_still_connected();
             // Published (at least 1: the handshake refuses a lower count) before Connected goes true, and cleared
             // only by teardown after it went false, so it is set here.
             const int slot_count = slots_.slot_count().value_or(0);
@@ -372,13 +373,21 @@ private:
         pending_target_.reset();
     }
 
+    // Call with no driver state lock held: link_alive() may try_lock the wrapper's I/O lock and release the port
+    // (issue #3481), and that lock ranks above mutex_ (transition_mutex_ -> I/O lock -> mutex_).
     void ensure_connected() const {
-        if (!connected_.load()) {
-            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
-        }
+        ensure_still_connected();
         if (!protocol_.link_alive()) {
             throw AlpacaException("Filter wheel link lost; set Connected false then true to reconnect",
                                   AlpacaError::NotConnected);
+        }
+    }
+
+    // The re-check under a driver lock, after ensure_connected() ran before it: the flag only, so the wrapper's I/O
+    // lock is never taken under mutex_. A loss that lands in between is found by the next call.
+    void ensure_still_connected() const {
+        if (!connected_.load()) {
+            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
         }
     }
 
@@ -415,10 +424,12 @@ private:
     // and starts the body, and teardown cancels and joins it, each under
     // move_start_mutex_, so a disconnect cannot land between a claim and its
     // start. Lock order everywhere: transition_mutex_ -> move_start_mutex_ ->
-    // mutex_ -> wrapper mutex; the body takes only the wrapper mutex (inside
-    // goto_slot) and then mutex_ (to publish), never move_start_mutex_, so the
-    // join under it cannot wait on itself. start() and the join run without
-    // mutex_ (ADR 0006 rule 4).
+    // wrapper mutex -> mutex_, and the wrapper mutex is never taken under
+    // mutex_ (ensure_connected() runs before it, issue #3481); the body takes
+    // only the wrapper mutex (inside goto_slot), releases it, and then takes
+    // mutex_ (to publish), never move_start_mutex_, so the join under it
+    // cannot wait on itself. start() and the join run without mutex_ (ADR
+    // 0006 rule 4).
     std::mutex move_start_mutex_;
     std::atomic<bool> move_cancel_{false};
     mutable std::mutex test_hook_mutex_;

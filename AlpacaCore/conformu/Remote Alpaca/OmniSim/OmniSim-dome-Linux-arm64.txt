@@ -1,0 +1,177 @@
+14:26:13.793 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Tue 27 October 2026 03:09:42          
+14:26:13.796                                              
+14:26:13.796 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+14:26:13.796                                              
+14:26:13.796 Alpaca device:  (localhost:6800 Dome/0)          
+14:26:13.796                                              
+14:26:13.797 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 0
+14:26:13.810 CreateDevice                        INFO     Alpaca device created OK
+14:26:13.810 CreateDevice                        INFO     Successfully created driver
+14:26:14.870 CreateDevice                        OK       Found a valid interface version: 3
+14:26:14.870 CreateDevice                        OK       Driver instance created successfully
+14:26:14.870                                              
+14:26:14.870 Connect to device                            
+14:26:14.958 Connected                           OK       Connected to device successfully using Connected = True
+14:26:15.511 Connected                           OK       Disconnected from device successfully using Connected = False
+14:26:16.014 Connect                             OK       Connected to device successfully using Connect()
+14:26:16.015                                              
+14:26:16.015 Common Driver Methods                        
+14:26:16.016 InterfaceVersion                    OK       3
+14:26:16.016 Connected                           OK       True
+14:26:16.020 Description                         OK       ASCOM Dome Simulator .NET
+14:26:16.021 DriverInfo                          OK       AlpacaCore Remote Alpaca Dome Driver
+14:26:16.021 DriverVersion                       OK       7.0.0~beta2
+14:26:16.022 Name                                OK       Remote Alpaca Alpaca Dome Simulator
+14:26:16.022                                              
+14:26:16.024 SupportedActions                    OK       Driver returned an empty action list
+14:26:16.025 Action                              INFO     Conform cannot test the Action method
+14:26:16.025                                              
+14:26:16.029 DeviceState                         OK       Received 7 operational state properties.
+14:26:16.029 DeviceState                         OK         Altitude = 0
+14:26:16.029 DeviceState                         OK         AtHome = False
+14:26:16.029 DeviceState                         OK         AtPark = True
+14:26:16.029 DeviceState                         OK         Azimuth = 180
+14:26:16.029 DeviceState                         OK         ShutterStatus = Closed
+14:26:16.029 DeviceState                         OK         Slewing = False
+14:26:16.029 DeviceState                         OK         TimeStamp = 15/12/2026 01:26:15
+14:26:16.032 DeviceState                         OK       Found all expected operational properties
+14:26:16.032                                              
+14:26:16.032 Can Properties                               
+14:26:16.037 CanFindHome                         OK       True
+14:26:16.037 CanPark                             OK       True
+14:26:16.038 CanSetAltitude                      OK       True
+14:26:16.038 CanSetAzimuth                       OK       True
+14:26:16.039 CanSetPark                          OK       True
+14:26:16.039 CanSetShutter                       OK       True
+14:26:16.040 CanSlave                            OK       False
+14:26:16.040 CanSyncAzimuth                      OK       True
+14:26:16.040                                              
+14:26:16.040 Pre-run Checks                               
+14:26:16.042 DomeSafety                                   Attempting to open shutter as some tests may fail if it is closed...
+14:26:17.561 DomeSafety                          OK       Shutter status: Open
+14:26:17.561                                              
+14:26:17.561 Properties                                   
+14:26:17.564 Altitude                            OK       0
+14:26:17.566 AtHome                              OK       False
+14:26:17.566 AtPark                              OK       True
+14:26:17.567 Azimuth                             OK       180
+14:26:17.567 ShutterStatus                       OK       Open
+14:26:17.568 Slaved Read                         OK       False
+14:26:17.581 Slaved Write                        OK       Optional member returned a NotImplementedException error.
+14:26:17.583 Slewing                             OK       False
+14:26:17.583                                              
+14:26:17.583 Methods                                      
+14:26:19.590 SlewToAltitude 0                    OK       Asynchronous slew OK
+14:26:29.592 SlewToAltitude 0                    OK       Reached the required altitude: 0.0 within tolerance ±1 degrees. Reported altitude: 0.0 degrees
+14:26:31.598 SlewToAltitude 15                   OK       Asynchronous slew OK
+14:26:41.599 SlewToAltitude 15                   OK       Reached the required altitude: 15.0 within tolerance ±1 degrees. Reported altitude: 15.0 degrees
+14:26:43.608 SlewToAltitude 30                   OK       Asynchronous slew OK
+14:26:53.610 SlewToAltitude 30                   OK       Reached the required altitude: 30.0 within tolerance ±1 degrees. Reported altitude: 30.0 degrees
+14:26:55.616 SlewToAltitude 45                   OK       Asynchronous slew OK
+14:27:05.618 SlewToAltitude 45                   OK       Reached the required altitude: 45.0 within tolerance ±1 degrees. Reported altitude: 45.0 degrees
+14:27:07.623 SlewToAltitude 60                   OK       Asynchronous slew OK
+14:27:17.625 SlewToAltitude 60                   OK       Reached the required altitude: 60.0 within tolerance ±1 degrees. Reported altitude: 60.0 degrees
+14:27:19.632 SlewToAltitude 75                   OK       Asynchronous slew OK
+14:27:29.633 SlewToAltitude 75                   OK       Reached the required altitude: 75.0 within tolerance ±1 degrees. Reported altitude: 75.0 degrees
+14:27:31.641 SlewToAltitude 90                   OK       Asynchronous slew OK
+14:27:41.642 SlewToAltitude 90                   OK       Reached the required altitude: 90.0 within tolerance ±1 degrees. Reported altitude: 90.0 degrees
+14:27:41.645 SlewToAltitude                      OK       Invalid value exception correctly raised for slew to -10 degrees
+14:27:41.647 SlewToAltitude                      OK       Invalid value exception correctly raised for slew to 100 degrees
+14:27:47.656 SlewToAzimuth 0                     OK       Asynchronous slew OK
+14:27:57.657 SlewToAzimuth 0                     OK       Reached the required azimuth: 0.0 within tolerance ±1 degrees. Reported azimuth: 0.0
+14:27:59.662 SlewToAzimuth 45                    OK       Asynchronous slew OK
+14:28:09.664 SlewToAzimuth 45                    OK       Reached the required azimuth: 45.0 within tolerance ±1 degrees. Reported azimuth: 45.0
+14:28:11.669 SlewToAzimuth 90                    OK       Asynchronous slew OK
+14:28:21.670 SlewToAzimuth 90                    OK       Reached the required azimuth: 90.0 within tolerance ±1 degrees. Reported azimuth: 90.0
+14:28:23.676 SlewToAzimuth 135                   OK       Asynchronous slew OK
+14:28:33.677 SlewToAzimuth 135                   OK       Reached the required azimuth: 135.0 within tolerance ±1 degrees. Reported azimuth: 135.0
+14:28:35.682 SlewToAzimuth 180                   OK       Asynchronous slew OK
+14:28:45.683 SlewToAzimuth 180                   OK       Reached the required azimuth: 180.0 within tolerance ±1 degrees. Reported azimuth: 180.0
+14:28:47.688 SlewToAzimuth 225                   OK       Asynchronous slew OK
+14:28:57.689 SlewToAzimuth 225                   OK       Reached the required azimuth: 225.0 within tolerance ±1 degrees. Reported azimuth: 225.0
+14:28:59.700 SlewToAzimuth 270                   OK       Asynchronous slew OK
+14:29:09.702 SlewToAzimuth 270                   OK       Reached the required azimuth: 270.0 within tolerance ±1 degrees. Reported azimuth: 270.0
+14:29:11.708 SlewToAzimuth 315                   OK       Asynchronous slew OK
+14:29:21.709 SlewToAzimuth 315                   OK       Reached the required azimuth: 315.0 within tolerance ±1 degrees. Reported azimuth: 315.0
+14:29:21.711 SlewToAzimuth                       OK       Invalid value exception correctly raised for slew to -10 degrees
+14:29:21.713 SlewToAzimuth                       OK       Invalid value exception correctly raised for slew to 370 degrees
+14:29:21.718 AbortSlew                           OK       AbortSlew command issued successfully
+14:29:29.729 AbortSlew-Azimuth                   OK       AbortSlew stopped the mount from slewing in 1.0 seconds.
+14:29:33.740 AbortSlew-Altitude                  OK       AbortSlew stopped the mount from slewing in 1.0 seconds.
+14:29:33.746 SyncToAzimuth                       OK       Dome synced OK to within +- 1 degree
+14:29:33.751 SyncToAzimuth                       OK       Invalid value exception correctly raised for sync to -10 degrees
+14:29:33.753 SyncToAzimuth                       OK       Invalid value exception correctly raised for sync to 370 degrees
+14:29:33.760 CloseShutter                        OK       Slewing is true after calling CloseShutter.
+14:29:35.762 CloseShutter                        OK       The shutter closed asynchronously
+14:29:35.763 CloseShutter                        OK       Slewing is false as expected after an asynchronous shutter movement.
+14:29:47.767 CloseShutter                        OK       Shutter re-opened successfully for asynchronous close test
+14:29:59.774 CloseShutter                        OK       CloseShutter async method call completed successfully
+14:30:09.779 OpenShutter                         OK       Slewing is true after calling OpenShutter.
+14:30:11.781 OpenShutter                         OK       The shutter opened asynchronously
+14:30:11.781 OpenShutter                         OK       Slewing is false as expected after an asynchronous shutter movement.
+14:30:23.786 OpenShutter                         OK       Shutter re-closed successfully for asynchronous close test
+14:30:35.791 OpenShutter                         OK       OpenShutter async method call completed successfully
+14:30:51.798 FindHome                            OK       Dome homed successfully
+14:31:07.807 Park                                OK       Dome parked successfully
+14:31:17.812 SetPark                             OK       SetPark issued OK
+14:31:17.812                                              
+14:31:17.812 Post-run Checks                              
+14:31:17.812 DomeSafety                          INFO     Attempting to close shutter...
+14:31:19.817 DomeSafety                          OK       Shutter successfully closed
+14:31:19.817 DomeSafety                          INFO     Attempting to park dome...
+14:31:21.820 DomeSafety                          OK       Dome successfully parked
+14:31:21.820                                              
+14:31:21.820 Disconnect from device                       
+14:31:22.323 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+14:31:22.323                                              
+14:31:22.323 Conformance test has finished                
+14:31:22.323                                              
+14:31:22.323 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+14:31:22.323                                     
+14:31:22.323 Timing Summary                               See Help for further information.
+14:31:22.323 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+14:31:22.323 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+14:31:22.323 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+14:31:22.323 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+14:31:22.323                                              
+14:31:22.323 Connect                                      At 14:26:15.512 Connect                  0.001 seconds. ✓ (STANDARD)
+14:31:22.323 InterfaceVersion                             At 14:26:16.015 InterfaceVersion         0.000 seconds. ✓ (FAST)
+14:31:22.323 Connected                                    At 14:26:16.016 Connected                0.001 seconds. ✓ (FAST)
+14:31:22.323 Description                                  At 14:26:16.020 Description              0.003 seconds. ✓ (FAST)
+14:31:22.323 DriverInfo                                   At 14:26:16.020 DriverInfo               0.001 seconds. ✓ (FAST)
+14:31:22.323 DriverVersion                                At 14:26:16.021 DriverVersion            0.000 seconds. ✓ (FAST)
+14:31:22.323 Name                                         At 14:26:16.022 Name                     0.000 seconds. ✓ (FAST)
+14:31:22.323 SupportedActions                             At 14:26:16.024 SupportedActions         0.003 seconds. ✓ (FAST)
+14:31:22.323 DeviceState                                  At 14:26:16.029 DeviceState              0.004 seconds. ✓ (FAST)
+14:31:22.323 CanFindHome                                  At 14:26:16.037 CanFindHome              0.005 seconds. ✓ (FAST)
+14:31:22.324 Altitude                                     At 14:26:17.564 Altitude                 0.003 seconds. ✓ (FAST)
+14:31:22.324 AtHome                                       At 14:26:17.566 AtHome                   0.001 seconds. ✓ (FAST)
+14:31:22.324 AtPark                                       At 14:26:17.566 AtPark                   0.001 seconds. ✓ (FAST)
+14:31:22.324 Azimuth                                      At 14:26:17.567 Azimuth                  0.000 seconds. ✓ (FAST)
+14:31:22.324 ShutterStatus                                At 14:26:17.567 ShutterStatus            0.000 seconds. ✓ (FAST)
+14:31:22.324 SlewToAltitude                               At 14:26:17.587 SlewToAltitude           0.004 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAltitude                               At 14:26:29.594 SlewToAltitude           0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAltitude                               At 14:26:41.601 SlewToAltitude           0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAltitude                               At 14:26:53.612 SlewToAltitude           0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAltitude                               At 14:27:05.620 SlewToAltitude           0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAltitude                               At 14:27:17.628 SlewToAltitude           0.003 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAltitude                               At 14:27:29.635 SlewToAltitude           0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAzimuth                                At 14:27:41.653 SlewToAzimuth            0.006 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAzimuth                                At 14:27:57.659 SlewToAzimuth            0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAzimuth                                At 14:28:09.666 SlewToAzimuth            0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAzimuth                                At 14:28:21.673 SlewToAzimuth            0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAzimuth                                At 14:28:33.679 SlewToAzimuth            0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAzimuth                                At 14:28:45.685 SlewToAzimuth            0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAzimuth                                At 14:28:57.696 SlewToAzimuth            0.005 seconds. ✓ (STANDARD)
+14:31:22.324 SlewToAzimuth                                At 14:29:09.704 SlewToAzimuth            0.003 seconds. ✓ (STANDARD)
+14:31:22.324 AbortSlew-Azimuth                            At 14:29:28.727 AbortSlew-Azimuth        0.002 seconds. ✓ (STANDARD)
+14:31:22.324 AbortSlew-Altitude                           At 14:29:32.738 AbortSlew-Altitude       0.002 seconds. ✓ (STANDARD)
+14:31:22.324 SyncToAzimuth                                At 14:29:33.745 SyncToAzimuth            0.005 seconds. ✓ (STANDARD)
+14:31:22.324 CloseShutter                                 At 14:29:33.760 CloseShutter             0.003 seconds. ✓ (STANDARD)
+14:31:22.324 OpenShutter                                  At 14:30:09.777 OpenShutter              0.002 seconds. ✓ (STANDARD)
+14:31:22.324 FindHome                                     At 14:30:45.796 FindHome                 0.004 seconds. ✓ (STANDARD)
+14:31:22.324 Park                                         At 14:31:01.804 Park                     0.005 seconds. ✓ (STANDARD)
+14:31:22.324 SetPark                                      At 14:31:17.812 SetPark                  0.004 seconds. ✓ (STANDARD)
+14:31:22.324 Disconnect                                   At 14:31:21.821 Disconnect               0.001 seconds. ✓ (STANDARD)
+14:31:22.324                                              
+14:31:22.324 Congratulations, all members returned within their target response times!!          

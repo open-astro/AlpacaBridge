@@ -34,13 +34,15 @@
 #include <thread>
 #include <utility>
 
+#include "device_check.h"
+
 namespace alpacacore::vendor::touptek {
 
 namespace {
 
 constexpr const char* kLogTag = "ToupTek";
 
-} // namespace
+}  // namespace
 
 class ToupTekFocuserDriver : public FocuserDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -163,6 +165,7 @@ public:
                     int current_max = sdk.aaf_get(handle, ToupAAF::GetMaxStep, "Toupcam_AAF(GETMAXSTEP)");
                     int backlash_max = sdk.aaf_range(handle, ToupAAF::RangeMax, ToupAAF::GetBacklash,
                                                      "Toupcam_AAF(RANGEMAX,GETBACKLASH)");
+                    device_check_ = device_check_usable(sdk, handle, "ToupTek AAF", kLogTag);
                     handle_ = handle;
                     // The short state lock publishes identity and limits at the end of connect.
                     std::lock_guard<std::mutex> lock(mutex_);
@@ -400,6 +403,12 @@ private:
             } catch (const std::exception& e) {
                 fresh.temperature_error = e.what();
             }
+            // Issue #3635: the SDK answers the AAF reads of a pulled focuser with S_OK and 0, so only this device read
+            // fails while the cable is out (and on this handle after a replug). Last, so a frame read before a pull
+            // is not served either. Its throw is a failed read: the fault latch and the staleness bound follow.
+            if (device_check_) {
+                sdk_.check_device_answers(handle);
+            }
             return fresh;
         });
     }
@@ -480,8 +489,10 @@ private:
     std::optional<int> focuser_index_;
     std::optional<std::string> focuser_id_;
 
-    // handle_ is guarded by io_mutex_. info_, max_step_limit_ and backlash_max_ are guarded by mutex_.
+    // handle_ and device_check_ are guarded by io_mutex_. info_, max_step_limit_ and backlash_max_ are guarded by
+    // mutex_.
     mutable HToupcam handle_{nullptr};  // mutable: a staleness loss found by a const getter closes it
+    bool device_check_{false};          // issue #3635: set at connect, under io_mutex_ like handle_
     ToupFocuserInfo info_{};
     int max_step_limit_{0};
     std::atomic<int> max_step_current_{0};
@@ -529,4 +540,4 @@ void set_read_gap_hook_for_testing(FocuserDriver& driver, std::function<void()> 
     dynamic_cast<ToupTekFocuserDriver&>(driver).set_read_gap_hook_for_testing(std::move(hook));
 }
 
-} // namespace alpacacore::vendor::touptek
+}  // namespace alpacacore::vendor::touptek

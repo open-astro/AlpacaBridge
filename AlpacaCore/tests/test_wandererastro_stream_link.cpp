@@ -19,11 +19,16 @@
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_box_protocol_wrapper.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_box_switch_driver.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_covercalibrator_driver.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_driver.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_protocol_wrapper.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_protocol_wrapper.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -55,7 +60,10 @@ using std::chrono::milliseconds;
 // Every trait names: the driver type, the frame the fake streams (kFrame), a frame from another unit of the same
 // device (kReplugFrame, so a reconnect shows which unit answered), bytes that never parse (kGarbage), the model its
 // frame names (kModel), a factory with and without an injected clock, one that auto-detects under test roots, and the
-// device-specific reads the shared bodies call.
+// device-specific reads the shared bodies call. For the auto-detect scan frame cases: the protocol wrapper and its
+// config, a scan frame no stream sends (seed_frame(), read back as kSeedReading) and the reading kReplugFrame gives.
+
+namespace wanderer = alpacacore::vendor::wandererastro;
 
 struct CoverLink {
     using Driver = alpacacore::CoverCalibratorDriver;
@@ -74,6 +82,22 @@ struct CoverLink {
     static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
         return alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, port, 19200, clock);
     }
+    using Wrapper = wanderer::WandererProtocolWrapper;
+    using Config = wanderer::ConnectionConfig;
+    static wanderer::WandererStatus seed_frame() {
+        wanderer::WandererStatus s;
+        s.valid = true;
+        s.model = "WandererCoverV4Pro";
+        s.firmware_version = 20240301;
+        s.close_position = 10.0;
+        s.open_position = 270.0;
+        s.current_position = 99.0;
+        s.voltage = 12.5;
+        return s;
+    }
+    static constexpr double kSeedReading = 99.0;
+    static constexpr double kReplugReading = 270.0;
+    static double reading(const Wrapper& wrapper) { return wrapper.get_status().current_position; }
     // The first frame's reading, live from the stream.
     static void require_live(Driver& driver) { REQUIRE(driver.get_cover_state() == alpacacore::CoverState::Closed); }
     static void check_replugged(Driver& driver, const FakeSerialStreamer&) {
@@ -120,6 +144,19 @@ struct WheelLink {
     static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
         return alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, port, 19200, clock);
     }
+    using Wrapper = wanderer::WandererFilterWheelProtocolWrapper;
+    using Config = wanderer::FilterWheelConnectionConfig;
+    static wanderer::FilterWheelStatus seed_frame() {
+        wanderer::FilterWheelStatus s;
+        s.valid = true;
+        s.model = "WSFW368";
+        s.firmware_version = 20260124;
+        s.position = 7;
+        return s;
+    }
+    static constexpr double kSeedReading = 7.0;
+    static constexpr double kReplugReading = 5.0;
+    static double reading(const Wrapper& wrapper) { return wrapper.get_status().position; }
     static void require_live(Driver& driver) { REQUIRE(driver.get_position() == 2); }
     static void check_replugged(Driver& driver, const FakeSerialStreamer& replugged) {
         CHECK(driver.get_position() == 4);  // the replugged wheel's slot 5, not the old cache
@@ -164,6 +201,19 @@ struct BoxLink {
     static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
         return alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, port, 19200, clock);
     }
+    using Wrapper = wanderer::WandererBoxProtocolWrapper;
+    using Config = wanderer::BoxConnectionConfig;
+    static wanderer::BoxState seed_frame() {
+        wanderer::BoxState s;
+        s.valid = true;
+        s.model = "ZXWBProV3";
+        s.firmware_version = 20250410;
+        s.input_voltage = 99.0;
+        return s;
+    }
+    static constexpr double kSeedReading = 99.0;
+    static constexpr double kReplugReading = 12.4;
+    static double reading(const Wrapper& wrapper) { return wrapper.get_state().input_voltage; }
     static void require_live(Driver& driver) { REQUIRE(driver.get_switch_value(14) == 13.1); }
     static void check_replugged(Driver& driver, const FakeSerialStreamer&) {
         CHECK(driver.get_switch_value(14) == 12.4);  // the replugged box's frame, not the old cache
@@ -529,6 +579,102 @@ TEMPLATE_TEST_CASE("WandererAstro stream link - EBADF on the device's fd loses t
     CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, milliseconds(2000)));
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK(driver->get_link_fault().empty());  // decision 0009 rule 5: a Disconnect clears the reason
+}
+
+// ---------------------------------------------------------------------------
+// The auto-detect scan's frame seeds the Connect (issue #3482): the scan has just read a whole frame from the port,
+// so the Connect that reopens it does not wait for a second one. The WandererBox streams a frame every 3.2 s, and
+// waiting twice took an auto-detect Connect past ConformU's 5 s limit on hardware.
+// ---------------------------------------------------------------------------
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_serial_scan.h select_port() not copying the scan's
+// frame into config.scan_frame, so the Connect waits for a frame the muted stream never sends.
+TEMPLATE_TEST_CASE("WandererAstro stream link - an auto-detect Connect lands the scan's frame without a second wait",
+                   "[wandererastro][serial][autodetect]", CoverLink, WheelLink, BoxLink) {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSerialStreamer streamer(TestType::kFrame, milliseconds(20));
+    tree.add_linked_port("ttyUSB0", streamer.slave_path(), "1a86", "", "USB Serial");
+
+    // The stream stops once the scan has read its frame and closed the port (the driver logs "Auto-detected" after
+    // the scan, before it reopens the port), and the reopen's flush drops anything queued: the Connect reads nothing.
+    std::atomic<bool> muted{false};
+    std::atomic<bool> quiet{false};
+    const alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+            if (muted.load() || message.find("Auto-detected ") == std::string_view::npos) {
+                return;
+            }
+            streamer.set_muted(true);
+            quiet.store(streamer.wait_for_quiet(std::chrono::seconds(5)));
+            muted.store(true);
+        });
+
+    auto driver = TestType::make_auto(tree.roots());
+    driver->set_connected(true);
+    REQUIRE(muted.load());
+    REQUIRE(quiet.load());
+    REQUIRE(driver->get_connected());
+    TestType::require_live(*driver);
+    driver->set_connected(false);
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp handshake() not landing its
+// seed before the read loop, so the Connect of a port that sends nothing times out.
+TEMPLATE_TEST_CASE("WandererAstro stream link - a fresh scan frame stands for the Connect's first frame",
+                   "[wandererastro][serial][autodetect]", CoverLink, WheelLink, BoxLink) {
+    // Holds its first frame for a minute: anything the Connect reads, it read from the seed.
+    FakeSerialStreamer silent(TestType::kFrame, milliseconds(300), std::chrono::seconds(60));
+    typename TestType::Wrapper wrapper;
+    typename TestType::Config config;
+    config.serial_port = silent.slave_path();
+    config.scan_frame = TestType::seed_frame();
+    config.scan_frame_at = std::chrono::steady_clock::now();
+    CHECK(wrapper.connect(config) == TestType::seed_frame().model);
+    CHECK(TestType::reading(wrapper) == TestType::kSeedReading);
+    wrapper.disconnect();
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.h scan_frame_is_fresh() ignoring
+// kScanFrameMaxAge, so a scan frame from long ago is served as the device's state.
+TEMPLATE_TEST_CASE("WandererAstro stream link - a stale scan frame is dropped for the Connect's own frame",
+                   "[wandererastro][serial][autodetect]", CoverLink, WheelLink, BoxLink) {
+    // The port sends nothing, and the Connect allows no time of its own (the box keeps its 3.5 s frame window): a
+    // dropped seed leaves nothing to land, so the Connect fails instead of serving the old frame.
+    FakeSerialStreamer silent(TestType::kFrame, milliseconds(300), std::chrono::seconds(60));
+    typename TestType::Wrapper wrapper;
+    typename TestType::Config config;
+    config.serial_port = silent.slave_path();
+    config.serial_timeout_s = 0;
+    config.scan_frame = TestType::seed_frame();
+    config.scan_frame_at = std::chrono::steady_clock::now() - std::chrono::seconds(10);  // past the 3.5 s bound
+    require_alpaca_error([&]() { wrapper.connect(config); }, AlpacaError::NotConnected);
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.h scan_seed() checking the frame's
+// age when the seed is built rather than when it lands, so a frame that aged past the bound while the open waited
+// behind another scan's probe is still served.
+TEST_CASE("WandererAstro stream link - a scan frame that ages while the open waits for a probe is dropped",
+          "[wandererastro][serial][autodetect]") {
+    FakeSerialStreamer silent(CoverLink::kFrame, milliseconds(300), std::chrono::seconds(60));
+    CoverLink::Wrapper wrapper;
+    CoverLink::Config config;
+    config.serial_port = silent.slave_path();
+    config.serial_timeout_s = 0;
+    config.scan_frame = CoverLink::seed_frame();
+    // Another scan's probe holds the port; the Connect's open waits for it (a probe is waited for, a link refused).
+    auto probe = alpacacore::util::SerialPortClaim::acquire(silent.slave_path(),
+                                                            alpacacore::util::SerialClaimKind::Probe, "Another scan");
+    REQUIRE(probe);
+    config.scan_frame_at = std::chrono::steady_clock::now();  // fresh when the Connect starts
+    std::jthread releaser([&probe] {  // joined before the checks, and on a failed check's unwind
+        std::this_thread::sleep_for(std::chrono::milliseconds(3700));  // past kScanFrameMaxAge
+        probe.release();
+    });
+    std::string refused;
+    const int code = alpacacore::test::error_code_of([&]() { wrapper.connect(config); }, &refused);
+    releaser.join();
+    CHECK(code == AlpacaError::NotConnected);
+    CHECK(refused.find("No WandererCover status detected") != std::string::npos);
 }
 
 // Decision 0009 rule 5: after a loss, a Disconnect that meets a held reconnect is recorded against it and still tears

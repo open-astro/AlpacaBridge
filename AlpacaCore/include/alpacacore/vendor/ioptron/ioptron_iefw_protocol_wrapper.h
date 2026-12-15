@@ -119,10 +119,20 @@ public:
 
     /**
      * @brief False once an exchange has seen the port gone (a hangup, or
-     * EIO/ENXIO/ENODEV/EBADF on a write) or the driver called lose_link(); the port
-     * is then already released (decision 0009 rule 2). Cleared by the next successful connect(). Lock-free.
+     * EIO/ENXIO/ENODEV/EBADF on a write), the driver called lose_link(), or this call found the
+     * device node gone with no exchange under way (util::SerialLink::note_unplugged(), issue #3481);
+     * the port is then released (decision 0009 rule 2), at once unless an exchange holds it; then the
+     * exchange releases it as it meets the dead fd, or a later call that finds the lock free does.
+     * Cleared by the next successful connect(). Never waits on the wrapper's I/O lock, but may try-lock
+     * it and close the port: call it holding no driver state lock (link_verdict_alive() re-checks there).
      */
     bool link_alive() const noexcept;
+
+    /**
+     * @brief link_alive() without the node check: the verdict already latched, lock-free, never touching the port
+     * or the wrapper's I/O lock (issue #3481). For a re-check under a driver lock after link_alive() ran unlocked.
+     */
+    bool link_verdict_alive() const noexcept;
 
     /**
      * @brief Why the link was lost ("iEFW serial link lost (errno N)"), or empty. Kept after

@@ -84,7 +84,7 @@ private:
             return res(verb, "", "{" + quoted(key) + ":" + json + "}");
         };
         auto error = [&](const std::string& why) { return error_locked(verb, "", why); };
-        if (refused_locked(req)) return error("refused");
+        if (const auto* why = refusal_locked(req)) return error(*why);
         if (verb == "get") {
             // Every key the request names, in one reply; one unknown key refuses the whole request.
             std::string members;

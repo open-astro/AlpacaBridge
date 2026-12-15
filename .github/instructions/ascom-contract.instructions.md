@@ -304,7 +304,8 @@ value checks, whose text names the value.
   exposing-only policy lives once, in `CameraDriver::get_percent_completed_checked()`;
   the GET route and the DeviceState builder both call it, never the virtual `get_percent_completed()` (the raw
   driver value, 0..100). It reads `CameraState` and the raw value first, so a link fault or `NotConnected` still
-  surfaces before the `InvalidOperation` (ADR 0006, 0009). DeviceState therefore omits `PercentCompleted` while the
+  surfaces before the `InvalidOperation` (ADR 0006, 0009). That `InvalidOperation` is the contract's answer, thrown with
+  `AlpacaException::asked_too_early()`, so the router logs it at DEBUG (#3570). DeviceState therefore omits `PercentCompleted` while the
   camera is not Exposing, on purpose, and carries it as an integer while Exposing. A new camera driver adds
   nothing for this; it only keeps `get_percent_completed()` honest while Exposing.
 - **`CoolerOn` (get and set) and `CoolerPower` raise `PropertyNotImplemented` on a camera without a cooler**
@@ -497,6 +498,16 @@ neither camera. The rules:
   motion (ToupTek AFW) or a distinct moving state (Player One `PW_ERROR_IS_MOVING`)
   map directly onto it — pass it through; don't invent a separate is-moving flag, and
   never translate the SDK's moving-read into an exception on the read path.
+- **A driver that waits for its own commanded target bounds the wait** (issue #3469): once the
+  driver has sent a move and holds `-1` until the wheel reports that slot, a move that has not
+  reported it within a deadline has failed, whether the wheel meanwhile answers another slot or
+  `-1`. `Position` then throws `DriverException` naming the target and what the wheel reports,
+  and keeps throwing until the next move or a reconnect, never `-1` (the async rule); `DeviceState`
+  omits `Position`; `Connected` and the link fault are untouched, as every read was answered.
+  Size the deadline from the slowest rig move: 30 s for the WandererAstro SFW (19.1 s homing
+  move) and the iOptron iEFW (3.5 s). A wheel the driver keeps no target for (ZWO EFW, Player
+  One, ToupTek AFW) is passed through as above. Known exception: the QHY integrated CFW ends a
+  move that rests 2 s on another slot by reporting that slot, with a WARN (issue #777).
 - **Names must be non-empty** — default `"Filter 1..N"`; names and focus offsets are
   settable while disconnected.
 - **Slot data lives in `util::FilterWheelSlots`** (`filterwheel_slots.h`, issue #1991): the
@@ -541,7 +552,9 @@ notes carry only the pin map and per-board deltas.
   through `util::claim_outputs_at_current_level()` (request as-is, read, reconfigure
   to outputs at the read levels) and its cache follows the line through
   `util::reconcile_cached_value()`; never request a line with an initial value. The
-  RK3568 cannot read its pads (`GET_LEVEL` lies), so it keeps its "on" cache.
+  RK3568 on ZWO's stock `pwm_gpio.ko` cannot read its pads (`GET_LEVEL` lies), so it
+  keeps its "on" cache; on `pwm_gpio_compat` (the OpenAstro image) `GET_LEVEL` reads the
+  pad, and it reads its ports like a libgpiod board (#3567).
 - **Power-on state is applied once per server start, never at connect**
   ([decision 0021](../../docs/decisions/0021-power-port-power-on-state.md)):
   `powerOnState` = `leave` (default) / `restore` / `off`, applied by

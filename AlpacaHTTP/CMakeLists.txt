@@ -455,6 +455,14 @@ if(ALPACAHTTP_BUILD_TESTS)
         set_tests_properties(svbony_server_symbol_isolation PROPERTIES
             FAIL_REGULAR_EXPRESSION "[ \t]libusb_")
     endif()
+    if(TARGET alpacacore_zwo)
+        # The ZWO EAF, EFW and CAA archives bundle hidapi; none of it may be exported for a shared SDK to bind to
+        # (the Player One wheel's libPlayerOnePW defines its own, #3644).
+        add_test(NAME zwo_server_symbol_isolation
+            COMMAND "${CMAKE_NM}" -D --defined-only "$<TARGET_FILE:alpacahttp_server>")
+        set_tests_properties(zwo_server_symbol_isolation PROPERTIES
+            FAIL_REGULAR_EXPRESSION "[ \t]hid_")
+    endif()
     
     # Test executables
     add_executable(test_routing tests/test_routing.cpp)

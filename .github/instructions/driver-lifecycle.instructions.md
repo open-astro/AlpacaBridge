@@ -419,7 +419,15 @@ Rules, applied to every cache-backed serial driver (Gemini PDH, WandererBox/Cove
   (`fault()`, "Serial link lost (errno N)") across the wrapper's port-release `close()` until a new link is moved in or
   the wrapper calls `clear_loss()` on Disconnect; the wrapper still closes the port under its own I/O lock. Every
   serial wrapper reads its errno verdict from the link since #2262 (OnStep was the last); a wrapper that also loses its
-  link with no errno (a removed node, a stale fault) keeps its own published latch and reason on top of it. The QHY Q-Focuser follows the same
+  link with no errno (a removed node, a stale fault) keeps its own published latch and reason on top of it. A
+  request/response wrapper (no poll and no reader, so an idle pull fails no exchange) also calls the link's
+  `note_unplugged()` from its `link_alive()` since #3481: it `stat()`s the path against the node the fd opened (device
+  number and inode), with no I/O and no wrapper lock, and on a node that is gone or re-pointed latches the same
+  verdict, "Serial link lost (device node gone)"; only the call that latched stamps, logs and releases the port, with a
+  `try_lock` of the I/O lock (an exchange that holds it meets the dead fd and releases it itself). The Gemini flat
+  panels, QHY CFW3, WandererRotator, iOptron iEFW, iEAF and iFR and the PrimaLuceLab focuser and rotator do (on the rig
+  the Gemini panel had read `Connected` true for 15 s after a pull); a polled wrapper finds a pull within its poll
+  period without it. The QHY Q-Focuser follows the same
   shape since #527, detected on its next transaction (request/response, no reader thread) with a
   lock-free latch the getter reads (the link's `lost()` since #2262); since #1310 that transaction is the state poll
   (250 ms), because the getters are served from a snapshot and make none. OnStep follows the Sky-Watcher shape since #1241
@@ -434,7 +442,14 @@ Rules, applied to every cache-backed serial driver (Gemini PDH, WandererBox/Cove
   `Connected` on its next call. The QHY integrated filter wheel drops it on `QHYCCD_ERROR_DEVICELOSE` from its own call since #1985
   ([QHY](qhy.instructions.md)), and the SVBONY camera on `SVB_ERROR_CAMERA_REMOVED` or `SVB_ERROR_CAMERA_CLOSED` from a
   device call since #1986, its exposure body included (`SVB_ERROR_INVALID_ID` is not evidence; unverified on hardware,
-  [SVBONY](svbony.instructions.md)). A second owner of a shared open whose close counts opens, not owners (the QHY
+  [SVBONY](svbony.instructions.md)). The Player One camera drops it on `NotConnected` from a device call since #3254
+  (`POA_ERROR_NOT_OPENED`, `DEVICE_NOT_FOUND`, `ACCESS_DENIED`, and since #3639 `POA_ERROR_INVALID_ID` on a per-device
+  call, which a pulled camera answers once anything re-enumerates; `POAOpenCamera` keeps `InvalidValue`) or on the `-300`
+  temperature sentinel, and its thermal switch the same way at once since #3639 ([Player One](playerone.instructions.md)).
+  Where an SDK answers a pulled device's reads from the open handle with success (the ToupTek AAF, AFW and thermal switch,
+  #3635; the Player One heater and fan, #3639), a polled status refill ends with one read the SDK does fail or flag for a
+  gone device (the ToupTek firmware read, the Player One temperature sentinel), asked once at connect and skipped for a
+  model that refuses it, so a refusal is never taken for a pull. A second owner of a shared open whose close counts opens, not owners (the QHY
   wrapper's `close_camera()`), releases its reference exactly once, at the loss or the Disconnect, whichever comes first:
   a second release drops the other owner's reference. The Astroasis focuser follows it since #1756
   (`AstroasisProtocolWrapper::link_alive()`, a lock-free latch set by a HID write or read error on the next transaction, which is the

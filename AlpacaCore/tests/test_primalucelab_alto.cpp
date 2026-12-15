@@ -291,6 +291,38 @@ TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A finished move does not c
     CHECK(rig.alto.moves_to(0) == 0);  // the driver sent no close
 }
 
+// An ALTO without its 12 V supply answers every MOT1 get with {"ERROR":"12V_PowerSupply_Error"}. Connect said only
+// "did not answer the first status poll", which reads as a dead link (fork rig, 2026-12-12, #3601).
+// Falsified by: primalucelab_unit.h UnitHolder::open() refusing without the last failed poll's reason.
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Connect without 12 V names the missing supply",
+          "[primalucelab][covercalibrator][fake]") {
+    FakePrimaLuceAlto alto;
+    alto.refuse("\"MOT1\"", "12V_PowerSupply_Error");
+    auto driver = pll::create_primalucelab_alto(0, alto.slave_path());
+    const auto why =
+        alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::DriverException);
+    CHECK(contains(why, "first status poll"));
+    CHECK(contains(why, "no 12 V power"));
+    CHECK(contains(why, "plug in its 12 V supply"));
+    CHECK_FALSE(driver->get_connected());
+}
+
+// An ALTO that answers the handshake and then leaves the MOT1 status get unanswered (hung firmware) fails Connect with
+// the transport's own "did not answer" reason, not the bare "did not answer the first status poll" (#3601).
+// Falsified by: primalucelab_unit.h UnitHolder::probe() not recording a silent poll's reason for open().
+TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - Connect to an ALTO that never answers the status poll says so",
+          "[primalucelab][covercalibrator][fake]") {
+    FakePrimaLuceAlto alto;
+    alto.ignore("\"MOT1\"");
+    auto driver = pll::create_primalucelab_alto(0, alto.slave_path());
+    const auto why =
+        alpacacore::test::alpaca_error_message([&] { driver->set_connected(true); }, AlpacaError::DriverException);
+    CHECK(contains(why, "first status poll failed"));
+    CHECK(contains(why, "did not answer"));
+    CHECK(contains(why, "MOT1"));
+    CHECK_FALSE(driver->get_connected());
+}
+
 // Falsified by: primalucelab_alto_link.cpp status() requiring the two-key get.
 TEST_CASE("PrimaLuceLab ALTO CoverCalibrator Driver - A unit that answers one key a get still reads its state",
           "[primalucelab][covercalibrator][fake]") {

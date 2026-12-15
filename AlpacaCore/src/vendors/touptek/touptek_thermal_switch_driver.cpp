@@ -36,6 +36,8 @@
 #include <utility>
 #include <vector>
 
+#include "device_check.h"
+
 namespace alpacacore::vendor::touptek {
 
 namespace {
@@ -194,6 +196,7 @@ public:
                 try {
                     std::string serial_number = sdk.get_serial_number(handle);
                     std::vector<ThermalElement> elements = build_elements(sdk, handle, info);
+                    device_check_ = device_check_usable(sdk, handle, "ToupTek thermal switch", kLogTag);
                     handle_ = handle;
                     // The short state lock publishes identity and the element list at the end of connect.
                     std::lock_guard<std::mutex> lock(mutex_);
@@ -507,6 +510,12 @@ private:
             for (const auto& element : elements) {
                 fresh.values.push_back(read_element_value(element));
             }
+            // Issue #3635: the SDK can answer a pulled device's reads from the open handle with success (the AAF's
+            // read 0), so this device read is what fails while the cable is out. Last, so a frame read before a
+            // pull is not served either; its throw is a failed read for the latch.
+            if (device_check_) {
+                sdk_.check_device_answers(handle_);
+            }
             return fresh;
         });
     }
@@ -659,10 +668,11 @@ private:
     // The connect's camera listing, for the refusal when the bound camera has no controls.
     util::ThermalCameraCandidate bound_;
     std::vector<util::ThermalCameraCandidate> listed_;
-    // handle_ is guarded by io_mutex_. The identity fields above (camera_id_, serial_number_, camera_name_),
-    // elements_ and probed_element_count_ are guarded by mutex_ (written at the end of connect and by
+    // handle_ and device_check_ are guarded by io_mutex_. The identity fields above (camera_id_, serial_number_,
+    // camera_name_), elements_ and probed_element_count_ are guarded by mutex_ (written at the end of connect and by
     // disconnect); bound_ and listed_ are touched by set_connected() only.
     mutable HToupcam handle_{nullptr};  // mutable: a staleness loss found by a const getter closes it
+    bool device_check_{false};          // issue #3635: set at connect, read by the refill
     mutable std::vector<ThermalElement> elements_;
     int probed_element_count_ = 0;  // guarded by mutex_; cached MaxSwitch after first probe
     // Connected, the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),

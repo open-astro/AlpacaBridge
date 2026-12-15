@@ -327,6 +327,9 @@ public:
                                                  "; WandererAstro's Firmware Upgrade Tool updates it");
         }
 
+        // The relink consumes the loss stamp (decision 0009 rule 3) before the session opens: a getter's node check
+        // that latches once it is open stamps this session's loss, and nothing after it may discard that (issue #3481).
+        (void)link_lost_at_.consume();
         {
             std::lock_guard<std::mutex> state_lock(state_mutex_);
             state_ = RotatorState{};
@@ -338,12 +341,18 @@ public:
             state_.reverse = handshake->reverse;
             firmware_date_ = format_firmware_date(handshake->firmware);
             loss_reason_.clear();
+            link_lost_.store(false);
+            session_open_ = true;
         }
-        link_lost_.store(false);
-        (void)link_lost_at_.consume();  // the relink consumes the loss stamp (decision 0009 rule 3)
         connected_ = true;
         ALPACA_LOG_INFO("WandererAstro", "Connected to " + handshake->model + " (firmware " +
                                              std::to_string(handshake->firmware) + ") on " + config_.serial_port);
+        // A pull a getter's node check saw during this connect (issue #3481): before the session opened it latched
+        // only the link, and after that its try_lock found io_mutex_ held. Either way the port is released here.
+        if (serial_link_.lost()) {
+            latch_loss_locked(serial_link_.fault());  // a no-op when the getter already latched it
+            release_port_locked();
+        }
         return handshake->model;
     }
 
@@ -355,9 +364,13 @@ public:
         // (the monitor locks it each iteration to fetch the fd, so joining
         // under the lock would deadlock), and only then close the fd — never
         // while a monitor that could still read it is alive.
+        // The session closes with connected_ (issue #3481): a getter's node check that lands while the monitor is
+        // joined below latches, stamps and logs nothing.
         {
             std::lock_guard<std::mutex> lock(io_mutex_);
             connected_ = false;
+            std::lock_guard<std::mutex> state_lock(state_mutex_);
+            session_open_ = false;
         }
         stop_monitor();
         std::lock_guard<std::mutex> lock(io_mutex_);
@@ -366,9 +379,9 @@ public:
             state_ = RotatorState{};
             firmware_date_.clear();
             loss_reason_.clear();  // decision 0009 point 5: a Disconnect clears the loss reason
+            link_lost_.store(false);
         }
         close_serial_locked();  // a no-op when a lost link already released the port
-        link_lost_.store(false);
     }
 
     bool is_connected() const {
@@ -376,7 +389,17 @@ public:
         return connected_;
     }
 
-    bool link_alive() const { return !link_lost_.load(); }
+    // Never waits: the leaf state_mutex_ on the one call that latches, and a try_lock of io_mutex_ to release the
+    // port. The rotator has no poll and is silent between moves, so a pull with no command under way fails nothing;
+    // the node check finds it here, so Connected reads false at once (issue #3481, decision 0009 point 2a).
+    bool link_alive() noexcept {
+        if (serial_link_.note_unplugged()) {
+            lose_unplugged_link();
+        } else if (link_lost_.load()) {
+            release_lost_port();
+        }
+        return !link_lost_.load();
+    }
 
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at() { return link_lost_at_.consume(); }
 
@@ -498,37 +521,102 @@ public:
     }
 
 private:
-    void ensure_connected_locked() const {
+    // Caller holds io_mutex_. A loss a getter latched while a command held io_mutex_ is released by the next command
+    // here (issue #3481).
+    void ensure_connected_locked() {
         if (!connected_) {
             throw AlpacaException("WandererRotator not connected", AlpacaError::NotConnected);
         }
         if (link_lost_.load()) {
+            release_port_locked();
             throw AlpacaException("WandererRotator link lost; Connect again once the rotator is back",
                                   AlpacaError::NotConnected);
         }
     }
 
-    // Decision 0009 point 3 (issue #1989): the port is gone. Caller holds
-    // io_mutex_ and connected_ is true. Resets the cached state and firmware
-    // date as disconnect() does and keeps the reason, before link_lost_ is
-    // stored. A move in flight keeps `moving` until its monitor has released
-    // the port: move_relative() joins the monitor under io_mutex_ only after
-    // it sees `moving` false, so the monitor must never wait for io_mutex_
-    // after clearing it. The caller closes the port.
-    void latch_loss_locked(const std::string& reason) {
+    // Decision 0009 point 3 (issue #1989): the port is gone. Takes only the
+    // leaf state_mutex_, so any thread may call it. Resets the cached state and
+    // firmware date as disconnect() does and keeps the reason, then stores
+    // link_lost_ in the same critical section, so only one caller latches and
+    // stamps, and a node check that races a Disconnect (session_open_ false)
+    // latches nothing (issue #3481). A move in flight keeps `moving` until its
+    // monitor has released the port: move_relative() joins the monitor under
+    // io_mutex_ only after it sees `moving` false, so the monitor must never
+    // wait for io_mutex_ after clearing it. Returns true for the call that
+    // latched.
+    bool latch_loss(const std::string& reason) {
         {
             std::lock_guard<std::mutex> state_lock(state_mutex_);
+            if (!session_open_ || link_lost_.load()) {
+                return false;
+            }
             const bool moving = state_.moving;
             state_ = RotatorState{};
             state_.moving = moving;
             firmware_date_.clear();
             loss_reason_ = reason;
+            link_lost_.store(true);
         }
-        link_lost_.store(true);
         // Decision 0009 rule 3: stamped once, on the task clock, by the call that latched the loss.
         link_lost_at_.note(clock_.now());
-        ALPACA_LOG_ERROR("WandererAstro",
-                         "WandererRotator link lost on " + config_.serial_port + ": " + reason + " (port released)");
+        return true;
+    }
+
+    // The loss under io_mutex_ (a command write, the monitor's exit, connect()). The caller releases the port.
+    void latch_loss_locked(const std::string& reason) {
+        if (latch_loss(reason)) {
+            ALPACA_LOG_ERROR("WandererAstro", "WandererRotator link lost on " + config_.serial_port + ": " + reason +
+                                                  " (port released)");
+        }
+    }
+
+    // Caller holds io_mutex_ and the loss is latched. A move monitor that still
+    // reads the fd, and has not yet taken io_mutex_ for its exit, sees the loss
+    // there and releases the port on its way out; otherwise it is closed now.
+    void release_port_locked() {
+        if (monitor_reading_) {
+            monitor_running_.store(false);
+        } else {
+            close_serial_locked();
+        }
+    }
+
+    // note_unplugged() latched the link from a getter (issue #3481): latch the
+    // session, stamp and log once, and release the port now unless a command,
+    // the monitor or connect() holds io_mutex_ (then the next getter that finds
+    // it free, the next command, the monitor's exit or connect()'s own check
+    // releases it; decision 0009 rule 3). Never waits on io_mutex_ (decision
+    // 0016), and no caller holds it: link_alive() has no caller inside this
+    // wrapper. config_ is read only under io_mutex_.
+    void lose_unplugged_link() noexcept {
+        try {
+            const std::string reason = serial_link_.fault();
+            if (!latch_loss(reason)) {
+                return;  // a Disconnect, a connect() not yet done, or a loss already latched owns the verdict
+            }
+            std::unique_lock<std::mutex> lock(io_mutex_, std::try_to_lock);
+            if (lock.owns_lock() && connected_ && link_lost_.load()) {
+                ALPACA_LOG_ERROR("WandererAstro", "WandererRotator link lost on " + config_.serial_port + ": " +
+                                                      reason + " (port released)");
+                release_port_locked();
+                return;
+            }
+            ALPACA_LOG_ERROR("WandererAstro", "WandererRotator link lost: " + reason + " (port released when free)");
+        } catch (...) {  // NOLINT(bugprone-empty-catch): a getter must not throw
+            // Past latch_loss() only the log can have failed: Connected reads false whatever it did. Before it (the
+            // fault text copy), the session stays unlatched and the next command meets the dead fd.
+        }
+    }
+
+    // A loss latched while io_mutex_ was busy (issue #3481): the holder may end without touching the dead fd (a
+    // command whose write had already gone, connect() past its own check), so the next getter that finds io_mutex_
+    // free releases the port, and so does the next command (ensure_connected_locked). Never waits on io_mutex_, and
+    // nothing here throws (try_lock, the atomics and SerialLink::close() are noexcept), so it needs no catch.
+    void release_lost_port() noexcept {
+        std::unique_lock<std::mutex> lock(io_mutex_, std::try_to_lock);
+        if (lock.owns_lock() && connected_ && link_lost_.load() && serial_link_) {
+            release_port_locked();
+        }
     }
 
     void ensure_not_moving(const char* what) const {
@@ -577,15 +665,8 @@ private:
             const int err = errno;
             if (serial_link_.lost()) {  // the link's verdict (#2262)
                 const std::string reason = "Serial link lost (errno " + std::to_string(err) + ")";
-                latch_loss_locked(reason);
-                if (monitor_reading_) {
-                    // The monitor still reads the fd, and has not yet taken
-                    // io_mutex_ for its exit: it sees the loss there and
-                    // releases the port on its way out.
-                    monitor_running_.store(false);
-                } else {
-                    close_serial_locked();
-                }
+                latch_loss_locked(reason);  // a no-op when a getter's node check latched it first (issue #3481)
+                release_port_locked();
                 throw AlpacaException("WandererRotator " + reason, AlpacaError::NotConnected);
             }
             throw AlpacaException("Serial write failed: " + util::errno_string(err), AlpacaError::DriverException);
@@ -607,7 +688,9 @@ private:
         std::string carry;    // partial-token bytes preserved across poll windows
         bool hangup = false;  // the port is gone (decision 0009 point 2(a))
         int hangup_errno = 0;
-        while (monitor_running_.load() && std::chrono::steady_clock::now() < deadline) {
+        // A loss a getter's node check latched (issue #3481) ends the wait too: its try_lock may have met this
+        // monitor holding io_mutex_ for the fd, and the port is released at the exit below.
+        while (monitor_running_.load() && !link_lost_.load() && std::chrono::steady_clock::now() < deadline) {
             // Open for the monitor's whole life: move_relative() starts it on an open port, a write that meets a
             // loss leaves the close to it (monitor_reading_), and disconnect() closes only after the join.
             int fd;
@@ -746,12 +829,15 @@ private:
     RotatorState state_;
     std::string firmware_date_;  // YYYY-MM-DD, from the handshake
     // Decision 0009 (issue #1989): the loss reason for link_fault(), guarded by
-    // state_mutex_; link_lost_ is the lock-free latch link_alive() reads. Both
-    // are cleared by the next connect() or disconnect(). No silence latch and
-    // no staleness bound: the rotator is request/response and silent between
-    // moves, so an idle pull is found by the next command.
+    // state_mutex_; link_lost_ is the lock-free latch link_alive() reads,
+    // written only under state_mutex_. Both are cleared by the next connect()
+    // or disconnect(). No silence latch and no staleness bound: the rotator is
+    // request/response and silent between moves, so an idle pull is found by
+    // link_alive()'s node check (issue #3481) or the next command.
     std::string loss_reason_;
     std::atomic<bool> link_lost_{false};
+    // True from connect()'s handshake to disconnect() (guarded by state_mutex_): a loss latches only inside a session.
+    bool session_open_ = false;
     util::TaskClock& clock_;            // the loss stamp only; outlives the wrapper
     util::LinkLostStamp link_lost_at_;  // decision 0009 rule 3; consumed by the next connect()
 

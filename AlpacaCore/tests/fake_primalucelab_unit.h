@@ -67,10 +67,11 @@ public:
     /// While true every request is recorded and left unanswered, as a hung firmware with the port open.
     void set_silent(bool silent) { silent_.store(silent); }
     /// Requests containing @p needle (as sent, e.g. "\"MOT_STOP\"" or "\"LIGHT\":1") are refused: a bare
-    /// "Error: ..." line, or {"ERROR":...} under the request's node, as set_text_errors() picks.
-    void refuse(const std::string& needle) {
+    /// "Error: <why>" line, or {"ERROR":"<why>"} under the request's node, as set_text_errors() picks. An ALTO without
+    /// its 12 V supply answers every MOT1 get with "12V_PowerSupply_Error" (fork rig, 2026-12-12, #3601).
+    void refuse(const std::string& needle, const std::string& why = "refused") {
         std::lock_guard<std::mutex> lock(mutex_);
-        refused_.push_back(needle);
+        refused_.emplace_back(needle, why);
     }
     void set_text_errors(bool on) { text_errors_.store(on); }
     /// Requests containing @p needle are recorded and left unanswered (a line that loses them), as refuse() refuses.
@@ -142,11 +143,12 @@ protected:
         return has(req, "\"get\"") ? "get" : (has(req, "\"cmd\"") ? "cmd" : "set");
     }
 
-    bool refused_locked(const std::string& req) const {
-        for (const auto& needle : refused_) {
-            if (has(req, needle)) return true;
+    /// Why refuse() refuses @p req; nullptr when it does not.
+    const std::string* refusal_locked(const std::string& req) const {
+        for (const auto& [needle, why] : refused_) {
+            if (has(req, needle)) return &why;
         }
-        return false;
+        return nullptr;
     }
 
     /// The JSON value of a unit-wide key both units answer, or an override_value(); empty for any other key.
@@ -241,7 +243,7 @@ private:
     std::atomic<bool> hang_up_{false};
     std::string serial_;
     std::vector<std::string> requests_;
-    std::vector<std::string> refused_;
+    std::vector<std::pair<std::string, std::string>> refused_;  // needle, reason
     std::vector<std::string> ignored_;
     std::vector<std::pair<std::string, std::string>> overrides_;
 };

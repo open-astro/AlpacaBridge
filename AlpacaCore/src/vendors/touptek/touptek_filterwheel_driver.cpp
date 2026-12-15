@@ -36,6 +36,8 @@
 #include <thread>
 #include <utility>
 
+#include "device_check.h"
+
 namespace alpacacore::vendor::touptek {
 
 namespace {
@@ -192,6 +194,7 @@ public:
                     if (slots <= 0) {
                         throw AlpacaException("Filter wheel reported invalid slot count", AlpacaError::DriverException);
                     }
+                    device_check_ = device_check_usable(sdk, handle, "ToupTek AFW", kLogTag);
                     // Re-apply the wheel's slot configuration, then home it, so the
                     // firmware establishes its slot reference before any move. This
                     // mirrors the toupbase reference driver's connect sequence and
@@ -449,6 +452,12 @@ private:
                 return fresh;
             }
             fresh.position = sdk_.get_filter_wheel_position(handle);
+            // Issue #3635: the SDK can answer a pulled device's reads from the open handle with success (the AAF's
+            // read 0), so this device read is what fails while the cable is out. Before the move judgment, so a
+            // pulled wheel's answer never lands a move; its throw is a failed read for the latch.
+            if (device_check_) {
+                sdk_.check_device_answers(handle);
+            }
             judge_move_locked(fresh.position);
             return fresh;
         });
@@ -597,7 +606,7 @@ private:
 
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr int kMovingPosition = -1;  // the SDK's value while the wheel moves
-    // The slowest move of the AFW-M ConformU report took 5.2 s.
+    // The slowest move of the AFW-M ConformU report took 6.0 s.
     static constexpr std::chrono::seconds kMoveDeadline{15};
 
     struct Move {
@@ -614,6 +623,7 @@ private:
 
     // Under mutex_; mutable: a staleness loss found by the const Position getter closes the wheel.
     mutable HToupcam handle_{nullptr};
+    bool device_check_{false};  // issue #3635: under io_mutex_ (set at connect, read by the refill)
     ToupFilterWheelInfo info_{};
     util::FilterWheelSlots slots_;
     // The move in flight, empty once a read showed it landed or failed, and the text of a failed one, empty when none

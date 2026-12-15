@@ -97,7 +97,7 @@ private:
             return res(verb, node, "{" + quoted(key) + ":" + json + "}");
         };
         auto error = [&](const std::string& why) { return error_locked(verb, node, why); };
-        if (refused_locked(req)) return error("refused");
+        if (const auto* why = refusal_locked(req)) return error(*why);
         if (verb == "get") {
             for (const auto& key : asked_keys(req)) {
                 if (const std::string v = identity_locked(key); !v.empty()) return value(key, v);

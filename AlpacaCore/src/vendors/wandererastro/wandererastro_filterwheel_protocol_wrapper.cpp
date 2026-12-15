@@ -27,6 +27,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 #include "wandererastro_serial_scan.h"
 #include "wandererastro_stream_session.h"
@@ -186,6 +187,7 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
     TokenStreamParser parser;
     FilterWheelStatus status;
     bool found = false;
+    std::chrono::steady_clock::time_point read_at{};
     // One read_until per token (A, CR or LF ends it); the parser sees every
     // byte, so its delimiter and runaway-token rules stay its own. A token of
     // MAX_TOKEN_LEN + 1 bytes without a delimiter is Overflow, and feeding it
@@ -202,6 +204,7 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
         for (const char ch : token.bytes) {
             if (parser.feed(ch, status) && status.valid) {
                 found = true;
+                read_at = std::chrono::steady_clock::now();
                 break;
             }
         }
@@ -224,6 +227,8 @@ bool probe_port(const std::string& port_path, FilterWheelPortInfo& info) {
     if (found) {
         info.model = status.model;
         info.firmware_version = status.firmware_version;
+        info.scan_frame = status;
+        info.scan_frame_at = read_at;
         return true;
     }
     return false;
@@ -245,15 +250,27 @@ public:
     std::string connect(const FilterWheelConnectionConfig& config) {
         // Ready on the first published slot that carries a firmware date: a frame reading firmware 0 is not yet the
         // wheel's identity, and a later frame may still carry the date.
-        bool seen = false;
+        bool seen = false;  // a frame was read on this port: a silent port with no dated frame is "no status"
         int firmware = 0;
         std::string model;
-        const auto result = session_.handshake(config.serial_port, config.serial_timeout_s * 1000, token_parser(), [&] {
-            seen = true;
-            firmware = status_.firmware_version;
-            model = status_.model;
-            return firmware > 0;
-        });
+        // A fresh frame from the auto-detect scan of this port is checked the same way before any read; an undated
+        // scan frame does not count as a frame seen on this port, so a silent port after it is still "no status".
+        bool seeded = false;
+        auto seed = detail::scan_seed(config.scan_frame, config.scan_frame_at, pending_);
+        if (seed) {
+            seed = [scan = std::move(seed), &seeded] { return seeded = scan(); };
+        }
+        const auto result = session_.handshake(
+            config.serial_port, config.serial_timeout_s * 1000, token_parser(),
+            [&] {
+                if (!std::exchange(seeded, false) || status_.firmware_version > 0) {
+                    seen = true;  // a dated scan frame is the wheel's identity: too-old firmware is reported as such
+                }
+                firmware = status_.firmware_version;
+                model = status_.model;
+                return firmware > 0;
+            },
+            seed);
         if (result == detail::StreamSession::Handshake::Ready && firmware >= kFilterWheelMinFirmware) {
             session_.publish();
             ALPACA_LOG_INFO("WandererAstro",
@@ -317,6 +334,11 @@ public:
             silent_move_slot_ = 0;  // nothing went on the wire, so no silent move
             throw;
         }
+    }
+
+    void end_pending_move() {
+        const auto lock = session_.lock_state();
+        silent_move_slot_ = 0;
     }
 
     void calibrate() { session_.send("1500002"); }
@@ -432,6 +454,8 @@ std::optional<std::string> WandererFilterWheelProtocolWrapper::get_firmware_date
 }
 
 void WandererFilterWheelProtocolWrapper::select_filter(int slot) { impl_->select_filter(slot); }
+
+void WandererFilterWheelProtocolWrapper::end_pending_move() const { impl_->end_pending_move(); }
 
 void WandererFilterWheelProtocolWrapper::calibrate() { impl_->calibrate(); }
 

@@ -124,12 +124,26 @@ public:
     /**
      * @brief False once an exchange has seen the port gone (a hangup, or
      * EIO/ENXIO/ENODEV/EBADF on a write); the port is then already released
-     * (decision 0009 rule 2). Cleared by the next successful connect(). Lock-free.
+     * (decision 0009 rule 2). Also false once the device node the link opened
+     * (its canonical path: a by-id link moving is not a loss) is gone or names
+     * another device, found here with no I/O (issue #3481, decision 0009 point
+     * 2a); that call releases the port unless an exchange holds it, and never
+     * waits for one (a later call that finds it free releases it). Cleared by
+     * the next successful connect().
      */
     bool link_alive() const noexcept;
 
     /**
-     * @brief Why the link was lost ("iEAF serial link lost (errno N)"), or empty. Kept after
+     * @brief True once a loss is latched, by an exchange or by an earlier
+     * link_alive(). No node check, no lock and no port release: a driver calls
+     * link_alive() before its own state lock and re-checks this under it
+     * (issue #3481, lock order I/O lock before the driver's state lock).
+     */
+    bool link_loss_latched() const noexcept;
+
+    /**
+     * @brief Why the link was lost ("iEAF serial link lost (errno N)", or
+     * "Serial link lost (device node gone)" after the node check), or empty. Kept after
      * the loss for the driver's get_link_fault() (decision 0009 rule 5); cleared by the
      * next successful connect() and by disconnect(). Takes only a small text mutex that
      * no serial exchange holds, so it never waits on the wire.

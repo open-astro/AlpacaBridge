@@ -26,37 +26,42 @@ namespace {
 
 int map_poa_error(POAErrors err) {
     switch (err) {
-    case POA_ERROR_INVALID_INDEX:
-    case POA_ERROR_INVALID_ID:
-    case POA_ERROR_INVALID_CONFIG:
-    case POA_ERROR_INVALID_ARGU:
-    case POA_ERROR_OUT_OF_LIMIT:
-    case POA_ERROR_POINTER:
-        return AlpacaError::InvalidValue;
-    case POA_ERROR_NOT_OPENED:
-    case POA_ERROR_DEVICE_NOT_FOUND:
-    case POA_ERROR_ACCESS_DENIED:
-        return AlpacaError::NotConnected;
-    case POA_ERROR_CONF_CANNOT_WRITE:
-    case POA_ERROR_CONF_CANNOT_READ:
-        return AlpacaError::NotImplemented;
-    case POA_ERROR_EXPOSING:
-    case POA_ERROR_TIMEOUT:
-    case POA_ERROR_SIZE_LESS:
-        return AlpacaError::InvalidOperation;
-    case POA_ERROR_EXPOSURE_FAILED:
-    case POA_ERROR_OPERATION_FAILED:
-    case POA_ERROR_MEMORY_FAILED:
-    default:
-        return AlpacaError::DriverException;
+        case POA_ERROR_INVALID_INDEX:
+        case POA_ERROR_INVALID_CONFIG:
+        case POA_ERROR_INVALID_ARGU:
+        case POA_ERROR_OUT_OF_LIMIT:
+        case POA_ERROR_POINTER:
+            return AlpacaError::InvalidValue;
+        case POA_ERROR_NOT_OPENED:
+        case POA_ERROR_DEVICE_NOT_FOUND:
+        case POA_ERROR_ACCESS_DENIED:
+            return AlpacaError::NotConnected;
+        case POA_ERROR_CONF_CANNOT_WRITE:
+        case POA_ERROR_CONF_CANNOT_READ:
+            return AlpacaError::NotImplemented;
+        case POA_ERROR_EXPOSING:
+        case POA_ERROR_TIMEOUT:
+        case POA_ERROR_SIZE_LESS:
+            return AlpacaError::InvalidOperation;
+        case POA_ERROR_EXPOSURE_FAILED:
+        case POA_ERROR_OPERATION_FAILED:
+        case POA_ERROR_MEMORY_FAILED:
+        default:
+            return AlpacaError::DriverException;
     }
 }
 
-void throw_on_error(POAErrors err, const char* context) {
+// Issue #3639, decision 0009 rule 2a (the ZWO shape of #1667): the bridge passes only ids it took from the
+// enumeration, so POA_ERROR_INVALID_ID on a per-device call means the SDK no longer lists the camera, which is what a
+// pulled camera answers once anything re-enumerates (rig, Uranus-C PRO, SDK 3.11.0, 2026-12-13): NotConnected, a lost
+// link. POAOpenCamera keeps InvalidValue for an id it does not know.
+// A new call that takes an id from anywhere but the enumeration (a saved config, a client) must pass InvalidValue
+// as invalid_id_code, or a bad id reads as a lost link.
+void throw_on_error(POAErrors err, const char* context, int invalid_id_code = AlpacaError::NotConnected) {
     if (err == POA_OK) return;
     const char* msg = POAGetErrorString(err);
     std::string full = std::string(context) + ": " + (msg ? msg : "unknown POA error");
-    throw AlpacaException(full, map_poa_error(err));
+    throw AlpacaException(full, err == POA_ERROR_INVALID_ID ? invalid_id_code : map_poa_error(err));
 }
 
 PlayerOneBayerPattern translate_bayer(POABayerPattern b) {
@@ -187,7 +192,7 @@ void PlayerOneSDKWrapper::open_camera(int camera_id) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex_);
     auto& usage = pimpl_->usage_[camera_id];
     if (usage.open_count == 0) {
-        throw_on_error(POAOpenCamera(camera_id), "POAOpenCamera");
+        throw_on_error(POAOpenCamera(camera_id), "POAOpenCamera", AlpacaError::InvalidValue);
     }
     ++usage.open_count;
 }

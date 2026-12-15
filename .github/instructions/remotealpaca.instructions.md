@@ -337,7 +337,7 @@ bound. The upstream runs the exposure: no exposure body runs here, so there is n
   otherwise carried over). Two to seven calls a poll; five on a cooled camera with no heat-sink sensor, idle. A stale
   frame is served; a latched fault refuses it with `DriverException`. `DeviceState`'s `TimeStamp` is the frame's age
   (the camera base's `device_state_age()`). The upstream's `InvalidOperation` on `ImageArray` and `LastExposure*` is
-  flagged asked too early (#1167, #2182).
+  flagged asked too early (#1167, #2182), and so is `PercentCompleted`'s refusal outside Exposing (#3570).
 - **StartExposure** follows the camera argument order: the duration (`util::check_exposure_duration`), the connection,
   `ExposureMin`/`ExposureMax` as the Connect read them (`util::exposure_microseconds`: below the minimum runs at it).
   The frame against the sensor and an exposure already running are the upstream's to judge (its `InvalidValue` or
@@ -463,7 +463,10 @@ exposures run until `finish_exposure()` or StopExposure and whose image it serve
 `FakeTaskClock`. The contract sweep's snapshot
 rig for the SafetyMonitor states `IsSafe`'s lost answer in `SnapshotRig::lost_answer`.
 
-ConformU against the ASCOM Alpaca Simulators (OmniSim) runs on the rig host. The fake rows in
+ConformU against the ASCOM Alpaca Simulators (OmniSim) runs on the rig host. For the Switch run, set `Duration Switch0`
+to 0 and add `NumSwitches` = 10 in the simulators' switch profile (without `NumSwitches` they load their defaults), and
+restore the profile afterwards: the default 3 s switch misses ConformU's `SetSwitch` target by itself. The simulators'
+telescope can hold the rig's real site, so redact its report (`/conformu` step 6b0). The fake rows in
 `scripts/conformu_fake_runs.tsv` run the driver over `AlpacaUpstreamScript` through `FakeHttpClient`.
 The ObservingConditions and SafetyMonitor factories in `conformu_observingconditions_factories.h` run the
 driver's poll on the real task clock. The CoverCalibrator factory in `conformu_covercalibrator_factories.h`

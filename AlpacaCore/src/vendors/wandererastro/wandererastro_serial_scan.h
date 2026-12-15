@@ -54,12 +54,21 @@ Config select_port(const std::vector<Info>& ports, int index, const char* device
     }
     const auto& port = ports[static_cast<std::size_t>(index)];
     ALPACA_LOG_INFO("WandererAstro", "Auto-detected " + port.model + " at " + port.port_path);
-    return Config{.serial_port = port.port_path};
+    if constexpr (requires(Config c) { c.scan_frame; }) {
+        // The scan's frame seeds the Connect while fresh (kScanFrameMaxAge).
+        return Config{
+            .serial_port = port.port_path, .scan_frame = port.scan_frame, .scan_frame_at = port.scan_frame_at};
+    } else {
+        return Config{.serial_port = port.port_path};
+    }
 }
 
 template <typename Protocol, typename Config>
 std::string connect_serial(Protocol& protocol, Config& config, bool& resolved,
                            const util::ConnectionResolver<Config>& resolver) {
+    // A seed serves only the Connect whose scan read it: the remembered port can be another product's by the next one.
+    // Before connect_resolved(), whose resolver sets this Connect's own seed.
+    if constexpr (requires { config.scan_frame.reset(); }) config.scan_frame.reset();
     std::string model;
     util::connect_resolved(
         config, resolved, resolver,

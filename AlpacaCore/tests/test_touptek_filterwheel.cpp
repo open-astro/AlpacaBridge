@@ -373,6 +373,51 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a Position fault standing for the s
     CHECK(wheel.driver->get_position() == 0);
 }
 
+// Issue #3635: a pulled device can answer its reads from the open handle with success (a pulled AAF reads 0), so the
+// refill's device check is what fails; the fault latches and the staleness bound loses the link.
+// Falsified by: touptek_filterwheel_driver.cpp fetch_status() without its sdk_.check_device_answers(handle) call
+// (Position reads 0 with Connected true for ever).
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a pulled wheel latches the fault and is lost after the bound",
+          "[touptek][filterwheel][unit][position-cache][link]") {
+    namespace AlpacaError = alpacacore::AlpacaError;
+    ConnectedAfw wheel;
+    wheel.fake.set_device_pulled(true);
+    wheel.clock.advance(150ms);
+    for (int i = 0; i < 3; ++i) {  // the third failed read latches the fault
+        require_alpaca_error([&] { (void)wheel.driver->get_position(); }, AlpacaError::DriverException);
+    }
+    CHECK(wheel.driver->get_connected());  // a fault first (rule 1)
+    CHECK(wheel.driver->get_link_fault().find("E_GEN_FAILURE") != std::string::npos);
+
+    wheel.clock.advance(alpacacore::util::kLinkStalenessBound);
+    require_alpaca_error([&] { (void)wheel.driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK_FALSE(wheel.driver->get_connected());
+
+    wheel.fake.set_device_pulled(false);
+    wheel.connect();
+    REQUIRE(wheel.driver->get_connected());
+    CHECK(wheel.driver->get_position() == 0);
+}
+
+// Issue #3635: a wheel that refuses the firmware read at connect is never checked again.
+// Falsified by: touptek_filterwheel_driver.cpp fetch_status() calling sdk_.check_device_answers(handle) without its
+// device_check_ guard (every refill fails with NotImplemented and the fault latches).
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that refuses the device check at connect is read without it",
+          "[touptek][filterwheel][unit][position-cache][link]") {
+    ConnectedAfw wheel;
+    wheel.driver->set_connected(false);
+    wheel.fake.refuses_device_check = true;
+    wheel.connect();
+    REQUIRE(wheel.driver->get_connected());
+    const int checks = wheel.fake.call_count("check_device_answers");
+    for (int i = 0; i < 4; ++i) {
+        wheel.clock.advance(150ms);
+        CHECK(wheel.driver->get_position() == 0);
+    }
+    CHECK(wheel.fake.call_count("check_device_answers") == checks);
+    CHECK(wheel.driver->get_link_fault().empty());
+}
+
 // Falsified by: touptek_filterwheel_driver.cpp set_connected(false) returning early on a lost link (Connected already
 // reads false), so the kept loss reason outlives the Disconnect (decision 0009 rule 5); or a Connect that does not
 // consume the loss stamp (link_.begin_connect(): the stamp kept across the Disconnect is still there after it).
