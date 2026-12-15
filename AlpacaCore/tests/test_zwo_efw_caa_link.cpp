@@ -396,6 +396,25 @@ TEST_CASE("ZWO CAA link - a first connect that fails after resolving the index p
     CHECK(sdk.holders(sdk.id) == 0);
 }
 
+// Positive control for the two removal cases' CHECK_FALSE(logged(log, "status read failed")): an ordinary failed
+// status read does log that WARN, so a reworded warning fails here instead of letting those checks pass vacuously.
+// Falsified by: util/ttl_status_cache.h refresh(): rewording the " status read failed: " WARN text.
+TEST_CASE("ZWO EFW and CAA link - an ordinary failed status read logs the WARN the removal cases rule out",
+          "[zwo][filterwheel][rotator][unit][link]") {
+    {
+        WarnCapture log;
+        Wheel rig;
+        rig.latch();
+        CHECK(logged(log, "status read failed"));
+    }
+    {
+        WarnCapture log;
+        Rotator rig;
+        rig.latch();
+        CHECK(logged(log, "status read failed"));
+    }
+}
+
 // ---- #2895: the paths no case reached ----
 
 TEST_CASE("FakeZWOEFWSDK - open_failures, close_failures, sdk_version and fail_reads_unmapped",
