@@ -245,7 +245,7 @@ jobs:
             build-essential cmake ccache g++ catch2 meson pkg-config \
             libusb-1.0-0-dev libudev-dev libsystemd-dev libhidapi-dev \
             libltdl-dev libexif-dev libjpeg-dev libraw-dev \
-            nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev
+            nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev lld
 
       - name: Build libgpiod v2 from source
         # The pin is read from ci.yml, the one place it lives, so a bump cannot skew this job.
@@ -308,15 +308,17 @@ jobs:
         # As ci.yml's sanitizer step, with every vendor ON. CMake seeds the flags
         # from CXXFLAGS / LDFLAGS on a fresh configure and run_all_tests.sh wipes
         # its build tree first. -fno-sanitize-recover makes detected UB a hard failure.
-        # gold: with every vendor ON the ASan binary's text passed BFD ld's reach for its aarch64 long-branch stubs
-        # (R_AARCH64_CALL26 truncated, nightlies of 2026-12-07), as in ci.yml's coverage step (#3273).
+        # lld: with every vendor ON the ASan binary's text passed BFD ld's reach for its aarch64 long-branch stubs
+        # (R_AARCH64_CALL26 truncated, nightlies of 2026-12-07). gold linked it, but its binary's UBSan trace showed
+        # FakeIoptronSerial's constructor calling _M_get_allocator, where the code calls the std::string move
+        # constructor (#3654; not reproduced with gold 2.44 locally). lld places its own range-extension thunks.
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           CCACHE_MAXSIZE: 2G
           ALPACACORE_ENABLE_ALL_VENDORS: "ON"
           CXXFLAGS: "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
-          LDFLAGS: "-fsanitize=address,undefined -fuse-ld=gold"
+          LDFLAGS: "-fsanitize=address,undefined -fuse-ld=lld"
           ASAN_OPTIONS: "abort_on_error=1:detect_leaks=1"
           LSAN_OPTIONS: "suppressions=${{ github.workspace }}/scripts/lsan_suppressions.txt"
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
