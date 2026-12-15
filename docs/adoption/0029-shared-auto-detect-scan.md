@@ -35,5 +35,5 @@ Symbol: `scan_serial_ports`
 | Celestron NexStar |  | `AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp` | adopted | #3580 |  |
 | SynScan |  | `AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp` | adopted | #3580 |  |
 | OnStep |  | `AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp` | adopted | #3580 |  |
-| Sky-Watcher |  | `AlpacaCore/src/vendors/skywatcher/skywatcher_protocol_wrapper.cpp` | planned | #3582 |  |
+| Sky-Watcher |  | `AlpacaCore/src/vendors/skywatcher/skywatcher_protocol_wrapper.cpp` | adopted | #3582 |  |
 | ZWO mount |  | `AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp` | adopted | #3583 |  |

@@ -546,6 +546,48 @@ TEST_CASE("SkyWatcher serial discovery - scan keeps held siblings and deduplicat
     CHECK(unsupported.frames().empty());
 }
 
+TEST_CASE("SkyWatcher serial discovery - raw nodes scan ttyUSB before ttyACM and carry the baud that answered",
+          "[skywatcher][serial][probe][discovery]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSkyWatcherSerialBoard wave;
+    FakeSkyWatcherSerialBoard eqm35(FakeMountProfile::eqm35_pro());
+    eqm35.answer_only_at_baud(115200);
+    tree.add_linked_port("ttyACM0", wave.slave_path(), "0483", "STMicroelectronics", "STM32");
+    tree.add_linked_port("ttyUSB0", eqm35.slave_path(), "067b", "Prolific", "PL2303");
+
+    const auto ports = sw::enumerate_skywatcher_ports(tree.roots());
+    REQUIRE(ports.size() == 2);
+    CHECK(ports[0].port_path == eqm35.slave_path());
+    CHECK(ports[0].baud_rate == 115200);
+    CHECK(ports[0].firmware_version == "3.39");
+    CHECK(ports[0].mount_code == 0x32);
+    CHECK(ports[0].model_name == "EQM-35 Pro");
+    CHECK(ports[1].port_path == wave.slave_path());
+    CHECK(ports[1].baud_rate == 9600);
+}
+
+TEST_CASE("SkyWatcher serial discovery - a connected mount on a high raw node keeps its place and is not opened",
+          "[skywatcher][serial][probe][discovery]") {
+    using alpacacore::util::SerialClaimKind;
+    using alpacacore::util::SerialPortClaim;
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSkyWatcherSerialBoard sibling;
+    FakeSkyWatcherSerialBoard wave;
+    tree.add_linked_port("ttyUSB10", sibling.slave_path(), "067b", "Prolific", "PL2303");
+    tree.add_linked_port("ttyUSB11", wave.slave_path(), "0403", "FTDI", "FT232R");
+    const auto connected_mount =
+        SerialPortClaim::acquire(sibling.slave_path(), SerialClaimKind::Link, "Sky-Watcher mount");
+    REQUIRE(connected_mount);
+
+    const auto ports = sw::enumerate_skywatcher_ports(tree.roots());
+    REQUIRE(ports.size() == 2);
+    CHECK(ports[0].port_path == sibling.slave_path());
+    CHECK(ports[0].firmware_version.empty());  // counted, not probed
+    CHECK(sibling.frames().empty());
+    CHECK(ports[1].port_path == wave.slave_path());
+    CHECK(ports[1].firmware_version == "3.58");
+}
+
 TEST_CASE("SkyWatcher serial discovery - resolver carries the winning baud and bounds the index",
           "[skywatcher][serial][probe][discovery]") {
     alpacacore::test::FakeUsbSerialTree tree;
