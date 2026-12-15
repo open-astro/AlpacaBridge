@@ -1190,7 +1190,7 @@ private:
             throw AlpacaException("Dew heater not connected", AlpacaError::NotConnected);
         }
         if (link_lost()) {
-            throw AlpacaException("Dew heater link lost; set Connected false then true to reconnect",
+            throw AlpacaException("Dew heater link lost; Connect again once the controller is back",
                                   AlpacaError::NotConnected);
         }
     }

@@ -327,7 +327,7 @@ private:
             throw AlpacaException("Jackery switch not connected", AlpacaError::NotConnected);
         }
         if (!session_.alive() || state_.link_lost()) {
-            throw AlpacaException("Jackery link lost; set Connected false then true to reconnect",
+            throw AlpacaException("Jackery link lost; Connect again once the power station is back",
                                   AlpacaError::NotConnected);
         }
     }

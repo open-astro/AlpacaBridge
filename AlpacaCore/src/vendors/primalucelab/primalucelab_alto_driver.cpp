@@ -427,7 +427,7 @@ private:
             throw AlpacaException("PrimaLuceLab ALTO not connected", AlpacaError::NotConnected);
         }
         if (!link_up()) {
-            throw AlpacaException("PrimaLuceLab ALTO link lost; set Connected false then true to reconnect",
+            throw AlpacaException("PrimaLuceLab ALTO link lost; Connect again once the ALTO is back",
                                   AlpacaError::NotConnected);
         }
     }

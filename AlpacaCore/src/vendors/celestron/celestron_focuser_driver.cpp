@@ -684,7 +684,7 @@ private:
             throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
         }
         if (link_lost()) {
-            throw AlpacaException("Focuser link lost; set Connected false then true to reconnect",
+            throw AlpacaException("Focuser link lost; Connect again once the focuser is back",
                                   AlpacaError::NotConnected);
         }
     }
