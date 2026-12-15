@@ -66,6 +66,8 @@ Config select_port(const std::vector<Info>& ports, int index, const char* device
 template <typename Protocol, typename Config>
 std::string connect_serial(Protocol& protocol, Config& config, bool& resolved,
                            const util::ConnectionResolver<Config>& resolver) {
+    // A seed serves only the Connect whose scan read it: the remembered port can be another product's by the next one.
+    if constexpr (requires { config.scan_frame.reset(); }) config.scan_frame.reset();
     std::string model;
     util::connect_resolved(
         config, resolved, resolver,

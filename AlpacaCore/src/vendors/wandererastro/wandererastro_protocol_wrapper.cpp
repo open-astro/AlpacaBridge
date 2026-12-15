@@ -247,6 +247,7 @@ private:
             .unit = "cover",
             .fault_note = "",
             .serial_owner = kSerialOwner,
+            .model_prefix = kModelPrefix,
             .terminator = '\n',
             .land = [this] { return land(); },
             .clear =

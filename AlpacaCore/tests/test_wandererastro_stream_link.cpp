@@ -16,6 +16,7 @@
 // build the driver, which frames the pty fake streams and what each device reads and refuses. Device-specific
 // link cases (the hangup-mid-wait Connect, the frame parsers, the write paths) stay in each driver's own file.
 
+#include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
@@ -33,6 +34,8 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -55,10 +58,10 @@ using alpacacore::test::wanderer::drain_after_mute;
 using std::chrono::milliseconds;
 
 // Every trait names: the driver type, the frame the fake streams (kFrame), a frame from another unit of the same
-// device (kReplugFrame, so a reconnect shows which unit answered), bytes that never parse (kGarbage), a factory
-// with and without an injected clock, and the device-specific reads the shared bodies call. For the auto-detect
-// scan frame cases: an auto-detect factory, the protocol wrapper and its config, a scan
-// frame no stream sends (seed_frame(), read back as kSeedReading) and the reading kReplugFrame gives.
+// device (kReplugFrame, so a reconnect shows which unit answered), bytes that never parse (kGarbage), the model its
+// frame names (kModel), a factory with and without an injected clock, one that auto-detects under test roots, and the
+// device-specific reads the shared bodies call. For the auto-detect scan frame cases: the protocol wrapper and its
+// config, a scan frame no stream sends (seed_frame(), read back as kSeedReading) and the reading kReplugFrame gives.
 
 namespace wanderer = alpacacore::vendor::wandererastro;
 
@@ -68,15 +71,16 @@ struct CoverLink {
     static constexpr const char* kFrame = "WandererCoverV4ProA20240301A10.0A270.0A10.0A12.5A0A0A0\n";
     static constexpr const char* kReplugFrame = "WandererCoverV4ProA20240301A10.0A270.0A270.0A12.5A0A0A0\n";
     static constexpr const char* kGarbage = "garbage\n";
+    static constexpr const char* kModel = "WandererCoverV4Pro";
 
+    static std::unique_ptr<Driver> make_auto(const alpacacore::catalog::AttachedDeviceRoots& roots) {
+        return alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator_by_index(0, 0, roots);
+    }
     static std::unique_ptr<Driver> make(const std::string& port) {
         return alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, port);
     }
     static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
         return alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, port, 19200, clock);
-    }
-    static std::unique_ptr<Driver> make_auto(const alpacacore::catalog::AttachedDeviceRoots& roots) {
-        return wanderer::create_wandererastro_covercalibrator_by_index(0, 0, roots);
     }
     using Wrapper = wanderer::WandererProtocolWrapper;
     using Config = wanderer::ConnectionConfig;
@@ -129,15 +133,16 @@ struct WheelLink {
     static constexpr const char* kFrame = "WSFW368A20260124A3ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n";
     static constexpr const char* kReplugFrame = "WSFW368A20260124A5ABCDEFGHIA0A0A0A0A0A0A0A0A1A\n";
     static constexpr const char* kGarbage = "ZZZZZZ\r";
+    static constexpr const char* kModel = "WSFW368";
 
+    static std::unique_ptr<Driver> make_auto(const alpacacore::catalog::AttachedDeviceRoots& roots) {
+        return alpacacore::vendor::wandererastro::create_wandererastro_filterwheel_by_index(0, 0, roots);
+    }
     static std::unique_ptr<Driver> make(const std::string& port) {
         return alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, port);
     }
     static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
         return alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, port, 19200, clock);
-    }
-    static std::unique_ptr<Driver> make_auto(const alpacacore::catalog::AttachedDeviceRoots& roots) {
-        return wanderer::create_wandererastro_filterwheel_by_index(0, 0, roots);
     }
     using Wrapper = wanderer::WandererFilterWheelProtocolWrapper;
     using Config = wanderer::FilterWheelConnectionConfig;
@@ -185,15 +190,16 @@ struct BoxLink {
     static constexpr const char* kReplugFrame =
         "ZXWBProV3A20250410A-127.00A-127.00A-127.00A45.20A21.30A1.50A0.20A0.30A12.40A1A1A1A1A1A1A0A0A0A1A1A120A\n";
     static constexpr const char* kGarbage = "garbageA";
+    static constexpr const char* kModel = "ZXWBProV3";
 
+    static std::unique_ptr<Driver> make_auto(const alpacacore::catalog::AttachedDeviceRoots& roots) {
+        return alpacacore::vendor::wandererastro::create_wandererastro_box_switch_by_index(0, 0, roots);
+    }
     static std::unique_ptr<Driver> make(const std::string& port) {
         return alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, port);
     }
     static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
         return alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, port, 19200, clock);
-    }
-    static std::unique_ptr<Driver> make_auto(const alpacacore::catalog::AttachedDeviceRoots& roots) {
-        return wanderer::create_wandererastro_box_switch_by_index(0, 0, roots);
     }
     using Wrapper = wanderer::WandererBoxProtocolWrapper;
     using Config = wanderer::BoxConnectionConfig;
@@ -231,7 +237,95 @@ struct BoxLink {
     }
 };
 
+// One frame of each WandererAstro product other than `model`, with no line terminator: a moving wheel may send none.
+std::vector<std::pair<std::string, std::string>> other_products(const std::string& model) {
+    std::vector<std::pair<std::string, std::string>> others;
+    for (const std::string frame :
+         {CoverLink::kFrame, WheelLink::kFrame, BoxLink::kFrame, "WandererRotatorMiniA20250101A0A0A0A\n"}) {
+        const std::string other = frame.substr(0, frame.find('A'));
+        if (other != model) others.emplace_back(other, frame.substr(0, frame.size() - 1));
+    }
+    return others;
+}
+
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// Issue #3605: every product is a CH340 adapter, so after a replug a remembered port can be another product's.
+// ---------------------------------------------------------------------------
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp handshake not throwing for
+// other_product_, so the other product reads as silence.
+TEMPLATE_TEST_CASE("WandererAstro stream link - a Connect that hears another product names a stale port (issue #3605)",
+                   "[wandererastro][serial][issue3605]", CoverLink, WheelLink, BoxLink) {
+    for (const auto& [model, frame] : other_products(TestType::kModel)) {
+        CAPTURE(model);
+        FakeSerialStreamer other(frame, milliseconds(50));
+        auto driver = TestType::make(other.slave_path());
+        std::string message;
+        try {
+            driver->set_connected(true);
+        } catch (const alpacacore::util::StaleEndpoint& error) {
+            CHECK(error.error_code() == AlpacaError::NotConnected);
+            message = error.what();
+        } catch (const alpacacore::AlpacaException& error) {
+            FAIL_CHECK("not a StaleEndpoint: " << error.what());
+        }
+        CHECK(message.find("device reported '" + model + "'") != std::string::npos);
+        CHECK_FALSE(driver->get_connected());
+        CHECK_FALSE(alpacacore::util::is_serial_port_in_use(other.slave_path()));
+    }
+}
+
+// A rescan opens every CH340 on the host, so only another product's complete model token may start one.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp note_product accepting a token
+// that a line ending cut short, or one no WandererAstro product sends.
+TEMPLATE_TEST_CASE("WandererAstro stream link - silence and unknown bytes do not name a stale port (issue #3605)",
+                   "[wandererastro][serial][issue3605]", CoverLink, WheelLink, BoxLink) {
+    const auto cut_short = other_products(TestType::kModel).front().first + "\n";
+    for (const std::string& frame :
+         {std::string(), std::string(TestType::kGarbage), std::string("OtherDeviceA20240301A1A\n"), cut_short}) {
+        CAPTURE(frame);
+        FakeSerialStreamer fake(frame, milliseconds(50));
+        fake.set_muted(frame.empty());
+        auto driver = TestType::make(fake.slave_path());
+        bool stale = false;
+        int code = 0;
+        try {
+            driver->set_connected(true);
+        } catch (const alpacacore::AlpacaException& error) {
+            stale = dynamic_cast<const alpacacore::util::StaleEndpoint*>(&error) != nullptr;
+            code = error.error_code();
+        }
+        CHECK(code == AlpacaError::NotConnected);
+        CHECK_FALSE(stale);
+    }
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_stream_session.cpp handshake throwing a plain
+// AlpacaException for another product, so connect_resolved never scans again.
+TEMPLATE_TEST_CASE("WandererAstro stream link - a reconnect finds its device after a USB port swap (issue #3605)",
+                   "[wandererastro][serial][autodetect][replug][issue3605]", CoverLink, WheelLink, BoxLink) {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSerialStreamer first(TestType::kFrame, milliseconds(50));
+    tree.add_linked_port("ttyUSB0", first.slave_path(), "1a86", "", "USB Serial");
+    auto driver = TestType::make_auto(tree.roots());
+    driver->set_connected(true);
+    REQUIRE(alpacacore::util::is_serial_port_in_use(first.slave_path()));
+    driver->set_connected(false);
+
+    // The swap: the remembered node now streams another product, and the device answers on the other node.
+    first.set_frame(other_products(TestType::kModel).front().second);
+    REQUIRE(alpacacore::test::wanderer::wait_for_frames(first, 2));
+    FakeSerialStreamer second(TestType::kFrame, milliseconds(50));
+    tree.add_linked_port("ttyUSB1", second.slave_path(), "1a86", "", "USB Serial");
+
+    CHECK_NOTHROW(driver->set_connected(true));
+    CHECK(driver->get_connected());
+    CHECK(alpacacore::util::is_serial_port_in_use(second.slave_path()));
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(first.slave_path()));
+    driver->set_connected(false);
+}
 
 // ---------------------------------------------------------------------------
 // Serial ownership (issue #1202): the link claims its port, releases it, and puts back line settings another

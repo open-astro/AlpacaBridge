@@ -2690,10 +2690,13 @@ TEST_CASE("QHY Camera Driver - mode transactions serialize exposure setup and re
         std::atomic<bool> exposure_setup{false};
         std::atomic<bool> closed{false};
         std::atomic<bool> cancelled{false};
-        std::shared_ptr<std::atomic<bool>> running;
-        void register_exposure_worker(const std::string& id, std::shared_ptr<std::atomic<bool>> flag) override {
-            running = flag;
-            LockedQHYSDK::register_exposure_worker(id, std::move(flag));
+        std::promise<void> first_body_ended;
+        std::once_flag first_frame;
+        // Runs on the exposure body's thread.
+        bool get_single_frame(const std::string& id, uint8_t* buffer, uint32_t& width, uint32_t& height, uint32_t& bpp,
+                              uint32_t& channels) override {
+            std::call_once(first_frame, [this] { first_body_ended.set_value_at_thread_exit(); });
+            return LockedQHYSDK::get_single_frame(id, buffer, width, height, bpp, channels);
         }
         void cancel_exposure(const std::string& id) override {
             if (gate.entered.load() && !gate.release.load()) cancelled = true;
@@ -2716,12 +2719,15 @@ TEST_CASE("QHY Camera Driver - mode transactions serialize exposure setup and re
     gate.arm(fake, blocked_call);
     gate.armed = false;
     ObservedSDK sdk(fake, gate);
+    const std::future<void> first_body_ended = sdk.first_body_ended.get_future();
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
     TeardownGuard teardown{clock, driver, &gate};
     driver->set_connected(true);
     if (completed_exposure) {
         driver->start_exposure(0.02, true);
-        REQUIRE(wait_until([&] { return !sdk.running->load(); }));
+        // The body's thread exits after CaptureSession counts the body finished, unlike the in-SDK flag, which clears
+        // while the session is still busy (#3576).
+        REQUIRE(first_body_ended.wait_for(seconds(20)) == std::future_status::ready);
         REQUIRE(driver->get_image_ready());
     }
     gate.armed = true;

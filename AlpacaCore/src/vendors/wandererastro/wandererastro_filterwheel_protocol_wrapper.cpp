@@ -353,6 +353,7 @@ private:
             .unit = "wheel",
             .fault_note = "",
             .serial_owner = kSerialOwner,
+            .model_prefix = kFilterWheelModelPrefix,
             // Commands are '\r'-terminated (unlike the WandererCover's '\n'),
             // matching the vendor's INDI reference byte-for-byte.
             .terminator = '\r',
