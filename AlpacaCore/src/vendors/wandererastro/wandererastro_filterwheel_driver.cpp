@@ -20,6 +20,7 @@
 #include <alpacacore/version.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -27,6 +28,16 @@
 #include <vector>
 
 namespace alpacacore::vendor::wandererastro {
+
+namespace {
+
+// A commanded move that has not reported its slot by then has failed (issue #3469): the wheel keeps streaming its old
+// slot when its 12 V is off, so the silence limit never fires and Position would read -1 forever. The longest move
+// seen is 19.1 s, the first after a connect, which homes first (SFW36S, #2145); the wrapper's move silence limit
+// (kFilterWheelMoveSilenceMs) is the same 30 s.
+constexpr auto kMoveArrivalTimeout = std::chrono::seconds(30);
+
+}  // namespace
 
 class WandererFilterWheelDriver : public FilterWheelDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -39,6 +50,7 @@ public:
           device_number_(device_number),
           config_(std::move(config)),
           connected_(false),
+          clock_(clock),
           protocol_(clock) {
         // The whole Wanderer lineup is 8-slot, so the count is published at
         // construction and never cleared: names and offsets are length-checked
@@ -192,6 +204,7 @@ public:
                 model_ = model;
                 moving_ = false;
                 target_slot_ = 0;
+                move_fault_.clear();  // the one clear on the connect path: Position is NotConnected until here
             } catch (...) {
                 // The calibrate command never reached the wheel — undo the
                 // protocol connect so the open port and reader thread aren't
@@ -214,6 +227,14 @@ public:
         ensure_link_up();  // -1 would masquerade as "moving" (issue #237)
         const FilterWheelStatus s = protocol_.get_status();
         std::lock_guard<std::mutex> lock(state_mutex_);
+        // A move that failed keeps its error until the next move or a reconnect (the ASCOM async rule), never -1.
+        if (!move_fault_.empty()) {
+            throw AlpacaException(move_fault_, AlpacaError::DriverException);
+        }
+        if (moving_ && (!s.valid || s.position != target_slot_) &&
+            clock_.now() - move_started_at_ > kMoveArrivalTimeout) {
+            fail_move_locked(s);
+        }
         // ASCOM: Position is -1 while the wheel is moving. So is a frame the
         // link fault invalidated after ensure_link_up() read the link: report
         // "moving/unknown" per the IFilterWheel contract rather than invent a slot.
@@ -245,12 +266,17 @@ public:
         // state_mutex_ -> protocol mutex; the protocol never calls back).
         std::lock_guard<std::mutex> lock(state_mutex_);
         if (s.valid && !moving_ && s.position == target) {
-            return;  // already there — the wheel ignores same-slot moves anyway
+            move_fault_.clear();  // a new move, already done: the last one's failure no longer stands
+            return;               // already there — the wheel ignores same-slot moves anyway
         }
         const bool prev_moving = moving_;
         const int prev_target = target_slot_;
+        const auto prev_started_at = move_started_at_;
+        std::string prev_fault = move_fault_;  // a copy: the clear below is what ends the old failure
         moving_ = true;
         target_slot_ = target;
+        move_started_at_ = clock_.now();
+        move_fault_.clear();
         try {
             protocol_.select_filter(target);
         } catch (...) {
@@ -258,6 +284,8 @@ public:
             // Position doesn't report a move that never started.
             moving_ = prev_moving;
             target_slot_ = prev_target;
+            move_started_at_ = prev_started_at;
+            move_fault_ = prev_fault;
             throw;
         }
     }
@@ -324,9 +352,26 @@ private:
         }
     }
 
+    // A move that has not arrived within kMoveArrivalTimeout: latch the failure (issue #3469) and drop the wrapper's
+    // move silence allowance, as the wheel is idle again. Caller holds state_mutex_ (lock order state_mutex_ ->
+    // protocol mutex). Throws the failure.
+    [[noreturn]] void fail_move_locked(const FilterWheelStatus& s) const {
+        moving_ = false;
+        protocol_.end_pending_move();
+        move_fault_ = "Filter wheel move to position " + std::to_string(target_slot_ - 1) + " did not arrive within " +
+                      std::to_string(kMoveArrivalTimeout.count()) + " s";
+        if (s.valid) {
+            move_fault_ += ": the wheel still reports position " + std::to_string(s.position - 1);
+        }
+        move_fault_ += " (check the wheel's 12 V power)";
+        ALPACA_LOG_WARN("WandererAstro", move_fault_);
+        throw AlpacaException(move_fault_, AlpacaError::DriverException);
+    }
+
     int device_number_;
     FilterWheelConnectionConfig config_;
     std::atomic<bool> connected_;
+    util::TaskClock& clock_;  // times a move against kMoveArrivalTimeout; tests pass a FakeTaskClock
     WandererFilterWheelProtocolWrapper protocol_;
 
     mutable std::mutex state_mutex_;
@@ -336,6 +381,10 @@ private:
     // moving_ is mutable so the arrival latch can run in const get_position().
     mutable bool moving_ = false;
     int target_slot_ = 0;
+    util::TaskClock::clock::time_point move_started_at_{};  // when the current move was sent, on clock_
+    // A move that did not arrive (issue #3469): Position throws it until the next move or a reconnect. Guarded by
+    // state_mutex_; mutable so the deadline check in const get_position() can latch it.
+    mutable std::string move_fault_;
     util::FilterWheelSlots slots_;  // names and offsets; guarded by state_mutex_
 
     std::mutex transition_mutex_;  // serializes set_connected() connect/disconnect transitions
