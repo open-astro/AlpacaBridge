@@ -312,6 +312,8 @@ TEST_CASE("Celestron host clock - a refused re-sync worker reports the failure a
             if (++starts == 1) {
                 if (while_busy) {
                     // The gate is still held. Its owner must recheck the pending flag after the refused start.
+                    // The joined timer returns only because on_host_clock_changed() takes the gate with
+                    // std::try_to_lock; a blocking lock there would deadlock this case instead of failing it.
                     std::thread timer([driver] { driver->on_host_clock_changed(kStepped); });
                     timer.join();
                 }

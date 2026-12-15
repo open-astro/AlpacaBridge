@@ -367,19 +367,8 @@ TEST_CASE("Celestron CGX - connected: the aperture is stored, unsupported writes
 
 TEST_CASE("Celestron CGX - an unknown motor model refuses motion naming the model, and the log names both IDs",
           "[celestron][cgx][telescope][mutation]") {
-    std::mutex mutex;
-    std::vector<std::string> lines;
-    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
-                                           std::lock_guard<std::mutex> lock(mutex);
-                                           lines.emplace_back(message);
-                                       });
-    const auto logged = [&](const std::string& part) {
-        std::lock_guard<std::mutex> lock(mutex);
-        for (const auto& line : lines)
-            if (contains(line, part)) return true;
-        return false;
-    };
+    alpacacore::test::CaseLog log;  // owns its lines, so a worker still holding the sink outlives no local
+    const auto logged = [&](const std::string& part) { return log.count(part) > 0; };
     {
         CbRig rig;
         rig.mount.set_motor_identity(kRa, {7, 17, 0, 25}, {0x17, 0x89});
@@ -471,11 +460,7 @@ TEST_CASE("Celestron CGX - Connect on a live link sends nothing, and a second Di
 
 TEST_CASE("Celestron CGX - a fresh Connect asks for FindHome and keeps no client clock offset",
           "[celestron][cgx][telescope][mutation]") {
-    std::atomic<int> stepped{0};
-    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
-                                           if (contains(std::string(message), "Host clock was stepped")) ++stepped;
-                                       });
+    alpacacore::test::CaseLog log;  // owns its lines, so a worker still holding the sink outlives no local
     CbRig rig;
     rig.connect();
     std::string message;
@@ -483,7 +468,7 @@ TEST_CASE("Celestron CGX - a fresh Connect asks for FindHome and keeps no client
           AlpacaError::DriverException);
     CHECK(contains(message, "run FindHome"));
     CHECK(rig.driver->get_utc_date() == std::chrono::system_clock::time_point{std::chrono::seconds(1700000000)});
-    CHECK(stepped.load() == 0);
+    CHECK(log.count("Host clock was stepped") == 0);
 }
 
 TEST_CASE("Celestron CGX - Disconnect ends the state poll before it closes the session",
@@ -1374,11 +1359,7 @@ TEST_CASE("Celestron CGX - a retarget may coast through a still read before it c
 TEST_CASE("Celestron CGX - a host clock step drops the client UTC offset once",
           "[celestron][cgx][telescope][mutation]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
-    std::atomic<int> stepped{0};
-    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
-                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
-                                           if (contains(std::string(message), "Host clock was stepped")) ++stepped;
-                                       });
+    alpacacore::test::CaseLog log;  // owns its lines, so a worker still holding the sink outlives no local
     CbRig rig;
     rig.connect();
     rig.driver->set_utc_date(std::chrono::system_clock::time_point{std::chrono::seconds(rig.utc_seconds.load())} + 2h);
@@ -1386,7 +1367,7 @@ TEST_CASE("Celestron CGX - a host clock step drops the client UTC offset once",
     const auto stepped_utc = std::chrono::system_clock::time_point{std::chrono::seconds(rig.utc_seconds.load())};
     CHECK(rig.driver->get_utc_date() == stepped_utc);
     CHECK(rig.driver->get_utc_date() == stepped_utc);
-    CHECK(stepped.load() == 1);
+    CHECK(log.count("Host clock was stepped") == 1);
 }
 
 TEST_CASE("Celestron CGX - a tracking write raises its first failure, not a later one",
