@@ -808,7 +808,8 @@ public:
         ALPACA_LOG_TRACE("ZWO", "CMD " + full_command + " (blind)");
 
         try {
-            (void)read_response(false, 40, false, &saw_hash, false, /*late_grace=*/false);
+            (void)read_response(/*require_hash_terminator=*/false, 40, /*reply_expected=*/false, &saw_hash,
+                                /*preserve_whitespace=*/false, /*late_grace=*/false);
         } catch (const std::exception&) {
             // Ignore best-effort drain failures for fire-and-forget commands.
         }
