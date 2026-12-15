@@ -429,6 +429,11 @@ public:
         }
     }
 
+    void end_pending_move() {
+        const auto lock = session_.lock_state();
+        silent_move_slot_ = 0;
+    }
+
     void calibrate() { session_.send("1500002"); }
 
     void set_byte_hook(std::function<void(char)> hook) { session_.set_byte_hook(std::move(hook)); }
@@ -541,6 +546,8 @@ std::optional<std::string> WandererFilterWheelProtocolWrapper::get_firmware_date
 }
 
 void WandererFilterWheelProtocolWrapper::select_filter(int slot) { impl_->select_filter(slot); }
+
+void WandererFilterWheelProtocolWrapper::end_pending_move() const { impl_->end_pending_move(); }
 
 void WandererFilterWheelProtocolWrapper::calibrate() { impl_->calibrate(); }
 
