@@ -429,6 +429,13 @@ if(TARGET alpacacore_celestron)
     list(APPEND TEST_SOURCES test_celestron_aux_beacon.cpp)
     list(APPEND TEST_SOURCES test_celestron_nexstar_motion_owner.cpp)
     list(APPEND TEST_SOURCES test_celestron_cgx_motion_owner.cpp)
+    list(APPEND TEST_SOURCES test_celestron_mutation_ca.cpp
+         test_celestron_mutation_cb.cpp
+         test_celestron_mutation_cc_cgx.cpp
+         test_celestron_mutation_cc_nexstar.cpp
+         test_celestron_mutation_cd.cpp
+         test_celestron_mutation_cd_dewheater.cpp
+         test_celestron_mutation_cd_focuser.cpp)
 endif()
 if(TARGET alpacacore_bisque)
     list(APPEND TEST_SOURCES test_bisque_telescope.cpp)

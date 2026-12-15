@@ -286,6 +286,16 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so it
   shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if
   it nears 360 minutes.
+- Celestron (#3672) uses 20 rows of 16 workers at 768M per test, with libstdc++ assertions.
+  The full arm64 binary took 559 seconds after #3638 and the new tests. Across 4,648 distinct
+  mutation IDs, the measured work would take about 3,300 minutes on 16 workers. This uses nearly
+  the entire ten-row budget before allowing for slower runners. Each row estimates the sum of its
+  worker times divided by 16, adds 34% for runner differences, then allows the longest run
+  to start last. A timeout costs ten clean runs (93 minutes). The largest row needs about
+  300 minutes for mutations. Allow another 19 for warm-up and baseline and 10 for setup and build.
+  Check the first hosted run against the 360-minute limit before changing the split.
+  Keep the CGX resolver gap in the baseline even when the runner tries IPv6 first. If the IPv4
+  fake answers first, the connection succeeds before the check for cancellation between addresses.
 - OnStep (#3546) uses five rows for the telescope and five for the protocol, accessories and catalog.
   Each uses 16 workers, 768M per test and a 330-minute job limit. The build enables libstdc++ assertions.
   These catch invalid indices in the two axis flags and the status string, where an unchecked read could
