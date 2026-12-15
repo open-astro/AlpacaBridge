@@ -298,6 +298,61 @@ TEST_CASE("iOptron wheel Position refuses a disconnect between entering the cach
     CHECK(driver->get_link_fault().empty());
 }
 
+// Issue #3469 (the SFW's rig finding, same shape here): a wheel that acks :WM and then answers :WP# with its old slot
+// (no motor power), or with -1 forever, kept Position at -1 for ever. A move that has not reported its slot within
+// 30 s now fails, and Position raises that until the next move or a reconnect.
+// Falsified by: ioptron_filterwheel_driver.cpp get_position() without the kMoveArrivalTimeout check (Position reads
+// -1 past the deadline); set_position() not clearing move_fault_ (the next move still throws); the connect's
+// move_fault_.clear() beside moving_ = false (the reconnected wheel still throws).
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a move that never arrives fails after 30 s and the next move clears it",
+          "[ioptron][filterwheel][unit][issue3469]") {
+    const bool reports_moving = GENERATE(false, true);
+    CAPTURE(reports_moving);
+    ConnectedIefw wheel;
+    REQUIRE(wheel.driver->get_connected());
+    wheel.fake.set_wheel_slot(3);
+    REQUIRE(wheel.driver->get_position() == 3);
+    if (reports_moving) {
+        wheel.fake.set_wheel_moving_polls(1000000);  // :WP# answers -1 for the rest of the test
+    } else {
+        wheel.fake.set_wheel_ignores_moves(true);  // :WP# keeps answering slot 3
+    }
+
+    wheel.driver->set_position(1);
+    CHECK(wheel.driver->get_position() == -1);
+    wheel.clock.advance(30s);
+    CHECK(wheel.driver->get_position() == -1);  // 30 s is still a move in progress
+    wheel.clock.advance(1ms);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)wheel.driver->get_position(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message ==
+          std::string("Filter wheel move to position 1 did not arrive within 30 s: the wheel still reports ") +
+              (reports_moving ? "moving" : "position 3") + " (check the wheel's power and that nothing blocks it)");
+    wheel.clock.advance(kPastTtl);
+    require_alpaca_error([&]() { (void)wheel.driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(wheel.driver->get_connected());           // every :WP# was answered: the link is fine
+    CHECK(wheel.driver->get_link_fault().empty());  // a failed move is not a link fault
+    CHECK(wheel.driver->get_device_state().empty());
+
+    // The next move clears the failure. With the moving fake it is still moving; the other one is already there.
+    wheel.fake.set_wheel_moving_polls(0);
+    wheel.fake.set_wheel_ignores_moves(false);
+    wheel.fake.set_wheel_slot(3);
+    wheel.driver->set_position(3);
+    CHECK(wheel.driver->get_position() == 3);
+
+    // A reconnect clears it too.
+    wheel.fake.set_wheel_ignores_moves(true);
+    wheel.driver->set_position(1);
+    wheel.clock.advance(30s + 1ms);
+    require_alpaca_error([&]() { (void)wheel.driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    wheel.driver->set_connected(false);
+    wheel.driver->set_connected(true);
+    REQUIRE(wheel.driver->get_connected());
+    CHECK(wheel.driver->get_position() == 3);
+}
+
 // Falsified by: ioptron_filterwheel_driver.cpp set_position() without status_cache_.invalidate() after
 // :WM (the read after the move is served from the pre-move frame: one :WP#, and the latch reads -1 over the cached
 // old slot instead of the target 4).

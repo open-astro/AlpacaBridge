@@ -483,6 +483,95 @@ TEST_CASE("FakeSerialStreamer - the fixed frame ignores a move command by defaul
     CHECK_NOTHROW(driver->set_connected(false));
 }
 
+// Issue #3469 rig check, 2026-12-14: with its 12 V off the SFW36S takes a move command, never moves, and keeps
+// streaming its old slot, so the silence limit never fires; Position read -1 ("moving") for minutes. A move that has
+// not reported its slot within 30 s now fails, and Position raises that until the next move or a reconnect.
+// Falsified by: wandererastro_filterwheel_driver.cpp get_position() without the kMoveArrivalTimeout check (Position
+// reads -1 past the deadline); set_position()'s already-there return not clearing move_fault_ (the move to the
+// current slot still throws); fail_move_locked() not calling end_pending_move() (a silent wheel after the failure
+// keeps the 30 s move silence limit, so no link fault at 10 s); set_position()'s move path not clearing it (a move to
+// another slot straight after the failure still throws); the connect body in set_connected() not clearing it (the
+// reconnected wheel still throws).
+TEST_CASE("WandererAstro FilterWheel Driver - a move that never arrives fails after 30 s and the next move clears it",
+          "[wandererastro][filterwheel][unit][fake][issue3469]") {
+    alpacacore::test::FakeTaskClock clock;                                                 // outlives the driver
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));  // never leaves slot 3
+    auto driver =
+        alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, wheel.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(driver->get_position() == 2);
+
+    // Steps under the 10 s idle silence limit, each ending with a frame the reader took after the clock moved, so its
+    // stamp is the new virtual time and silence never builds up across steps: only the move deadline can end the
+    // move. Two clock reads alone are not enough: the reader also reads the clock on a pass that found no frame.
+    const auto step = [&](std::chrono::milliseconds d) {
+        REQUIRE(advance_one_pass(clock, d));
+        REQUIRE(alpacacore::test::wanderer::wait_for_frames(wheel, 1));
+        REQUIRE(wait_until_sfw(
+            [&] {
+                int queued = 1;
+                return ioctl(wheel.keepalive_fd(), FIONREAD, &queued) == 0 && queued == 0;
+            },
+            std::chrono::milliseconds(5000)));
+        const auto seen = clock.now_calls();
+        REQUIRE(clock.wait_for_now_calls(seen + 2, std::chrono::milliseconds(5000)));
+    };
+    driver->set_position(5);
+    REQUIRE(wait_until_sfw([&] { return wheel.received("2006"); }, std::chrono::milliseconds(5000)));
+    for (int i = 0; i < 4; ++i) {
+        step(std::chrono::milliseconds(7500));
+    }
+    CHECK(driver->get_position() == -1);  // 30 s is still a move in progress
+    step(std::chrono::milliseconds(1));
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_position(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message ==
+          "Filter wheel move to position 5 did not arrive within 30 s: the wheel still reports position 2 "
+          "(check the wheel's 12 V power)");
+    require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);  // kept
+    CHECK(driver->get_connected());             // the link is fine: the wheel still streams
+    CHECK(driver->get_link_fault().empty());    // a failed move is not a link fault
+    CHECK(driver->get_device_state().empty());  // Position is not known, so DeviceState omits it
+
+    // The failed move no longer counts as a move in progress, so idle silence is held to 10 s again, not 30 s.
+    wheel.set_muted(true);
+    REQUIRE(drain_after_mute(wheel, clock));
+    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_link_fault() == "no status frame for 10 s");
+    wheel.set_muted(false);
+    REQUIRE(wait_until_sfw([&] { return driver->get_link_fault().empty(); }, std::chrono::milliseconds(3000)));
+
+    // A move to the slot the wheel is on is a new move, already done: the failure no longer stands.
+    driver->set_position(2);
+    CHECK(driver->get_position() == 2);
+    // A new move to the slot it cannot reach is in progress again, not the old failure.
+    driver->set_position(5);
+    CHECK(driver->get_position() == -1);
+    for (int i = 0; i < 4; ++i) {
+        step(std::chrono::milliseconds(7500));
+    }
+    step(std::chrono::milliseconds(1));
+    require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    // A move to another slot straight after the failure is in progress again, not the old failure.
+    driver->set_position(4);
+    CHECK(driver->get_position() == -1);
+    for (int i = 0; i < 4; ++i) {
+        step(std::chrono::milliseconds(7500));
+    }
+    step(std::chrono::milliseconds(1));
+    require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+
+    // A reconnect clears it too.
+    driver->set_connected(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_position() == 2);
+    CHECK_NOTHROW(driver->set_connected(false));
+}
+
 // ---------------------------------------------------------------------------
 // Issue #2893: every line of the SFW wrapper and driver, through fakes: the
 // auto-detect scan over a fake /dev and sysfs tree, the token parser's
