@@ -15,7 +15,8 @@ All four products use `util::scan_serial_ports`. The rotator names each skipped 
 at DEBUG (#2212). Only its probe writes a handshake. The cover, wheel and box listen passively.
 The indexed factories capture the scan roots by value and defer discovery to `util::connect_resolved`.
 A missing or held port triggers rediscovery using the configured index. So does a complete rotator
-handshake that names another product. A timeout or malformed reply alone does not.
+handshake that names another product, and a complete model token of another WandererAstro product on
+a cover, wheel or box connect (#3605). A timeout or malformed reply alone does not.
 
 - **Streaming status, not request/response**: the cover continuously transmits a `\n`-terminated, `A`-delimited status frame (~1 Hz): `<model>A<firmware>A<closePos>A<openPos>A<curPos>A<voltage>A<brightness>A<dewHeater>A<asiair>`. The protocol wrapper runs a **background reader thread** that keeps the latest parsed frame, so every Alpaca property read is served from cache and never blocks on serial I/O (keeps CoverState/CoverMoving/Brightness inside ConformU's FAST 0.1s budget).
 - **Commands are fire-and-forget** ASCII numbers with a trailing `\n`: open `1001`, close `1000`, brightness `1`–`255`, light off `9999`. There is no reply to commands — never wait for one.
