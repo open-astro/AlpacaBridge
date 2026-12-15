@@ -3787,6 +3787,9 @@ TEST_CASE("SynScan MoveAxis - a cap stop restores the RA tracking mode and a Dec
     CHECK(rig.st->command_count('T') == writes + (axis == 0 ? 1 : 0));
     CHECK(rig.st->tracking_mode.load() == 1);
     CHECK(rig.driver->get_tracking());
+    // A stop on the other axis clears the retained cap error.
+    rig.driver->move_axis(1 - axis, 0.0);
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 // The verified stop frees the axis: a pulse on it starts, where a jog flag left set would refuse it.
@@ -5227,15 +5230,23 @@ TEST_CASE("SynScan hold window - a MoveAxis stop that fails clears the window of
     auto st = make_handset(clock);
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    std::optional<bool> guiding_at_cap_start;
     auto driver = make_driver(server.port(), clock, 300);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
 
+    // A failed stop starts a cap for the possibly moving axis. The cancelled pulse must already be released.
+    sc_bound::set_move_axis_cap_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        guiding_at_cap_start = driver->get_is_pulse_guiding();
+        return std::thread(std::move(body));
+    });
     driver->pulse_guide(0, 3000);  // North: Dec
     SynScanSendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'P'; });
     fault.arm();
     REQUIRE_THROWS(alpacacore::test::call_stepping(clock, [&] { driver->move_axis(1, 0.0); }));
     CHECK(fault.failed() >= 1);
+    REQUIRE(guiding_at_cap_start.has_value());
+    CHECK_FALSE(*guiding_at_cap_start);
     CHECK_FALSE(driver->get_is_pulse_guiding());
     fault.disarm();
     driver->set_connected(false);
@@ -6903,7 +6914,9 @@ TEST_CASE("SynScan SlewToCoordinates - a blocking slew overtaken during its sett
         rig.step(5s);
     } while (rig.sent() != before && !rig.done.load());
     REQUIRE_FALSE(rig.done.load());
+    CHECK(rig.driver->get_slewing());
     REQUIRE_NOTHROW(rig.driver->move_axis(1, 0.0));  // a Dec stop takes the claim
+    CHECK_FALSE(rig.driver->get_slewing());          // the old claim no longer counts even before its settle sleep ends
     rig.step(20s);
     rig.run_until_done();
     CHECK(rig.code.load() == alpacacore::AlpacaError::InvalidOperation);
@@ -6928,19 +6941,25 @@ TEST_CASE("SynScan V3 - a blocking GOTO that comes to rest far from its target r
 // The landing gate's position reads end at once for a slew a newer slew took over, whatever they found.
 TEST_CASE("SynScan V3 - a blocking slew overtaken during a landing read does not judge what it read",
           "[synscan][telescope][goto-safety]") {
-    BlockingSlewRig rig(true);
-    rig.st->land_on_goto.store(false);  // the mount stays far from the target, so a second still read is a far miss
+    const int takeover_read = GENERATE(1, 3);  // the slew-end measurement or the landing gate's second read
     alpacacore::test::Latch held;
     std::atomic<int> reads{0};
+    BlockingSlewRig rig(true);
+    rig.st->land_on_goto.store(false);  // the mount stays far from the target, so a second still read is a far miss
+    struct Release {
+        alpacacore::test::Latch& latch;
+        ~Release() { latch.release(); }
+    } release{held};
     rig.before_send = [&](const std::string& cmd) {
-        if (cmd == "E" && ++reads == 3) held.block();  // the slew-end read, then the landing's second read
+        if (cmd == "E" && ++reads == takeover_read) held.block();
     };
     rig.start(5.5, 20.0);
-    REQUIRE(rig.run_until([&] { return reads.load() >= 3; }));
+    REQUIRE(rig.run_until([&] { return reads.load() >= takeover_read; }));
     REQUIRE(held.wait_entered());
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(2.5, 10.0));
     held.release();
     rig.run_until_done();
+    CHECK(reads.load() == takeover_read);  // the old slew sends no further position reads
     CHECK(rig.code.load() == alpacacore::AlpacaError::InvalidOperation);
 }
 

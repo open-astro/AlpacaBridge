@@ -599,6 +599,7 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
     auto other = probe_handset("042A00#");      // another kind of device holds it
     auto found_raw = probe_handset("030900#");  // a raw node whose sysfs descriptor is a Prolific
     auto raw_other = probe_handset("042A00#");  // a raw node another device holds
+    auto unrelated = probe_handset("042A00#");  // would answer if the scan ignored its USB descriptor
     auto raw_plain = probe_handset("042A00#");  // a raw node with no USB descriptor
 
     tree.add_by_id_link("usb-Prolific_Technology_Inc._USB-Serial_A-if00-port0", found->slave_path());
@@ -618,6 +619,7 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
                          "USB-Serial Controller");
     tree.add_linked_port("ttyUSB2", raw_other->slave_path(), "067b", "Prolific Technology Inc.",
                          "USB-Serial Controller");
+    tree.add_linked_port("ttyUSB4", unrelated->slave_path(), "2341", "Arduino", "Uno");
     std::filesystem::create_symlink(raw_plain->slave_path(), tree.dev() / "ttyUSB3");
 
     WrapperSession holder(serial_info(sibling->slave_path()));
@@ -628,6 +630,13 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
         raw_other->slave_path(), alpacacore::util::SerialClaimKind::Link, "Other device");
     REQUIRE(raw_claim.held());
 
+    using alpacacore::logging::LogLevel;
+    const std::string prefix = "Found SynScan mount on " + sibling->slave_path() + " (HC firmware ";
+    std::atomic<bool> logged_sibling{false};
+    const alpacacore::test::CaseLogSink sink(
+        LogLevel::Debug, [&](LogLevel level, std::string_view tag, std::string_view message) {
+            if (level == LogLevel::Debug && tag == "SynScan" && message.starts_with(prefix)) logged_sibling = true;
+        });
     const auto ports = sc::enumerate_synscan_ports(tree.roots());
     (void)::tcflow(stalled->keepalive_fd(), TCOON);
 
@@ -638,6 +647,7 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
     CHECK(ports[1].device_id == "usb-Prolific_Technology_Inc._USB-Serial_A-if00-port0");
     CHECK(ports[1].firmware_version == "04.42.00");
     CHECK(ports[2].port_path == sibling->slave_path());
+    CHECK_FALSE(logged_sibling.load());
     CHECK(ports[2].firmware_version.empty());  // listed, never probed
     CHECK(ports[3].port_path == nexstar->slave_path());
     CHECK(ports[3].firmware_version == "unknown");
@@ -651,6 +661,7 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
     CHECK(other->received().empty());
     CHECK(raw_other->received().empty());
     CHECK(raw_plain->received().empty());
+    CHECK(unrelated->received().empty());
     CHECK(found_raw->received() == "KBV");  // not through its non-candidate by-id link
 }
 

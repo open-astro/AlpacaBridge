@@ -2091,6 +2091,39 @@ TEST_CASE("SynScan GOTO landing - a residual beyond a timed move's reach gets on
     driver->set_connected(false);
 }
 
+// Cancel at the first wire turn after the initial GOTO. The claim is gone and the handset says idle, so only
+// the start hold can keep a pulse out and prevent the RA stop from sampling tracking during the transition.
+TEST_CASE("SynScan hold window - a cancelled refinement still guards the axes until the stop",
+          "[synscan][telescope][goto-landing][hold-window]") {
+    namespace sc = alpacacore::vendor::synscan;
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts.store(1300);  // outside the timed move's reach
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    sc::set_status_poll_paused_for_testing(*driver, true);
+    sc::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (st->goto_count.load() == 1) sc::cancel_motion_for_testing(*driver);
+    });
+    alpacacore::test::require_alpaca_error(
+        [&] { run_virtual_on_own_thread(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }); },
+        alpacacore::AlpacaError::InvalidOperation);
+    sc::set_wire_turn_wait_hook_for_testing(*driver, {});
+    REQUIRE(st->goto_count.load() == 1);
+    sc::poll_status_now_for_testing(*driver);
+    CHECK(driver->get_slewing());
+    const int reads = st->status_reads.load();
+    alpacacore::test::require_alpaca_error([&] { driver->pulse_guide(0, 100); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    driver->move_axis(0, 0.0);
+    CHECK(st->status_reads.load() == reads);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 // Decision 0022 rule 3 (#3330): the first GOTO lands on the handset's stopped status, about 0.3 s in, and the
 // refinement still runs: its re-GOTO goes out before the 8 s Slewing hold of the first GOTO would have ended.
 TEST_CASE("SynScan GOTO landing - an early landing still sends its refinement re-GOTO before the 8 s hold ends",

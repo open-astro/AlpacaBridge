@@ -100,6 +100,7 @@ struct Handset {
     // #2412: non-zero, each `e` moves RA on by this many counts first: a mount that keeps moving through any stop.
     std::atomic<uint32_t> ra_drift{0};
     std::atomic<int> m_count{0};  // cancels ('M') received
+    std::atomic<int> e_count{0};  // equatorial position reads
     std::atomic<int> l_count{0};  // GOTO status reads ('L') received
     std::mutex site_mutex;
     std::string written_site;  // the eight site bytes of the last `W`, which a plain `w` answers
@@ -124,6 +125,7 @@ std::string reply(Handset& st, const std::string& chunk) {
         case 'V':
             return "042A00#";
         case 'e':
+            ++st.e_count;
             st.ra_counts.fetch_add(st.ra_drift.load());
             return position_reply(st);
         case 'r':  // "r" + 6 hex + "00" + "," + 6 hex + "00": the handset lands exactly on the aim
@@ -942,8 +944,10 @@ TEST_CASE("SynScan snapshot - SetPark reads an unread site once the retry delay 
     st->w_site = true;
     rig.clock().advance(seconds(3));  // past the site retry delay
     const int w_before = st->w_count.load();
+    const int e_before = st->e_count.load();
     driver->set_park();
     CHECK(st->w_count.load() == w_before + 1);
+    CHECK(st->e_count.load() == e_before + 1);
     CHECK(site_served(*driver));
     driver->set_connected(false);
 }
@@ -968,7 +972,9 @@ TEST_CASE("SynScan snapshot - two SetParks within the retry delay send one site 
 
 TEST_CASE("SynScan snapshot - SetPark during a slew sends no site read behind the slew",
           "[synscan][telescope][snapshot]") {
-    TcpRig rig(300, false);
+    enum class Action { SetLegacy, SetHourAngle, Park };
+    const auto action = GENERATE(Action::SetLegacy, Action::SetHourAngle, Action::Park);
+    TcpRig rig(300, action == Action::SetHourAngle);
     const auto& st = rig.fake().st;
     auto* const driver = &rig.driver();
     st->w_silent = true;
@@ -979,7 +985,13 @@ TEST_CASE("SynScan snapshot - SetPark during a slew sends no site read behind th
     rig.clock().advance(seconds(3));  // past the site retry delay, so only the running slew keeps the read away
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));  // the body waits out the start hold
     const int w_before = st->w_count.load();
-    driver->set_park();
+    if (action == Action::Park) {
+        driver->park();  // no SetPark yet, so Park computes its default
+    } else {
+        const int e_before = st->e_count.load();
+        driver->set_park();
+        CHECK(st->e_count.load() == e_before);  // both hour-angle and legacy SetPark use the polled position
+    }
     CHECK(st->w_count.load() == w_before);
     driver->set_connected(false);
 }
