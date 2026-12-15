@@ -169,6 +169,7 @@ if(TARGET alpacacore_synscan)
     # destruction; run under the sanitizers-tsan CI job (issue #101).
     list(APPEND TEST_SOURCES test_synscan_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_synscan_async_park.cpp)
+    list(APPEND TEST_SOURCES test_synscan_mount_sequences.cpp)
     # Async slew failure surfaces through Slewing (issue #575).
     list(APPEND TEST_SOURCES test_synscan_async_slew_failure.cpp)
     # Refused operation-slot starts leave the mount stopped and the state consistent.
@@ -195,6 +196,7 @@ if(TARGET alpacacore_skywatcher)
     # Altitude floor / meridian limit: goto target check over the fake mount
     # (open-astro#436).
     list(APPEND TEST_SOURCES test_skywatcher_motion_limits.cpp)
+    list(APPEND TEST_SOURCES test_skywatcher_mount_sequences.cpp)
     # Goto backlash compensation over the fake mount (open-astro#437).
     list(APPEND TEST_SOURCES test_skywatcher_backlash.cpp)
     # Telescope [stress] coverage over the loopback UDP fake (issue #271).
@@ -414,6 +416,7 @@ if(TARGET alpacacore_celestron)
     # Same telescope [stress] coverage as SynScan (audit 3.0.1 follow-up).
     list(APPEND TEST_SOURCES test_celestron_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_celestron_async_park.cpp)
+    list(APPEND TEST_SOURCES test_celestron_mount_sequences.cpp)
     # Auto-detect resolves at connect time (issue #659).
     list(APPEND TEST_SOURCES test_celestron_telescope_deferred_connect.cpp)
     # Async slew failure surfaces through Slewing (issue #575).

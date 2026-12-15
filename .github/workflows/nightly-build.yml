@@ -360,6 +360,12 @@ jobs:
             option: IOPTRON
           - mount: bisque
             option: BISQUE
+          - mount: synscan
+            option: SYNSCAN
+          - mount: celestron
+            option: CELESTRON
+          - mount: skywatcher
+            option: SKYWATCHER
     steps:
       - name: Install build dependencies
         run: |

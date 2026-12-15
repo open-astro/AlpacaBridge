@@ -12,14 +12,17 @@
 
 #pragma once
 
-// The seeded random mount sequence test every mount driver shares (#3548, after the ZWO AM one). A seed draws commands
-// that make sense in the mount's state, refusals included, and puts five link faults among them. After each command
-// the driver's reported motion is compared with the mount itself. MountSequence owns the draw, the fault schedule and
-// the replay; a mount says how to run each step. WireSequence does that for a mount whose fake answers a
-// FakeMountServer from a FakeMountMotionModel: a new driver passes it a WireMount.
+// The seeded random mount sequence test every mount driver shares (#3548, after
+// the ZWO AM one). A seed draws commands that make sense in the mount's state,
+// refusals included, and puts five link faults among them. After each command
+// the driver's reported motion is compared with the mount itself. MountSequence
+// owns the draw, the fault schedule and the replay; a mount says how to run
+// each step. SteppedSequence runs them on a FakeTaskClock, and WireSequence
+// adds the link of a mount whose fake answers a FakeMountServer from a
+// FakeMountMotionModel: a new driver passes it a WireMount.
 //
-// MOUNT_SEQUENCE_SEED runs one seed, and MOUNT_SEQUENCE_STEPS replays its steps one per line
-// (scripts/nightly_mount_sequences.py).
+// MOUNT_SEQUENCE_SEED runs one seed, and MOUNT_SEQUENCE_STEPS replays its steps
+// one per line (scripts/nightly_mount_sequences.py).
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/motion_guards.h>
@@ -162,7 +165,8 @@ public:
             check_budget();
             const auto after = state();
             if (step == Step::Abort) REQUIRE_FALSE(moving(after));
-            if (before.parked && step != Step::Unpark) REQUIRE(after.parked);
+            const bool relinked = step == Step::Reconnect || fault == Fault::Drop;
+            if (before.parked && step != Step::Unpark && !(relinked && connect_unparks())) REQUIRE(after.parked);
             if (!failed_stop_ || !at_park_raises_stop_error()) REQUIRE(driver().get_at_park() == after.parked);
             if (after.parked) {
                 REQUIRE_FALSE(moving(after));
@@ -197,6 +201,9 @@ protected:
     virtual bool checks_stop(const State& s) const { return s.axis_moving[0] || s.axis_moving[1]; }
     virtual bool at_park_raises_stop_error() const { return false; }
     virtual bool park_keeps_jog() const { return false; }
+    /// The mount has no parked state to read back, so each Connect starts
+    /// unparked.
+    virtual bool connect_unparks() const { return false; }
     /// Slewing reads false for a mount at rest, at the latest once its landing checks are through.
     virtual bool reads_idle() { return true; }
 
@@ -348,6 +355,7 @@ private:
         auto reply = respond_(command);
         if (!armed) return reply;
         if (armed->fault == Fault::Lost) reply.clear();
+        // Real time, as the reply deadline it has to miss (decision 0005 rule 6).
         if (armed->fault == Fault::Late) std::this_thread::sleep_for(armed->late_by);
         if (armed->fault == Fault::Cut) reply.resize(reply.size() / 2);
         if (armed->fault == Fault::Repeated) reply += reply;
@@ -365,24 +373,6 @@ private:
     FakeMountServer server_;  // last: its threads use the members above
 };
 
-/// What WireSequence needs to know about a mount.
-struct WireMount {
-    std::shared_ptr<void> fake;  // owns `model` and what `respond` uses
-    FakeMountMotionModel* model;
-    FakeMountServer::Responder respond;
-    std::function<std::unique_ptr<TelescopeDriver>(int port, FakeTaskClock& clock)> make_driver;
-    std::string position_read;                // in every poll; the faults hit its reply
-    std::vector<std::string> stops;           // one of them in every stop the driver sends
-    std::string stop_reply;                   // what the mount answers it
-    std::chrono::milliseconds reply_timeout;  // the driver's, real time
-    double jog_rate = 1.0;                    // degrees per second, one AxisRates accepts
-    bool checks_jog_stop = true;              // AbortSlew verifies the stop of a MoveAxis, not only of a slew
-    // Known defects, off once the driver is fixed.
-    bool at_park_raises_stop_error = false;         // #3702: AtPark raises a failed AbortSlew, not only a failed Park
-    bool park_keeps_jog = false;                    // #3700: a MoveAxis that a Park ended still counts as running
-    std::function<MountSequence::State()> state{};  // for a fake that keeps some motion outside its model
-};
-
 /// The motion model setup of a sequence on `clock`: the fake's own, started at a fixed date.
 inline FakeMountMotionModel::Config sequence_motion(FakeMountMotionModel::Config config, FakeTaskClock& clock) {
     config.clock = [&clock] {
@@ -398,86 +388,124 @@ inline FakeMountMotionModel::Config wire_sequence_motion(FakeMountMotionModel::C
     return sequence_motion(std::move(config), clock);
 }
 
-/// MountSequence over TCP for any WireMount. Every wait is virtual time: call() steps the clock under a driver call,
-/// until() steps it for a background body.
-class WireSequence : public MountSequence {
-public:
-    explicit WireSequence(const std::function<WireMount(FakeTaskClock&)>& make)
-        : mount_(make(clock_)), wire_(mount_.respond) {
-        REQUIRE(wire_.server().ok());
-        model().set_position(model().lst_hours(), -55.0);
-        model().set_tracking(true);
-        driver_ = mount_.make_driver(wire_.server().port(), clock_);
-    }
+/// The state of a mount with no park command of its own: parked is at rest on
+/// the celestial pole, where a driver that was never given a park position
+/// sends it, with tracking off.
+inline MountSequence::State state_parked_at_pole(const FakeMountMotionModel& model) {
+    auto state = model.state();
+    state.parked = !state.tracking && !MountSequence::moving(state) && std::abs(state.dec_degrees) > 89.9;
+    return state;
+}
 
+/// What SteppedSequence needs to know about a mount beyond its motion.
+struct MountTraits {
+    double jog_rate = 1.0;         // degrees per second, one AxisRates accepts
+    bool connect_unparks = false;  // no parked state to read back: each Connect starts unparked
+    bool checks_jog_stop = true;   // AbortSlew verifies the stop of a MoveAxis, not only of a slew
+    // Known defects, off once the driver is fixed.
+    bool at_park_raises_stop_error = false;  // #3702: AtPark raises a failed AbortSlew, not only a failed Park
+    bool park_keeps_jog = false;             // #3700: a MoveAxis that a Park ended still counts as running
+    bool relink_forgets_goto = false;        // #3709: a GOTO the link loss ended is not
+                                             // stopped by the reconnect
+    bool keeps_stale_reply = false;          // #3710: a late or repeated reply answers the next command
+};
+
+/// MountSequence against a driver on a FakeTaskClock. Every wait is virtual
+/// time: call() steps the clock under a driver call, until() steps it for a
+/// background body. A subclass owns the fake, makes the driver and breaks the
+/// link.
+class SteppedSequence : public MountSequence {
 protected:
-    TelescopeDriver& driver() override { return *driver_; }
-    State state() override { return mount_.state ? mount_.state() : model().state(); }
-    double jog_rate() const override { return mount_.jog_rate; }
-    bool checks_stop(const State& s) const override { return s.slewing || mount_.checks_jog_stop; }
-    bool at_park_raises_stop_error() const override { return mount_.at_park_raises_stop_error; }
-    bool park_keeps_jog() const override { return mount_.park_keeps_jog; }
+    virtual double lst_hours() = 0;
+    /// The mount misses every stop until this is called with false; the driver
+    /// still reads an acknowledgement.
+    virtual void miss_stops(bool on) = 0;
+    /// Loses the link for good, or until the next Connect. The driver finds out
+    /// by itself.
+    virtual void lose_link() = 0;
+    /// Puts `fault` on one reply to the status poll and returns once the driver
+    /// has had it.
+    virtual void spoil_reply(Fault fault) = 0;
+
+    double jog_rate() const override { return traits_.jog_rate; }
+    bool checks_stop(const State& s) const override {
+        if (s.slewing) return true;
+        // A fake's Dec axis rests at the pole: a jog that gets there looks like one
+        // that took the stop.
+        return traits_.checks_jog_stop && (s.axis_moving[0] || std::abs(s.dec_degrees) < 90 - 20 * traits_.jog_rate);
+    }
+    bool at_park_raises_stop_error() const override { return traits_.at_park_raises_stop_error; }
+    bool park_keeps_jog() const override { return traits_.park_keeps_jog; }
+    bool connect_unparks() const override { return traits_.connect_unparks; }
     bool reads_idle() override {
-        return until([this] { return !driver_->get_slewing(); });
+        return until([this] { return !driver().get_slewing(); });
     }
 
     void connect() override {
-        call([this] { driver_->set_connected(true); });
+        call([this] { driver().set_connected(true); });
+        if (traits_.connect_unparks) {
+            REQUIRE_FALSE(driver().get_at_park());
+            if (!driver().get_tracking()) call([this] { driver().set_tracking(true); });
+        }
         poll();
     }
 
     void go_to(const State& before) override {
         // Always above the horizon at the model site and far enough away to observe motion.
-        const double ra = model().lst_hours();
-        call([&] { driver_->slew_to_coordinates_async(ra, before.dec_degrees < -60 ? -50 : -75); });
-        REQUIRE(driver_->get_slewing());
-        REQUIRE(until([this] { return model().slewing(); }));
+        const double ra = lst_hours();
+        call([&] { driver().slew_to_coordinates_async(ra, before.dec_degrees < -60 ? -50 : -75); });
+        REQUIRE(driver().get_slewing());
+        REQUIRE(until([this] { return state().slewing; }));
     }
 
     void jog(int axis) override {
-        call([&] { driver_->move_axis(axis, mount_.jog_rate); });
-        REQUIRE(driver_->get_slewing());
+        call([&] { driver().move_axis(axis, traits_.jog_rate); });
+        REQUIRE(driver().get_slewing());
         REQUIRE(until([&] { return state().axis_moving[axis]; }));
     }
 
     void pulse_guide(int direction) override {
-        call([&] { driver_->pulse_guide(direction, 500); });
+        call([&] { driver().pulse_guide(direction, 500); });
         REQUIRE(wait_until([this] { return state().pulse_active; }, kBound));
     }
 
     void park() override {
-        call([this] { driver_->park(); });
-        REQUIRE(until([this] { return model().slewing() || model().parked(); }));
+        call([this] { driver().park(); });
+        REQUIRE(until([this] {
+            const auto now = state();
+            return now.slewing || now.parked;
+        }));
         // The driver may never read idle while the mount is still on its way.
         REQUIRE(until(
             [this] {
-                const bool reported = driver_->get_slewing();
-                if (slewing(state())) REQUIRE(reported);
-                return model().parked();
+                const bool reported = driver().get_slewing();
+                const auto now = state();
+                if (slewing(now)) REQUIRE(reported);
+                return now.parked;
             },
             std::chrono::minutes(3)));
-        REQUIRE(until([this] { return driver_->get_at_park(); }));
+        REQUIRE(until([this] { return driver().get_at_park(); }));
     }
 
     void unpark() override {
-        call([this] { driver_->unpark(); });
-        call([this] { driver_->set_tracking(true); });
+        call([this] { driver().unpark(); });
+        call([this] { driver().set_tracking(true); });
     }
 
     void abort(bool ignored) override {
-        wire_.swallow(ignored ? mount_.stops : std::vector<std::string>{}, mount_.stop_reply);
-        call([this] { driver_->abort_slew(); });
+        miss_stops(ignored);
+        call([this] { driver().abort_slew(); });
         if (ignored) {
             REQUIRE(slewing(state()));
-            REQUIRE(until([this] { return error_code_of([this] { (void)driver_->get_slewing(); }) != 0; }));
+            REQUIRE(until([this] { return error_code_of([this] { (void)driver().get_slewing(); }) != 0; }));
         } else {
-            REQUIRE(until([this] { return !moving(state()) && !driver_->get_slewing(); }));
+            REQUIRE(until([this] { return !moving(state()) && !driver().get_slewing(); }));
         }
     }
 
     void reconnect() override {
-        call([this] { driver_->set_connected(false); });
-        REQUIRE_FALSE(driver_->get_connected());
+        call([this] { driver().set_connected(false); });
+        REQUIRE_FALSE(driver().get_connected());
         connect();
     }
 
@@ -485,32 +513,30 @@ protected:
     void poll() override { step_clock(std::chrono::seconds(2)); }
 
     void inject(Fault fault) override {
+        if (traits_.keeps_stale_reply && (fault == Fault::Late || fault == Fault::Repeated)) fault = Fault::Lost;
         if (fault == Fault::Drop) {
-            REQUIRE(wire_.server().drop_connections());
-            REQUIRE(until([this] { return !driver_->get_connected(); }));
-            REQUIRE_FALSE(driver_->get_link_fault().empty());
-            require_alpaca_error([this] { (void)driver_->get_slewing(); }, AlpacaError::NotConnected);
+            const bool was_slewing = state().slewing;
+            lose_link();
+            REQUIRE(until([this] { return !driver().get_connected(); }));
+            REQUIRE_FALSE(driver().get_link_fault().empty());
+            require_alpaca_error([this] { (void)driver().get_slewing(); }, AlpacaError::NotConnected);
             connect();
+            if (was_slewing && traits_.relink_forgets_goto) call([this] { driver().abort_slew(); });
             // A reconnect after a loss stops whatever it finds moving.
-            REQUIRE(until([this] { return !moving(state()) && !driver_->get_slewing(); }));
+            REQUIRE(until([this] { return !moving(state()) && !driver().get_slewing(); }));
         } else {
-            wire_.arm(fault, mount_.position_read, mount_.reply_timeout + std::chrono::milliseconds(200));
-            REQUIRE(until([this] { return wire_.hit(); }));
-            REQUIRE(wait_until([this] { return wire_.delivered(); }, kBound));
-            if (slewing(state())) REQUIRE(driver_->get_slewing());
+            spoil_reply(fault);
+            if (slewing(state())) REQUIRE(driver().get_slewing());
             poll();
         }
-        REQUIRE(driver_->get_connected());
-        REQUIRE(driver_->get_link_fault().empty());
+        REQUIRE(driver().get_connected());
+        REQUIRE(driver().get_link_fault().empty());
         // Every exchange gets its own answer again, even with stale bytes on the wire.
         const auto now = state();
-        if (!moving(now)) REQUIRE(std::abs(driver_->get_declination() - now.dec_degrees) < 2.0 / 3600);
+        if (!moving(now)) REQUIRE(std::abs(driver().get_declination() - now.dec_degrees) < 2.0 / 3600);
     }
 
     void check_budget() override { REQUIRE(clock_.now().time_since_epoch() <= std::chrono::minutes(30)); }
-
-private:
-    FakeMountMotionModel& model() { return *mount_.model; }
 
     void call(const std::function<void()>& fn) { call_stepping(clock_, fn); }
 
@@ -532,8 +558,58 @@ private:
     }
 
     FakeTaskClock clock_;
+    MountTraits traits_;  // the subclass's constructor sets it
+};
+
+/// What WireSequence needs to know about a mount.
+struct WireMount {
+    std::shared_ptr<void> fake;  // owns `model` and what `respond` uses
+    FakeMountMotionModel* model;
+    FakeMountServer::Responder respond;
+    std::function<std::unique_ptr<TelescopeDriver>(int port, FakeTaskClock& clock)> make_driver;
+    std::vector<std::string> poll_reads;      // all in every poll; each fault hits the
+                                              // reply to the next one in turn
+    std::vector<std::string> stops;           // one of them in every stop the driver sends
+    std::string stop_reply;                   // what the mount answers it
+    std::chrono::milliseconds reply_timeout;  // the driver's, real time
+    MountTraits traits{};
+    std::function<MountSequence::State()> state{};  // for a fake that keeps some motion outside its model
+};
+
+/// SteppedSequence over TCP for any WireMount.
+class WireSequence : public SteppedSequence {
+public:
+    explicit WireSequence(const std::function<WireMount(FakeTaskClock&)>& make)
+        : mount_(make(clock_)), wire_(mount_.respond) {
+        traits_ = mount_.traits;
+        REQUIRE(wire_.server().ok());
+        mount_.model->set_position(lst_hours(), -55.0);
+        mount_.model->set_tracking(true);
+        driver_ = mount_.make_driver(wire_.server().port(), clock_);
+    }
+
+protected:
+    TelescopeDriver& driver() override { return *driver_; }
+    State state() override { return mount_.state ? mount_.state() : mount_.model->state(); }
+    double lst_hours() override { return mount_.model->lst_hours(); }
+
+    void miss_stops(bool on) override {
+        wire_.swallow(on ? mount_.stops : std::vector<std::string>{}, mount_.stop_reply);
+    }
+
+    void lose_link() override { REQUIRE(wire_.server().drop_connections()); }
+
+    void spoil_reply(Fault fault) override {
+        wire_.arm(fault, mount_.poll_reads[faults_++ % mount_.poll_reads.size()],
+                  mount_.reply_timeout + std::chrono::milliseconds(200));
+        REQUIRE(until([this] { return wire_.hit(); }));
+        REQUIRE(wait_until([this] { return wire_.delivered(); }, kBound));
+    }
+
+private:
     WireMount mount_;
     FaultyWire wire_;
+    std::size_t faults_ = 0;
     std::unique_ptr<TelescopeDriver> driver_;  // last: destroyed before the wire it talks over
 };
 

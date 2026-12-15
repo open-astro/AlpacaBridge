@@ -212,8 +212,8 @@ The build and test gates are reported `[SKIP]` in that run, because CI runs them
 ### Replay a nightly mount sequence
 
 The nightly `mount-sequences` job runs 128 fresh seeds for each mount with a sequence test
-(ZWO AM, OnStep, iOptron and Bisque), even on an unchanged commit. PR tests keep three fixed
-seeds per mount. If a nightly fails, download that mount's `<vendor>-mount-sequence` artifact.
+(ZWO AM, OnStep, iOptron, Bisque, SynScan, Celestron NexStar and Sky-Watcher), even on an
+unchanged commit. PR tests keep three fixed seeds per mount. If a nightly fails, download that mount's `<vendor>-mount-sequence` artifact.
 Check out the revision in `failure.json` and build with that vendor and tests enabled.
 Run the following command on arm64 from the repository root.
 
@@ -231,7 +231,10 @@ To run the original sequence, set `MOUNT_SEQUENCE_SEED` to the recorded seed and
 
 To add a mount, describe its fake to `WireSequence` with a `WireMount`
 (`AlpacaCore/tests/mount_sequence.h`), as `test_onstep_mount_sequences.cpp` does, and add a row to
-the nightly job. A known driver defect gets a flag there that names its issue. Remove the flag
+the nightly job. A fake with its own motion or its own link, such as the Sky-Watcher board over UDP,
+derives from `SteppedSequence` (`test_skywatcher_mount_sequences.cpp`). The test trusts the state the
+fake reports: a fake that keeps any motion outside its `FakeMountMotionModel` must set `WireMount::state`,
+or a moving mount reads as at rest and the checks pass. A known driver defect gets a flag there that names its issue. Remove the flag
 with the fix.
 
 ### Mutation testing with Mull
