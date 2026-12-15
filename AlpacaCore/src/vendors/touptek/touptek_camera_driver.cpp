@@ -1634,7 +1634,10 @@ private:
 
     // Connected, the loss reason and the loss stamp as one value (decision 0009, issue #3254).
     mutable util::LostLinkLatch link_;
-    // The SDK raised its disconnected event since the last Connect began (issue #3689).
+    // The SDK raised its disconnected event since the last Connect began (issue #3689). Store-then-load on both sides
+    // (on_event_static() stores this, then reads link_; Connect publishes link_, then reads this) needs the default
+    // seq_cst ordering on both atomics: with acquire/release each side could miss the other's store and no side
+    // would latch the loss.
     std::atomic<bool> removed_event_{false};
     // Bumped with every stream stop (stop_unclean_stream_locked, under mutex_). The
     // exposure body compares it under mutex_ before restarting the stream, before
