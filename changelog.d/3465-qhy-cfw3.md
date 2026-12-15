@@ -1,4 +1,4 @@
 ### Changed
 
 - **A lost link now says "Connect again once the device is back", not "set Connected false then true"**, issue #3465. The old text told a client to Disconnect first, but one Connect relinks every one of these drivers: after a loss `Connected` reads false and the next Connect runs the whole connect body (on the 7.0 rig a QHYCFW3 relinked with one Connect after a USB pull). Changed in the Astroasis, Celestron, Gemini and QHY focusers, the QHYCFW3 wheel, the Celestron CGX mount and dew heater, the Deep Sky Dad flat panel, the PrimaLuceLab ALTO and GIOTTO, the Jackery switch, and the shared `util::PolledState` helper's message and two log lines, which matches the wording the iOptron and WandererAstro drivers and the PrimaLuceLab transport already use.
-- **QHYCFW3: ConformU report refreshed on the 7.0 rig** (ConformU 4.6.0-rc.1, ZWO AirPlus RK3568, 2026-12-14), with the pull, replug and repeated Connect results in SUPPORTED-DRIVERS.md.
+- **QHYCFW3: ConformU report refreshed on the 7.0 rig** (ConformU 4.6.0-rc.1, ZWO AirPlus RK3568, 2026-12-15), with the pull, replug and repeated Connect results in SUPPORTED-DRIVERS.md.
