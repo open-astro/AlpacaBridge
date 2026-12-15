@@ -125,7 +125,8 @@ std::optional<BoxState> parse_frame_fields(const std::vector<std::string>& f) {
 }
 
 // Any Pro version whose frame parses (#2204); a Plus or other Box product has another frame layout.
-bool is_box_model_token(const std::string& token) { return token.rfind("ZXWBPro", 0) == 0; }
+constexpr char kBoxModelPrefix[] = "ZXWBPro";
+bool is_box_model_token(const std::string& token) { return token.rfind(kBoxModelPrefix, 0) == 0; }
 
 // Listen on an already-configured fd for one complete status frame: wait for
 // the identity token, then collect the following 22 fields. The controller
@@ -327,6 +328,7 @@ private:
             .unit = "box",
             .fault_note = " and reads will fail",
             .serial_owner = kSerialOwner,
+            .model_prefix = kBoxModelPrefix,
             .terminator = '\n',
             .land =
                 [this] {
