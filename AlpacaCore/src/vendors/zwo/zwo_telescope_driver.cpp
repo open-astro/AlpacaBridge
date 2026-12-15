@@ -1595,7 +1595,7 @@ public:
             park_command_active_ = false;
             park_motion_seen_ = false;
             parked_cached_ = false;
-            // Re-armed from the command's return, as before: landing still counts this guard (rule 3, open).
+            // Re-armed from the command's return.
             slew_hold_.arm(clock_.now(), std::chrono::seconds(2));
             // open-astro#575: a fresh initiator is a clean start -- a client
             // that jogs an axis after a failed GOTO must not be told the OLD
@@ -1971,8 +1971,7 @@ public:
         // that calls FindHome after a failed GOTO must not be told the OLD
         // goto failed while it's homing.
         clear_last_slew_error_locked();
-        home_command_active_ = true;  // #2408: until the poll sees it end, for refuse_while_moving()
-        slew_motion_seen_ = false;
+        home_command_active_ = true;           // #2408: until the poll sees it end, for refuse_while_moving()
         home_command_started_ = clock_.now();  // #2823: the home-search bound runs from here
     }
 
@@ -2423,7 +2422,6 @@ public:
                     if (goto_claim_ == claim) {
                         goto_setup_pending_ = false;
                         slew_hold_.arm(clock_.now(), std::chrono::seconds(5));
-                        slew_motion_seen_ = false;
                         // #2408: the slew bound and the landing check run from here, on this target.
                         goto_bound_claim_ = claim;
                         goto_accepted_at_ = clock_.now();
@@ -2729,11 +2727,9 @@ private:
             park_motion_seen_ = true;
             return ParkEvaluation::InProgress;
         }
-        // Early stationary/completed replies can precede motion; keep completion behind the startup guard until the
-        // mount has shown motion (decision 0022 rule 3, #3329).
-        if (park_command_active_ && !park_motion_seen_ && slew_hold_.active(now) && park_status != ParkStatus::Error) {
-            return ParkEvaluation::InProgress;
-        }
+        // decision 0022 rule 3 (#3693): the mount's answers decide a Park from the first status after ":hP", never
+        // the hold window. On an AM5 that status already reports motion and ":Gps#" reads 1 until the stop (#3448);
+        // the other AM models are unchecked. A Park that never moves is still caught by kParkMotionSettle below.
         // Every active park reaching the switch below has a stationary mandatory
         // status, except Completed, which the mount may report before GU shows N.
         const auto settled = [&] { return park_motion_seen_ || now - park_command_started_ >= kParkMotionSettle; };
@@ -3308,16 +3304,14 @@ private:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!connected_.load() || token != snapshot_.begin_poll()) return;
-            // decision 0022 rules 2 and 3 (#3329): the window covers only the polls before the mount shows motion. A
-            // stopped status after motion lands the GOTO or FindHome and clears the window.
-            if (!goto_setup_pending_ && (goto_active_ || home_command_active_)) {
-                if (!status->stop_or_tracking) {
-                    slew_motion_seen_ = true;
-                } else if (slew_motion_seen_) {
-                    slew_hold_.clear();
-                }
-            }
-            // Frame, GOTO completion and Park evaluation must all use this mandatory sample's guard deadline.
+            // decision 0022 rules 2 and 3 (#3329, #3693): the first stopped status after the command lands the GOTO
+            // or FindHome and clears the window; landing never waits on it. A sample begun before ":MS" acceptance or
+            // ":hC" cannot get here: both write the snapshot, which drops it. On an AM5 the first ":GU#" after ":MS#"
+            // and ":hC#" already reports motion (#3448); the other AM models are unchecked.
+            const bool lands =
+                !goto_setup_pending_ && (goto_active_ || home_command_active_) && status->stop_or_tracking;
+            if (lands) slew_hold_.clear();
+            // Until then the window keeps the client's reads moving (rule 2); Park evaluation uses this sample too.
             if (slew_hold_.active(*frame.mandatory_at)) frame.status->stop_or_tracking = false;
             if (park_command_active_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
                 !frame.status->stop_or_tracking) {
@@ -3331,11 +3325,10 @@ private:
             last_mandatory_at_ = *frame.mandatory_at;
             restored = health_.on_reply();
             // Setup/retries are not arrival; after MS acceptance, completion still needs the final pair.
-            if (!goto_setup_pending_ && status->stop_or_tracking && !slew_hold_.active(*frame.mandatory_at)) {
+            if (lands) {
                 if (goto_active_) note_goto_landed_locked(*eq);
                 goto_active_ = false;
-                home_command_active_ = false;  // the same stopped sample past the force window ends a FindHome
-                slew_motion_seen_ = false;
+                home_command_active_ = false;  // the same stopped sample ends a FindHome
             }
         }
         if (restored) ALPACA_LOG_INFO("ZWO", "Mount communications restored");
@@ -3380,7 +3373,9 @@ private:
             unpark_in_progress_
                 ? ParkEvaluation::NotParked
                 : evaluate_park_state_locked(park_status.value_or(ParkStatus::Unknown), *status, *frame.mandatory_at);
-        if (park_was_active && evaluation == ParkEvaluation::Parked) slew_hold_.clear();  // decision 0022 rule 2
+        // decision 0022 rule 2: a Park that ended, parked or failed (#2097 at kParkMotionSettle, a ":Gps#" error),
+        // ends its window too; before #3693 a failure could only come after the window (#3693 review).
+        if (park_was_active && evaluation != ParkEvaluation::InProgress) slew_hold_.clear();
         frame.parked = evaluation == ParkEvaluation::Parked || (!unpark_in_progress_ && parked_cached_);
         if (!snapshot_.publish(token, frame)) return;
         park_state_cached_ = frame.parked;
@@ -3722,10 +3717,10 @@ private:
     }
 
     // decision 0022 rule 2 for MoveAxis (jog), FindHome and Park: the slew window is armed before the command goes
-    // out, so a Slewing read during the write is true. The arm keeps the window it replaced: a failed command
-    // restores it (restore_slew_hold()) rather than clearing it, because an earlier motion the fence did not stop (an
-    // accepted GOTO, a Park, the other axis's jog) may still own it, and a send that threw started nothing new. The
-    // caller holds initiator_mutex_, so no other initiator arms in between.
+    // out, so a Slewing read during the write is true. The arm keeps the window it replaced: a failed command gives it
+    // back (restore_slew_hold()) to an earlier motion that still runs (a Park, a FindHome, the other axis's jog), since
+    // a send that threw started nothing new; a GOTO the fence took gets none (#3693). The caller holds
+    // initiator_mutex_, so no other initiator arms in between.
     struct SlewHoldArm {
         util::HoldWindow before;
         util::HoldWindow::mono armed_until;
@@ -3739,10 +3734,19 @@ private:
         return arm;
     }
 
-    // Unless a connect or a disconnect has replaced the window since the arm.
+    // Unless a connect or a disconnect has replaced the window since the arm. The window goes back only to an owner
+    // that still runs (a Park, a FindHome, the other axis's jog). A GOTO the fence took (goto_active_ false) has no
+    // flag left for a stopped status to land (decision 0022 rule 3, #3693), so the mount's status decides Slewing.
     void restore_slew_hold(const SlewHoldArm& arm) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (slew_hold_.until() == arm.armed_until) slew_hold_ = arm.before;
+        if (slew_hold_.until() != arm.armed_until) return;
+        const bool owned =
+            park_command_active_ || home_command_active_ || manual_axis_slewing_[0] || manual_axis_slewing_[1];
+        if (owned) {
+            slew_hold_ = arm.before;
+        } else {
+            slew_hold_.clear();
+        }
     }
 
     // open-astro#720 fence, for MoveAxis, FindHome, Park, AbortSlew, Sync and Unpark, and before the GOTO slot's
@@ -4275,7 +4279,7 @@ private:
     std::array<bool, 2> manual_axis_slewing_;
     std::array<std::optional<bool>, 2> manual_axis_tracking_restore_;
     // The Slewing force window (decision 0022, util::HoldWindow): armed for 2 s / 5 s by the initiators, read by
-    // get_slewing() and the frame, and by park/GOTO completion only until the mount's status shows motion (#3329).
+    // get_slewing() and the frame until the first mandatory status after the command; landing never reads it (#3693).
     // Under mutex_.
     mutable util::HoldWindow slew_hold_;
     // A GOTO this driver started may still be in flight (open-astro#1274):
@@ -4296,9 +4300,6 @@ private:
     mutable util::RelinkMotionStop relink_stop_;
     // A FindHome this driver started that the poll has not yet seen end (refuse_while_moving()).
     mutable bool home_command_active_ = false;
-    // The mount's status showed motion since this GOTO's ":MS" acceptance or this FindHome's ":hC" (#3329).
-    // Under mutex_.
-    mutable bool slew_motion_seen_ = false;
     std::chrono::steady_clock::time_point home_command_started_{};  // #2823: when ":hC" went out; under mutex_
     // open-astro#575: an async slew that fails AFTER the initiator returned
     // (mount rejects the GOTO, logged and forgotten by the setup body) used
