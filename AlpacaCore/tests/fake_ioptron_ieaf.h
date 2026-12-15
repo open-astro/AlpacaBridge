@@ -34,7 +34,8 @@
 // driver can run over it: :FW1# -> "<12 chars>#" firmware, :WP# -> "n#" slot or "-1#" while moving,
 // :WM<2d># -> "1" move, :WF<2d># -> "+00000#" stored offset (set_stored_offset()). A move reads -1 for
 // wheel_moving_polls() :WP# polls, then the target; set_wheel_ignores_moves(true) acks :WM and stays on its slot (a
-// wheel with no motor power, issue #3469). fail_wheel_position(true) makes :WP# answer "ERR#" (a reply the
+// wheel with no motor power, issue #3469). A move to a slot that settles at once (or with no moving polls) ends
+// any move still in progress, as the real wheel does. fail_wheel_position(true) makes :WP# answer "ERR#" (a reply the
 // wrapper cannot parse, so the read throws at once rather than after the serial timeout).
 
 #include <poll.h>
