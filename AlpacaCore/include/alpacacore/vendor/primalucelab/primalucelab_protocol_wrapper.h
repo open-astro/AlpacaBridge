@@ -82,6 +82,13 @@ struct PrimaLuceRotatorStatus {
 /// A set or cmd answer: "done", an ERROR (or "Error:") refusal, or nothing within the reply wait.
 enum class PrimaLuceAck : std::uint8_t { Accepted, Refused, Silent };
 
+/// The identity of an ALTO or a GIOTTO, read once at connect.
+struct PrimaLuceUnitInfo {
+    std::string modname;   // as reported
+    std::string serial;    // SN, empty when the unit does not answer it
+    std::string firmware;  // SWVERS.SWAPP, empty when the unit does not answer it
+};
+
 struct PrimaLucePortInfo {
     std::string port_path;
     std::string device_id;  // by-id symlink name, empty for raw nodes
