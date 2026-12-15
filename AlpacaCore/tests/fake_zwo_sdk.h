@@ -91,6 +91,8 @@ public:
     std::atomic<bool> last_start_dark{false};
     // A property read after open can fail even though discovery found the camera.
     bool fail_camera_info_by_id{false};
+    // unreadable_slots and sdk_version are read without mutex_: set them before a driver connects or scans, never
+    // while one can read them.
     // The slots enumerate_identified_cameras() reports it could not read (#3274).
     std::vector<vendor::zwo::ZwoUnreadableSlot> unreadable_slots;
     // What get_sdk_version() answers (#3274).
