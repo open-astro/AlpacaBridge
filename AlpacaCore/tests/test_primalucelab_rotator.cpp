@@ -301,6 +301,32 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a refused or failed command keeps 
     }
 }
 
+// Falsified by: primalucelab_rotator_driver.cpp halt() or start_move() swallowing the NotConnected of a command
+// whose own exchange met the hangup (the rethrow in either catch removed).
+TEST_CASE(
+    "PrimaLuceLab ARCO Rotator Driver - a hangup inside the MoveAbsolute or Halt command fails it with "
+    "NotConnected",
+    "[primalucelab][rotator][link-lost]") {
+    FakeTaskClock clock;
+    FakePrimaLuceLab fake;
+    auto driver = connected_rotator(fake, clock);
+    // The node is still there when the member starts, so the node check passes it and the command's own exchange
+    // finds the loss: the cable pulled while the command is on the wire.
+    fake.hang_up_on_next_request();
+    SECTION("MoveAbsolute") {
+        require_alpaca_error([&] { driver->move_absolute(90.0); }, AlpacaError::NotConnected);
+        CHECK(fake.count("\"MOVE_ABS\"") == 1);
+    }
+    SECTION("Halt") {
+        require_alpaca_error([&] { driver->halt(); }, AlpacaError::NotConnected);
+        CHECK(fake.count("\"MOT_STOP\"") == 1);
+    }
+    CHECK_FALSE(driver->get_connected());
+    // The exchange's errno text, not the node check's: the loss came from the command.
+    CHECK(driver->get_link_fault().find("errno") != std::string::npos);
+    driver->set_connected(false);
+}
+
 // Falsified by: primalucelab_rotator_driver.cpp set_target_position() not storing the target once connected, or
 // get_is_moving() keeping the start hold for a move to the angle the ARCO already stands at.
 TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a target is stored and a move to where it stands ends at once",

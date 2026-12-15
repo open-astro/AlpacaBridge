@@ -77,7 +77,8 @@ public:
     /// The held session, possibly lost. Never waits on the wire.
     std::shared_ptr<IfrLink> current() const { return link_.load(); }
 
-    /// Held and not lost. Lock-free and never stamps: Connected reads it (decision 0016 rule 3).
+    /// Held and not lost. Never waits and never stamps: Connected reads it (decision 0016 rule 3). The session's
+    /// node check (issue #3481) runs here, so an idle pull reads false for both devices at once.
     bool alive() const {
         const auto link = link_.load();
         return link && link->link_alive();

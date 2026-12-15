@@ -11,7 +11,9 @@ ONE serial session (`primalucelab_protocol_wrapper.cpp`), the iOptron iFR shape 
 "iFR focuser-rotator"). The ARCO has no USB port of its own: it is reached only through the focuser it is plugged
 into. Catalog vendor `primalucelab`, both devices with the same three fields (`connectionType`, `portPath`,
 `primaluceIndex`, 0 to INT_MAX). Each port opens under its own lock (`PrimaLuceLink::acquire()`), so a unit in its
-handshake never holds up a Connect on another port.
+handshake never holds up a Connect on another port. The session is request/response with no poll, so an idle pull
+fails no exchange: since #3481 `link_alive()` also asks the link's `note_unplugged()` (the node gone, no I/O), and
+`Connected` reads false at once for both devices with the port released when the I/O lock is free.
 
 Two more devices are CoverCalibrators, each on its own USB port and its own link: the ALTO telescope cover motor
 (`primalucelab_alto_driver.cpp`, `primalucelab_alto_link.cpp`) and the GIOTTO flat field panel

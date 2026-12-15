@@ -25,10 +25,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace alpacacore::vendor::ioptron {
@@ -82,6 +84,8 @@ public:
         return link_lost_at_.consume();
     }
 
+    void set_move_check_hook_for_testing(std::function<void()> hook) { move_check_hook_ = std::move(hook); }
+
     // Name follows the user-selected model (config "model": iefw15 / iefw18),
     // fixed at construction. The slot count comes from the wheel's
     // :DeviceInfo# model code at connect (99 = 5 slots, 98 = 8 slots,
@@ -105,8 +109,14 @@ public:
     // Disconnect; a lost link hides it (the wrapper's lock-free latch), so the
     // web UI never shows firmware beside Connected false.
     std::optional<std::string> get_device_firmware() const override {
+        // The node check runs before mutex_, as it may release the port (issue #3481); the latch is re-read under it.
+        const bool alive = protocol_.link_alive();
         std::lock_guard<std::mutex> lock(mutex_);
-        if (firmware_.empty() || !protocol_.link_alive()) {
+        if (!alive || !protocol_.link_verdict_alive()) {
+            stamp_lost_link_locked();  // the node check can find a pull here, with no operation to stamp it
+            return std::nullopt;
+        }
+        if (firmware_.empty()) {
             return std::nullopt;
         }
         return firmware_;
@@ -115,9 +125,15 @@ public:
     int get_interface_version() const override { return 3; }
 
     // Connected follows the serial link (decision 0009 rule 2): once an exchange
-    // has seen the port gone the wrapper latches the loss and releases the port.
-    // Both reads are lock-free.
-    bool get_connected() const override { return connected_.load() && protocol_.link_alive(); }
+    // has seen the port gone, or the wrapper's node check finds the device node
+    // gone (issue #3481), the wrapper latches the loss and releases the port.
+    // Both reads are lock-free; only a lost link takes mutex_ (in stamp_lost_link()), to stamp the loss.
+    bool get_connected() const override {
+        if (!connected_.load()) return false;
+        if (protocol_.link_alive()) return true;
+        stamp_lost_link();
+        return false;
+    }
 
     // Decision 0009 rules 1 and 5: the loss reason, kept after the link is lost, else the Position fault latched by
     // the status cache (Connected stays true). Neither read waits on the wire: the wrapper's text mutex and the
@@ -265,11 +281,13 @@ public:
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         {
+            ensure_connected();  // the node check, before mutex_ (issue #3481)
+            if (move_check_hook_) move_check_hook_();
             std::lock_guard<std::mutex> lock(mutex_);
             // Under mutex_ (issue #2553): a Disconnect clears the slot count and connected_ together under this
             // lock, so a move racing one is NotConnected here, never a missing slot count. The connect publishes the
             // count before it sets connected_, so a connected wheel always has one.
-            ensure_connected();
+            ensure_connected_locked();
             if (position >= slots_.slot_count().value_or(0)) {
                 throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
             }
@@ -351,24 +369,46 @@ private:
     // consumes, so a guard that loses that race never stamps a closed or relinked wheel.
     struct LossStamp {
         const IefwFilterWheelDriver& driver;
-        ~LossStamp() {
-            std::lock_guard<std::mutex> lock(driver.mutex_);
-            if (driver.connected_.load() && !driver.protocol_.link_alive()) {
-                driver.link_lost_at_.note(driver.clock_.now());
-            }
-        }
+        ~LossStamp() { driver.stamp_lost_link(); }
     };
+
+    // stamp_lost_link_locked() under mutex_, a short state lock never held across the connect handshake or an
+    // exchange; the caller holds no driver lock and has already run the node check (link_alive()).
+    void stamp_lost_link() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stamp_lost_link_locked();
+    }
+
+    // Decision 0009 rule 3: stamp a lost link, first call wins. Caller holds mutex_, so a teardown that cleared
+    // connected_ is never stamped. Reads only the wrapper's latched verdict, never the node check, which may release
+    // the port and so runs before mutex_ (issue #3481): get_connected() and get_device_firmware() run it first, and
+    // an operation's ensure_connected() ran it before its LossStamp unwinds.
+    void stamp_lost_link_locked() const {
+        if (connected_.load() && !protocol_.link_verdict_alive()) {
+            link_lost_at_.note(clock_.now());
+        }
+    }
 
     // NotConnected while disconnected and once the wrapper has seen the port
     // gone (decision 0009 rule 3); lock-free, and checked before the status
-    // cache, so a frame from before the loss is never served.
+    // cache, so a frame from before the loss is never served. Runs the wrapper's
+    // node check (issue #3481), which may release the port: no caller holds mutex_.
     void ensure_connected() const {
         if (!connected_.load()) {
             throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
         }
         if (!protocol_.link_alive()) {
-            throw AlpacaException("Filter wheel link lost; Connect again once the wheel is back",
-                                  AlpacaError::NotConnected);
+            throw AlpacaException(kLinkLostText, AlpacaError::NotConnected);
+        }
+    }
+
+    // ensure_connected() under mutex_: the wrapper's latched verdict only. The caller ran ensure_connected() first.
+    void ensure_connected_locked() const {
+        if (!connected_.load()) {
+            throw AlpacaException("Filter wheel not connected", AlpacaError::NotConnected);
+        }
+        if (!protocol_.link_verdict_alive()) {
+            throw AlpacaException(kLinkLostText, AlpacaError::NotConnected);
         }
     }
 
@@ -509,6 +549,9 @@ private:
     };
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr const char* kCacheLabel = "iOptron iEFW";  // the status cache's label, its fault text prefix
+    static constexpr const char* kLinkLostText = "Filter wheel link lost; Connect again once the wheel is back";
+    // set_iefw_move_check_hook_for_testing(): null outside tests; set only with no move in flight.
+    std::function<void()> move_check_hook_;
 
     util::TaskClock& clock_;
     // Decision 0009 rule 3: when the link was lost, on the task clock; consumed by the next Connect.
@@ -526,7 +569,9 @@ private:
     // latch set + :WM + restore of a move against a :WP# refill and the connect/close. Nothing calls the
     // cache (reset/invalidate) while holding io_mutex_ or mutex_; fault() takes only the leaf fault_mutex_.
     // A lost link is latched inside an exchange (under io_mutex_ and the wrapper's mutex) and takes only the
-    // wrapper's leaf fault-text mutex, never a cache lock; link_alive() is lock-free (#1723). A stale fault is lost
+    // wrapper's leaf fault-text mutex, never a cache lock; link_alive() never waits (#1723), but its node check
+    // try-locks the wrapper's mutex to release the port (#3481), so it runs before mutex_ is taken and
+    // link_verdict_alive() (no lock, no port) re-reads the latch under mutex_. A stale fault is lost
     // under io_mutex_ by lose_link_if_fault_stale_locked(), which reads the cache's leaf fault mutex (never the
     // cache mutex) and then takes the wrapper's mutex.
     std::mutex transition_mutex_;
@@ -576,6 +621,10 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_n
 
 std::optional<util::TaskClock::clock::time_point> consume_iefw_link_lost_at_for_testing(FilterWheelDriver& driver) {
     return dynamic_cast<IefwFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_iefw_move_check_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
+    dynamic_cast<IefwFilterWheelDriver&>(driver).set_move_check_hook_for_testing(std::move(hook));
 }
 
 }  // namespace alpacacore::vendor::ioptron
