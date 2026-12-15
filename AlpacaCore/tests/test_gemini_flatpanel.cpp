@@ -826,7 +826,7 @@ TEST_CASE("Gemini Flat Panel Lite - a write to a pulled adapter loses the link a
     REQUIRE(driver->get_connected());
     const std::string old_pts = panel.slave_path();
 
-    panel.unplug();  // idle: the next command's write is what meets the dead port
+    panel.unplug();  // idle: the next command's node check finds the pull before any write
     require_alpaca_error([&] { driver->calibrator_on(40); }, kNotConnected);
     require_lost(*driver, old_pts);
     CHECK(driver->get_link_fault().find("Serial link lost") != std::string::npos);
@@ -1107,8 +1107,8 @@ TEST_CASE("Gemini Flat Panel Slots - a Connect over a lost link reopens without 
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
 
-    panel.unplug();
-    require_alpaca_error([&] { driver->calibrator_on(10); }, kNotConnected);  // the write meets the dead port
+    panel.unplug();  // the command's node check finds the pull before any write
+    require_alpaca_error([&] { driver->calibrator_on(10); }, kNotConnected);
     REQUIRE_FALSE(driver->get_connected());
 
     // No Disconnect: a Connect while the raw flag is still set must not be taken as already connected.
@@ -2727,8 +2727,8 @@ TEST_CASE("Gemini Flat Panel - a lost link is stamped once on the task clock and
     CHECK_FALSE(alpacacore::vendor::gemini::consume_link_lost_at_for_testing(*driver).has_value());
 
     const auto lost_at = clock.now();
-    panel.unplug();
-    require_alpaca_error([&] { driver->calibrator_on(10); }, kNotConnected);  // the write meets the dead port
+    panel.unplug();  // the command's node check finds the pull before any write
+    require_alpaca_error([&] { driver->calibrator_on(10); }, kNotConnected);
     REQUIRE_FALSE(driver->get_connected());
     clock.advance(std::chrono::minutes(5));
     require_alpaca_error([&] { driver->calibrator_on(10); }, kNotConnected);  // a second failure while lost
