@@ -970,17 +970,14 @@ TEST_CASE("SynScan Park without SetPark - a second Park after a slew elsewhere g
 TEST_CASE("SynScan Park without SetPark - an unknown alignment with no site parks where the mount is and warns",
           "[synscan][telescope][park]") {
     std::atomic<int> warnings{0};
-    struct SinkGuard {
-        alpacacore::logging::LogSink previous = alpacacore::logging::get_log_sink();
-        ~SinkGuard() { alpacacore::logging::set_log_sink(previous); }
-    } sink_guard;
-    alpacacore::logging::set_log_sink(
-        [&](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
-            if (level == alpacacore::logging::LogLevel::Warn && component == "SynScan" &&
-                message.find("Park: no site is known") != std::string_view::npos) {
-                ++warnings;
-            }
-        });
+    using alpacacore::logging::LogLevel;
+    const alpacacore::test::CaseLogSink sink(LogLevel::Warn,
+                                             [&](LogLevel level, std::string_view component, std::string_view message) {
+                                                 if (level == LogLevel::Warn && component == "SynScan" &&
+                                                     message.find("Park: no site is known") != std::string_view::npos) {
+                                                     ++warnings;
+                                                 }
+                                             });
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
     st->model_id.store(255);  // no alignment the driver can name
@@ -988,16 +985,31 @@ TEST_CASE("SynScan Park without SetPark - an unknown alignment with no site park
     st->set_position("40000000,10000000#");  // RA 6 h, Dec 22.5
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
+    ParkBodyThread park;
     auto driver = connect_default_park_driver(server, clock);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    park.install(*driver);
 
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
+    REQUIRE(park.finish(clock));
+    REQUIRE(driver->get_at_park());
     const auto gotos = st->goto_snapshot();
     REQUIRE(gotos.size() == 1);
     INFO("Park GOTO: " << gotos.front());
     CHECK(goto_ra_hours(gotos.front()) == Catch::Approx(6.0).margin(0.001));
     CHECK(goto_second_degrees(gotos.front()) == Catch::Approx(22.5).margin(0.001));
     CHECK(warnings.load() == 1);
+
+    // The fallback was for one Park only. With a site available again the next Park retries the default.
+    driver->unpark();
+    st->no_location.store(false);
+    clock.advance(3s);
+    driver->park();
+    REQUIRE(park.finish(clock));
+    REQUIRE(driver->get_at_park());
+    const auto retried = st->goto_snapshot();
+    REQUIRE(retried.size() == 2);
+    check_pole_park_goto(retried.back(), 90.0);
     driver->set_connected(false);
 }
 
