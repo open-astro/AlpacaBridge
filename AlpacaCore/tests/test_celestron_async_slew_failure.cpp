@@ -1030,6 +1030,8 @@ TEST_CASE("Celestron PulseGuide - overlapping axes keep independent pulse chains
     const int dec_before = st->guide_command_count(1);
     const double ra_start = driver->get_right_ascension();
     const double ra_delta = driver->get_guide_rate().ra * 8.0 / 15.0;
+    // The poll body may still be inside a tick: count it parked, or its later parking is taken for a pulse chain.
+    REQUIRE(clock.wait_for_waiters(1, 5s));
     const auto parked_before = clock.waiter_count();
     driver->pulse_guide(2, 8000);  // East: RA chain continues beyond the 2.55 s hardware limit.
     driver->pulse_guide(0, 3500);  // North: must not cancel RA's remaining chunks.
@@ -1060,6 +1062,7 @@ TEST_CASE("Celestron MoveAxis - a jog on one axis preserves the other axis pulse
     REQUIRE(driver->get_can_pulse_guide());
 
     const int ra_before = st->guide_command_count(0);
+    REQUIRE(clock.wait_for_waiters(1, 5s));  // the poll body, as above
     const auto parked_before = clock.waiter_count();
     driver->pulse_guide(2, 6000);  // RA pulse is still chaining after its first hardware chunk.
     driver->move_axis(1, 0.0);     // A Dec-axis stop must not cancel the RA pulse.

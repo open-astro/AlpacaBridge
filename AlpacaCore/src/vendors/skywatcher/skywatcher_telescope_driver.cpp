@@ -1111,7 +1111,7 @@ public:
         // writes only tracking_, tracking_stop_unconfirmed_ and restore_tracking_after_slew_, all guarded
         // by mutex_, which this getter holds, and reads the published snapshot, so it touches no wire and
         // needs no io_mutex_. It settles only while its stop still owns RA (its motion claim,
-        // axis_busy_locked() and restoring_tracking_ checks inside). Settling here keeps Tracking exact
+        // axis_busy_locked() and tracking_restart_pending_locked() checks inside). Settling here keeps Tracking exact
         // at the read; a settle in the publish would leave it true until the next poll.
         settle_unconfirmed_tracking_stop_locked();
         return tracking_;
@@ -1721,6 +1721,7 @@ public:
                         // No sensors: goto the power-on index (counts kHomeCounts).
                         dispatch_goto_locked(lock, 0.0, 0.0);
                         wait_for_slew_complete(lock);
+                        settle_after_slew_locked(lock);
                         if (!owns_slew_state_locked(ctx)) {
                             return;  // superseded: the newer operation owns the axes
                         }
@@ -1835,6 +1836,7 @@ public:
                 try {
                     dispatch_goto_locked(lock, target_ra_axis, target_dec_axis);
                     wait_for_slew_complete(lock, nullptr, util::park_time_budget());
+                    settle_after_slew_locked(lock);
                     if (!owns_slew_state_locked(ctx)) {
                         return;  // superseded: the newer operation owns the axes
                     }
@@ -2674,20 +2676,27 @@ public:
         // refinement (refine_goto_landing(): up to three re-gotos, each
         // with its own wait_for_slew_complete, plus a hold of up to
         // kMaxLandingHoldSeconds, 5 s) has already run, so the whole call
-        // can take that much longer.
+        // can take that much longer. SlewSettleTime follows the rate check, once.
         goto_in_progress_ = false;
         restoring_tracking_ = true;
+        // A newer goto, Park or FindHome took the generation and owns the flag; AbortSlew and MoveAxis clear it.
+        const auto still_owner = [&] { return slew_generation_.current() == slew_owner; };
         try {
             restore_tracking_after_slew_locked(lock);
+            if (slew_settle_time_seconds_ > 0 && still_owner() && restoring_tracking_) {
+                settle_after_goto_locked(lock);
+                if (!still_owner() || !restoring_tracking_) {
+                    throw AlpacaException("Slew superseded by a concurrent motion command",
+                                          AlpacaError::InvalidOperation);
+                }
+            }
         } catch (...) {
-            if (!parking_ && !homing_ && !goto_in_progress_ && !slewing_cached_ && !manual_axis_slewing_[0] &&
-                !manual_axis_slewing_[1]) {
+            if (still_owner()) {
                 restoring_tracking_ = false;
             }
             throw;
         }
-        if (!parking_ && !homing_ && !goto_in_progress_ && !slewing_cached_ && !manual_axis_slewing_[0] &&
-            !manual_axis_slewing_[1]) {
+        if (still_owner()) {
             restoring_tracking_ = false;
         }
     }
@@ -2732,6 +2741,9 @@ public:
                     goto_in_progress_ = false;
                     restoring_tracking_ = true;
                     restore_tracking_after_slew_locked(lock);
+                    if (!body_stopped() && restoring_tracking_) {  // a MoveAxis that took the mount clears the flag
+                        settle_after_goto_locked(lock);
+                    }
                     if (owns_slew_state_locked(ctx)) {
                         restoring_tracking_ = false;
                     }
@@ -5200,7 +5212,7 @@ private:
                             ax[i].bursting = false;
                         }
                     } else if (rate != 0.0 && now >= ax[i].next_start && connected_ && tracking_ &&
-                               !axes_busy_locked() && !restoring_tracking_ && !link_faulted_locked()) {
+                               !axes_busy_locked() && !tracking_restart_pending_locked() && !link_faulted_locked()) {
                         // open-astro#882: a burst is a motion command the
                         // driver sends by itself, so no burst STARTS while the
                         // link is faulted or the board restarted. next_start is
@@ -5210,7 +5222,7 @@ private:
                         // that times out, so a burst running when the link
                         // faults resends its stop (one ':K' per tick) until the
                         // stop lands.
-                        // restoring_tracking_ is in this gate and NOT in
+                        // tracking_restart_pending_locked() is in this gate and NOT in
                         // axes_busy_locked() on purpose: a burst START here
                         // would claim RA under the post-slew
                         // rate check's supersession guard and make it skip,
@@ -5361,7 +5373,8 @@ private:
         if (!tracking_stop_unconfirmed_ || !tracking_) {
             return;
         }
-        if (claim_lost_locked(tracking_stop_unconfirmed_claim_) || axis_busy_locked(kAxisRa) || restoring_tracking_) {
+        if (claim_lost_locked(tracking_stop_unconfirmed_claim_) || axis_busy_locked(kAxisRa) ||
+            tracking_restart_pending_locked()) {
             return;
         }
         const auto reading = snapshot_.read();
@@ -5694,10 +5707,9 @@ private:
         const double deadband_seconds = kLandingDeadbandDeg / (kHoursToDegrees * kLstHoursPerSecond);
         // `expected` is still held on entry and after each re-goto's wait: both waits end false once it is lost,
         // and the hold returns false; nothing else here releases mutex_.
-        for (int iter = 0;; ++iter) {
-            if (body_stopped()) {
-                break;  // AbortSlew/unpark/disconnect cancelled the slew, or a newer operation replaced it
-            }
+        // The loop ends at once when AbortSlew, unpark or a disconnect cancelled the slew, or a newer operation
+        // replaced it; the check after the loop then returns false.
+        for (int iter = 0; !body_stopped(); ++iter) {
             refresh_position_cache_locked(true);
             const double dec_target = ra_dec_to_axis_degrees_locked(ra, dec, 0.0, pointing_branch_).second;
             const bool dec_landed = std::abs(dec_target - cached_dec_axis_deg_) <= kLandingDeadbandDeg;
@@ -6389,10 +6401,35 @@ private:
         // No post-slew position freeze: gotos are LST-compensated and refined
         // (see goto helpers), so live reads land on target -- freezing them
         // corrupted ConformU's rate-offset endpoint measurements instead.
-        if (slew_settle_time_seconds_ > 0) {
-            sleep_unlocked(std::chrono::seconds(slew_settle_time_seconds_));
-        }
         return !expected || !claim_lost_locked(*expected);
+    }
+
+    // SlewSettleTime, once per operation and after its last motion: never between a goto leg and its landing check,
+    // where the sky moves on under a stopped mount (open-astro#3669).
+    void settle_after_slew_locked(StateLock& lock) {
+        if (slew_settle_time_seconds_ <= 0) {
+            return;
+        }
+        const auto settle = std::chrono::seconds(slew_settle_time_seconds_);
+        lock.unlock();
+        body_sleep(settle);
+        lock.lock();
+        check_connected();
+    }
+
+    // The settle time of a goto, with tracking restarted and restoring_tracking_ holding Slewing true. The motion is
+    // over, so the slew's claim ends here: a jog in the settle time must not take the tracking axis for a goto still
+    // running, and stop it with the jog (#3306).
+    void settle_after_goto_locked(StateLock& lock) {
+        motion_owner_.finished(*slew_claim_);
+        settling_generation_ = slew_generation_.current();
+        settle_after_slew_locked(lock);
+    }
+
+    // True from a goto's landing until its tracking restart has been checked. The settle time that follows is not part
+    // of it: the mount tracks there, so the limit guard and the duty-cycled rates run as for any tracking mount.
+    bool tracking_restart_pending_locked() const {
+        return restoring_tracking_ && settling_generation_ != slew_generation_.current();
     }
 
     // ── Live limit guard (open-astro#436) ───────────────────────────────────
@@ -6553,7 +6590,7 @@ private:
                 if (manual) {
                     poll = kManualPoll;
                 }
-                if (goto_in_progress_ || parking_ || homing_ || slewing_cached_ || restoring_tracking_) {
+                if (goto_in_progress_ || parking_ || homing_ || slewing_cached_ || tracking_restart_pending_locked()) {
                     limit_guard_baseline_.reset();
                     owed_ra = owed_dec = owed_tracking = false;  // a newer motion owns the axes
                 } else {
@@ -7794,6 +7831,9 @@ private:
     // get_slewing_locked() consults and axes_busy_locked() deliberately does
     // not (round-2 review).
     mutable bool restoring_tracking_ = false;
+    // slew_generation_ of the goto in its settle time (tracking_restart_pending_locked()). Never cleared: the next
+    // goto, Park or FindHome bumps the generation.
+    std::uint64_t settling_generation_ = 0;
     // Measured goto-landing -> tracking-restart latency (EMA), see
     // kTrackingResumeSeconds; stamped by wait_for_slew_complete().
     mutable double resume_latency_seconds_ = kTrackingResumeSeconds;
