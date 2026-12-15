@@ -6350,6 +6350,51 @@ TEST_CASE("iOptron settle gate - PulseGuide is refused during a HAE29C GOTO's se
     driver->set_connected(false);
 }
 
+// Issue #3449, #2765: driver_motion_active_locked() counts a goto_refine_active() mount's settle wait as GOTO motion,
+// so a site write there is refused (it would change the limit maths of a GOTO that has not landed) and goes through
+// once the GOTO lands. The status reads stopped (tracking) for the whole wait, so the status check alone lets it by.
+TEST_CASE("iOptron settle gate - a site write is refused during a HAE29C GOTO's settle wait and accepted once it lands",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/12.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    const double latitude = driver->get_site_latitude();
+    const double nearby = latitude + (latitude >= 0.0 ? -0.5 : 0.5);  // toward the equator, same hemisphere
+    REQUIRE(std::abs(latitude) > 1.0);
+    const int sla = mount.count(":SLA");
+
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(12.0, 20.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    mount.set_system_status(2);  // slewing
+    poll_ticks(clock, 2);
+    mount.set_system_status(1);  // reads stopped (tracking), 12 arcsec east
+    poll_ticks(clock, 1);        // the first settle sample
+    require_alpaca_error([&] { driver->set_site_latitude(nearby); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(mount.count(":SLA") == sla);
+    CHECK(driver->get_slewing());
+
+    // Through the settle pair, the trim and the settle after it, every site write is refused.
+    bool landed = false;
+    for (int tick = 0; tick < 40 && !landed; ++tick) {
+        poll_ticks(clock, 1);
+        landed = !driver->get_slewing();
+        if (!landed) {
+            require_alpaca_error([&] { driver->set_site_latitude(nearby); }, alpacacore::AlpacaError::InvalidOperation);
+        }
+    }
+    REQUIRE(landed);
+    CHECK(slewing_failure(*driver).empty());
+    CHECK(mount.count(":SLA") == sla);
+
+    // Landed: the same write is accepted and goes to the mount.
+    REQUIRE_NOTHROW(driver->set_site_latitude(nearby));
+    CHECK(mount.count(":SLA") == sla + 1);
+    CHECK(driver->get_site_latitude() == Catch::Approx(nearby).margin(1e-4));
+    driver->set_connected(false);
+}
+
 TEST_CASE("iOptron replays the relink stop after the RA deadline verifier loses the serial mount",
           "[ioptron][telescope][unit][fake][cap-relink]") {
     FakeTaskClock clock;
