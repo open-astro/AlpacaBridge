@@ -78,11 +78,10 @@ public:
         light_status_.store(-1);  // a new unit: its first frame finds out whether it reports LIGHT_STATUS
         light_status_silent_.store(0);
         int max = 0;
-        GiottoInfo info{unit_.connect(
-            config, [&max, &config](detail::Transport& t) { max = read_max_brightness(t, config.serial_port); })};
-        info.max_brightness = max;
-        ALPACA_LOG_INFO(kLog, "GIOTTO brightness range 0.." + std::to_string(max));
-        return info;
+        // The braces run left to right: connect() sets max before it is copied.
+        return {unit_.connect(config, [&max, &config](
+                                          detail::Transport& t) { max = read_max_brightness(t, config.serial_port); }),
+                max};
     }
 
     void disconnect() { unit_.disconnect(); }
@@ -173,6 +172,7 @@ private:
             throw AlpacaException("The PrimaLuceLab GIOTTO on " + port + " reported no usable MAX_BRIGHTNESS",
                                   AlpacaError::NotConnected);
         }
+        ALPACA_LOG_INFO(kLog, "GIOTTO brightness range 0.." + std::to_string(*max));
         return *max;
     }
 

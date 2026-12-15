@@ -68,10 +68,9 @@ PrimaLuceConnectionConfig unit_port_by_index(const TransportNames& names, const 
                                   std::to_string(ports.size()) + ")",
                               AlpacaError::InvalidValue);
     }
-    PrimaLuceConnectionConfig config;
-    config.serial_port = ports[static_cast<std::size_t>(index)].port_path;
-    ALPACA_LOG_INFO(kLog, std::string("Auto-detected ") + names.noun + " at " + config.serial_port);
-    return config;
+    const std::string& port = ports[static_cast<std::size_t>(index)].port_path;
+    ALPACA_LOG_INFO(kLog, std::string("Auto-detected ") + names.noun + " at " + port);
+    return {port};
 }
 
 std::shared_ptr<Transport> UnitLink::require() const {
