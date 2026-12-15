@@ -20,16 +20,16 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
-#include <unistd.h>
 
 #include <atomic>
+#include <barrier>
 #include <chrono>
-#include <cstdlib>
-#include <filesystem>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -38,6 +38,7 @@
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_mount_server.h"
+#include "fake_usb_serial_tree.h"
 #include "pty_responder.h"
 
 namespace {
@@ -415,10 +416,11 @@ TEST_CASE("ZWO mount reply sync - a write ack in the late slice is still its rep
 
 namespace {
 
+using alpacacore::test::FakeUsbSerialTree;
+using alpacacore::vendor::zwo::enumerate_zwo_mounts;
 using alpacacore::vendor::zwo::SiteInfo;
 using alpacacore::vendor::zwo::TimeInfo;
-using alpacacore::vendor::zwo::ZWODeviceInfo;
-using alpacacore::vendor::zwo::ZwoMountScanPaths;
+using alpacacore::vendor::zwo::ZwoWifiTarget;
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::AlpacaException;
 
@@ -496,22 +498,27 @@ std::string answer_probe(const std::string& chunk) {
     return out;
 }
 
-// A fresh temporary directory, removed with everything in it at the end of the case.
-struct TempDir {
-    std::filesystem::path path;
-    TempDir() {
-        char pattern[] = "/tmp/zwo-scan-XXXXXX";
-        const char* made = ::mkdtemp(pattern);
-        REQUIRE(made != nullptr);
-        path = made;
-    }
-    ~TempDir() {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-    }
-    TempDir(const TempDir&) = delete;
-    TempDir& operator=(const TempDir&) = delete;
-};
+// A mount on a pty that answers the discovery probe as @p model.
+alpacacore::test::PtyResponder::Responder answer_as(std::string model) {
+    return [model = std::move(model)](const std::string& chunk) {
+        std::string out;
+        if (chunk.find(":GVP#") != std::string::npos) out += model + "#";
+        if (chunk.find(":GMA#") != std::string::npos) out += "0123456789AB#";
+        return out;
+    };
+}
+
+// The by-id name udev gave the AM5 tested, whose USB serial is the placeholder 123456 (#3583).
+const std::string kAm5ById = "usb-ZWO_Systems_ZWO_Device_123456-if00";
+
+// A ZWO mount's own USB port in @p tree: /dev/<node> links to @p device's pty and carries the AM5's descriptor.
+void add_zwo_port(FakeUsbSerialTree& tree, const std::string& node, const alpacacore::test::PtyResponder& device,
+                  const std::string& by_id_name = "") {
+    tree.add_linked_port(node, device.slave_path(), "03c3", "ZWO Systems", "ZWO Device", by_id_name);
+}
+
+// A Wi-Fi endpoint nothing listens on: the loopback refuses the probe's connect at once.
+ZwoWifiTarget no_wifi() { return {"127.0.0.1", 1}; }
 
 }  // namespace
 
@@ -831,29 +838,26 @@ TEST_CASE("ZWO mount wrapper - a blind command to an unplugged port fails and ma
 TEST_CASE("ZWO mount wrapper - the scan lists a port a connected ZWO mount holds without probing it",
           "[zwo][telescope][unit][wrapper]") {
     alpacacore::test::PtyResponder device(answer_probe, "ZWO mount");
+    FakeUsbSerialTree tree;
+    add_zwo_port(tree, "ttyACM0", device, kAm5ById);
     std::string error;
     auto held = alpacacore::util::SerialLink::open(
         device.slave_path(), alpacacore::util::SerialClaimKind::Link, "ZWO mount", [](struct termios&) {}, &error);
     REQUIRE(held);
-    ZWODeviceInfo candidate;
-    candidate.type = ConnectionType::Serial;
-    candidate.port_path = device.slave_path();
-    candidate.label = "by-id test";
-    const auto found = alpacacore::vendor::zwo::enumerate_zwo_mounts({candidate}, 300);
+    const auto found = enumerate_zwo_mounts(300, tree.roots(), no_wifi());
     REQUIRE(found.size() == 1);
     CHECK(found.front().port_path == device.slave_path());
     CHECK(found.front().model_name.empty());
-    CHECK(found.front().label == "by-id test");
+    CHECK(found.front().label == kAm5ById);
+    CHECK(device.received().empty());
 }
 
 TEST_CASE("ZWO mount wrapper - Auto over a live link reconnects and names the serial port",
           "[zwo][telescope][unit][wrapper]") {
     alpacacore::test::PtyResponder device(answer_probe, "ZWO mount");
-    ZWODeviceInfo candidate;
-    candidate.type = ConnectionType::Serial;
-    candidate.port_path = device.slave_path();
-    candidate.label = "by-id test";
-    ZWOMountProtocolWrapper wrapper(false, std::vector<ZWODeviceInfo>{candidate});
+    FakeUsbSerialTree tree;
+    add_zwo_port(tree, "ttyACM0", device, kAm5ById);
+    ZWOMountProtocolWrapper wrapper(false, tree.roots(), no_wifi());
     ConnectionInfo info;
     info.type = ConnectionType::Auto;
     REQUIRE(wrapper.connect(info));
@@ -864,61 +868,130 @@ TEST_CASE("ZWO mount wrapper - Auto over a live link reconnects and names the se
 TEST_CASE("ZWO mount wrapper - the scan skips a port another device holds and one that will not open",
           "[zwo][telescope][unit][wrapper]") {
     alpacacore::test::PtyResponder device(answer_probe, "ZWO mount");
+    FakeUsbSerialTree tree;
+    add_zwo_port(tree, "ttyACM0", device, kAm5ById);
+    tree.add_port("ttyACM1", "03c3", "ZWO Systems", "ZWO Device");  // a regular file: no tty to open
+    tree.add_by_id_link("usb-ZWO_Systems_ZWO_Device_2-if00", "/nonexistent/zwo-mount");  // unplugged: dangling
     std::string error;
     auto held = alpacacore::util::SerialLink::open(
         device.slave_path(), alpacacore::util::SerialClaimKind::Link, "Other device", [](struct termios&) {}, &error);
     REQUIRE(held);
-    ZWODeviceInfo held_port;
-    held_port.type = ConnectionType::Serial;
-    held_port.port_path = device.slave_path();
-    ZWODeviceInfo missing = held_port;
-    missing.port_path = "/nonexistent/zwo-mount";
-    ZWODeviceInfo unknown;
-    unknown.type = ConnectionType::Auto;  // neither serial nor network: not probed
-    CHECK(alpacacore::vendor::zwo::enumerate_zwo_mounts({held_port, missing, unknown}, 300).empty());
+    CHECK(enumerate_zwo_mounts(300, tree.roots(), no_wifi()).empty());
+    CHECK(device.received().empty());
 }
 
-TEST_CASE("ZWO mount wrapper - the scan finds a mount by its by-id name, then on the fallback ports and Wi-Fi",
-          "[zwo][telescope][unit][wrapper]") {
-    alpacacore::test::PtyResponder by_id_mount(answer_probe, "ZWO mount");
-    alpacacore::test::PtyResponder acm_mount(answer_probe, "ZWO mount");
-    alpacacore::test::FakeMountServer wifi([](const std::string& chunk) { return answer_probe(chunk); });
-    REQUIRE(wifi.ok());
-    TempDir by_id;
-    TempDir acm;
-    const auto link = [](const std::string& target, const std::filesystem::path& at) {
-        REQUIRE(::symlink(target.c_str(), at.c_str()) == 0);
-    };
-    link(by_id_mount.slave_path(), by_id.path / "usb-ZWO_Systems_ZWO_Device_1-if00");
-    link(acm_mount.slave_path(), by_id.path / "usb-Other_Vendor_Serial-if00");   // not named ZWO: never probed
-    link("/nonexistent/zwo", by_id.path / "usb-ZWO_Systems_ZWO_Device_2-if00");  // dangling: skipped
-    link(acm_mount.slave_path(), acm.path / "ttyACM1");
-
-    ZwoMountScanPaths paths;
-    paths.serial_by_id = by_id.path.string();
-    paths.acm_prefix = (acm.path / "ttyACM").string();
-    paths.wifi_host = "127.0.0.1";
-    paths.wifi_port = wifi.port();
-
-    std::error_code ec;
-    const std::string by_id_port = std::filesystem::canonical(by_id_mount.slave_path(), ec).string();
-    auto found = alpacacore::vendor::zwo::enumerate_zwo_mounts(300, paths);
-    REQUIRE(found.size() == 2);  // by-id found one, so the fallback ports are not probed
+// #3583: two AM5s report the same placeholder USB serial, so udev gives only one of them a by-id link. The raw
+// walk finds the other by ZWO's vendor ID alone, on any ttyACM number.
+TEST_CASE("ZWO mount scan - a raw ZWO port above ttyACM3 with no by-id link is found beside a by-id mount",
+          "[zwo][telescope][unit][wrapper][scan]") {
+    alpacacore::test::PtyResponder linked(answer_as("AM5"), "ZWO mount");
+    alpacacore::test::PtyResponder raw(answer_as("AM7"), "ZWO mount");
+    FakeUsbSerialTree tree;
+    add_zwo_port(tree, "ttyACM0", linked, kAm5ById);
+    tree.add_linked_port("ttyACM5", raw.slave_path(), "03c3", "", "Device");  // only the vendor ID names ZWO
+    const auto found = enumerate_zwo_mounts(300, tree.roots(), no_wifi());
+    REQUIRE(found.size() == 2);
     CHECK(found[0].type == ConnectionType::Serial);
-    CHECK(found[0].port_path == by_id_port);
+    CHECK(found[0].port_path == linked.slave_path());
     CHECK(found[0].model_name == "AM5");
-    CHECK(found[0].label == "usb-ZWO_Systems_ZWO_Device_1-if00");
+    CHECK(found[0].label == kAm5ById);
+    CHECK(found[1].type == ConnectionType::Serial);
+    CHECK(found[1].port_path == raw.slave_path());
+    CHECK(found[1].model_name == "AM7");
+    CHECK(found[1].label == raw.slave_path());
+}
+
+TEST_CASE("ZWO mount scan - a raw port from another USB vendor is never opened",
+          "[zwo][telescope][unit][wrapper][scan]") {
+    alpacacore::test::PtyResponder other(answer_probe, "CH340 adapter");  // would answer the probe like a mount
+    FakeUsbSerialTree tree;
+    tree.add_linked_port("ttyACM0", other.slave_path(), "1a86", "QinHeng Electronics", "USB Serial");
+    CHECK(enumerate_zwo_mounts(300, tree.roots(), no_wifi()).empty());
+    CHECK(other.received().empty());
+}
+
+// Decision 0029 adoption (#3583): the Wi-Fi probe is its own step after the serial scan, and the list keeps serial
+// mounts first.
+TEST_CASE("ZWO mount scan - a serial mount comes back ahead of Wi-Fi and Wi-Fi is probed after the serial scan",
+          "[zwo][telescope][unit][wrapper][scan]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::Latch probing;
+    std::atomic<bool> first{true};
+    alpacacore::test::PtyResponder serial(
+        [&](const std::string& chunk) {
+            if (first.exchange(false)) probing.block();
+            return answer_as("AM7")(chunk);
+        },
+        "ZWO mount");
+    alpacacore::test::FakeMountServer wifi(answer_probe);
+    REQUIRE(wifi.ok());
+    FakeUsbSerialTree tree;
+    add_zwo_port(tree, "ttyACM0", serial, kAm5ById);
+    auto scan = std::async(std::launch::async, [&] {
+        return enumerate_zwo_mounts(5000, tree.roots(), ZwoWifiTarget{"127.0.0.1", wifi.port()});
+    });
+    const bool entered = probing.wait_entered();
+    // A Wi-Fi probe started beside the held serial probe would connect within this bound.
+    const bool wifi_early = alpacacore::test::wait_until([&] { return wifi.accepted_connections() > 0; }, 300ms);
+    probing.release();
+    REQUIRE(scan.wait_for(10s) == std::future_status::ready);
+    const auto found = scan.get();
+    REQUIRE(entered);
+    CHECK_FALSE(wifi_early);
+    REQUIRE(found.size() == 2);
+    CHECK(found[0].type == ConnectionType::Serial);
+    CHECK(found[0].model_name == "AM7");
+    CHECK(found[0].port_path == serial.slave_path());
     CHECK(found[1].type == ConnectionType::Network);
+    CHECK(found[1].model_name == "AM5");
     CHECK(found[1].host == "127.0.0.1");
     CHECK(found[1].tcp_port == wifi.port());
     CHECK(found[1].label == "WiFi AP");
+}
 
-    std::filesystem::remove(by_id.path / "usb-ZWO_Systems_ZWO_Device_1-if00");
-    found = alpacacore::vendor::zwo::enumerate_zwo_mounts(300, paths);
-    REQUIRE(found.size() == 2);
-    CHECK(found[0].port_path == (acm.path / "ttyACM1").string());
-    CHECK(found[0].label == (acm.path / "ttyACM1").string());
-    CHECK(found[1].type == ConnectionType::Network);
+TEST_CASE("ZWO mount scan - a Wi-Fi endpoint that never answers costs one probe timeout",
+          "[zwo][telescope][unit][wrapper][scan]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeMountServer silent([](const std::string&) { return std::string(); });
+    REQUIRE(silent.ok());
+    FakeUsbSerialTree tree;
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(enumerate_zwo_mounts(300, tree.roots(), ZwoWifiTarget{"127.0.0.1", silent.port()}).empty());
+    const auto took = std::chrono::steady_clock::now() - start;
+    CHECK(silent.accepted_connections() == 1);
+    CHECK(took >= 250ms);
+    CHECK(took < 1200ms);
+}
+
+// #3583: two AM5s on one host. Only one gets the shared by-id name; two Auto entries connecting at once, each
+// scanning in parallel, must still end on different ports.
+TEST_CASE("ZWO mount Auto - two wrappers connecting at once to two AM5s on one by-id name take different ports",
+          "[zwo][telescope][unit][wrapper][scan]") {
+    alpacacore::test::PtyResponder linked(answer_as("AM5"), "ZWO mount");
+    alpacacore::test::PtyResponder raw(answer_as("AM5N"), "ZWO mount");
+    FakeUsbSerialTree tree;
+    add_zwo_port(tree, "ttyACM0", linked, kAm5ById);
+    add_zwo_port(tree, "ttyACM1", raw);
+    for (int iteration = 0; iteration < 8; ++iteration) {
+        CAPTURE(iteration);
+        ZWOMountProtocolWrapper first(false, tree.roots(), no_wifi());
+        ZWOMountProtocolWrapper second(false, tree.roots(), no_wifi());
+        ConnectionInfo info;
+        info.type = ConnectionType::Auto;
+        std::barrier start(2);
+        const auto attempt = [&](ZWOMountProtocolWrapper& wrapper) {
+            start.arrive_and_wait();
+            return wrapper.connect(info);
+        };
+        auto a = std::async(std::launch::async, attempt, std::ref(first));
+        auto b = std::async(std::launch::async, attempt, std::ref(second));
+        REQUIRE(a.wait_for(std::chrono::seconds(30)) == std::future_status::ready);
+        REQUIRE(b.wait_for(std::chrono::seconds(30)) == std::future_status::ready);
+        REQUIRE(a.get());
+        REQUIRE(b.get());
+        const auto models = std::set<std::string>{first.send_command(":GVP"), second.send_command(":GVP")};
+        CHECK(models == std::set<std::string>{"AM5", "AM5N"});
+    }
 }
 
 // #2895: some firmware answers ":Td" with 0; when ":GAT" then still reads tracking on, the refusal is taken as

@@ -4565,6 +4565,17 @@ TEST_CASE("Builtin catalog - ZWO sanitize keeps the declared fields per device t
     CHECK_FALSE((*kept_ports)[0].has("secretish"));
 }
 
+#ifdef ALPACACORE_ENABLE_ZWO
+TEST_CASE("Builtin catalog - ZWO mount lists its USB serial identity", "[catalog][zwo][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto& identities = catalog.usb_serial_identities();
+    const auto identity = std::find_if(identities.begin(), identities.end(),
+                                       [](const UsbSerialIdentity& row) { return row.key == kZwoTelescopeKey; });
+    REQUIRE(identity != identities.end());
+    CHECK(identity->tokens == std::vector<std::string>{"ZWO", "03c3"});
+}
+#endif
+
 TEST_CASE("Builtin catalog - ZWO camera identity strings and selector rule", "[catalog][zwo][unit]") {
     DeviceCatalog catalog;
     register_builtin_schemas(catalog);

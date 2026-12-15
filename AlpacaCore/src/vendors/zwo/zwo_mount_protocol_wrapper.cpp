@@ -17,6 +17,7 @@
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/util/sexagesimal.h>
 #include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
@@ -40,7 +41,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <map>
@@ -315,26 +315,6 @@ std::string resolve_network_endpoint(const std::string& host, int port, sockaddr
     return "";
 }
 
-// Issue #1202: whether the scan may probe @p port. A port another connected
-// device holds is never opened. One a connected ZWO mount holds is listed at
-// its scan position without being probed (model unknown), so the order of
-// the results stays stable; connecting to it is refused by the link claim,
-// which names the holder.
-bool zwo_mount_candidate_free(const std::string& port, const std::string& name, std::vector<ZWODeviceInfo>& results) {
-    switch (util::serial_candidate_use(port, kSerialOwner)) {
-        case util::SerialCandidateUse::HeldByOther:
-            ALPACA_LOG_DEBUG("ZWO", "Auto-detect: skipping " + port + ": held by another connected device");
-            return false;
-        case util::SerialCandidateUse::HeldBySibling:
-            ALPACA_LOG_DEBUG("ZWO", "Auto-detect: listing " + port + " unprobed: a connected ZWO mount holds it");
-            results.emplace_back(ConnectionType::Serial, port, "", 4030, "", name);
-            return false;
-        case util::SerialCandidateUse::Free:
-            break;
-    }
-    return true;
-}
-
 // 8N1 raw, no flow control.
 void configure_mount_line(struct termios& tty, speed_t speed) { util::make_raw_8n1(tty, speed); }
 
@@ -448,109 +428,55 @@ std::string probe_network_mount(const std::string& host, int port, int timeout_m
 
 }  // namespace
 
-namespace {
-
-// The probe loop of the candidate overload. `results` is taken by value and returned, so this function keeps no local
-// whose cleanup only an exception could run (#2895).
-std::vector<ZWODeviceInfo> probe_candidates(const std::vector<ZWODeviceInfo>& candidates, int probe_timeout_ms,
-                                            std::vector<ZWODeviceInfo> results) {
-    for (auto candidate : candidates) {
-        if (candidate.type == ConnectionType::Serial) {
-            if (!zwo_mount_candidate_free(candidate.port_path, candidate.label, results)) continue;
-            candidate.model_name = probe_serial_mount(candidate.port_path, probe_timeout_ms);
-        } else if (candidate.type == ConnectionType::Network) {
-            candidate.model_name = probe_network_mount(candidate.host, candidate.tcp_port, probe_timeout_ms);
-        } else {
-            continue;
-        }
-        if (!candidate.model_name.empty()) results.push_back(std::move(candidate));
-    }
-    return results;
+const std::vector<std::string>& zwo_mount_usb_tokens() {
+    // "ZWO" matches the by-id name and the descriptor strings (usb-ZWO_Systems_ZWO_Device_<serial>-if00).
+    // "03c3" is ZWO's USB vendor ID. The AM5 is 03c3:4001, a cdc_acm tty: INDIGO's udev rule names it ZWO_AM5
+    // (indigo_drivers/mount_lx200/99-indigo_lx200.rules). AM3 and AM7 product IDs are not known yet; the vendor ID
+    // covers them, and ZWO's cameras, EAF and EFW share 03c3 but create no tty node. The AM5 tested reports the
+    // placeholder USB serial "123456"; if other units do too, two AM5s share one by-id name and only the raw 03c3 walk
+    // finds the second (#3583).
+    static const std::vector<std::string> tokens{"ZWO", "03c3"};
+    return tokens;
 }
 
-}  // namespace
-
-std::vector<ZWODeviceInfo> enumerate_zwo_mounts(const std::vector<ZWODeviceInfo>& candidates, int probe_timeout_ms) {
-    return probe_candidates(candidates, probe_timeout_ms, {});
-}
-
-std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms) {
-    return enumerate_zwo_mounts(probe_timeout_ms, ZwoMountScanPaths{});
-}
-
-std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const ZwoMountScanPaths& paths) {
-    // Probes own temporary links; the serial registry keeps them off connected siblings' ports.
+std::vector<ZWODeviceInfo> enumerate_zwo_mounts(int probe_timeout_ms, const catalog::AttachedDeviceRoots& roots,
+                                                const ZwoWifiTarget& wifi) {
+    // USB: the shared scan (decision 0029). Probes run concurrently, each under its own SerialLink probe claim; a
+    // port another device holds is never opened, and one a connected ZWO mount holds keeps its place unprobed.
+    const auto matches = [](const std::string&, const std::optional<util::UsbTtyDescriptor>& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, zwo_mount_usb_tokens());
+    };
+    const auto probe = [probe_timeout_ms](const std::string& port) -> std::optional<std::string> {
+        auto model = probe_serial_mount(port, probe_timeout_ms);
+        if (model.empty()) return std::nullopt;
+        return model;
+    };
     std::vector<ZWODeviceInfo> results;
-
-    // USB: scan /dev/serial/by-id for symlinks naming ZWO (e.g.
-    // usb-ZWO_Systems_ZWO_Device_123456-if00), probe each with :GVP.
-    // list_serial_by_id() and canonical()'s error_code overload below skip a
-    // stale/dangling symlink (device unplugged mid-scan) instead of aborting
-    // the auto-detect (including the WiFi fallback below).
-    const std::filesystem::path serial_by_id(paths.serial_by_id);
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            const std::string& name = sym.name;
-            if (name.find("ZWO") == std::string::npos) {
-                continue;
-            }
-            std::error_code canon_ec;
-            const std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            if (!zwo_mount_candidate_free(resolved, name, results)) continue;
-            const std::string model = probe_serial_mount(resolved, probe_timeout_ms);
-            if (!model.empty()) {
-                std::string found_msg = "Auto-detect: found ";
-                found_msg += model;
-                found_msg += " on USB ";
-                found_msg += resolved;
-                ALPACA_LOG_INFO("ZWO", found_msg);
-                results.emplace_back(ConnectionType::Serial, resolved, "", 4030, model, name);
-            }
-        }
+    for (auto& port : util::scan_serial_ports<std::string>(
+             roots, {kSerialOwner, zwo_mount_usb_tokens(), matches, "ZWO mount", probe, "ZWO"})) {
+        if (port.info) ALPACA_LOG_DEBUG("ZWO", "Auto-detect: " + *port.info + " on USB " + port.path);
+        auto label = port.by_id_name.empty() ? port.path : std::move(port.by_id_name);
+        results.emplace_back(ConnectionType::Serial, std::move(port.path), "", 4030, std::move(port.info).value_or(""),
+                             std::move(label));
     }
 
-    // Fallback when /dev/serial/by-id is unavailable or the entry does not
-    // name ZWO: probe /dev/ttyACM* directly.
-    if (results.empty()) {
-        for (int i = 0; i < 4; ++i) {
-            const std::string port = paths.acm_prefix + std::to_string(i);
-            if (!alpacacore::util::path_exists(port)) {
-                continue;
-            }
-            if (!zwo_mount_candidate_free(port, port, results)) continue;
-            const std::string model = probe_serial_mount(port, probe_timeout_ms);
-            if (!model.empty()) {
-                std::string found_msg = "Auto-detect: found ";
-                found_msg += model;
-                found_msg += " on USB ";
-                found_msg += port;
-                ALPACA_LOG_INFO("ZWO", found_msg);
-                results.emplace_back(ConnectionType::Serial, port, "", 4030, model, port);
-            }
-        }
+    // Wi-Fi, after the serial scan: the mount's hand-controller access point, reachable when this host is on it.
+    const std::string model = probe_network_mount(wifi.host, wifi.port, probe_timeout_ms);
+    if (!model.empty()) {
+        ALPACA_LOG_INFO("ZWO",
+                        "Auto-detect: found " + model + " on WiFi " + wifi.host + ":" + std::to_string(wifi.port));
+        results.emplace_back(ConnectionType::Network, "", wifi.host, wifi.port, model, "WiFi AP");
     }
-
-    // WiFi: the mount's hand-controller access point (protocol docs:
-    // IP 192.168.4.1, port 4030). Reachable when this host is on the mount AP.
-    {
-        const std::string model = probe_network_mount(paths.wifi_host, paths.wifi_port, probe_timeout_ms);
-        if (!model.empty()) {
-            const std::string endpoint = paths.wifi_host + ":" + std::to_string(paths.wifi_port);
-            ALPACA_LOG_INFO("ZWO", "Auto-detect: found " + model + " on WiFi " + endpoint);
-            results.emplace_back(ConnectionType::Network, "", paths.wifi_host, paths.wifi_port, model, "WiFi AP");
-        }
-    }
-
     return results;
 }
 
 class ZWOMountProtocolWrapper::Impl {
 public:
-    explicit Impl(bool require_identity, std::optional<std::vector<ZWODeviceInfo>> discovery_candidates,
+    explicit Impl(bool require_identity, catalog::AttachedDeviceRoots roots, ZwoWifiTarget wifi,
                   util::TcpResolver resolver, int network_connect_timeout_ms)
         : require_identity_(require_identity),
-          discovery_candidates_(std::move(discovery_candidates)),
+          roots_(std::move(roots)),
+          wifi_(std::move(wifi)),
           resolver_(std::move(resolver)),
           network_connect_timeout_ms_(network_connect_timeout_ms),
           connected_(false),
@@ -587,8 +513,7 @@ public:
             // :GVP probe and keeps connectionType=auto responsive.
             constexpr int kProbeTimeoutMs = 1500;
             const int timeout = std::min(info.response_timeout_ms, kProbeTimeoutMs);
-            const auto devices = discovery_candidates_ ? enumerate_zwo_mounts(*discovery_candidates_, timeout)
-                                                       : enumerate_zwo_mounts(timeout);
+            const auto devices = enumerate_zwo_mounts(timeout, roots_, wifi_);
             for (const auto& dev : devices) {
                 if (closing_.load()) break;
                 ConnectionInfo candidate = info;
@@ -1176,7 +1101,8 @@ private:
 private:
     mutable std::mutex mutex_;
     const bool require_identity_;
-    const std::optional<std::vector<ZWODeviceInfo>> discovery_candidates_;
+    const catalog::AttachedDeviceRoots roots_;
+    const ZwoWifiTarget wifi_;
     const util::TcpResolver resolver_;  // empty: getaddrinfo
     const int network_connect_timeout_ms_;
     bool identity_verified_ = false;
@@ -1201,10 +1127,10 @@ private:
     std::string last_connect_error_;
 };
 
-ZWOMountProtocolWrapper::ZWOMountProtocolWrapper(bool require_identity,
-                                                 std::optional<std::vector<ZWODeviceInfo>> discovery_candidates,
-                                                 util::TcpResolver resolver, int network_connect_timeout_ms)
-    : pimpl_(std::make_unique<Impl>(require_identity, std::move(discovery_candidates), std::move(resolver),
+ZWOMountProtocolWrapper::ZWOMountProtocolWrapper(bool require_identity, catalog::AttachedDeviceRoots roots,
+                                                 ZwoWifiTarget wifi, util::TcpResolver resolver,
+                                                 int network_connect_timeout_ms)
+    : pimpl_(std::make_unique<Impl>(require_identity, std::move(roots), std::move(wifi), std::move(resolver),
                                     network_connect_timeout_ms)) {}
 
 ZWOMountProtocolWrapper::~ZWOMountProtocolWrapper() = default;
