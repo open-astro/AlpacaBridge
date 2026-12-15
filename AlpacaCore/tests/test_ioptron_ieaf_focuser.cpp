@@ -12,6 +12,7 @@
 
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
@@ -712,6 +713,82 @@ TEST_CASE("iEAF Link - the wrapper keeps the loss reason until the next connect 
     REQUIRE(wrapper.link_fault() == "iEAF serial link lost (errno 5)");
     wrapper.disconnect();  // so does a disconnect
     CHECK(wrapper.link_fault().empty());
+}
+
+// Issue #3481: a getter's node check (the wrapper's link_alive(), which the driver's firmware read runs even during a
+// Connect) can find the node gone while the handshake holds the wrapper's I/O lock. Its release cannot take that
+// lock, so it logs the loss once and leaves the port to the connect, which then fails once its reply has parsed.
+// Falsified by: ioptron_ieaf_protocol_wrapper.cpp:289 connect() without its `if (link_.lost())` check (the Connect
+// returns, is_connected() reads true and the dead port stays claimed).
+TEST_CASE("iEAF Link - a node gone during the connect handshake fails the Connect and releases the port",
+          "[ioptron][focuser][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    const std::string pts = fake.slave_path();
+    alpacacore::test::Latch handshake;
+    std::atomic<bool> held{false};
+    std::atomic<int> deferred_logs{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view text) {
+        // The :DeviceInfo# reply has been read: hold the connect there, inside the wrapper's I/O lock.
+        if (text.starts_with("iEAF response: ") && !held.exchange(true)) handshake.block();
+        if (text.ends_with("(port released when the I/O lock is free)")) deferred_logs.fetch_add(1);
+    });
+    alpacacore::vendor::ioptron::IeafProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = pts;
+    std::string message;
+    auto connecting = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { (void)wrapper.connect(config); }, &message);
+    });
+    REQUIRE(handshake.wait_entered());
+
+    fake.unplug();
+    // The kernel removes the pty node once the last reference to its master is gone: the node check that finds it
+    // gone latches the loss, and the held handshake keeps the port.
+    REQUIRE(wait_until([&] { return !wrapper.link_alive(); }, milliseconds(2000)));
+    CHECK_FALSE(wrapper.link_alive());  // a later check finds the I/O lock still held and logs nothing more
+    CHECK(deferred_logs.load() == 1);
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));
+    handshake.release();
+
+    CHECK(connecting.get() == kNotConnected);
+    CHECK(message == "iEAF handshake lost the port: " + alpacacore::util::serial_link_unplugged_text());
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+}
+
+// Issue #3481: the node check's release is noexcept and runs from a Connected getter. A throw inside it (here the
+// log sink, on the "link lost" line, before the port is released) is swallowed: the loss is already latched in the
+// link, so Connected reads false, and the next check that finds the I/O lock free releases the port.
+// Falsified by: ioptron_ieaf_protocol_wrapper.cpp:333 link_alive() releasing only on the call that latched
+// (`if (first)`: the second check leaves the dead port claimed).
+TEST_CASE("iEAF Link - a release that throws keeps the loss latched and the next check releases the port",
+          "[ioptron][focuser][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    const std::string pts = fake.slave_path();
+    alpacacore::vendor::ioptron::IeafProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = pts;
+    wrapper.connect(config);
+    REQUIRE(wrapper.link_alive());
+    std::atomic<int> thrown{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view text) {
+        if (text.starts_with("iEAF link lost on ") && thrown.fetch_add(1) == 0) {
+            throw std::runtime_error("log sink failure");
+        }
+    });
+
+    fake.unplug();
+    // The check that finds the node gone latches the loss; its release throws before it closes the port.
+    REQUIRE(wait_until([&] { return !wrapper.link_alive(); }, milliseconds(2000)));
+    CHECK(thrown.load() == 1);
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+
+    CHECK_FALSE(wrapper.link_alive());  // this check releases it
+    CHECK(thrown.load() == 2);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
 }
 
 // #2204: a focuser speaking :DeviceInfo# connects whatever its code; only a code naming another product is refused.

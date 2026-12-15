@@ -16,6 +16,7 @@
 #include <alpacacore/filterwheel_driver.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -63,5 +64,10 @@ std::unique_ptr<FilterWheelDriver> create_iefw_filterwheel_by_index(int device_n
 /// Test seam: reads and clears the wheel's loss stamp (decision 0009 rule 3); nullopt when no loss was stamped.
 /// `driver` must come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_iefw_link_lost_at_for_testing(FilterWheelDriver& driver);
+
+/// Test seam (issue #3481): @p hook runs inside set_position(), on the calling thread, after its unlocked connection
+/// check (the node check) and before the re-check under the driver's state lock, so a case can lose the link in that
+/// window. Null clears it. Set it before the move it is for, with no move in flight; `driver` as above.
+void set_iefw_move_check_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
 
 }  // namespace alpacacore::vendor::ioptron

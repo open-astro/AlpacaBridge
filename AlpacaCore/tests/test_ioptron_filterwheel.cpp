@@ -15,7 +15,9 @@
 #include <alpacacore/util/auto_detect.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/serial_io.h>
+#include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
 #include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
@@ -547,6 +549,30 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a move racing a Disconnect is NotC
     }
 }
 
+// Issue #2553, without the timing: the move-check seam runs the Disconnect in the window between the move's
+// unlocked connection check and its re-check under mutex_, so the re-check always meets the cleared flag and slot
+// count (the storm above reaches that window only when its sleeps order the lock queue that way).
+// Falsified by: ioptron_filterwheel_driver.cpp:382 ensure_connected_locked() without its connected_ check (the move
+// reads the cleared slot count and throws InvalidValue "Filter position out of range").
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a Disconnect between a move's two connection checks is NotConnected",
+          "[ioptron][filterwheel][unit]") {
+    ConnectedIefw wheel;
+    REQUIRE(wheel.driver->get_connected());
+    int hooks = 0;
+    alpacacore::vendor::ioptron::set_iefw_move_check_hook_for_testing(*wheel.driver, [&] {
+        ++hooks;
+        wheel.driver->set_connected(false);  // no driver lock is held at the seam
+    });
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { wheel.driver->set_position(1); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::NotConnected));
+    CHECK(message == "Filter wheel not connected");
+    CHECK(hooks == 1);
+    alpacacore::vendor::ioptron::set_iefw_move_check_hook_for_testing(*wheel.driver, nullptr);
+    CHECK_FALSE(wheel.driver->get_connected());
+    CHECK(wheel.fake.count(":WM") == 0);
+}
+
 // Since #1723 the unplugged :WM write also loses the link, so the read after it is refused twice over: by the
 // connection check before the cache, and by the invalidate in set_position()'s outer catch. The invalidate alone
 // now guards a write that fails with the link up, exercised with a substituted descriptor in the failed-move test.
@@ -1052,6 +1078,110 @@ TEST_CASE("iEFW Link - the wrapper keeps the loss reason until the next connect 
     REQUIRE(wrapper.link_fault() == kLostReason);
     wrapper.disconnect();  // so does a disconnect
     CHECK(wrapper.link_fault().empty());
+}
+
+// Issue #3481: a getter's node check (the wrapper's link_alive(), which the driver's firmware read runs even during a
+// Connect) can find the node gone while the handshake holds the wrapper's I/O lock. Its release cannot take that
+// lock, so the connect itself must fail once its reply has parsed, rather than publish a wheel that is gone.
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp:304 connect() without its `if (link_.lost())` check (the Connect
+// returns, is_connected() reads true and the dead port stays claimed).
+TEST_CASE("iEFW Link - a node gone during the connect handshake fails the Connect and releases the port",
+          "[ioptron][filterwheel][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    const std::string pts = fake.slave_path();
+    alpacacore::test::Latch handshake;
+    std::atomic<bool> held{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view text) {
+        // The :DeviceInfo# reply has been read: hold the connect there, inside the wrapper's I/O lock.
+        if (text.starts_with("iEFW response: ") && !held.exchange(true)) handshake.block();
+    });
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = pts;
+    std::string message;
+    auto connecting = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { (void)wrapper.connect(config); }, &message);
+    });
+    REQUIRE(handshake.wait_entered());
+
+    fake.unplug();
+    // The kernel removes the pty node once the last reference to its master is gone: the node check that finds it
+    // gone latches the loss, and the held handshake keeps the port.
+    REQUIRE(wait_until([&] { return !wrapper.link_alive(); }, milliseconds(2000)));
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));
+    handshake.release();
+
+    CHECK(connecting.get() == kNotConnected);
+    CHECK(message == alpacacore::util::serial_link_unplugged_text());
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+}
+
+// Issue #3481: the node check's release is noexcept and runs from a Connected getter. A throw inside it (here the
+// log sink, on the "link lost" line, before the port is released) is swallowed: the loss is already latched in the
+// link, so Connected reads false, and the next check that finds the I/O lock free releases the port.
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp:335 link_alive() releasing only on the call whose
+// link_.note_unplugged() latched (`if (first) lose_unplugged_link();`: the second check leaves the dead port claimed).
+TEST_CASE("iEFW Link - a release that throws keeps the loss latched and the next check releases the port",
+          "[ioptron][filterwheel][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    const std::string pts = fake.slave_path();
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = pts;
+    wrapper.connect(config);
+    REQUIRE(wrapper.link_alive());
+    std::atomic<int> thrown{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view text) {
+        if (text.starts_with("iEFW link lost on ") && thrown.fetch_add(1) == 0) {
+            throw std::runtime_error("log sink failure");
+        }
+    });
+
+    fake.unplug();
+    // The check that finds the node gone latches the loss; its release throws before it closes the port.
+    REQUIRE(wait_until([&] { return !wrapper.link_alive(); }, milliseconds(2000)));
+    CHECK(thrown.load() == 1);
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+
+    CHECK_FALSE(wrapper.link_alive());  // this check releases it
+    CHECK(thrown.load() == 2);
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK(wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+}
+
+// Issue #3481: set_position() runs the node check unlocked, then re-reads the latched verdict under mutex_. A loss
+// latched in between (another caller's node check) is NotConnected, as a loss before the move is, never the
+// out-of-range InvalidValue that the slot count still in place would give.
+// Falsified by: ioptron_filterwheel_driver.cpp:385 ensure_connected_locked() without its link_verdict_alive() check
+// (the move to slot 7 of 5 throws InvalidValue "Filter position out of range").
+TEST_CASE("iEFW Link - a pull between a move's two connection checks is NotConnected and not out of range",
+          "[ioptron][filterwheel][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeTaskClock clock;  // before the driver, which reads it
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    const std::string pts = fake.slave_path();
+    auto driver = alpacacore::vendor::ioptron::create_iefw_filterwheel(0, pts, "iefw15", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    int hooks = 0;
+    alpacacore::vendor::ioptron::set_iefw_move_check_hook_for_testing(*driver, [&] {
+        ++hooks;
+        fake.unplug();
+        // Another caller's node check latches the loss in the window (once the kernel has removed the node).
+        REQUIRE(wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+    });
+
+    CHECK(alpaca_what_of([&] { driver->set_position(7); }) == kLostCall);
+    CHECK(hooks == 1);
+    alpacacore::vendor::ioptron::set_iefw_move_check_hook_for_testing(*driver, nullptr);
+    require_alpaca_error([&] { driver->set_position(7); }, kNotConnected);
+    CHECK(fake.count(":WM") == 0);
+    REQUIRE_NOTHROW(driver->set_connected(false));
 }
 
 // Decision 0009 rule 1: a latched fault refuses writes as well as reads. A wheel that does not answer :WP# would
