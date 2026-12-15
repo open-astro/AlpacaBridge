@@ -64,6 +64,8 @@
 #endif
 #ifdef ALPACACORE_ENABLE_ONSTEP
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
+
+#include "onstep_read_slice.h"
 #endif
 
 namespace {
@@ -753,6 +755,7 @@ TEST_CASE("OnStep mount - a TCP hangup while a command waits for its reply reads
 // a blind command, inside the 200 ms TCP read slice, stays and answers "Next" with "11")
 TEST_CASE("OnStep mount - a blind-command drain waits one read slice for a stray ack",
           "[onstep][network][serial_read][issue1644]") {
+    const alpacacore::test::ProductionOnStepReadSlice production_slice;  // the case times the 200 ms TCP slice
     alpacacore::test::FakeMountServer server([](const std::string& chunk) {
         if (chunk.rfind(":Blind", 0) == 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(120));
@@ -820,6 +823,7 @@ TEST_CASE("OnStep mount - a read that does not require the '#' ends at the '#'",
 // 300 ms and the late '#' answers "Next")
 TEST_CASE("OnStep mount - a '#' that arrives within one read slice after the timeout ends its own reply",
           "[onstep][network][serial_read][issue1644]") {
+    const alpacacore::test::ProductionOnStepReadSlice production_slice;  // the case times the 200 ms TCP slice
     alpacacore::test::FakeMountServer server(late_hash_reply);
     REQUIRE(server.ok());
     alpacacore::vendor::onstep::OnStepProtocolWrapper wrapper;  // a link of its own, outside the registry (#2223)

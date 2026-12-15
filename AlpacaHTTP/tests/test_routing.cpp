@@ -4222,6 +4222,42 @@ int main() {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+    {
+        // case: conditions safetymonitor sources, limits, ages and hold-off survive the config round-trip (issue #3631)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "conditions"},
+                                           {"deviceType", "safetymonitor"},
+                                           {"deviceNumber", 9962},
+                                           {"weatherDevice", 2},
+                                           {"cloudDevice", 3},
+                                           {"maxCloudCover", 40.0},
+                                           {"maxWindSpeed", 8.0},
+                                           {"maxWindGust", 12.0},
+                                           {"maxHumidity", 90.0},
+                                           {"holdOffMinutes", 20},
+                                           {"maxWeatherAgeMinutes", 45},
+                                           {"maxCloudAgeMinutes", 10},
+                                           {"pollIntervalSeconds", 20}},
+                                          "SafetyMonitor", 9962);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("weatherDevice", -9) == 2);
+        EXPECT(cfg.value("cloudDevice", -9) == 3);
+        EXPECT(cfg.value("maxCloudCover", -1.0) == 40.0);
+        EXPECT(cfg.value("maxWindSpeed", -1.0) == 8.0);
+        EXPECT(cfg.value("maxWindGust", -1.0) == 12.0);
+        EXPECT(cfg.value("maxHumidity", -1.0) == 90.0);
+        EXPECT(cfg.value("holdOffMinutes", -1) == 20);
+        EXPECT(cfg.value("maxWeatherAgeMinutes", -1) == 45);
+        EXPECT(cfg.value("maxCloudAgeMinutes", -1) == 10);
+        EXPECT(cfg.value("pollIntervalSeconds", -1) == 20);
+        const auto safe = route_request(router, "GET", "/api/v1/safetymonitor/9962/issafe");
+        EXPECT(safe.status_code() == 200);
+        EXPECT(nlohmann::json::parse(safe.body(), nullptr, false).value("ErrorNumber", 0) == 0x407);  // NotConnected
+        remove_device(router, "conditions", "safetymonitor", 9962);
+    }
+#endif
+
 #ifdef ALPACACORE_ENABLE_QHY
     {
         // qhy / camera — cameraId is a STRING for QHY (char[32] ids).
@@ -10126,8 +10162,8 @@ int main() {
     // fixture tests/fixtures/devicecatalog.json (a fixture change is a
     // deliberate commit). The catalog under test holds the built-in Altair, Astroasis
     // and the Bisque, Celestron, Gemini, gphoto, Jackery, OnStep, Player One, SkyWatcher (open-astro#744), QHY, SVBONY,
-    // SynScan, ToupTek, WandererAstro, WeeWX, OpenWeather, remotealpaca and ZWO descriptors plus the "zzz" test
-    // descriptor, schema only, so its `available` is false.
+    // SynScan, ToupTek, WandererAstro, WeeWX, OpenWeather, conditions, remotealpaca and ZWO descriptors plus the "zzz"
+    // test descriptor, schema only, so its `available` is false.
     {
         alpacahttp::Router router;
         alpacahttp::test_catalog::add_schema(router.catalog());
@@ -10137,7 +10173,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 66);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 67);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
@@ -10304,6 +10340,13 @@ int main() {
             }
             if (entry.value("vendor", "") == "openweather") {
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
+                entry["available"] = true;
+#else
+                entry["available"] = false;
+#endif
+            }
+            if (entry.value("vendor", "") == "conditions") {
+#ifdef ALPACACORE_ENABLE_CONDITIONS
                 entry["available"] = true;
 #else
                 entry["available"] = false;
@@ -12643,6 +12686,7 @@ int main() {
         class AsyncSwitchStub final : public route_table_stubs::SwitchStub {
         public:
             using SwitchStub::SwitchStub;
+            bool get_connected() const override { return true; }
             int get_max_switch() const override { return 1; }
             bool get_can_async(int id) const override {
                 if (id < 0 || id >= get_max_switch()) {
@@ -12683,8 +12727,9 @@ int main() {
             EXPECT(real_json.value("ErrorNumber", -1) == 0);
         }
 
-        // A switch has no cancel member: both verbs answer NotImplemented even
-        // when the switch is async-capable, never a success that cancelled nothing.
+        // A switch that does not override cancel_async(): both verbs answer
+        // NotImplemented even when the switch is async-capable, never a success
+        // that cancelled nothing.
         for (const std::string verb : {"GET", "PUT"}) {
             const auto [status, json] = body_of(verb, "/api/v1/switch/" + n + "/cancelasync?Id=0");
             EXPECT(status == 200);
@@ -12699,6 +12744,42 @@ int main() {
         registry.unregister_device(alpacacore::DeviceType::ObservingConditions, kSchemaDevice);
         registry.unregister_device(alpacacore::DeviceType::Telescope, kSchemaDevice);
         registry.unregister_device(alpacacore::DeviceType::Switch, kSchemaDevice);
+    }
+
+    {
+        // case: PUT switch cancelasync reaches the driver's cancel_async, a GET cancels nothing
+        constexpr int kCancelDevice = 9583;
+        class CancellingSwitchStub final : public route_table_stubs::SwitchStub {
+        public:
+            using SwitchStub::SwitchStub;
+            int get_max_switch() const override { return 2; }
+            void cancel_async(int id) override { cancelled.push_back(id); }
+            std::vector<int> cancelled;
+        };
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        auto cancelling = std::make_shared<CancellingSwitchStub>(kCancelDevice);
+        EXPECT(registry.register_device(cancelling));
+        alpacahttp::Router router;
+        const std::string path = "/api/v1/switch/" + std::to_string(kCancelDevice) + "/cancelasync";
+        const auto put = route_request(router, "PUT", path, "Id=1&ClientID=1");
+        EXPECT(put.status_code() == 200);
+        const auto put_json = nlohmann::json::parse(put.body(), nullptr, false);
+        EXPECT(!put_json.is_discarded() && put_json.value("ErrorNumber", -1) == 0);
+        EXPECT((cancelling->cancelled == std::vector<int>{1}));
+        // The spec defines CancelAsync as a PUT: this server's GET answers without calling the driver.
+        const auto get = route_request(router, "GET", path + "?Id=1", "");
+        const auto get_json = nlohmann::json::parse(get.body(), nullptr, false);
+        EXPECT(!get_json.is_discarded() && get_json.value("ErrorNumber", -1) == 0x400);
+        EXPECT(cancelling->cancelled.size() == 1);
+        registry.unregister_device(alpacacore::DeviceType::Switch, kCancelDevice);
+
+        // The default member of a switch with no asynchronous control checks the connection first: NotConnected.
+        auto idle = std::make_shared<route_table_stubs::SwitchStub>(kCancelDevice);
+        EXPECT(registry.register_device(idle));
+        const auto disconnected = route_request(router, "PUT", path, "Id=0&ClientID=1");
+        const auto disconnected_json = nlohmann::json::parse(disconnected.body(), nullptr, false);
+        EXPECT(!disconnected_json.is_discarded() && disconnected_json.value("ErrorNumber", -1) == 0x407);
+        registry.unregister_device(alpacacore::DeviceType::Switch, kCancelDevice);
     }
 
     {

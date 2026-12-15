@@ -49,16 +49,6 @@ namespace gemini = alpacacore::vendor::gemini;
 // More than the wrapper's 32-byte reply cap, and more than the probe's 5-byte read, with no '#'.
 const std::string kOverflowReply(40, 'x');
 
-// Points enumerate_gemini_ports() at a fake tree for the case, and back at the real paths after.
-struct FocuserScanRoots {
-    explicit FocuserScanRoots(const alpacacore::test::FakeUsbSerialTree& tree) {
-        gemini::set_gemini_focuser_scan_hooks_for_testing({tree.roots()});
-    }
-    ~FocuserScanRoots() { gemini::set_gemini_focuser_scan_hooks_for_testing({}); }
-    FocuserScanRoots(const FocuserScanRoots&) = delete;
-    FocuserScanRoots& operator=(const FocuserScanRoots&) = delete;
-};
-
 // The message and code @p fn throws (code 0 when it returns).
 std::pair<int, std::string> error_of(const std::function<void()>& fn) {
     try {
@@ -976,6 +966,7 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     alpacacore::test::FakeGeminiFocuser other;          // another kind of device holds it
     alpacacore::test::FakeGeminiFocuser pulled;         // unplugged while the probe waits for the boot
     alpacacore::test::FakeGeminiFocuser not_candidate;  // a raw node with no USB descriptor
+    alpacacore::test::FakeGeminiFocuser other_vendor;
     garbage.set_reply_override(":03#", "F0#");
     found_raw.set_reply_override(":03#", "F12345#");  // The probe parses only its first five bytes.
     struct termios before_probe {};
@@ -994,11 +985,11 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     tree.add_linked_port("ttyUSB0", found_raw.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB1", found_by_id.slave_path(), "1a86", "", "USB Serial");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
-    alpacacore::test::FakeGeminiFocuser final_raw;
-    alpacacore::test::FakeGeminiFocuser beyond_raw;
-    tree.add_linked_port("ttyUSB9", final_raw.slave_path(), "1a86", "", "USB Serial");
-    tree.add_linked_port("ttyUSB10", beyond_raw.slave_path(), "1a86", "", "USB Serial");
-    FocuserScanRoots roots(tree);
+    tree.add_linked_port("ttyACM1", other_vendor.slave_path(), "2341", "Arduino", "Mega 2560");
+    alpacacore::test::FakeGeminiFocuser raw_nine;
+    alpacacore::test::FakeGeminiFocuser raw_ten;
+    tree.add_linked_port("ttyUSB9", raw_nine.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB10", raw_ten.slave_path(), "1a86", "", "USB Serial");
 
     gemini::GeminiProtocolWrapper holder;
     gemini::ConnectionConfig config;
@@ -1032,21 +1023,30 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     using Clock = std::chrono::steady_clock;
     std::atomic<Clock::time_point> first_probe{};
     found_by_id.before_reply_to(":03#", [&] { first_probe.store(Clock::now()); });
+    std::atomic<bool> wrong_tag{false};
+    std::atomic<int> logged_devices{0};
     std::atomic<bool> probed_dangling{false};
     alpacacore::test::CaseLogSink sink(
-        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel, std::string_view message) {
+        alpacacore::logging::LogLevel::Info,
+        [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
+            if (message.starts_with("Found ")) {
+                if (tag != "Gemini") wrong_tag = true;
+                ++logged_devices;
+            }
             if (message.starts_with("Probing ") && message.find("USB_Serial_B") != std::string_view::npos) {
                 probed_dangling.store(true);
             }
         });
     const auto scan_started = Clock::now();
-    const auto ports = gemini::enumerate_gemini_ports();
+    const auto ports = gemini::enumerate_gemini_ports(tree.roots());
     send_old_firmware.join();
     pull.join();
 
+    CHECK_FALSE(wrong_tag.load());
+    CHECK(logged_devices.load() == 4);
     CHECK_FALSE(probed_dangling.load());
     REQUIRE(old_firmware_queued.load());
-    REQUIRE(ports.size() == 4);
+    REQUIRE(ports.size() == 5);
     CHECK(ports[0].port_path == found_by_id.slave_path());
     CHECK(ports[0].device_id == "usb-1a86_USB_Serial_A-if00-port0");
     CHECK(ports[0].firmware_version == 311);
@@ -1055,8 +1055,9 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     CHECK(ports[2].port_path == found_raw.slave_path());
     CHECK(ports[2].device_id.empty());
     CHECK(ports[2].firmware_version == 1234);
-    CHECK(ports[3].port_path == final_raw.slave_path());
-    CHECK(beyond_raw.count(":03#") == 0);
+    CHECK(ports[3].port_path == raw_nine.slave_path());
+    CHECK(ports[4].port_path == raw_ten.slave_path());
+    CHECK(raw_ten.count(":03#") == 1);
     struct termios after_probe {};
     REQUIRE(tcgetattr(found_raw.keepalive_fd(), &after_probe) == 0);
     CHECK((after_probe.c_cflag & HUPCL) == 0);
@@ -1067,6 +1068,7 @@ TEST_CASE("Gemini focuser scan - by-id and raw nodes in order, a held port count
     CHECK(sibling.count(":03#") == 1);      // the holder's own handshake only
     CHECK(other.count(":03#") == 0);
     CHECK(not_candidate.count(":03#") == 0);
+    CHECK(other_vendor.count(":03#") == 0);
     CHECK(found_raw.count(":03#") == 1);  // not through its FTDI-named by-id link
     holder.disconnect();
 }
@@ -1088,8 +1090,7 @@ TEST_CASE("Gemini focuser scan - retains a live probe after 42 held ports", "[ge
 
     alpacacore::test::FakeGeminiFocuser probe;
     tree.add_by_id_link("usb-1a86_USB_Serial_probe", probe.slave_path());
-    FocuserScanRoots roots(tree);
-    const auto ports = gemini::enumerate_gemini_ports();
+    const auto ports = gemini::enumerate_gemini_ports(tree.roots());
 
     REQUIRE(ports.size() == held_ports.size() + 1);
     for (std::size_t i = 0; i < held_ports.size(); ++i) {
@@ -1104,18 +1105,17 @@ TEST_CASE("Gemini focuser scan - retains a live probe after 42 held ports", "[ge
 TEST_CASE("Gemini focuser auto-detect - resolves the focuser at its index, refuses none and an index past the scan",
           "[gemini][focuser][unit][fake][scan]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    FocuserScanRoots roots(tree);
-    const auto none = error_of([] { (void)gemini::resolve_gemini_focuser_by_index(0); });
+    const auto none = error_of([&] { (void)gemini::resolve_gemini_focuser_by_index(0, tree.roots()); });
     CHECK(none.first == alpacacore::AlpacaError::NotConnected);
     CHECK(none.second == alpacacore::util::serial_auto_detect_failed_message("Gemini/MyFocuserPro2 focuser"));
 
     alpacacore::test::FakeGeminiFocuser fake;
     tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", fake.slave_path());
-    const auto past = error_of([] { (void)gemini::resolve_gemini_focuser_by_index(1); });
+    const auto past = error_of([&] { (void)gemini::resolve_gemini_focuser_by_index(1, tree.roots()); });
     CHECK(past.first == alpacacore::AlpacaError::InvalidValue);
     CHECK(past.second == "Focuser index 1 out of range (detected 1)");
 
-    const auto config = gemini::resolve_gemini_focuser_by_index(0);
+    const auto config = gemini::resolve_gemini_focuser_by_index(0, tree.roots());
     CHECK(config.serial_port == fake.slave_path());
     CHECK(config.type == gemini::ConnectionType::Serial);
 }

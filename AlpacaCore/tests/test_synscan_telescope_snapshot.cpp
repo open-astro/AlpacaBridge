@@ -1846,7 +1846,7 @@ TEST_CASE("SynScan Link - a Tracking write waiting its turn when the cable is pu
 
 // Over TCP (SynScan Wi-Fi) a peer hangup is positive evidence that the transport is gone, as a pulled cable is over
 // serial (decision 0009 rule 2a, #2718): the exchange in flight answers NotConnected and Connected reads false at once.
-// Falsified by: synscan_protocol_wrapper.cpp throw_link_lost() failing the link over serial only (the exchange answers
+// Falsified by: synscan_protocol_wrapper.cpp read_reply() failing the link over serial only (the exchange answers
 // DriverException and Connected stays true)
 TEST_CASE("SynScan Link - over TCP a hangup is a lost link at once", "[synscan][telescope][unit][fake][link-lost]") {
     TcpRig rig(3000);
@@ -2164,4 +2164,80 @@ TEST_CASE("SynScan motionsafety reports no raw motion filter while raw motion co
           "\"driver_limits\":false}");
     CHECK(rig.fake().st->transactions.load() == sent);
     driver->set_connected(false);
+}
+
+TEST_CASE("SynScan snapshot - a keypad slew blocks a pulse even beside a jog on the other axis",
+          "[synscan][telescope][snapshot][landing]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    driver.move_axis(1, 1.0);
+    rig.fake().st->slewing = true;
+    const int before = rig.fake().st->l_count.load();
+    require_alpaca_error([&] { driver.pulse_guide(2, 100); }, err::InvalidOperation);
+    CHECK(rig.fake().st->l_count.load() == before + 1);
+    driver.move_axis(1, 0.0);
+}
+
+TEST_CASE("SynScan snapshot - a lost landing measurement ends the GOTO before waiting for an active poll",
+          "[synscan][telescope][snapshot][landing]") {
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    auto& clock = rig.clock();
+    clock.set_sleeps_advance(true);
+    int result = 0;
+    // Keep a probe inside its sample so a hunt would have to wait for the probe to finish.
+    sc::set_status_poll_after_sample_hook_for_testing(driver, [&] {
+        rig.fake().handset->unplug_on([st = rig.fake().st, reads = -1](const std::string& command) mutable {
+            if (command.starts_with('r')) reads = 0;
+            if (reads >= 0 && command == "L") st->slewing = ++reads == 1;
+            return reads >= 2 && command == "e";  // pull the cable during the position read after the stop
+        });
+        result = alpacacore::test::error_code_of([&] { driver.slew_to_coordinates(5.5, 20.0); });
+    });
+    const auto start = clock.now();
+    rig.poll_now();
+    sc::set_status_poll_after_sample_hook_for_testing(driver, nullptr);
+    REQUIRE(rig.fake().handset->unplugged());
+    CHECK(result == err::NotConnected);
+    CHECK(clock.now() - start == milliseconds(250));  // just the interval between moving and stopped
+    check_lost(driver);
+}
+
+TEST_CASE("SynScan snapshot - an overtaken GOTO cannot publish its stopped reply ahead of the new owner",
+          "[synscan][telescope][snapshot][landing]") {
+    alpacacore::test::Latch status, stop;
+    SerialRig rig;
+    ReleasePort release_port{rig.driver()};
+    auto& driver = rig.driver();
+    connect_serial(rig);
+    rig.clock().set_sleeps_advance(true);
+    rig.fake().handset->unplug_on([&status, armed = false](const std::string& command) mutable {
+        if (command.starts_with('r')) armed = true;
+        if (armed && command == "L") status.block();
+        return false;
+    });
+    auto slew = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { driver.slew_to_coordinates(5.5, 20.0); });
+    });
+    REQUIRE(status.wait_entered());
+    sc::set_wire_turn_wait_hook_for_testing(driver, [&] { stop.block(); });
+    auto newer = std::async(std::launch::async, [&] { driver.move_axis(1, 0.0); });
+    const bool queued = stop.wait_entered();
+    status.release();
+    rig.clock().advance(seconds(9));  // look past the GOTO start hold
+    const bool ended = slew.wait_for(kSettle) == std::future_status::ready;
+    bool slewing = false;
+    const int code = alpacacore::test::error_code_of([&] { slewing = driver.get_slewing(); });
+    stop.release();
+    newer.get();
+    sc::set_wire_turn_wait_hook_for_testing(driver, nullptr);
+    REQUIRE(queued);
+    REQUIRE(ended);
+    CHECK(slew.get() == err::InvalidOperation);
+    CHECK(code == 0);
+    CHECK(slewing);
 }

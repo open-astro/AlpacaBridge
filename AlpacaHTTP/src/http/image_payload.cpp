@@ -263,25 +263,21 @@ void build_image_bytes_payload(const alpacacore::ImageArray& image, const ImageB
         });
     };
 
+    // No clamp: choose_image_bytes_format() picked a type that holds the smallest and the largest value of this image.
     switch (format.transmission_element_type) {
         case kImageTypeByte:
-            pack_pixels([](char* output, std::int32_t value) {
-                output[0] = static_cast<char>(static_cast<std::uint8_t>(
-                    std::clamp<std::int32_t>(value, 0, std::numeric_limits<std::uint8_t>::max())));
-            });
+            pack_pixels([](char* output, std::int32_t value) { output[0] = static_cast<char>(value); });
             break;
         case kImageTypeUInt16:
             pack_pixels([](char* output, std::int32_t value) {
-                const auto packed = static_cast<std::uint16_t>(
-                    std::clamp<std::int32_t>(value, 0, std::numeric_limits<std::uint16_t>::max()));
+                const auto packed = static_cast<std::uint16_t>(value);
                 output[0] = static_cast<char>(packed & 0xFF);
                 output[1] = static_cast<char>((packed >> 8) & 0xFF);
             });
             break;
         case kImageTypeInt16:
             pack_pixels([](char* output, std::int32_t value) {
-                const auto packed = static_cast<std::uint16_t>(std::clamp<std::int32_t>(
-                    value, std::numeric_limits<std::int16_t>::min(), std::numeric_limits<std::int16_t>::max()));
+                const auto packed = static_cast<std::uint16_t>(value);
                 output[0] = static_cast<char>(packed & 0xFF);
                 output[1] = static_cast<char>((packed >> 8) & 0xFF);
             });

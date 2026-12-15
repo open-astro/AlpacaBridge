@@ -545,11 +545,11 @@ private:
     // Leaf lock, taken by nothing else and never held across a driver call.
     // mutable so the accessor can stay const.
     mutable std::mutex connect_error_mutex_;
-    std::string last_connect_error_;  // under connect_error_mutex_
-    std::string connecting_error_;    // under connect_error_mutex_
+    std::string last_connect_error_;                               // under connect_error_mutex_
+    std::string connecting_error_;                                 // under connect_error_mutex_
     std::chrono::steady_clock::time_point connecting_error_at_{};  // under connect_error_mutex_: when it was set
     std::function<std::chrono::steady_clock::time_point()> connecting_error_now_;  // under connect_error_mutex_
-    std::uint64_t request_seq_ = 0;   // under connect_error_mutex_
+    std::uint64_t request_seq_ = 0;                                                // under connect_error_mutex_
     std::thread connection_thread_;
     std::function<std::thread(std::function<void()>)> spawn_;  // test seam; guarded by connection_mutex_
 };

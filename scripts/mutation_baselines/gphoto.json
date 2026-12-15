@@ -296,22 +296,6 @@
     "reason": "exactly -273.15f cannot come from an unsigned SHORT tag or libraw's default"
   },
   {
-    "file": "AlpacaCore/src/vendors/gphoto/gphoto_catalog.cpp",
-    "at": 36,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(factory));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails the builtin catalog availability case (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gphoto/gphoto_schema.cpp",
-    "at": 28,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails the builtin schema case (#2959)"
-  },
-  {
     "file": "AlpacaCore/src/vendors/gphoto/gphoto_sdk_wrapper.cpp",
     "at": 42,
     "mutator": "cxx_eq_to_ne",

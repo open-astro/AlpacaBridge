@@ -12,11 +12,11 @@
 
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/vendor/ioptron/ioptron_iefw_protocol_wrapper.h>
 #include <errno.h>
 #include <termios.h>
@@ -26,9 +26,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <mutex>
-#include <set>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -137,110 +136,22 @@ bool probe_iefw_port(const std::string& port_path, IefwDeviceInfo& info) {
     return false;
 }
 
-namespace {
-// Raw /dev/ttyUSBn nodes have no by-id name to filter on; restrict the
-// fallback to Prolific PL2303-class adapters. The iOptron mount and the
-// iEAF/iAFS focusers enumerate the same way; the :DeviceInfo# model code
-// is what tells an iEFW apart from them.
-bool raw_port_looks_like_iefw_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, iefw_usb_tokens());
-}
-}  // namespace
-
 std::vector<IefwPortInfo> enumerate_iefw_ports(const catalog::AttachedDeviceRoots& roots) {
+    const auto raw = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, iefw_usb_tokens());
+    };
+    const auto probe = [](const std::string& path) -> std::optional<IefwDeviceInfo> {
+        IefwDeviceInfo info;
+        if (!probe_iefw_port(path, info)) return std::nullopt;
+        ALPACA_LOG_DEBUG("iOptron", "Found " + iefw_model_name(info.model) + " on " + path + " (firmware " +
+                                        std::to_string(info.firmware) + ")");
+        return info;
+    };
     std::vector<IefwPortInfo> results;
-
-    std::set<std::string> probed;
-
-    struct Candidate {
-        std::string path;
-        std::string name;      // by-id symlink name, empty for raw nodes
-        bool sibling = false;  // a connected iOptron filter wheel holds it: count it, never open it
-    };
-    std::vector<Candidate> candidates;
-    // A port another connected device holds is never opened. One a connected
-    // wheel holds keeps its place in the list (no probe, identity unknown), so
-    // "wheel index 1" stays the same unit while index 0 is connected; the
-    // driver that picks it is then refused by its link claim, which names the holder.
-    auto add_candidate = [&candidates](const std::string& path, const std::string& name) {
-        switch (util::serial_candidate_use(path, kSerialOwner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                ALPACA_LOG_DEBUG("iOptron", "iEFW scan skipped " + path + ": another connected device holds it");
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                candidates.push_back({path, name, true});
-                return;
-            case util::SerialCandidateUse::Free:
-                candidates.push_back({path, name, false});
-                return;
-        }
-    };
-
-    if (alpacacore::util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(roots.serial_by_id)) {
-            const std::string& name = sym.name;
-            bool is_candidate =
-                (name.find("Prolific") != std::string::npos) || (name.find("PL2303") != std::string::npos) ||
-                (name.find("067b") != std::string::npos) || (name.find("USB-Serial") != std::string::npos) ||
-                (name.find("USB_Serial") != std::string::npos);
-            if (!is_candidate) continue;
-
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            probed.insert(resolved);
-            add_candidate(resolved, name);
-        }
+    for (auto& port : util::scan_serial_ports<IefwDeviceInfo>(
+             roots, {kSerialOwner, iefw_usb_tokens(), raw, "iEFW", probe, "iOptron"})) {
+        results.push_back({std::move(port.path), std::move(port.by_id_name), port.info.value_or(IefwDeviceInfo{})});
     }
-
-    // Always also probe raw /dev/ttyUSB* nodes: generic Prolific adapters with
-    // no per-device serial number collide in udev's by-id naming.
-    for (int i = 0; i < 10; ++i) {
-        const std::filesystem::path port = roots.dev / ("ttyUSB" + std::to_string(i));
-        if (!alpacacore::util::path_exists(port)) continue;
-
-        std::error_code canon_ec;
-        std::string resolved = std::filesystem::canonical(port, canon_ec).string();
-        if (canon_ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_iefw_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        add_candidate(resolved, "");
-    }
-
-    // Probe every candidate concurrently. A non-responsive port (an iOptron
-    // mount shares the same Prolific chip class) costs the full handshake
-    // timeout, so serial probing scaled linearly with adapter count (issue
-    // #218); one thread per port bounds the scan to a single port's worst case.
-    std::vector<IefwDeviceInfo> infos(candidates.size());
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) continue;
-        ALPACA_LOG_INFO("iOptron", "Probing " + c.path + (c.name.empty() ? "" : " (" + c.name + ")") + " for iEFW...");
-        workers.emplace_back([&, i] { found[i] = probe_iefw_port(candidates[i].path, infos[i]) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) {
-            ALPACA_LOG_INFO("iOptron",
-                            "Counted " + c.path + " without probing: a connected iOptron filter wheel holds it");
-            results.push_back({c.path, c.name, IefwDeviceInfo{}});
-            continue;
-        }
-        if (!found[i]) continue;
-        const auto& info = infos[i];
-        ALPACA_LOG_INFO("iOptron", "Found " + iefw_model_name(info.model) + " on " + c.path + " (firmware " +
-                                       std::to_string(info.firmware) + ")");
-        results.push_back({c.path, c.name, info});
-    }
-
     return results;
 }
 

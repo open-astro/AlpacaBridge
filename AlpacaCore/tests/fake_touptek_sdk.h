@@ -803,7 +803,7 @@ private:
         bool wait_hold = false;
         bool hold_next_wait = false;
         bool held_wait_entered = false;
-        bool frame_pending = false;  // a trigger's event the hold kept back
+        bool frame_pending = false;       // a trigger's event the hold kept back
         std::atomic<bool> gone{false};    // set_device_gone()
         std::atomic<bool> pulled{false};  // set_device_pulled()
         void (*event_callback)(unsigned, void*) = nullptr;

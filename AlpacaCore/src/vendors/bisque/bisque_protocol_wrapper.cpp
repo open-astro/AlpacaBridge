@@ -95,8 +95,7 @@ public:
         configure_timeouts();
         connected_ = true;
         session_word_.store(((session_word_.load() >> 1) + 1) << 1);  // a new session, not lost
-        ALPACA_LOG_INFO("Bisque", "Connected to TheSkyX at " + info.host +
-                        ":" + std::to_string(info.tcp_port));
+        ALPACA_LOG_INFO("Bisque", "Connected to TheSkyX at " + info.host + ":" + std::to_string(info.tcp_port));
         return true;
     }
 
@@ -419,8 +418,7 @@ private:
 
     void check_connected_locked() const {
         if (!connected_) {
-            throw AlpacaException("Not connected to TheSkyX",
-                                  AlpacaError::NotConnected);
+            throw AlpacaException("Not connected to TheSkyX", AlpacaError::NotConnected);
         }
         if (!link_alive()) {
             throw AlpacaException("TheSkyX link lost; reconnect to resume", AlpacaError::NotConnected);

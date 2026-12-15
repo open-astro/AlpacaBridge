@@ -32,16 +32,7 @@ struct CelestronPortInfo {
     std::string firmware_version; // HC firmware version from probe, e.g., "5.35"
 };
 
-// Scans /dev/serial/by-id/ for Prolific/FTDI/CP210x USB-serial adapters,
-// probes each with NexStar echo command to identify Celestron mounts.
-std::vector<CelestronPortInfo> enumerate_celestron_ports();
-
-/// Test seam for enumerate_celestron_ports(): @p roots is where the scan looks. A default-constructed
-/// value restores the real paths.
-struct CelestronScanHooks {
-    catalog::AttachedDeviceRoots roots;
-};
-void set_celestron_scan_hooks_for_testing(CelestronScanHooks hooks);
+std::vector<CelestronPortInfo> enumerate_celestron_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a Celestron mount adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

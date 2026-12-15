@@ -409,14 +409,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
-    "at": 1314,
-    "mutator": "cxx_remove_void_call",
-    "line": "pulse_slot_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails 'Player One Camera Driver - a pulse timer that cannot start turns the output off or keeps the failure' (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
     "at": 1369,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected_.load()) {",
@@ -600,14 +592,6 @@
     "reason": "ensure_connected_locked() follows with the same code and text."
   },
   {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp",
-    "at": 1695,
-    "mutator": "cxx_remove_void_call",
-    "line": "playerone->set_pulse_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails 'Player One Camera Driver - a pulse timer that cannot start turns the output off or keeps the failure' (#2959)"
-  },
-  {
     "file": "AlpacaCore/src/vendors/playerone/playerone_camera_listing.cpp",
     "at": 27,
     "mutator": "cxx_remove_void_call",
@@ -689,14 +673,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
-    "at": 38,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(camera));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_factories makes the Player One devices available only when built' (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
     "at": 44,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "device_number, static_cast<int>(config.get(kPlayerOneFilterwheelIndex)));",
@@ -721,14 +697,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
-    "at": 48,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(wheel));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_factories makes the Player One devices available only when built' (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
     "at": 56,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "std::max(static_cast<int>(config.get(kPlayerOneSwitchCameraIndex)), util::kAutoThermalCamera),",
@@ -742,14 +710,6 @@
     "line": "std::max(static_cast<int>(config.get(kPlayerOneSwitchCameraIndex)), util::kAutoThermalCamera),",
     "classification": "equivalent",
     "reason": "unreachable: Same."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
-    "at": 59,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(sw));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_factories makes the Player One devices available only when built' (#2959)"
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
@@ -774,14 +734,6 @@
     "line": "static_cast<int>(config.get(kIoptronCameraIndex)));",
     "classification": "equivalent",
     "reason": "unreachable: Same."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_catalog.cpp",
-    "at": 76,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(camera));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_factories makes the iOptron devices available only when built' (#2959)"
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
@@ -1222,14 +1174,6 @@
     "line": "int PlayerOnePWSDKWrapper::get_api_version() { return POAGetPWAPIVer(); }",
     "classification": "misreport",
     "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/playerone/playerone_schema.cpp",
-    "at": 64,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "the same edit by hand fails 'Builtin catalog - register_builtin_schemas describes the Player One devices in every build' (#2959)"
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_schema.cpp",

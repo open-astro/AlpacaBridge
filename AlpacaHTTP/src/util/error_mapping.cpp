@@ -46,6 +46,12 @@ std::int32_t map_error_code(int error_code) {
             return ErrorCode::INVALID_WHILE_PARKED;
         case AE::InvalidWhileSlaved:
             return ErrorCode::INVALID_WHILE_SLAVED;
+        // A proxied device passes its upstream's error number through unchanged (decision 0023 rule 5): a reserved
+        // code a native driver never throws still reaches the client as itself, not as DriverException.
+        case AE::NotInCacheException:
+            return ErrorCode::NOT_IN_CACHE;
+        case AE::OperationCancelled:
+            return ErrorCode::OPERATION_CANCELLED;
         default:
             return ErrorCode::DRIVER_ERROR;
     }
@@ -71,6 +77,10 @@ std::string map_error_message(std::int32_t alpaca_error_code) {
             return "Invalid operation";
         case ErrorCode::ACTION_NOT_IMPLEMENTED:
             return "Action not implemented";
+        case ErrorCode::NOT_IN_CACHE:
+            return "Not in cache";
+        case ErrorCode::OPERATION_CANCELLED:
+            return "Operation cancelled";
         case ErrorCode::DRIVER_ERROR:
             return "Driver error";
         default:

@@ -215,6 +215,8 @@ public:
         // Serialize whole transitions against each other (#528); the getters stay free.
         std::lock_guard<std::mutex> transition(transition_mutex_);
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            link_health_.reset();  // rule 5: a recorded Disconnect ends the kept fault text too
             return;
         }
         if (connected && consume_pending_disconnect(connected_.load())) {
@@ -345,6 +347,10 @@ public:
 
     void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         poll_op_.set_spawn_for_testing(std::move(spawn));
+    }
+
+    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        set_connection_spawn_for_testing(std::move(spawn));
     }
 
 private:
@@ -570,6 +576,11 @@ void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
     if (auto* openweather = dynamic_cast<OpenWeatherObservingConditionsDriver*>(&driver)) {
         openweather->set_poll_spawn_for_testing(std::move(spawn));
     }
+}
+
+void set_connection_spawn_for_testing(ObservingConditionsDriver& driver,
+                                      std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<OpenWeatherObservingConditionsDriver&>(driver).set_connection_spawn(std::move(spawn));
 }
 
 double openweather_dew_point(double temperature_c, double humidity_pct) {

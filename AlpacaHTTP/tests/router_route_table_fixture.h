@@ -16,10 +16,9 @@
 // accepts (#646), captured from the k*Methods tables in
 // AlpacaHTTP/src/http/router.cpp at origin/main c4640d6e. Not the ASCOM spec:
 // it includes this repo's extensions (filterwheel PUT names/focusoffsets,
-// rotator PUT targetposition, switch cancelasync). test_route_table.cpp compares the live router
-// against this list in both directions, so ANY change to the accepted surface
-// shows up as a row diff here. Update it deliberately, in the same commit as
-// the router change.
+// rotator PUT targetposition, switch GET cancelasync; the spec has PUT cancelasync only). test_route_table.cpp compares
+// the live router against this list in both directions, so ANY change to the accepted surface shows up as a row diff
+// here. Update it deliberately, in the same commit as the router change.
 //
 // The "common" pseudo-type is kCommonMethods, accepted by every device type.
 // Rows are sorted by method name within each type block.

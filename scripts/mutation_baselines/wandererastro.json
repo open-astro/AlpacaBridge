@@ -150,81 +150,6 @@
     "reason": "The initial value is never read. Every path reaching the restoration log first assigns the result of link_.on_frame. The link-loss branch continues past both the assignment and the read."
   },
   {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp",
-    "at": 780,
-    "mutator": "cxx_remove_void_call",
-    "line": "impl_->set_frame_hook(std::move(hook));",
-    "identity": [
-      1,
-      5,
-      0,
-      43,
-      "((void)(impl_->), (void)(std::move(hook)))"
-    ],
-    "classification": "misreport",
-    "reason": "A frame read across a write\u2019s loss leaves the cache cleared fails when the frame hook is not registered."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
-    "at": 64,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(cover));",
-    "identity": [
-      1,
-      5,
-      0,
-      34,
-      "((void)(catalog), (void)(std::move(cover)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the WandererAstro devices available only when built' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
-    "at": 77,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(rotator));",
-    "identity": [
-      1,
-      5,
-      0,
-      36,
-      "((void)(catalog), (void)(std::move(rotator)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the WandererAstro devices available only when built' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
-    "at": 91,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(wheel));",
-    "identity": [
-      1,
-      5,
-      0,
-      34,
-      "((void)(catalog), (void)(std::move(wheel)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the WandererAstro devices available only when built' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
-    "at": 104,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(box));",
-    "identity": [
-      1,
-      5,
-      0,
-      32,
-      "((void)(catalog), (void)(std::move(box)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the WandererAstro devices available only when built' on arm64. Restoring it passes."
-  },
-  {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_catalog.cpp",
     "at": 108,
     "mutator": "cxx_remove_void_call",
@@ -885,21 +810,6 @@
     "reason": "The reader exits a non-lost session only because disconnect or failed-connect teardown stops it. Both join and immediately close the same SerialLink; the added close merely moves this idempotent cleanup to the exiting reader, while the caller still joins and closes."
   },
   {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp",
-    "at": 764,
-    "mutator": "cxx_remove_void_call",
-    "line": "impl_->set_byte_hook(std::move(hook));",
-    "identity": [
-      1,
-      5,
-      0,
-      42,
-      "((void)(impl_->), (void)(std::move(hook)))"
-    ],
-    "classification": "misreport",
-    "reason": "Deleting byte-hook installation fails a slot read across a write\u2019s loss leaves the cache cleared because the hook never fires."
-  },
-  {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
     "at": 167,
     "mutator": "cxx_remove_void_call",
@@ -1108,21 +1018,6 @@
     ],
     "classification": "equivalent",
     "reason": "The removed clear is in the branch reached only after a writer set link_lost_ and stopped running_. The loop continues to its false condition, destroys the local buffer and cannot publish it. Connect cannot start a new reader before joining this one."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_protocol_wrapper.cpp",
-    "at": 695,
-    "mutator": "cxx_remove_void_call",
-    "line": "impl_->set_byte_hook(std::move(hook));",
-    "identity": [
-      1,
-      5,
-      0,
-      42,
-      "((void)(impl_->), (void)(std::move(hook)))"
-    ],
-    "classification": "misreport",
-    "reason": "The matching source edit failed the existing ARM64 test."
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_driver.cpp",
@@ -1588,21 +1483,6 @@
     ],
     "classification": "equivalent",
     "reason": "The handshake flushes both queues immediately before the first command."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_schema.cpp",
-    "at": 43,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "identity": [
-      1,
-      5,
-      0,
-      35,
-      "((void)(catalog), (void)(std::move(schema)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_schemas describes the WandererAstro devices in every build' on arm64. Restoring it passes."
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_box_switch_driver.cpp",

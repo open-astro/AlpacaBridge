@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <thread>
 
 namespace alpacacore::vendor::remotealpaca {
 
@@ -73,6 +74,9 @@ std::unique_ptr<CameraDriver> create_remotealpaca_camera(int device_number, cons
 // Test seam: while paused the poll keeps its period and samples nothing, so the frame ages without a failed poll
 // (the contract sweep's stale-frame case). No effect on a driver of another type.
 void set_poll_paused_for_testing(CameraDriver& driver, bool paused);
+
+// Replace the poll thread factory while disconnected. The first frame is published before the thread starts.
+void set_poll_spawn_for_testing(CameraDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
 // Runs `hook` first inside each command body (StartExposure, the setters, PulseGuide, AbortExposure, StopExposure and
 // the image download), before its call, so a test can hold a body before anything reaches the upstream. Set it while

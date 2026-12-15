@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -50,6 +51,7 @@
 #include "fake_usb_serial_tree.h"
 #include "mount_serial_ownership_cases.h"
 #include "pty_responder.h"
+#include "send_fault_guard.h"
 
 namespace {
 
@@ -106,16 +108,6 @@ struct WrapperSession {
     ~WrapperSession() { SynScanProtocolWrapper::instance().disconnect(); }
     WrapperSession(const WrapperSession&) = delete;
     WrapperSession& operator=(const WrapperSession&) = delete;
-};
-
-// Points enumerate_synscan_ports() at a fake tree for the case, and back at the real paths after.
-struct SynScanScanRoots {
-    explicit SynScanScanRoots(const alpacacore::test::FakeUsbSerialTree& tree) {
-        alpacacore::vendor::synscan::set_synscan_scan_hooks_for_testing({tree.roots()});
-    }
-    ~SynScanScanRoots() { alpacacore::vendor::synscan::set_synscan_scan_hooks_for_testing({}); }
-    SynScanScanRoots(const SynScanScanRoots&) = delete;
-    SynScanScanRoots& operator=(const SynScanScanRoots&) = delete;
 };
 
 // A pty handset for the auto-detect probe: the echo, then @p version as the whole reply to V. A connect after the probe
@@ -300,6 +292,37 @@ TEST_CASE("SynScan wrapper - a reply of exactly the read cap with no terminator 
     } catch (const alpacacore::AlpacaException& e) {
         CHECK(std::string(e.what()) == "SynScan response too long");
     }
+}
+
+TEST_CASE("SynScan wrapper - an expired echo read retries before taking another queued token",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    auto info = handset.info();
+    info.response_timeout_ms = 0;
+    WrapperSession session(info);
+    // Queue the mismatch and the matching byte together before the echo. A zero-time read can still take queued
+    // bytes, but the budget for reading past the mismatch is already spent. Fail the retry to tell the two apart.
+    handset.set_answer([](const std::string& command) { return command == "V" ? "042A00#X#B#" : ""; });
+    REQUIRE(wrapper.send_command("V", true, 1000) == "042A00");
+    int attempts = 0;
+    alpacacore::test::SendFaultGuard<SynScanProtocolWrapper> retry(
+        EHOSTUNREACH, [&](const std::string& command) { return command == "KB" && ++attempts == 2; });
+    retry.arm();
+    CHECK_FALSE(wrapper.echo_test());
+    CHECK(retry.failed() == 1);
+}
+
+TEST_CASE("SynScan wrapper - a peer closing during a binary reply releases the link and records the hangup",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    WrapperSession session(handset.info());
+    handset.server.hang_up_on("h", false);
+    alpacacore::test::require_alpaca_error([&] { (void)wrapper.get_time(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK(wrapper.link_fault().find("network link lost (hangup)") != std::string::npos);
 }
 
 TEST_CASE("SynScan wrapper - a binary reply is drained by one byte whatever it is", "[synscan][wrapper][unit]") {
@@ -596,7 +619,6 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
     tree.add_linked_port("ttyUSB2", raw_other->slave_path(), "067b", "Prolific Technology Inc.",
                          "USB-Serial Controller");
     std::filesystem::create_symlink(raw_plain->slave_path(), tree.dev() / "ttyUSB3");
-    SynScanScanRoots roots(tree);
 
     WrapperSession holder(serial_info(sibling->slave_path()));
     auto claim = alpacacore::util::SerialPortClaim::acquire(other->slave_path(),
@@ -606,7 +628,7 @@ TEST_CASE("SynScan scan - by-id and raw nodes in order, held ports listed or ski
         raw_other->slave_path(), alpacacore::util::SerialClaimKind::Link, "Other device");
     REQUIRE(raw_claim.held());
 
-    const auto ports = sc::enumerate_synscan_ports();
+    const auto ports = sc::enumerate_synscan_ports(tree.roots());
     (void)::tcflow(stalled->keepalive_fd(), TCOON);
 
     REQUIRE(ports.size() == 5);
@@ -670,9 +692,8 @@ TEST_CASE("SynScan scan - a cooked line or stray bytes or an odd version reply s
     tree.add_by_id_link(label + "C-if00-port0", stray_after_echo.slave_path());
     tree.add_by_id_link(label + "D-if00-port0", line_break->slave_path());
     tree.add_by_id_link(label + "E-if00-port0", two_bytes->slave_path());
-    SynScanScanRoots roots(tree);
 
-    const auto ports = sc::enumerate_synscan_ports();
+    const auto ports = sc::enumerate_synscan_ports(tree.roots());
 
     REQUIRE(ports.size() == 5);
     for (const auto* handset : {cooked.get(), stray_before_echo.get(), &stray_after_echo}) {
@@ -687,7 +708,7 @@ TEST_CASE("SynScan scan - a cooked line or stray bytes or an odd version reply s
     }
 }
 
-TEST_CASE("SynScan scan - raw nodes ttyUSB0 to ttyUSB9 are probed but ttyUSB10 is not and a silent one is not listed",
+TEST_CASE("SynScan scan - a handset above ttyUSB9 answers and an unplugged handset is omitted",
           "[synscan][wrapper][serial][scan]") {
     namespace sc = alpacacore::vendor::synscan;
     alpacacore::test::FakeUsbSerialTree tree;
@@ -699,21 +720,37 @@ TEST_CASE("SynScan scan - raw nodes ttyUSB0 to ttyUSB9 are probed but ttyUSB10 i
     tree.add_linked_port("ttyUSB0", first->slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
     tree.add_linked_port("ttyUSB1", pulled->slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
     tree.add_linked_port("ttyUSB10", beyond->slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
-    SynScanScanRoots roots(tree);
 
-    const auto ports = sc::enumerate_synscan_ports();
+    using alpacacore::logging::LogLevel;
+    const std::string found = "Found SynScan mount on " + beyond->slave_path();
+    const std::string details = found + " (HC firmware 04.42.00)";
+    std::atomic<int> info_lines{0};
+    std::atomic<bool> logged_version{false};
+    const alpacacore::test::CaseLogSink sink(LogLevel::Debug,
+                                             [&](LogLevel level, std::string_view tag, std::string_view message) {
+                                                 if (tag != "SynScan" || (message != found && message != details))
+                                                     return;
+                                                 if (level == LogLevel::Info) ++info_lines;
+                                                 if (level == LogLevel::Debug && message == details)
+                                                     logged_version = true;
+                                             });
+    const auto ports = sc::enumerate_synscan_ports(tree.roots());
 
-    REQUIRE(ports.size() == 1);
+    CHECK(info_lines.load() == 1);
+    CHECK(logged_version.load());
+    REQUIRE(ports.size() == 2);
     CHECK(ports[0].port_path == first->slave_path());
     CHECK(ports[0].firmware_version == "04.42.00");
-    CHECK(beyond->received().empty());
+    CHECK(ports[1].port_path == beyond->slave_path());
+    CHECK(beyond->received() == "KBV");
 }
 
 TEST_CASE("SynScan auto-detect - resolves the mount at its index, refuses none and an index past the scan",
           "[synscan][wrapper][serial][scan]") {
     namespace sc = alpacacore::vendor::synscan;
     alpacacore::test::FakeUsbSerialTree tree;
-    SynScanScanRoots roots(tree);
+    alpacacore::test::ScopedSerialScan scan(sc::set_synscan_scan_for_testing,
+                                            [roots = tree.roots()] { return sc::enumerate_synscan_ports(roots); });
     try {
         (void)sc::resolve_synscan_serial_auto(0);
         FAIL("an empty scan resolved a mount");
@@ -740,7 +777,8 @@ TEST_CASE("SynScan auto-detect - resolves the mount at its index, refuses none a
 TEST_CASE("SynScan auto factory - Connect scans for the configured mount index", "[synscan][serial][scan]") {
     namespace sc = alpacacore::vendor::synscan;
     alpacacore::test::FakeUsbSerialTree tree;
-    SynScanScanRoots roots(tree);
+    alpacacore::test::ScopedSerialScan scan(sc::set_synscan_scan_for_testing,
+                                            [roots = tree.roots()] { return sc::enumerate_synscan_ports(roots); });
     auto handset = probe_handset("042A00#");
     tree.add_by_id_link("usb-Prolific_USB-Serial-if00-port0", handset->slave_path());
 
@@ -755,8 +793,10 @@ TEST_CASE("SynScan auto factory - Connect scans for the configured mount index",
 
 TEST_CASE("SynScan catalog - an empty connectionType scans for the handset", "[synscan][catalog][serial][scan]") {
     namespace cat = alpacacore::catalog;
+    namespace sc = alpacacore::vendor::synscan;
     alpacacore::test::FakeUsbSerialTree tree;
-    SynScanScanRoots roots(tree);
+    alpacacore::test::ScopedSerialScan scan(sc::set_synscan_scan_for_testing,
+                                            [roots = tree.roots()] { return sc::enumerate_synscan_ports(roots); });
     auto handset = probe_handset("042A00#");
     tree.add_by_id_link("usb-Prolific_USB-Serial-if00-port0", handset->slave_path());
     cat::DeviceCatalog catalog;

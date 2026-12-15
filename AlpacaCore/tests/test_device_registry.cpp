@@ -17,6 +17,9 @@
 #include <alpacacore/util/logging.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -24,6 +27,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -205,6 +209,37 @@ TEST_CASE("DeviceRegistry register, lookup, and unregister", "[registry]") {
     REQUIRE(registry.unregister_device(alpacacore::DeviceType::Camera, 0));
     REQUIRE_FALSE(registry.unregister_device(alpacacore::DeviceType::Camera, 0));
     REQUIRE(registry.device_count() == 1);
+}
+
+TEST_CASE("DeviceRegistry destroys a removed device after releasing its lock", "[registry]") {
+    RegistryGuard guard;
+    auto& registry = alpacacore::management::DeviceRegistry::instance();
+    // A device whose destruction waits for another thread's registry lookup, as a driver that joins its poll thread
+    // does (a conditions safety monitor, #3658). Under the registry lock the lookup cannot run: it is given 5 s, and
+    // a lookup that did not finish is left to finish once the lock is free, so a regression fails instead of hanging.
+    std::atomic<int> lookups{0};
+    const auto make = [&lookups](int number) {
+        return std::shared_ptr<FakeDriver>(
+            new FakeDriver(alpacacore::DeviceType::Camera, number, "Cam", "cam-" + std::to_string(number)),
+            [&lookups](FakeDriver* d) {
+                auto done = std::make_shared<std::promise<void>>();
+                auto finished = done->get_future();
+                std::thread([done] {
+                    static_cast<void>(alpacacore::management::DeviceRegistry::instance().get_device(
+                        alpacacore::DeviceType::Camera, 9));
+                    done->set_value();
+                }).detach();
+                if (finished.wait_for(std::chrono::seconds(5)) == std::future_status::ready) lookups.fetch_add(1);
+                delete d;
+            });
+    };
+    REQUIRE(registry.register_device(make(0)));
+    REQUIRE(registry.register_device(make(1)));
+
+    REQUIRE(registry.unregister_device(alpacacore::DeviceType::Camera, 0));
+    CHECK(lookups.load() == 1);
+    registry.clear();
+    CHECK(lookups.load() == 2);
 }
 
 TEST_CASE("DeviceRegistry reports device capabilities", "[registry]") {

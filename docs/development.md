@@ -141,6 +141,7 @@ cmake --build AlpacaHTTP/build --parallel
 | `ALPACACORE_ENABLE_GEMINI` | `OFF` | Losmandy Gemini focusers |
 | `ALPACACORE_ENABLE_WEEWX` | `OFF` | WeeWX observing conditions |
 | `ALPACACORE_ENABLE_OPENWEATHER` | `OFF` | OpenWeather observing conditions (the Current Weather API) |
+| `ALPACACORE_ENABLE_CONDITIONS` | `OFF` | Conditions safety monitor: safety rules over the bridge's own ObservingConditions devices |
 | `ALPACACORE_ENABLE_REMOTEALPACA` | `OFF` | The `remotealpaca` proxied devices over the upstream Alpaca client (decision 0023; needs libcurl): ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome, Camera |
 | `ALPACACORE_ENABLE_ONSTEP` | `OFF` | OnStep mounts |
 | `ALPACACORE_ENABLE_SKYWATCHER` | `OFF` | Sky-Watcher mounts direct to the motor controller (EQMOD) |
@@ -208,13 +209,32 @@ The default run takes about a minute and builds nothing: clang-format, the Unico
 
 The build and test gates are reported `[SKIP]` in that run, because CI runs them on every PR and the review bot waits for them before it reviews. `PREFLIGHT_FULL=1 ./scripts/ci_preflight.sh` runs them locally on an arm64 Linux host too: both build+test configurations (vendors OFF and ON), clang-tidy, and the ASan+UBSan pass, which is on by default inside a full run since #588 and runs last, after zizmor; `RUN_SANITIZERS=0` opts out. The opt-in `RUN_TSAN=1` and `RUN_SCAN_BUILD=1` passes build their own trees and run in either mode.
 
+### Replay a nightly mount sequence
+
+The nightly `mount-sequences` job runs 128 ZWO AM seeds even on an unchanged commit.
+PR tests keep the three fixed seeds. If a nightly fails, download the `zwo-am-sequence`
+artifact. Check out the revision in `failure.json` and build with ZWO and tests enabled.
+Run the following command on arm64 from the repository root.
+
+```sh
+python3 scripts/nightly_mount_sequences.py AlpacaCore/build-nightly/tests/alpacacore_tests --replay failure.json
+```
+
+Replay keeps each recorded link fault with its command. Removing a command also
+removes its fault. The runner first removes groups of commands, then single commands. It keeps the last
+action and accepts a deletion only if the same check fails with the requested steps.
+This gives a sequence where no single earlier command can be removed. It does not
+search every possible subsequence. A timeout or crash can leave only the seed.
+To run the original sequence, set `ZWO_AM_SEED` to the recorded seed and run
+`alpacacore_tests "[zwo-sequence]"`.
+
 ### Mutation testing with Mull
 
 Line coverage says a line ran; a mutation run says whether a test fails when the line is wrong.
 [Mull](https://github.com/mull-project/mull) mutates one driver's sources, runs the whole test binary
 against each mutant and reports the mutants that no test killed (the survivors). Issue #2959 tried it on
 WeeWX and Astroasis and made it a weekly job; gphoto, SVBONY, ToupTek and Player One followed. It is not a pull request check.
-Bisque, RemoteAlpaca, Gemini, QHY, WandererAstro and ToupTek run in shards, because one job cannot hold them (#3166, #3259).
+Several drivers run in shards because one job cannot hold them (#3166, #3259, #3546).
 
 #### The weekly job
 
@@ -226,6 +246,14 @@ compiler, runs `mull-runner-18` over the whole binary and uploads the report as 
 7 days; a shard's is `mull-report-<vendor>-<shard>`). A final `compare` job fails when any row did not
 succeed, and otherwise downloads the reports and runs `scripts/mutation_survivors.py` once per driver,
 with one `--report` per shard of that driver.
+
+Before Mull runs, `.github/scripts/mull-cleanup.cpp` marks destructor calls on temporary
+stack objects as compiler-generated (line zero). At `-O0 -g`, the filter checks for a direct call
+on stack storage without a variable declaration in the debug information. For an array element,
+the filter checks every possible base object. This keeps Mull from reporting
+the removal of a temporary's destructor as the removal of the source call. The weekly build runs
+`.github/scripts/test-mull-cleanup.sh` with the same plugins in the same order. It checks that a real
+void method and an explicit destructor call still produce mutants.
 
 #### Sharding a driver
 
@@ -252,17 +280,29 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   itself runs with no limit. A row with more than the runner's 4 workers (`workers`) lowers `memory_max` so that
   workers times the cap stays under 16 GB: SynScan's 16 workers at 3 GB each starved the runner, which lost contact
   after 4.6 h; at 768M each its runaway mutants were killed alone at about 784 MB (#3274).
+  The job now fails in seconds, right after checkout and before the build, when a row's workers times `memory_max` is over the runner's
+  memory less a margin set in the script, naming the row and both values (`.github/scripts/mull-memory-check.sh`, #3516).
 - Split by where the slow mutants are, not by mutant count: a mutant that hangs holds a worker for Mull's
   timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so it
   shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if
   it nears 360 minutes.
-- OnStep, Celestron, Sky-Watcher and ZWO have no weekly rows and no baseline yet (#3166, #3255, #3274). Mull runs the whole
-  single-vendor test binary once per mutant, and those binaries take 13 to 20 minutes each (803 s OnStep, 935 s
-  Celestron, 1205 s Sky-Watcher on a 12-core x86_64 host with the clang 18 Mull flags; OnStep did 2091 mutants in
-  28.8 h on 20 workers). About 350 mutants per shard on 4 workers need about 19 h, far past the 360-minute hosted
-  job limit, and a job that times out writes no report. Add rows for them only once their binaries are faster or a
-  shard fits the limit.
-  A manual run takes a `vendors` input (space-separated vendor names, empty for every row); a row of another
+- OnStep (#3546) uses five rows for the telescope and five for the protocol, accessories and catalog.
+  Each uses 16 workers, 768M per test and a 330-minute job limit. The build enables libstdc++ assertions.
+  These catch invalid indices in the two axis flags and the status string, where an unchecked read could
+  previously succeed by chance. The clean test binary took about 7.5 minutes on arm64 after #3544.
+  The split uses elapsed time for each mutation. A row with a timeout reserves ten clean runs of wall time
+  even if that mutation starts last. The descriptor assignment and poll cancellation mutations hit this
+  deadline on arm64. Check the first hosted run before relying on the board estimates.
+  When two runs disagree, replay the instrumented test binary with the full Elements mutant ID set to
+  `1` in its environment. Before #3578, Mull sometimes removed a temporary destructor and kept
+  the call named in the report (#3418). Check the generated code when a hand edit gives a different
+  result. The filter leaves named locals and indirect calls alone.
+  For example, a tracking update and a switch link check survived in some runs and failed in others.
+  Recheck the failing assertion or crash before pruning an entry with conflicting results.
+- Celestron, Sky-Watcher and ZWO still need faster tests or smaller shards before they can run weekly
+  (#3166, #3255, #3274). The original Celestron and Sky-Watcher trials took 935 and 1205 seconds per
+  test binary. A job that reaches the hosted time limit writes no report.
+- A manual run takes a `vendors` input (space-separated vendor names, empty for every row). A row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
 - The Gemini power hub protocol and flat panel driver shards enable libstdc++ assertions to detect
@@ -277,10 +317,12 @@ Each driver that has a baseline keeps it in `scripts/mutation_baselines/<vendor>
 has triaged and accepted, each with a `classification` and a one-line `reason`:
 
 - `equivalent`: the mutant behaves like the original, so no test can tell them apart.
-- `misreport`: Mull says it survived, but the same edit applied by hand fails an existing case. In the
-  trial these were the catalog and schema registration calls and the destructor's thread join.
+- `misreport`: Mull says it survived, but the same edit applied by hand fails an existing case.
 - `skipped-gap`: a real gap that was left on purpose, with the reason (a seam that does not exist yet,
   a build mode CI does not use).
+
+An empty baseline (`[]`, as Altair's is) is valid: every survivor is a new one, so the comparison fails on any
+survivor at all.
 
 The script keys a survivor by its file, its Mull mutator and the text of its source line, not by line
 number. New entries can record the occurrence, edit range, and replacement to distinguish mutants
@@ -306,6 +348,11 @@ Add a misreport or an equivalent mutant to the baseline with its reason. A faile
 run is not a survivor: read the step log.
 
 #### Pruning a baseline
+
+Some older entries describe temporary destructors. A single mutation ID can also remove a real
+call. Keep ambiguous entries until a complete weekly run confirms which IDs no longer survive.
+If an entry still survives and its reason cites a temporary destructor, inspect the remaining variants
+and triage it again before accepting that explanation.
 
 The summary lists a baseline entry that no longer survives (a new test kills it, or its line changed or
 went away) under "baseline entries no longer survive". It does not fail the run. Delete those entries in
@@ -340,7 +387,13 @@ curl -1sLf https://dl.cloudsmith.io/public/mull-project/mull-stable/gpg.key \
     | gpg --dearmor -o /usr/share/keyrings/mull-stable.gpg
 echo 'deb [signed-by=/usr/share/keyrings/mull-stable.gpg] https://dl.cloudsmith.io/public/mull-project/mull-stable/deb/debian trixie main' \
     > /etc/apt/sources.list.d/mull.list
-apt update && apt install mull-18 clang-18
+apt update && apt install mull-18 clang-18 llvm-18-dev
+
+mkdir -p AlpacaCore/build-mull
+cleanup="$PWD/AlpacaCore/build-mull/mull-cleanup.so"
+clang++-18 -std=c++17 -fPIC -shared -fno-rtti -I/usr/lib/llvm-18/include \
+    .github/scripts/mull-cleanup.cpp -o "$cleanup"
+.github/scripts/test-mull-cleanup.sh "-fpass-plugin=$cleanup" -fpass-plugin=/usr/lib/mull-ir-frontend-18
 
 cat > mull.yml <<'EOF'
 mutators: [cxx_all]
@@ -352,7 +405,7 @@ export MULL_CONFIG=$PWD/mull.yml
 CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
     -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF -DALPACACORE_ENABLE_WEEWX=ON \
     -DALPACACORE_BUILD_TESTS=ON \
-    -DCMAKE_CXX_FLAGS="-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 \
+    -DCMAKE_CXX_FLAGS="-O0 -g -grecord-command-line -fpass-plugin=$cleanup -fpass-plugin=/usr/lib/mull-ir-frontend-18 \
 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field"
 ninja -C AlpacaCore/build-mull alpacacore_tests
 (cd AlpacaCore/build-mull/tests && mull-runner-18 --workers 10 --allow-surviving \
@@ -385,10 +438,9 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   message; the tests use the fake SDK, so the stub is never called. Keep both out of the tree. The
   StellaVita Switch needs `libgpiod` 2 (the weekly job installs it for every row). The binary runs about
   70 s, so pass `--timeout` above that (the trial used 205200 ms); its 1137 mutants took 285 minutes on 6
-  shared workers. As with gphoto and SVBONY, the SDK wrapper's own cases are in a second binary,
-  `alpacacore_touptek_c_api_tests`, which the Mull run of `alpacacore_tests` does not run: the wrapper
-  mutants those cases kill survive in that run, and the baseline lists them as `misreport` (or, for the
-  eleven that no `alpacacore_tests` case kills, `skipped-gap`).
+  shared workers. The weekly job runs `alpacacore_tests`, which exercises the shared wrapper with
+  `FakeApi`. It skips `alpacacore_touptek_c_api_tests`. The baseline lists mutations caught only by
+  that separate binary as `misreport`.
 - Player One has 893 mutants and its binary runs about 52 s, so the trial used `--timeout 156600`
   (156.6 s, 3 times the 52.2 s warm-up); the second run took 200 minutes on 6 shared x86_64 workers. Its camera and
   filter wheel SDKs are arm64 shared libraries, so on x86_64 the trial linked a stub `.so` for each and
@@ -399,15 +451,13 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
 - RemoteAlpaca has 2626 mutants and its binary runs about 103 s, so the trial used `--timeout 308400`
   (308.4 s, 3 times the 102.8 s warm-up) and ran the binary with `"~[contract-sweep-guard]"`.
   The run took 791 minutes on 6 shared x86_64 workers, which is above the 360 minutes a hosted job may
-  run, so RemoteAlpaca has no weekly row until the run fits (#3166); check its baseline by hand.
-  The baseline lists 168 `equivalent`, 147 `misreport` and 11 `skipped-gap` survivors.
+  run. The weekly job now splits RemoteAlpaca into shards (#3166).
 - Bisque has 888 mutants and needs no SDK (it talks TCP to TheSkyX, and the tests use a fake mount). Its
   binary runs about 159 s, so the trial used `--timeout 475800` (3 times the 158.6 s warm-up). The second
   run took 690 minutes on 6 shared x86_64 workers, more than the 360 minutes a hosted job may run, so
-  Bisque has no weekly row until the run fits (#3166); check its baseline by hand. There is no second
-  test binary. Mull's `cxx_remove_void_call` on a call that takes a by-value `std::function` or
-  `std::string` drops that temporary's destructor, so those mutants survive in Mull while the same edit by
-  hand fails a case; the baseline lists them as `misreport`.
+  the weekly job now splits Bisque into shards (#3166). Before #3578, Mull could remove the destructor
+  of a temporary `std::function` or `std::string`. Some setters also had a real call variant at the same
+  location.
 - SynScan has 2286 mutants. The triage run (issue #3214) took 27 h 05 min on 20 shared x86_64 workers, when its
   `[synscan]` cases took over 15 minutes run serially. #3274 made the fakes answer the connect's clock and site
   reads and cut the binary to about 385 s, so it has ten weekly rows (the wire files and nine driver line spans) at
@@ -420,10 +470,14 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   syscalls with a fake that tracks descriptor, stream, and buffer ownership. Its weekly shard builds
   with `_GLIBCXX_ASSERTIONS` to detect out-of-bounds access when a frame's buffer index or length
   check is mutated.
-  The weekly comparator uses `scripts/mutation_baselines/ioptron.json` for the catalog and
-  iGuider V4L2 shards. Use `scripts/mutation_baselines/manual/ioptron.json` for local comparisons of
-  the other iOptron sources. Move entries for a new weekly scope into the weekly baseline when its
-  shard is added.
+  The other iOptron sources (3861 mutants) have nineteen weekly rows at 16 workers with a 768M cap per
+  test run (#3149): the telescope driver in eight line spans of about 220 mutants, the protocol wrapper in five spans
+  (the two that hold its five timeouts are smaller), and six rows of the accessory and iGuider camera files.
+  A full run on two arm64 boards at 64 workers took 337 and 438 minutes, about 12 to 13 board worker-minutes
+  a mutant. `scripts/mutation_baselines/ioptron.json` covers every iOptron row; the local-only
+  `manual/ioptron.json` is gone. Each entry was checked on the Mull binary with its mutant switched on. Mutants
+  a flaky case killed in one run but not another stay in the baseline (a kill only prints a prune hint, while a
+  missing survivor fails the run), so check a prune hint against two runs before removing the entry.
 - A vendor with a library that is not installed (Astroasis needs hidapi): unpack the
   Debian packages without installing them, point pkg-config at them, and give the runner the library path.
 
@@ -723,7 +777,7 @@ The README's `Authored code` badge shows `authored-lines.svg` from the `badges` 
 
 ## Releases
 
-The only install channel is the OpenAstro APT repository ([apt.openastro.net](https://apt.openastro.net)): install once, then `apt upgrade`. Every version published there is also marked in this repository so a shipped build has a name:
+The only install channel is the OpenAstro APT repository ([apt.openastro.net](https://apt.openastro.net)). See the [installation and update instructions](../README.md#installation). Every version published there is also marked in this repository so a shipped build has a name:
 
 - A git tag `vX.Y.Z` on the merge commit that carried the release (the `VERSION` file, the README badge, and the dated CHANGELOG heading all agree at that commit).
 - A GitHub Release for that tag, created automatically by `.github/workflows/release.yml`. Its notes are the plain-language `docs/releases/X.Y.Z.md` (falling back to the version's CHANGELOG section). Every Release, stable or beta, also carries the arm64 `.deb` and the `alpacabridge-dbgsym` debug-symbols package, each with a `.sha256`, built by the same workflow in a Debian trixie container and named with the tag spelling: `alpacabridge_X.Y.Z_arm64.deb` for a stable release, `alpacabridge_X.Y.Z-beta.N_arm64.deb` for a beta pre-release (`vX.Y.Z-beta.N`), so testers can install a named beta with `sudo apt install ./alpacabridge_X.Y.Z-beta.N_arm64.deb` ([beta channel](beta-channel.md)). The apt repository re-hosts these assets by name, so `release.yml` keeps the names fixed. The `.deb`, like each nightly's, also gets a signed build provenance attestation and an SPDX SBOM attestation, listed under the repository's Actions > Attestations.

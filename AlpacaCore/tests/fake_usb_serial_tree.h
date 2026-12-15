@@ -28,6 +28,7 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <utility>
 
 namespace alpacacore::test {
 
@@ -108,6 +109,22 @@ private:
 
     std::filesystem::path root_;
     int ports_ = 0;
+};
+
+// Install a complete scan for the driver's connection resolver. Direct probe tests pass tree.roots() instead.
+template <typename Setter>
+class ScopedSerialScan {
+public:
+    template <typename Scan>
+    ScopedSerialScan(Setter set, Scan scan) : set_(set) {
+        set_(std::move(scan));
+    }
+    ~ScopedSerialScan() { set_({}); }
+    ScopedSerialScan(const ScopedSerialScan&) = delete;
+    ScopedSerialScan& operator=(const ScopedSerialScan&) = delete;
+
+private:
+    Setter set_;
 };
 
 }  // namespace alpacacore::test

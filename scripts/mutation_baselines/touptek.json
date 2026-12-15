@@ -393,54 +393,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 451,
-    "mutator": "cxx_assign_const",
-    "line": "width = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 452,
-    "mutator": "cxx_assign_const",
-    "line": "height = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 458,
-    "mutator": "cxx_assign_const",
-    "line": "width = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 459,
-    "mutator": "cxx_assign_const",
-    "line": "height = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 467,
-    "mutator": "cxx_assign_const",
-    "line": "four_cc = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 468,
-    "mutator": "cxx_assign_const",
-    "line": "bits_per_pixel = 0;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
     "at": 476,
     "mutator": "cxx_init_const",
     "line": "short t = 0;",
@@ -929,43 +881,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 724,
-    "mutator": "cxx_init_const",
-    "line": "int focuser_index = 0;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): focusers[0].index==0"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 725,
-    "mutator": "cxx_init_const",
-    "line": "for (unsigned i = 0; i < count; ++i) {",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
     "at": 725,
     "mutator": "cxx_lt_to_le",
     "line": "for (unsigned i = 0; i < count; ++i) {",
     "classification": "equivalent",
     "reason": "arr is zero-initialised, so arr[count] has a null model and is skipped; only count==MAX would read out of bounds"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 732,
-    "mutator": "cxx_assign_const",
-    "line": "info.index = focuser_index++;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): focusers[0].index==0"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 732,
-    "mutator": "cxx_post_inc_to_post_dec",
-    "line": "info.index = focuser_index++;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -1009,43 +929,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 781,
-    "mutator": "cxx_init_const",
-    "line": "int wheel_index = 0;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): wheels[0].index==0"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 782,
-    "mutator": "cxx_init_const",
-    "line": "for (unsigned i = 0; i < count; ++i) {",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
     "at": 782,
     "mutator": "cxx_lt_to_le",
     "line": "for (unsigned i = 0; i < count; ++i) {",
     "classification": "equivalent",
     "reason": "arr is zero-initialised, so arr[count] has a null model and is skipped"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 789,
-    "mutator": "cxx_assign_const",
-    "line": "info.index = wheel_index++;",
-    "classification": "misreport",
-    "reason": "enumeration_converts_every_field (C-API, not run): wheels[0].index==0"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 789,
-    "mutator": "cxx_post_inc_to_post_dec",
-    "line": "info.index = wheel_index++;",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -1134,30 +1022,6 @@
     "line": "check(Api::get_Option(handle, Api::OPTION_FILTERWHEEL_POSITION, &value), \"get_Option(FILTERWHEEL_POSITION)\");",
     "classification": "misreport",
     "reason": "filter_wheel_slot_home_and_position (C-API, not run): -1, then 3 for 0x0103"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 842,
-    "mutator": "cxx_lt_to_ge",
-    "line": "if (value < 0) {",
-    "classification": "misreport",
-    "reason": "filter_wheel_slot_home_and_position (C-API, not run): 0x0103 must read 3"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 842,
-    "mutator": "cxx_lt_to_le",
-    "line": "if (value < 0) {",
-    "classification": "skipped-gap",
-    "reason": "killed by the new cases in alpacacore_touptek_c_api_tests (the same edit by hand fails them), a binary the weekly job does not run (#2959)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
-    "at": 845,
-    "mutator": "cxx_and_to_or",
-    "line": "return value & 0xff;",
-    "classification": "misreport",
-    "reason": "filter_wheel_slot_home_and_position (C-API, not run): 0x0103 must read 3"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/toupcam_family_sdk.h",
@@ -1977,14 +1841,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
-    "at": 1535,
-    "mutator": "cxx_remove_void_call",
-    "line": "pulse_slot_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "test_touptek_camera.cpp:1622 ('a refused pulse timer thread fails PulseGuide') requires DriverException through this seam"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
     "at": 1735,
     "mutator": "cxx_remove_void_call",
     "line": "specs.push_back({\"HCG\", true, 1, true, false});",
@@ -2104,22 +1960,6 @@
     "reason": "Same disengaged-optional UB read; no defined behaviour changes"
   },
   {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
-    "at": 1949,
-    "mutator": "cxx_remove_void_call",
-    "line": "camera->set_disconnect_gap_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "test_touptek_camera.cpp:1190 CHECKs gap_calls==1 and NotConnected through this hook"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
-    "at": 1955,
-    "mutator": "cxx_remove_void_call",
-    "line": "camera->set_pulse_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "test_touptek_camera.cpp:1622 uses this free function and requires DriverException"
-  },
-  {
     "file": "AlpacaCore/src/vendors/touptek/touptek_camera_listing.cpp",
     "at": 25,
     "mutator": "cxx_remove_void_call",
@@ -2169,14 +2009,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
-    "at": 80,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(camera));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:2972 CHECKs v->available and REQUIREs create(camera)!=nullptr. This is the systemic Mull remove_void_call misreport (also seen in other vendors' catalog.add survivors)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
     "at": 86,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (!id.empty()) return vendor::touptek::create_touptek_focuser_by_id(device_number, id);",
@@ -2185,35 +2017,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
-    "at": 90,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(focuser));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:2972 creates the focuser by key (REQUIRE != nullptr)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
     "at": 98,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (!id.empty()) {",
     "classification": "equivalent",
     "reason": "by_id(\"\") gives the same pre-connect UniqueID; a connect needs the real SDK"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
-    "at": 107,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(wheel));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:2972 creates the wheel and checks the names pass through"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_catalog.cpp",
-    "at": 112,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(sw));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:2972 creates the thermal switch, the bad_thermal switch and the powerbox switch by key"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
@@ -2312,14 +2120,6 @@
     "reason": "It is only ever called with true"
   },
   {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
-    "at": 525,
-    "mutator": "cxx_remove_void_call",
-    "line": "wheel->set_move_io_wait_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "test_touptek_filterwheel.cpp:631 installs the hook and CHECKs the disconnect count and NotConnected"
-  },
-  {
     "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",
     "at": 59,
     "mutator": "cxx_remove_void_call",
@@ -2374,14 +2174,6 @@
     "line": "max_step_current_.store(0);",
     "classification": "equivalent",
     "reason": "Read only after the connected_ check, and overwritten by the next connect"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_schema.cpp",
-    "at": 43,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "classification": "misreport",
-    "reason": "test_catalog_builtins.cpp:2933 REQUIREs all four views (systemic Mull remove_void_call misreport)"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_schema.cpp",

@@ -27,6 +27,7 @@
 #include <utility>
 
 #include "primalucelab_json.h"
+#include "primalucelab_scan.h"
 #include "primalucelab_transport.h"
 
 namespace alpacacore::vendor::primalucelab {
@@ -94,8 +95,9 @@ bool giotto_raw_node_matches(const util::UsbTtyDescriptor& descriptor) {
 }  // namespace
 
 std::vector<PrimaLucePortInfo> enumerate_primalucelab_giotto_ports(const catalog::AttachedDeviceRoots& roots) {
-    return detail::scan_ports(roots, {kGiottoOwner, &primalucelab_alto_usb_tokens(), giotto_raw_node_matches,
-                                      "a PrimaLuceLab GIOTTO", probe_primalucelab_giotto_port});
+    return detail::scan_primaluce_ports<PrimaLucePortInfo>(roots, kGiottoOwner, primalucelab_alto_usb_tokens(),
+                                                           giotto_raw_node_matches, "a PrimaLuceLab GIOTTO",
+                                                           probe_primalucelab_giotto_port);
 }
 
 class GiottoLink::Impl {

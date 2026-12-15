@@ -212,6 +212,24 @@ bool trace_enabled() { return alpacacore::logging::get_log_level() <= alpacacore
 
 }  // namespace
 
+std::string detail::datagram_text(std::string_view datagram) {
+    while (!datagram.empty() && (datagram.back() == '\r' || datagram.back() == '\n')) {
+        datagram.remove_suffix(1);
+    }
+    return std::string(datagram);
+}
+
+std::string detail::version_from_datagram(std::string_view datagram) {
+    if (datagram.size() < 7 || datagram[0] != kReplyOk) return "";
+    std::string version = format_mc_version(datagram_text(datagram).substr(1));
+    return version.empty() ? "unknown" : version;
+}
+
+bool detail::is_ok_reply(const std::string& reply, int expected_data_len) {
+    return !reply.empty() && reply[0] == kReplyOk &&
+           (expected_data_len < 0 || static_cast<int>(reply.size()) - 1 == expected_data_len);
+}
+
 // Mount-code byte of the ":e" reply. Values follow INDI's skywatcherAPI.cpp
 // MountType enum, plus 0x32 for the EQM-35 Pro and 0x09 for the EQ-AL55i Pro,
 // which appear in neither INDI's table nor Sky-Watcher's published SynScan model
@@ -567,15 +585,7 @@ std::string probe_skywatcher_udp(const SkyWatcherDiscoveryTargets& discovery, in
     if (discovery.on_receive_wait) discovery.on_receive_wait(true);
     ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&from), &from_len);
     close(fd);
-    if (n < 7 || buf[0] != kReplyOk) {
-        return "";
-    }
-    std::string reply(buf, static_cast<std::size_t>(n));
-    while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n')) {
-        reply.pop_back();
-    }
-    std::string version = format_mc_version(reply.substr(1));
-    return version.empty() ? "unknown" : version;
+    return n < 0 ? "" : detail::version_from_datagram(std::string_view(buf, static_cast<std::size_t>(n)));
 }
 
 // Broadcast the version probe on every broadcast-capable IPv4 interface and
@@ -629,23 +639,19 @@ void broadcast_discover(std::vector<SkyWatcherHostInfo>& results, const SkyWatch
         socklen_t from_len = sizeof(from);
         if (discovery.on_receive_wait) discovery.on_receive_wait(false);
         ssize_t n = recvfrom(fd, buf, sizeof(buf) - 1, 0, reinterpret_cast<sockaddr*>(&from), &from_len);
-        if (n < 7 || buf[0] != kReplyOk) {
-            continue;
-        }
+        if (n < 0) continue;
+        const std::string version = detail::version_from_datagram(std::string_view(buf, static_cast<std::size_t>(n)));
+        if (version.empty()) continue;
         // An AF_INET address always fits INET_ADDRSTRLEN, so inet_ntop() cannot fail here.
         char host_buf[INET_ADDRSTRLEN] = {};
         inet_ntop(AF_INET, &from.sin_addr, host_buf, sizeof(host_buf));
         std::string host(host_buf);
         if (seen.count(host) != 0) continue;
         seen.insert(host);
-        std::string reply(buf, static_cast<std::size_t>(n));
-        while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n')) {
-            reply.pop_back();
-        }
-        std::string version = format_mc_version(reply.substr(1));
-        results.push_back({host, port, version.empty() ? "unknown" : version});
-        ALPACA_LOG_INFO("SkyWatcher", "Discovered motor controller at " + host + " (MC firmware " +
-                                          (version.empty() ? "unknown" : version) + ")");
+        results.push_back({host, port, version});
+        std::string found = "Discovered motor controller at ";
+        found.append(host).append(" (MC firmware ").append(version).append(")");
+        ALPACA_LOG_INFO("SkyWatcher", found);
     }
     close(fd);
 }
@@ -1533,10 +1539,7 @@ private:
                 ssize_t n = udp_recv(buf, sizeof(buf) - 1, 0);
                 if (n > 0) {
                     exchange_saw_frame_ = true;  // open-astro#505: the board is talking
-                    std::string reply(buf, static_cast<std::size_t>(n));
-                    while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n')) {
-                        reply.pop_back();
-                    }
+                    std::string reply = detail::datagram_text(std::string_view(buf, static_cast<std::size_t>(n)));
                     if (!reply.empty() && reply[0] == kReplyError) {
                         if (was_dirty) {
                             // Just after a timeout, a stale error reply from
@@ -1549,8 +1552,7 @@ private:
                         }
                         return reply;
                     }
-                    if (!reply.empty() && reply[0] == kReplyOk &&
-                        (expected_data_len < 0 || static_cast<int>(reply.size()) - 1 == expected_data_len)) {
+                    if (detail::is_ok_reply(reply, expected_data_len)) {
                         return reply;
                     }
                     // Wrong shape for THIS command (a mis-paired duplicate ACK
@@ -1623,11 +1625,7 @@ private:
             if (n <= 0) {
                 continue;
             }
-            std::string reply(buf, static_cast<std::size_t>(n));
-            while (!reply.empty() && (reply.back() == '\r' || reply.back() == '\n')) {
-                reply.pop_back();
-            }
-            if (reply == fw_reply_) {
+            if (detail::datagram_text(std::string_view(buf, static_cast<std::size_t>(n))) == fw_reply_) {
                 return true;  // stream aligned on the known probe answer
             }
             // Stale reply from an earlier command — keep draining until the
@@ -1926,8 +1924,11 @@ uint32_t SkyWatcherProtocolWrapper::get_steps_per_worm(int axis) { return decode
 uint32_t SkyWatcherProtocolWrapper::inquire_position(int axis) { return decode_u24(send_command('j', axis)); }
 
 AxisStatus SkyWatcherProtocolWrapper::inquire_status(int axis) {
+    return detail::parse_axis_status(send_command('f', axis));
+}
+
+AxisStatus detail::parse_axis_status(const std::string& data) {
     // send_command() returns an OK ":f" reply only with exactly three data characters (expected_reply_data_len).
-    std::string data = send_command('f', axis);
     int n0 = hex_nibble(data[0]);
     int n1 = hex_nibble(data[1]);
     int n2 = hex_nibble(data[2]);

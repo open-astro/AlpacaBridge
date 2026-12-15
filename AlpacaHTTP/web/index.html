@@ -94,6 +94,7 @@
                         <option value="altair">Altair</option>
                         <option value="astroasis">Astroasis</option>
                         <option value="celestron">Celestron</option>
+                        <option value="conditions">Conditions safety</option>
                         <option value="deepskydad">Deep Sky Dad</option>
                         <option value="gemini">Gemini</option>
                         <option value="gphoto">DSLR / Mirrorless</option>
@@ -2101,6 +2102,56 @@
                         </details>
                     </div>
 
+                </div>
+
+                <!-- Conditions safety: rules over ObservingConditions devices of this bridge (SafetyMonitor) -->
+                <div id="conditions-config" data-vendor="conditions" data-device-type="safetymonitor" class="vendor-config" style="display: none;">
+                    <h3>Conditions safety (rules over ObservingConditions devices)</h3>
+                    <p><small>Measures nothing itself: reads rain, wind, gusts and humidity from a weather device (OpenWeather,
+                       WeeWX, ...) and the cloud cover from a cloud device (an allsky camera at night), or from the weather
+                       device when the cloud device has none. Unsafe at once when a limit is exceeded or a reading is missing
+                       or too old; safe again only after the hold-off. Connecting it connects both devices.</small></p>
+                    <div class="form-group">
+                        <label for="conditions-weather-device">Weather device (ObservingConditions device number):</label>
+                        <input type="number" id="conditions-weather-device" name="conditionsWeatherDevice" data-config-key="weatherDevice" value="0" min="0" max="999" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-cloud-device">Cloud device (ObservingConditions device number, -1 for none):</label>
+                        <input type="number" id="conditions-cloud-device" name="conditionsCloudDevice" data-config-key="cloudDevice" value="-1" min="-1" max="999" step="1" data-config-blank="default">
+                        <small>For example the allsky camera. Leave -1 to judge clouds from the weather device only.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-cloud">Maximum cloud cover (%):</label>
+                        <input type="number" id="conditions-max-cloud" name="conditionsMaxCloud" data-config-key="maxCloudCover" value="50" min="0" max="100" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-wind">Maximum wind speed (m/s):</label>
+                        <input type="number" id="conditions-max-wind" name="conditionsMaxWind" data-config-key="maxWindSpeed" value="10" min="0" max="60" step="0.5" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-gust">Maximum gust (m/s):</label>
+                        <input type="number" id="conditions-max-gust" name="conditionsMaxGust" data-config-key="maxWindGust" value="15" min="0" max="80" step="0.5" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-humidity">Maximum humidity (%):</label>
+                        <input type="number" id="conditions-max-humidity" name="conditionsMaxHumidity" data-config-key="maxHumidity" value="95" min="0" max="100" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-hold-off">Hold-off before safe (minutes):</label>
+                        <input type="number" id="conditions-hold-off" name="conditionsHoldOff" data-config-key="holdOffMinutes" value="15" min="0" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-weather-age">Oldest weather reading (minutes):</label>
+                        <input type="number" id="conditions-weather-age" name="conditionsWeatherAge" data-config-key="maxWeatherAgeMinutes" value="30" min="1" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-cloud-age">Oldest cloud reading (minutes):</label>
+                        <input type="number" id="conditions-cloud-age" name="conditionsCloudAge" data-config-key="maxCloudAgeMinutes" value="15" min="1" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-poll">Check interval (seconds):</label>
+                        <input type="number" id="conditions-poll" name="conditionsPollInterval" data-config-key="pollIntervalSeconds" value="30" min="5" max="600" step="1" data-config-blank="default">
+                    </div>
                 </div>
 
                 <!-- WeeWX ObservingConditions Configuration -->

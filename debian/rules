@@ -1,6 +1,8 @@
 #!/usr/bin/make -f
 SHELL := /bin/bash
 DPKG_EXPORT_BUILDFLAGS = 1
+# libstdc++ bounds and precondition checks; NDEBUG does not turn them off (issue #3428).
+export DEB_CPPFLAGS_MAINT_APPEND = -D_GLIBCXX_ASSERTIONS
 include /usr/share/dpkg/default.mk
 include /usr/share/dpkg/architecture.mk
 
@@ -38,9 +40,13 @@ endif
 # CMake configure below links it from there (scripts/build_bundled_gphoto.sh).
 GPHOTO_STAGE := $(BUILD_DIR)/gphoto-stage
 
+# CMake reads CFLAGS and CXXFLAGS from the environment but not CPPFLAGS, which
+# holds -D_FORTIFY_SOURCE and -D_GLIBCXX_ASSERTIONS, so pass them here.
 override_dh_auto_configure: bundled-gphoto
 	cmake -S $(CURDIR)/AlpacaHTTP -B $(BUILD_DIR) \
 	  -DCMAKE_BUILD_TYPE=Release \
+	  "-DCMAKE_C_FLAGS=$(CPPFLAGS) $(CFLAGS)" \
+	  "-DCMAKE_CXX_FLAGS=$(CPPFLAGS) $(CXXFLAGS)" \
 	  -DALPACACORE_ENABLE_ALL_VENDORS=ON \
 	  -DALPACACORE_GPHOTO_STAGE=$(GPHOTO_STAGE) \
 	  -DCMAKE_SKIP_BUILD_RPATH=ON \

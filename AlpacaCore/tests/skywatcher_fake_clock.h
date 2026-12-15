@@ -38,9 +38,9 @@
 // The pumps also serve a driver on the same clock (clocked_driver() in
 // test_skywatcher_motion_limits.cpp): before a goto jump pump_until() waits,
 // bounded, for the driver's poll and goto body to park on the clock. Cases
-// that step the clock only after the driver's waiters park on it use their
-// own helpers (step_until() in test_skywatcher_backlash.cpp, run_clock_until()
-// in test_skywatcher_async.cpp).
+// that step the clock only after the driver's waiters park on it use
+// step_until() below, or their own helper (run_clock_until() in
+// test_skywatcher_async.cpp).
 
 #include <chrono>
 #include <functional>
@@ -108,6 +108,39 @@ inline void follow_wall_clock(FakeTaskClock& clock, std::chrono::milliseconds d,
 inline bool follow_until(FakeTaskClock& clock, const std::function<bool()>& pred,
                          std::chrono::milliseconds real_bound) {
     follow_wall_clock(clock, real_bound, pred);
+    return pred();
+}
+
+// For a driver on the fake's own clock (open-astro#1221): steps virtual time
+// 250 ms at a time until pred() holds, each step once the driver's task (a
+// slew body or a pulse) and its status poll are both parked on the clock, so
+// the landing settle, the hold for the sky, the post-slew rate check and a
+// pulse's hold all pass in virtual time. False when `limit` of clock time
+// passes first, or when no task parks within 2 s of real time and pred() has
+// not turned true meanwhile. Moved unchanged from test_skywatcher_backlash.cpp
+// for test_skywatcher_pointing.cpp (#3274).
+//
+// Pointing time stays host time (decision 0001), so a goto stepped here passes
+// its hold for the sky in virtual time while the LST barely moves: it lands a
+// few seconds of RA ahead of where a wall-clock landing ends. A case whose
+// subject is that timing (the aim-ahead, the landing time, the measured goto
+// overhead) keeps pump_until() and a driver on the wall clock.
+inline bool step_until(FakeTaskClock& clock, const std::function<bool()>& pred,
+                       std::chrono::seconds limit = std::chrono::seconds(60)) {
+    constexpr std::size_t kParked = 2;
+    constexpr std::chrono::milliseconds kStep{250};
+    constexpr std::chrono::milliseconds kRendezvous{2000};
+    for (std::chrono::milliseconds t{0}; t < limit; t += kStep) {
+        // A parked task, or pred() turning true while the woken one reacts.
+        const auto give_up = std::chrono::steady_clock::now() + kRendezvous;
+        while (!clock.wait_for_waiters(kParked, std::chrono::milliseconds(20))) {
+            if (pred()) return true;
+            if (std::chrono::steady_clock::now() >= give_up) return pred();
+        }
+        if (pred()) return true;
+        clock.advance(kStep);
+        if (!clock.wait_for_woken_settled(kRendezvous)) return pred();
+    }
     return pred();
 }
 
