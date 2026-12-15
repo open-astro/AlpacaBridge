@@ -55,6 +55,23 @@ class NightlySequences(unittest.TestCase):
             failure = json.loads(output.read_text())
             self.assertEqual((failure["mount"], failure["steps"]), ("bisque", steps[1:]))
 
+    def test_replay_of_a_failure_before_the_mount_key_uses_zwo(self):
+        # Nightly artifacts written before #3548 have no "mount": they all came from the ZWO sequences.
+        calls = []
+
+        def replay(binary, mount, seed, steps):
+            calls.append((mount, seed, steps))
+            return None, []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            failure = Path(tmp) / "failure.json"
+            failure.write_text(json.dumps(dict(seed=7, steps=["Reconnect"], rule=None, revision=None)))
+            with patch.object(sequences, "run", replay), \
+                    patch("sys.argv", ["runner", "binary", "--replay", str(failure)]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(sequences.main(), 0)
+        self.assertEqual(calls, [("zwo", 7, ["Reconnect"])])
+
     @unittest.skipUnless("MOUNT_SEQUENCE_BINARY" in os.environ, "requires the arm64 all-vendors test binary")
     def test_replay(self):
         binary = os.environ["MOUNT_SEQUENCE_BINARY"]

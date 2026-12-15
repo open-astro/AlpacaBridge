@@ -71,7 +71,8 @@ def main():
     binary = args.binary.resolve()
     if args.replay:
         failure = json.loads(args.replay.read_text())
-        rule, trace = run(binary, failure["mount"], failure["seed"], failure["steps"])
+        # Artifacts from before #3548 have no "mount" key: every one of them came from the ZWO sequences.
+        rule, trace = run(binary, failure.get("mount", "zwo"), failure["seed"], failure["steps"])
         if not rule:
             print("Replay passed")
             return 0
