@@ -84,11 +84,23 @@ jobs:
             packages: libhidapi-dev
             mutant_timeout_ms: 30000
             minutes: 150
+          # GPhoto and Player One (#3577): the C API suite owns the SDK wrappers and the camera
+          # listing, because only that binary replaces the vendor library with a fake.
           - vendor: gphoto
+            shard: main
+            scope: 'vendors/gphoto/gphoto_(camera_driver|catalog|schema|fields)[.](cpp|h)$'
             option: GPHOTO
             packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev libomp-18-dev
             mutant_timeout_ms: 30000
             minutes: 150
+          - vendor: gphoto
+            shard: sdk
+            scope: 'vendors/gphoto/gphoto_sdk_wrapper[.]cpp$'
+            option: GPHOTO
+            packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev libomp-18-dev
+            test_target: alpacacore_gphoto_c_api_tests
+            mutant_timeout_ms: 30000
+            minutes: 60
           - vendor: svbony
             option: SVBONY
             packages: ""
@@ -226,10 +238,20 @@ jobs:
             mutant_timeout_ms: 205000
             minutes: 360
           - vendor: playerone
+            shard: main
+            scope: 'vendors/playerone/playerone_(camera_driver|filterwheel_driver|switch_driver|catalog|schema|fields)[.](cpp|h)$'
             option: PLAYERONE
             packages: ""
             mutant_timeout_ms: 156600
             minutes: 350
+          - vendor: playerone
+            shard: sdk
+            scope: 'vendors/playerone/playerone_(sdk_wrapper|pw_wrapper|camera_listing)[.]cpp$'
+            option: PLAYERONE
+            packages: ""
+            test_target: alpacacore_playerone_c_api_tests
+            mutant_timeout_ms: 30000
+            minutes: 60
           # Bisque: 888 mutants, 598 minutes on a loaded 12-core x86_64 host (2-shard
           # trial, #3166), so an estimated 150 to 200 minutes per shard on x86_64
           # and up to x1.5 of that on the arm64 runner. Its hung mutants hold a worker for ten times the

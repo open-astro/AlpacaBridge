@@ -123,6 +123,9 @@ public:
     // sets it on the connect call to hold a connect open.
     // Ownership (as fake_qhy_sdk.h): set before the driver exists, never changed while a connect is in flight.
     std::function<void(const std::string&)> before_call;
+    // Runs once the event callback is registered, inside the driver's start_pull_mode() call: an event raised here
+    // reaches a Connect that has not published its link yet. Same ownership as before_call.
+    std::function<void()> after_start_pull_mode;
     // When true, a trigger's frame event is held (an exposure stays in flight)
     // until release_wait_image() or stop() raises it. Lets a test observe the
     // driver's mid-exposure behaviour. A stop raising the held frame is harsher
@@ -277,9 +280,12 @@ public:
     void start_pull_mode(HToupcam h, void (*event_callback)(unsigned, void*), void* ctx) override {
         hit("start_pull_mode");
         require_open(h);
-        std::lock_guard<std::mutex> lock(sync_->wait_mutex);
-        sync_->event_callback = event_callback;
-        sync_->event_ctx = ctx;
+        {
+            std::lock_guard<std::mutex> lock(sync_->wait_mutex);
+            sync_->event_callback = event_callback;
+            sync_->event_ctx = ctx;
+        }
+        if (after_start_pull_mode) after_start_pull_mode();
     }
     void stop(HToupcam h) override {
         hit("stop");

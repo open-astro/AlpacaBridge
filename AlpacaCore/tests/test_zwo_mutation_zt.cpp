@@ -115,6 +115,24 @@ struct Rig {
         clock.advance(duration);
         REQUIRE(clock.wait_for_woken_settled(kReal));
     }
+    // The poll or a previous cap can satisfy tick(). Wait for this jog's own worker before advancing (#3703).
+    void start_capped_jog(int axis) {
+        const auto parked = clock.waiter_threads();
+        driver->move_axis(axis, 1.0);
+        REQUIRE(clock.wait_for_waiter_other_than(parked, kReal));
+    }
+    // Both a verified and a failed cap stop publish a DriverException through Slewing. Allow up to ten fake
+    // seconds for that result, well before a second jog started at 40 s could reach its own limit.
+    void await_cap_result(std::string_view expected) {
+        std::string message;
+        int code = 0;
+        for (int i = 0; i < 40 && code == 0; ++i) {
+            tick();
+            code = error_code_of([&] { (void)driver->get_slewing(); }, &message);
+        }
+        REQUIRE(code == AlpacaError::DriverException);
+        REQUIRE(message.find(expected) != std::string::npos);
+    }
     // Three failed status polls latch the communications fault (Connected stays true).
     void latch_fault() {
         const int positions = mount.count(":GR");
@@ -580,12 +598,12 @@ TEST_CASE("ZWO telescope - a verified cap stop releases only its own axis for gu
     CAPTURE(axis);
     Rig rig;
     rig.connect();
-    rig.driver->move_axis(axis, 1.0);
+    rig.start_capped_jog(axis);
     for (int i = 0; i < 10; ++i) rig.tick(4s);
-    rig.driver->move_axis(1 - axis, 1.0);  // still jogging when the first cap expires at 60 s
+    rig.start_capped_jog(1 - axis);  // still jogging when the first cap expires at 60 s
     const auto before = rig.stops();
     for (int i = 0; i < 4; ++i) rig.tick(4s);
-    for (int i = 0; i < 40; ++i) rig.tick();
+    rig.await_cap_result("the driver stopped it");
     CHECK(rig.stops() == before);
     CHECK(rig.mount.jogging());
     CHECK(error_code_of([&] { rig.driver->pulse_guide(axis == 0 ? 0 : 2, 100); }) == AlpacaError::InvalidOperation);
@@ -603,14 +621,11 @@ TEST_CASE("ZWO telescope - a Dec cap stop whose axis still moves is not verified
     rig.mount.set_second_axis_drift(0.05);  // 180 arcsec per read while the Dec jog runs
     rig.mount.set_ignore_axis_stops(true);
     rig.connect();
-    rig.driver->move_axis(1, 1.0);
+    rig.start_capped_jog(1);
     rig.mount.ignore_stops(20);                             // nor does ":Q" stop it
     rig.mount.override_reply(":GU", alt_az ? "NZ" : "NG");  // while the status reads stopped
     for (int i = 0; i < 15; ++i) rig.tick(4s);
-    for (int i = 0; i < 40; ++i) rig.tick(250ms);
-    std::string message;
-    CHECK(error_code_of([&] { (void)rig.driver->get_slewing(); }, &message) == AlpacaError::DriverException);
-    CHECK(message.find(alpacacore::util::kStopNotVerifiedText) != std::string::npos);
+    rig.await_cap_result(alpacacore::util::kStopNotVerifiedText);
     rig.mount.set_ignore_axis_stops(false);
     rig.mount.ignore_stops(0);
     rig.mount.override_reply(":GU", "", 0);
@@ -1285,12 +1300,12 @@ TEST_CASE("ZWO telescope - a cap stop on one axis keeps the other jogging axis's
           "[zwo][telescope][unit][mutation]") {
     Rig rig;
     rig.connect();
-    rig.driver->move_axis(1, 1.0);  // saves Tracking (on)
-    rig.driver->move_axis(0, 1.0);  // saves none: the Dec axis holds one
+    rig.start_capped_jog(1);  // saves Tracking (on)
+    rig.start_capped_jog(0);  // saves none: the Dec axis holds one
     for (int i = 0; i < 10; ++i) rig.tick(4s);
-    rig.driver->move_axis(1, 1.0);  // Dec renewed: only RA reaches its 60 s cap
+    rig.start_capped_jog(1);  // Dec renewed: only RA reaches its 60 s cap
     for (int i = 0; i < 4; ++i) rig.tick(4s);
-    for (int i = 0; i < 32; ++i) rig.tick(250ms);
+    rig.await_cap_result("the driver stopped it");
     REQUIRE(rig.mount.count(":Qe") == 1);
     rig.mount.set_tracking(false);  // the mount dropped tracking during the jogs
     rig.tick();
