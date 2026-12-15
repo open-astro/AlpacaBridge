@@ -346,6 +346,11 @@ datagrams before each send so replies cannot get off-by-one.
   instead of waiting for it; the connect's own thread passes `check_connected()` because it holds `io_mutex_`.
   Tests: `test_skywatcher_getter_locks.cpp`. The `FakeTaskClock` goto pump (`skywatcher_fake_clock.h`) jumps only
   while the poll and a goto body are parked on the clock, since a getter no longer queues behind the dispatch.
+- **SlewSettleTime runs once per operation, after its last motion (open-astro#3669).** A goto settles after its
+  landing refinement, tracking restart and rate check (`settle_after_goto_locked()`), with Slewing still true; Park and
+  the count-frame FindHome settle after their landing. Never settle between a goto leg and its landing check: tracking
+  is off there, so the sky moves on, the check reads a miss and each re-goto settles again. The mount tracks in the
+  settle time, so the limit guard runs there (`tracking_restart_pending_locked()`).
 - **Slewing must be a STATE FLAG spanning the whole goto + landing refinement**
   (`goto_in_progress_`, same pattern as `parking_`/`homing_`), never a timed
   hold: the old 3 s timed slew window expired during a slow refine iteration
