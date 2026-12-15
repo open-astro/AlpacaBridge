@@ -709,7 +709,8 @@ TEST_CASE("ZWO TCP reset is lost immediately and needs an explicit reconnect", "
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
-TEST_CASE("ZWO completed Park without the GU stopped flag waits for the guard and final pair",
+// #3693: with no hold-window wait, the first poll after ":hP" judges the Park, but only once its RA/Dec pair answers.
+TEST_CASE("ZWO completed Park without the GU stopped flag waits for the final pair (#3693)",
           "[zwo][telescope][telemetry][arrival]") {
     Rig rig(5000);
     rig.connect();
@@ -717,11 +718,9 @@ TEST_CASE("ZWO completed Park without the GU stopped flag waits for the guard an
     // AM5 USB trace: Gps reports Completed while GU still lacks uppercase N.
     rig.mount.override_reply(":GU", "nGM040001895");
     rig.mount.override_reply(":Gps", "2");
-    rig.tick(4750ms);
-    CHECK_FALSE(rig.driver->get_at_park());
     CHECK(rig.driver->get_slewing());
     rig.mount.hold_reply(":GR");
-    rig.clock.advance(250ms);
+    rig.clock.advance(250ms);  // the first poll after ":hP"
     REQUIRE(rig.mount.wait_until_held(5s));
     CHECK_FALSE(rig.driver->get_at_park());
     CHECK(rig.driver->get_slewing());
