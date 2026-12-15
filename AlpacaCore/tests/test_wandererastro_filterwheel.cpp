@@ -488,8 +488,10 @@ TEST_CASE("FakeSerialStreamer - the fixed frame ignores a move command by defaul
 // not reported its slot within 30 s now fails, and Position raises that until the next move or a reconnect.
 // Falsified by: wandererastro_filterwheel_driver.cpp get_position() without the kMoveArrivalTimeout check (Position
 // reads -1 past the deadline); set_position()'s already-there return not clearing move_fault_ (the move to the
-// current slot still throws); set_position()'s move path not clearing it (a move to another slot straight after
-// the failure still throws); the connect body in set_connected() not clearing it (the reconnected wheel still throws).
+// current slot still throws); fail_move_locked() not calling end_pending_move() (a silent wheel after the failure
+// keeps the 30 s move silence limit, so no link fault at 10 s); set_position()'s move path not clearing it (a move to
+// another slot straight after the failure still throws); the connect body in set_connected() not clearing it (the
+// reconnected wheel still throws).
 TEST_CASE("WandererAstro FilterWheel Driver - a move that never arrives fails after 30 s and the next move clears it",
           "[wandererastro][filterwheel][unit][fake][issue3469]") {
     alpacacore::test::FakeTaskClock clock;                                                 // outlives the driver
@@ -524,6 +526,15 @@ TEST_CASE("WandererAstro FilterWheel Driver - a move that never arrives fails af
     CHECK(driver->get_connected());             // the link is fine: the wheel still streams
     CHECK(driver->get_link_fault().empty());    // a failed move is not a link fault
     CHECK(driver->get_device_state().empty());  // Position is not known, so DeviceState omits it
+
+    // The failed move no longer counts as a move in progress, so idle silence is held to 10 s again, not 30 s.
+    wheel.set_muted(true);
+    REQUIRE(drain_after_mute(wheel, clock));
+    REQUIRE(advance_one_pass(clock, std::chrono::milliseconds(10001)));
+    require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_link_fault() == "no status frame for 10 s");
+    wheel.set_muted(false);
+    REQUIRE(wait_until_sfw([&] { return driver->get_link_fault().empty(); }, std::chrono::milliseconds(3000)));
 
     // A move to the slot the wheel is on is a new move, already done: the failure no longer stands.
     driver->set_position(2);
