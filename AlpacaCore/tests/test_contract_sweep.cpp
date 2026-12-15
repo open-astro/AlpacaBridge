@@ -6302,6 +6302,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"iguider", {"iOptron"}},
         {"ioptron", {"iOptron", "Player One"}},  // the ioptron/camera (iCAM) entry is the Player One camera driver
         {"jackery", {"Jackery"}},
+        {"conditions", {"AlpacaBridge"}},
         {"onstep", {"OnStep", "On-Step"}},
         {"openweather", {"OpenWeather"}},
         {"playerone", {"Player One"}},
@@ -6902,6 +6903,9 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 #endif
 #ifdef ALPACACORE_ENABLE_JACKERY
     CS_EXPECT_VENDOR("JACKERY", "jackery");
+#endif
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+    CS_EXPECT_VENDOR("CONDITIONS", "conditions");
 #endif
 #ifdef ALPACACORE_ENABLE_SYNSCAN
     CS_EXPECT_VENDOR("SYNSCAN", "synscan");

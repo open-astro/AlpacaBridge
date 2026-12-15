@@ -4222,6 +4222,42 @@ int main() {
     }
 #endif
 
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+    {
+        // case: conditions safetymonitor sources, limits, ages and hold-off survive the config round-trip (issue #3631)
+        const auto cfg = roundtrip_config(router,
+                                          {{"vendor", "conditions"},
+                                           {"deviceType", "safetymonitor"},
+                                           {"deviceNumber", 9962},
+                                           {"weatherDevice", 2},
+                                           {"cloudDevice", 3},
+                                           {"maxCloudCover", 40.0},
+                                           {"maxWindSpeed", 8.0},
+                                           {"maxWindGust", 12.0},
+                                           {"maxHumidity", 90.0},
+                                           {"holdOffMinutes", 20},
+                                           {"maxWeatherAgeMinutes", 45},
+                                           {"maxCloudAgeMinutes", 10},
+                                           {"pollIntervalSeconds", 20}},
+                                          "SafetyMonitor", 9962);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("weatherDevice", -9) == 2);
+        EXPECT(cfg.value("cloudDevice", -9) == 3);
+        EXPECT(cfg.value("maxCloudCover", -1.0) == 40.0);
+        EXPECT(cfg.value("maxWindSpeed", -1.0) == 8.0);
+        EXPECT(cfg.value("maxWindGust", -1.0) == 12.0);
+        EXPECT(cfg.value("maxHumidity", -1.0) == 90.0);
+        EXPECT(cfg.value("holdOffMinutes", -1) == 20);
+        EXPECT(cfg.value("maxWeatherAgeMinutes", -1) == 45);
+        EXPECT(cfg.value("maxCloudAgeMinutes", -1) == 10);
+        EXPECT(cfg.value("pollIntervalSeconds", -1) == 20);
+        const auto safe = route_request(router, "GET", "/api/v1/safetymonitor/9962/issafe");
+        EXPECT(safe.status_code() == 200);
+        EXPECT(nlohmann::json::parse(safe.body(), nullptr, false).value("ErrorNumber", 0) == 0x407);  // NotConnected
+        remove_device(router, "conditions", "safetymonitor", 9962);
+    }
+#endif
+
 #ifdef ALPACACORE_ENABLE_QHY
     {
         // qhy / camera — cameraId is a STRING for QHY (char[32] ids).
@@ -10125,8 +10161,8 @@ int main() {
     // fixture tests/fixtures/devicecatalog.json (a fixture change is a
     // deliberate commit). The catalog under test holds the built-in Altair, Astroasis
     // and the Bisque, Celestron, Gemini, gphoto, Jackery, OnStep, Player One, SkyWatcher (open-astro#744), QHY, SVBONY,
-    // SynScan, ToupTek, WandererAstro, WeeWX, OpenWeather, remotealpaca and ZWO descriptors plus the "zzz" test
-    // descriptor, schema only, so its `available` is false.
+    // SynScan, ToupTek, WandererAstro, WeeWX, OpenWeather, conditions, remotealpaca and ZWO descriptors plus the "zzz"
+    // test descriptor, schema only, so its `available` is false.
     {
         alpacahttp::Router router;
         alpacahttp::test_catalog::add_schema(router.catalog());
@@ -10136,7 +10172,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 66);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 67);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build
@@ -10303,6 +10339,13 @@ int main() {
             }
             if (entry.value("vendor", "") == "openweather") {
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
+                entry["available"] = true;
+#else
+                entry["available"] = false;
+#endif
+            }
+            if (entry.value("vendor", "") == "conditions") {
+#ifdef ALPACACORE_ENABLE_CONDITIONS
                 entry["available"] = true;
 #else
                 entry["available"] = false;

@@ -367,6 +367,9 @@ if(TARGET alpacacore_jackery)
     list(APPEND TEST_SOURCES test_jackery_protocol.cpp test_jackery_link.cpp test_jackery_safetymonitor.cpp
          test_jackery_switch.cpp test_jackery_concurrency_stress.cpp)
 endif()
+if(TARGET alpacacore_conditions)
+    list(APPEND TEST_SOURCES test_conditions_safetymonitor.cpp test_conditions_concurrency_stress.cpp)
+endif()
 if(TARGET alpacacore_svbony)
     list(APPEND TEST_SOURCES test_svbony_camera.cpp test_svbony_fake_sdk.cpp)
     # Camera lifecycle storm for the issue-#116 close-order/held-mutex fixes;
@@ -595,6 +598,10 @@ endif()
 if(TARGET alpacacore_jackery)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_jackery)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_JACKERY)
+endif()
+if(TARGET alpacacore_conditions)
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_conditions)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_CONDITIONS)
 endif()
 
 # Driver-level build flags the registry also keys on (same names the router
