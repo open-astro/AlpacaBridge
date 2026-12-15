@@ -116,7 +116,7 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   `PrimaLuceLab ALTO` (decision 0017 rule 4): the focuser scan skips a connected ALTO's port instead of counting it as
   its sibling, and the ALTO scan counts it without a probe. A `MODNAME` without `ALTO` is refused. Fake:
   `tests/fake_primalucelab_alto.h` (moves advance on the `POSITION` read, or run until `finish_move()`); cases in
-  `test_primalucelab_alto.cpp`, in `alpacacore_primalucelab_tests`.
+  `test_primalucelab_alto.cpp` (the shared ones in `test_primalucelab_units.cpp`), in `alpacacore_primalucelab_tests`.
   - Served state per getter ([decision 0010](../../docs/decisions/0010-snapshot-served-state.md) rule 6). The poll
     reads `MOT1` `POSITION` and `STATUS` every 500 ms, and a frame is stale once it is older than 1 s (two poll
     periods); stale alone never refuses. Three failed polls in a row latch a fault; the next good poll clears it. A
@@ -142,7 +142,7 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   panel. Disconnect leaves the light as it is. The GIOTTO link claims its port under its own owner name `PrimaLuceLab
   GIOTTO` (decision 0017 rule 4): the ALTO and focuser scans skip a connected GIOTTO's port, and the GIOTTO scan
   counts it without a probe. Fake: `tests/fake_primalucelab_giotto.h` (errors as `Error:` lines, as the rig's GIOTTO
-  writes); cases in `test_primalucelab_giotto.cpp`, in `alpacacore_primalucelab_tests`.
+  writes); cases in `test_primalucelab_giotto.cpp` (the shared ones in `test_primalucelab_units.cpp`), in `alpacacore_primalucelab_tests`.
   - Served state per getter ([decision 0010](../../docs/decisions/0010-snapshot-served-state.md) rule 6). The poll
     reads `LIGHT` with `BRIGHTNESS` (one get), then `LIGHT_STATUS`, every 500 ms, and a frame is stale once it is older than 1 s (two poll periods);
     stale alone never refuses. A `CalibratorOn` or `CalibratorOff` the unit took writes its result into the frame at
