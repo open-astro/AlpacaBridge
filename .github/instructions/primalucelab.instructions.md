@@ -70,7 +70,7 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   focuser's `ABS_POS_STEP`, the ARCO's `POSITION_DEG`), so the position and `STATUS` of one frame agree, as on a
   unit. Knobs reproduce the markers, `ERR:` lines, braking, a delayed start and an ARCO that stops short.
 - **Test executables**: the driver, link and JSON cases (`test_primalucelab_focuser.cpp`, `_rotator.cpp`, `_link.cpp`,
-  `_json.cpp`) build into their own `alpacacore_primalucelab_tests`, which links only `alpacacore` and
+  `_json.cpp`, `_units.cpp`) build into their own `alpacacore_primalucelab_tests`, which links only `alpacacore` and
   `alpacacore_primalucelab`. In `alpacacore_tests` they pushed the all-vendors coverage build past the +/-128 MiB reach
   of an arm64 direct call (`relocation truncated to fit: R_AARCH64_CALL26`). The `[stress]` registration and the
   builtin-catalog case (`test_primalucelab_catalog.cpp`) stay in `alpacacore_tests`: the TSan job runs
@@ -94,6 +94,14 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   400 ms get retry, the two-key status get, and the command answers, shared by the focuser
   session, the ALTO link and the GIOTTO link. Each user passes its own names (owner, device, noun), so every error
   and log line names the device it is about. A change there is a change to every device: run every test file.
+- **Unit link and holder** (`primalucelab_unit.{h,cpp}`, private, ALTO and GIOTTO only): `UnitLink` is the port, the
+  connect handshake (three `MODNAME` tries, the device's model check, a mandatory read when it has one, then `SWVERS` and `SN`), and the
+  link's health; `UnitHolder` is the driver half: resolve and connect, the identity, the 500 ms poll (`PolledState`),
+  the fault and loss answers, and the loss stamp. Both are members, not bases (decision 0013 section 5). Each driver
+  keeps its own commands, `set_connected()`, teardown and lock order, and declares the holder last, so the poll joins
+  first. The focuser and the ARCO share a session with other checks and stay on `PrimaLuceSessionHolder`. The fakes
+  share `tests/fake_primalucelab_unit.h`; the cases both devices must pass are in `test_primalucelab_units.cpp`, run
+  once over each, so a change here is tested on both.
 - **Serial scans** use `primalucelab_scan.h` for the focuser, ALTO, GIOTTO and ECCO. Each supplies its own
   probe and owner. A connected sibling carries an empty model and retains its position.
 - **ALTO** (`primalucelab_alto_{link,driver}.cpp`): protocol summary, sources and what is unconfirmed in
