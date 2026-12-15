@@ -508,7 +508,7 @@ alpacacore::test::PtyResponder::Responder answer_as(std::string model) {
     };
 }
 
-// The by-id name udev gives an AM5: its USB serial is the placeholder 123456 on every unit.
+// The by-id name udev gave the AM5 tested, whose USB serial is the placeholder 123456 (#3583).
 const std::string kAm5ById = "usb-ZWO_Systems_ZWO_Device_123456-if00";
 
 // A ZWO mount's own USB port in @p tree: /dev/<node> links to @p device's pty and carries the AM5's descriptor.
