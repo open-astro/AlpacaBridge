@@ -7459,6 +7459,61 @@ TEST_CASE("SkyWatcher async - AbortSlew and MoveAxis in the slew settle time tak
     }
 }
 
+// #3669: with the settle time after the tracking restart, a newer slew that replaces an async slew in its landing hold
+// meets the body past its last wait: the hold wakes, and the replaced body leaves Slewing, tracking and the axes to the
+// slew that replaced it.
+TEST_CASE("SkyWatcher async - a slew that replaces another in its landing hold keeps the axes (#3669)",
+          "[skywatcher][async][slot]") {
+    PostSlewRig rig;
+    const double ra = rig.driver->get_right_ascension();
+    const double dec = rig.driver->get_declination();
+    rig.driver->slew_to_coordinates_async(ra, dec - 1.0);
+    REQUIRE(run_clock_until(rig.clock, [&] { return rig.mount.axis_in_goto(2); }, std::chrono::milliseconds(5000)));
+    REQUIRE(run_clock_until(
+        rig.clock, [&] { return !rig.mount.axis_in_goto(1) && !rig.mount.axis_in_goto(2); },
+        std::chrono::milliseconds(20000)));
+    const int ra_starts = rig.mount.start_count(1);
+    REQUIRE(advance_through(rig.clock, std::chrono::milliseconds(500), std::chrono::milliseconds(10)));
+    REQUIRE(rig.mount.start_count(1) == ra_starts);  // in the hold: tracking not restarted yet
+    const int targets = rig.mount.frames_seen('S');
+    rig.driver->slew_to_coordinates_async(ra, dec - 2.0);
+    CHECK(rig.driver->get_slewing());
+    REQUIRE(run_clock_until(
+        rig.clock, [&] { return rig.mount.frames_seen('S') > targets; }, std::chrono::milliseconds(5000)));
+    REQUIRE(run_clock_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, std::chrono::milliseconds(60000)));
+    CHECK(rig.mount.frames_seen('S') == targets + 2);  // the new slew's one goto; the replaced body sends nothing
+    CHECK(rig.driver->get_tracking());
+    CHECK(std::abs(rig.driver->get_declination() - (dec - 2.0)) < 0.01);
+}
+
+// #3669: AbortSlew in the settle time of a synchronous slew takes the mount; when the settle ends the call reports the
+// slew superseded rather than done, and tracking stays off.
+TEST_CASE("SkyWatcher async - AbortSlew in the settle time of a synchronous slew fails the call (#3669)",
+          "[skywatcher][async][settle]") {
+    SettleRig rig(20);
+    std::atomic<int> code{-1};
+    std::optional<JoinOnExit> slewer;
+    slewer.emplace(
+        [&] {
+            code = alpacacore::test::error_code_of(
+                [&] { rig.driver->slew_to_coordinates(rig.ra_at_hour_angle(1.0), 40.0); });
+        },
+        [&] {
+            rig.driver->abort_slew();
+            for (int i = 0; i < 40; ++i) rig.clock.advance(std::chrono::seconds(1));
+        });
+    REQUIRE(rig.run_until_tracking_restarts());
+    const auto settle_from = rig.clock.now() + 2s;  // past the rate check
+    REQUIRE(rig.run_until([&] { return rig.clock.now() >= settle_from; }, 5s));
+    REQUIRE(code.load() == -1);  // still settling
+    rig.driver->abort_slew();
+    REQUIRE(rig.run_until([&] { return code.load() != -1; }, 30s));
+    CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.mount.axis_running(1));
+}
+
 // #2889: a Park or FindHome failure a disconnect cancels while its stop is on the wire, and a Park deadline a
 // disconnect cancels while its wait reads the board or its verified stop runs, are left to the disconnect: no
 // failure is stored or logged.
