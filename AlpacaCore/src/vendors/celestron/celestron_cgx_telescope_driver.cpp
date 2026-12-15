@@ -932,7 +932,7 @@ void CelestronCgxTelescopeDriver::require_connected() const {
                               AlpacaError::NotConnected);
     }
     if (link_lost()) {
-        throw AlpacaException("Celestron CGX link lost; set Connected false then true to reconnect",
+        throw AlpacaException("Celestron CGX link lost; Connect again once the mount is back",
                               AlpacaError::NotConnected);
     }
 }
