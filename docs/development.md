@@ -312,6 +312,12 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   to the total worker time divided by 16, then adds the longest single run. A row with a timeout
   allows 79 minutes for that last run (ten times the slowest clean run of 475 seconds).
   Check the first hosted run against the 360-minute limit. The separate SDK row has a 90-minute limit.
+- GPhoto and Player One (#3577) are split the same way. `alpacacore_gphoto_c_api_tests` owns the libgphoto2
+  wrapper, and `alpacacore_playerone_c_api_tests` owns the two Player One SDK wrappers and the camera listing,
+  which reaches the SDK through them. Every other file of the two drivers stays with `alpacacore_tests`. Both
+  suites ran on the moved files: the main suite killed 1 of the 197 GPhoto edits and 3 of the 191 Player One
+  edits, and the C API suites kill the same four. A `misreport` entry that blames "a binary the job does not run" is out of date for a moved
+  file. Prune it once a weekly run reports the edit killed.
 - A manual run takes a `vendors` input (space-separated vendor names, empty for every row). A row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
@@ -456,8 +462,9 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   filter wheel SDKs are arm64 shared libraries, so on x86_64 the trial linked a stub `.so` for each and
   turned the architecture check in its `CMakeLists.txt` into a message; the tests use the fake SDKs.
   Keep both out of the tree. Its two wrappers' cases are in a second binary,
-  `alpacacore_playerone_c_api_tests`, that the weekly job does not run. The baseline lists every
-  wrapper mutant that binary kills (170) as `misreport`, 46 of them by the cases of the Player One triage. The catalog's thermal lister registration is `skipped-gap`.
+  `alpacacore_playerone_c_api_tests`, which the weekly job's `playerone` `sdk` row runs on both wrappers and
+  the camera listing (see the GPhoto and Player One bullet above, #3577). The catalog's thermal lister
+  registration is `skipped-gap`.
 - RemoteAlpaca has 2626 mutants and its binary runs about 103 s, so the trial used `--timeout 308400`
   (308.4 s, 3 times the 102.8 s warm-up) and ran the binary with `"~[contract-sweep-guard]"`.
   The run took 791 minutes on 6 shared x86_64 workers, which is above the 360 minutes a hosted job may
@@ -503,9 +510,9 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   ```
 - gphoto links the bundled libgphoto2: build it with `scripts/build_bundled_gphoto.sh --destdir <dir>`, pass
   `-DALPACACORE_GPHOTO_STAGE=<dir>` to cmake and put `<dir>/usr/lib/alpacabridge/libgphoto2/lib` on
-  `LD_LIBRARY_PATH` (the weekly job installs it into the real prefix instead). Its SDK wrapper's own cases are
-  in a second binary, `alpacacore_gphoto_c_api_tests`, which the Mull run of `alpacacore_tests` does not
-  run: the wrapper mutants those cases kill survive in that run, and the baseline lists them as `misreport`.
+  `LD_LIBRARY_PATH` (the weekly job installs it into the real prefix instead). Its SDK shard runs
+  `alpacacore_gphoto_c_api_tests` on `gphoto_sdk_wrapper.cpp`; the other gphoto shard runs `alpacacore_tests`
+  (see the GPhoto and Player One bullet above, #3577).
 - QHY's SDK shard runs `alpacacore_qhy_c_api_tests`. The camera and serial driver shards run
   `alpacacore_tests`. Use the compiler settings for your shard from the
   [weekly matrix](../.github/workflows/mutation-weekly.yml). The matrix enables
