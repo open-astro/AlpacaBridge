@@ -1317,21 +1317,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_filterwheel_driver.cpp",
-    "at": 401,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (!util::is_link_loss(e)) {",
-    "classification": "equivalent",
-    "reason": "A link-loss error from call_locked() has already marked the link lost. Thrown as a fault, the reader still ends in ensure_connected() and throws NotConnected, and the next Connect's reset() drops the extra fault count.",
-    "identity": [
-      1,
-      22,
-      0,
-      43,
-      "((void)(e), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_filterwheel_driver.cpp",
     "at": 637,
     "mutator": "cxx_remove_void_call",
     "line": "dynamic_cast<ZWOEFWFilterWheelDriver&>(driver).set_after_connection_check_hook_for_testing(std::move(hook));",
@@ -1807,6 +1792,21 @@
     "line": "const bool reply_expected = require_hash_terminator || (full_command.size() > 1 && full_command[1] == 'G');",
     "classification": "equivalent",
     "reason": "A framed command (':' ... '#') has at least two characters, so 42 > 1 is as true as size() > 1."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
+    "at": 755,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "[&] { return foreground_waiting_.load() == 0 || closing_.load(); });",
+    "classification": "skipped-gap",
+    "reason": "Forcing closing_ true lets a poll skip the wait for a client. The client can still take the I/O lock first. The fake sees command order but has no hook to check the wait in lock_exchange().",
+    "identity": [
+      1,
+      84,
+      0,
+      99,
+      "((void)(closing_), true)"
+    ]
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
@@ -2469,21 +2469,6 @@
       0,
       27,
       ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_rotator_driver.cpp",
-    "at": 437,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (!util::is_link_loss(e)) {",
-    "classification": "equivalent",
-    "reason": "A link-loss error from call_locked() has already marked the link lost. Thrown as a fault, the reader still ends in ensure_connected() and throws NotConnected, and the next Connect's reset() drops the extra fault count.",
-    "identity": [
-      1,
-      22,
-      0,
-      43,
-      "((void)(e), false)"
     ]
   },
   {
@@ -5365,21 +5350,6 @@
       0,
       35,
       "((void)(connected_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3338,
-    "mutator": "cxx_assign_const",
-    "line": "slew_motion_seen_ = false;",
-    "classification": "equivalent",
-    "reason": "slew_motion_seen_ is set false again by the next GOTO's acceptance and by FindHome before it is read.",
-    "identity": [
-      3,
-      35,
-      0,
-      36,
-      "= 1;"
     ]
   },
   {

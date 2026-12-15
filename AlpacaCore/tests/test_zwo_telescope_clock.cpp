@@ -1494,17 +1494,16 @@ TEST_CASE("ZWO telescope clock - a pulse step is one clock wait, so one advance 
     CHECK(rig.mount.wait_for_count(":GD", positions + 1, 500ms));
 }
 
-// PIN: an accepted PulseGuide is never dropped because a command superseded the pulse before it. Pulse, a MoveAxis
-// on the same axis mid-step, pulse again: the second pulse still reaches the mount. (Before #2263 the superseding
-// command was a slew; a PulseGuide during a slew is now refused. Since #2459 a pulse on the jogging axis is refused
-// too, so the jog is stopped before the second pulse.)
-// Falsified by: pulse_guide() leaving a pulse queued behind a superseded drain body that never sends it.
+// MoveAxis supersedes both the running North pulse and its queued successor. Stop the jog before
+// sending South because a pulse on a jogging axis is refused (#2459).
+// Falsified by: end_pulses() leaving the old North pulse queued, or a superseded drain losing the South pulse.
 TEST_CASE("ZWO telescope clock - a pulse queued after a MoveAxis superseded the previous pulse is still sent (PIN)",
           "[zwo][telescope][unit][clock][operation-slot][motion-owner]") {
     Rig rig;
     rig.connect();
     rig.driver->pulse_guide(0, 3000);
     REQUIRE(rig.mount.wait_for_count(":Mg", 1, kReal));
+    rig.driver->pulse_guide(0, 500);                   // a second North pulse queues behind the first
     rig.driver->move_axis(1, 1.0);                     // mid-step: supersedes the Dec pulse and clears its queue
     CHECK(rig.mount.wait_for_count(":Mn", 1, kReal));  // the jog reached the mount
     rig.driver->move_axis(1, 0.0);
@@ -1512,6 +1511,8 @@ TEST_CASE("ZWO telescope clock - a pulse queued after a MoveAxis superseded the 
     // Virtual time only: the superseded body wakes and the new pulse is drained.
     rig.advance_until([&] { return rig.mount.count(":Mg") >= 2; }, 100ms, 10s);
     CHECK(rig.mount.wait_for_count(":Mg", 2, kReal));
+    CHECK(rig.mount.count(":Mgn") == 1);  // the old queued pulse must never run in the new drain
+    CHECK(rig.mount.count(":Mgs") == 1);
 }
 
 // Round 2 finding 3: the flag that says a pulse drain runs is cleared on disconnect and on connect, so a pulse after
