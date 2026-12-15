@@ -873,6 +873,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 70,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "for (std::filesystem::directory_iterator it(sysfs_root / \"class\" / \"hidraw\", ec), end; !ec && it != end;",
+    "classification": "equivalent",
+    "reason": "#3577: directory_iterator becomes the end iterator on an error, so `it != end` ends the loop in every case where !ec does."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
     "at": 80,
     "mutator": "cxx_le_to_gt",
     "line": "if (count <= 0) {",
@@ -918,6 +926,14 @@
     "line": "for (int i = 0; i < count; ++i) {",
     "classification": "misreport",
     "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 84,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "found.insert(canonical_ec ? device.string() : path.string());",
+    "classification": "equivalent",
+    "reason": "#3577: canonical_ec is set only when the device goes away after its uevent was read through the same path. No SDK call or log line lies in that window, so no test can stage it."
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
@@ -1118,6 +1134,14 @@
     "line": "return one_way != 0;",
     "classification": "misreport",
     "reason": "killed by the existing alpacacore_playerone_c_api_tests cases (same edit by hand), a binary the job does not run (#2959)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",
+    "at": 185,
+    "mutator": "cxx_remove_void_call",
+    "line": "usage.devices.clear();",
+    "classification": "equivalent",
+    "reason": "#3577: the entry is new whenever open_count is 0. The last close and a failed open both erase it, so devices is already empty."
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_pw_wrapper.cpp",

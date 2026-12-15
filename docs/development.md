@@ -312,6 +312,12 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   to the total worker time divided by 16, then adds the longest single run. A row with a timeout
   allows 79 minutes for that last run (ten times the slowest clean run of 475 seconds).
   Check the first hosted run against the 360-minute limit. The separate SDK row has a 90-minute limit.
+- GPhoto and Player One (#3577) are split the same way. `alpacacore_gphoto_c_api_tests` owns the libgphoto2
+  wrapper, and `alpacacore_playerone_c_api_tests` owns the two Player One SDK wrappers and the camera listing,
+  which reaches the SDK through them. Every other file of the two drivers stays with `alpacacore_tests`. Both
+  suites ran on the moved files: the main suite killed 1 of the 197 GPhoto edits and 3 of the 191 Player One
+  edits, and the C API suites kill the same four. A `misreport` entry that blames "a binary the job does not run" is out of date for a moved
+  file. Prune it once a weekly run reports the edit killed.
 - A manual run takes a `vendors` input (space-separated vendor names, empty for every row). A row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
