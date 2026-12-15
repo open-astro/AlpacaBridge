@@ -32,10 +32,12 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -884,6 +886,122 @@ TEST_CASE("Gemini Flat Panel Slots - an idle pull reads Connected false before a
     REQUIRE(driver->get_connected());
     CHECK(driver->get_cover_state() == CoverState::Closed);
     REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: gemini_flatpanel_protocol_wrapper.cpp lose_unplugged_link() catching only std::exception (the sink's
+// int escapes the noexcept handler and terminates the run)
+TEST_CASE("Gemini Flat Panel Lite - an idle pull whose loss log throws still reads lost and frees the port",
+          "[gemini][flatpanel][unit][fake][link-lost][issue3481]") {
+    FakeGeminiFlatPanel panel;
+    FakeGeminiFlatPanel replugged;
+    ReplugPort port(panel);
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel(0, port.path.string(), 9600);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string old_pts = panel.slave_path();
+
+    {
+        // The getter that latches the loss logs it: that log throws a non-std exception inside the no-throw handler,
+        // before the handler releases the port.
+        const alpacacore::test::ThrowingLogSink sink(alpacacore::test::ThrowingLogSink::Kind::NonStd);
+        panel.unplug();
+        REQUIRE(slot_wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+        CHECK(sink.thrown() == 1);
+        for (const auto& message : sink.messages()) {
+            CHECK(message.find("link lost") == std::string::npos);  // the loss log was the one that threw
+        }
+        // The handler left the port held; the next getter that finds the I/O lock free releases it.
+        require_lost(*driver, old_pts);
+        CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+    }
+
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: gemini_flatpanel_protocol_wrapper.cpp lose_unplugged_link() taking mutex_ with a blocking lock instead
+// of std::try_to_lock (the getter waits on the held exchange, and releases the port itself)
+TEST_CASE("Gemini Flat Panel Lite - a pull a getter finds during an exchange leaves the port to that exchange",
+          "[gemini][flatpanel][unit][fake][link-lost][issue3481]") {
+    FakeGeminiFlatPanel panel;
+    FakeGeminiFlatPanel replugged;
+    ReplugPort port(panel);
+    auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel(0, port.path.string(), 9600);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    const std::string old_pts = panel.slave_path();
+
+    // The exchange's command log runs with the wrapper's I/O lock held and before any byte goes out: hold it there.
+    alpacacore::test::Latch exchange;
+    std::atomic<bool> armed{false};
+    std::mutex errors_mutex;
+    std::vector<std::string> errors;
+    {
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Trace, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                if (level == alpacacore::logging::LogLevel::Error) {
+                    const std::lock_guard<std::mutex> lock(errors_mutex);
+                    errors.emplace_back(message);
+                }
+                if (message.starts_with("Flat panel command: ") && armed.exchange(false)) {
+                    exchange.block();
+                }
+            });
+        armed.store(true);
+        std::atomic<int> code{0};
+        std::jthread caller([&] { code.store(alpacacore::test::worker_code_of([&] { driver->calibrator_on(10); })); });
+        REQUIRE(exchange.wait_entered());
+
+        panel.unplug();
+        const auto started = std::chrono::steady_clock::now();
+        REQUIRE(slot_wait_until([&] { return !driver->get_connected(); }, milliseconds(2000)));
+        CHECK(std::chrono::steady_clock::now() - started < milliseconds(1500));  // never waited on the exchange
+        CHECK(alpacacore::util::is_serial_port_in_use(old_pts));                 // the exchange still holds it
+        {
+            const std::lock_guard<std::mutex> lock(errors_mutex);
+            CHECK(std::count_if(errors.begin(), errors.end(), [](const std::string& m) {
+                      return m.find("(port released when free)") != std::string::npos;
+                  }) == 1);
+        }
+
+        exchange.release();
+        caller.join();
+        CHECK(code.load() == kNotConnected);  // the exchange met the dead port and released it
+    }
+    require_lost(*driver, old_pts);
+    CHECK(driver->get_link_fault() == alpacacore::util::serial_link_unplugged_text());
+
+    port.replug(replugged);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
+// Falsified by: gemini_flatpanel_driver.cpp start_calibrator_task() dropping release_calibrator_claim() from the
+// inline path's catch (the failed command keeps CalibratorChanging true and the next command off the fast path)
+TEST_CASE("Gemini Flat Panel Slots - an inline calibrator command the panel garbles throws and frees its claim",
+          "[gemini][flatpanel][unit][fake]") {
+    FakeGeminiFlatPanel panel;
+    auto driver = connect_slot_pro(panel);
+    driver->calibrator_on(40);
+    REQUIRE(driver->get_calibrator_state() == CalibratorState::Ready);
+
+    // The node is still there: the exchange itself fails, with no link loss for the precheck to find first.
+    panel.set_reply_override(">L#", kOverlongReply);
+    require_alpaca_error([&] { driver->calibrator_on(90); }, alpacacore::AlpacaError::DriverException);
+    REQUIRE_FALSE(driver->get_calibrator_changing());  // the inline claim was released
+    CHECK(driver->get_connected());
+    CHECK(driver->get_brightness() == 40);  // the failed command was not committed
+
+    // The next command takes the fast path again and returns with its state already published.
+    panel.set_reply_override(">L#", "");
+    driver->calibrator_on(70);
+    CHECK_FALSE(driver->get_calibrator_changing());
+    CHECK(driver->get_calibrator_state() == CalibratorState::Ready);
+    CHECK(driver->get_brightness() == 70);
+    CHECK(panel.count(">B70#") == 1);
 }
 
 TEST_CASE("Gemini Flat Panel Slots - a cable pulled during a cover move loses the link and a reconnect starts clean",

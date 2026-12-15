@@ -684,7 +684,7 @@ private:
         tcflush(link_.fd(), TCIOFLUSH);
     }
 
-    void disconnect_locked() {
+    void disconnect_locked() noexcept {
         connected_ = false;
         close_serial();
     }
@@ -725,16 +725,14 @@ private:
 
     // A loss latched while an exchange held the port: the exchange that meets the dead fd releases it, and so does
     // the next getter that finds the I/O lock free, so an exchange that ended without touching the fd leaves no port
-    // held. connected_ is false once anything has released it.
+    // held. connected_ is false once anything has released it. Nothing here throws (a try_lock, a flag and the link's
+    // noexcept close), so it needs no catch.
     void release_lost_port() noexcept {
-        try {
-            std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
-            if (lock.owns_lock() && connected_ && link_.lost()) disconnect_locked();
-        } catch (...) {  // NOLINT(bugprone-empty-catch): the next free getter releases it
-        }
+        std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+        if (lock.owns_lock() && connected_ && link_.lost()) disconnect_locked();
     }
 
-    void close_serial() { link_.close(); }
+    void close_serial() noexcept { link_.close(); }
 
     void write_data(const std::string& data) {
         if (!link_.write_all(data)) {
