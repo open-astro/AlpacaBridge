@@ -937,6 +937,139 @@ jobs:
             memory_max: 768M
             mutant_timeout_ms: 900000
             minutes: 360
+          # ZWO (#3674). Assign each mutation to one binary. Only the C API suite replaces
+          # the SDK calls in these wrappers. The main suite owns the camera and switch drivers.
+          - vendor: zwo
+            shard: sdk
+            scope: 'vendors/zwo/zwo_(sdk|caa|eaf|efw)_wrapper[.]cpp$'
+            option: ZWO
+            packages: ""
+            test_target: alpacacore_zwo_c_api_tests
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 60000
+            minutes: 90
+          - vendor: zwo
+            shard: telescope-1
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:1-789"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: telescope-2
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:790-1811"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: telescope-3
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:1812-2808"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: telescope-4
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:2809-3365"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: telescope-5
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:3366-4079"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: mount-1
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:4080-999999 zwo_mount_protocol_wrapper.cpp:1-570"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: mount-2
+            option: ZWO
+            packages: ""
+            ranges: "zwo_mount_protocol_wrapper.cpp:571-985"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: mount-3
+            option: ZWO
+            packages: ""
+            ranges: "zwo_mount_protocol_wrapper.cpp:986-1341"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: mount-4
+            option: ZWO
+            packages: ""
+            ranges: "zwo_mount_protocol_wrapper.cpp:1342-999999 zwo_camera_driver.cpp:1-577"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: camera-1
+            option: ZWO
+            packages: ""
+            ranges: "zwo_camera_driver.cpp:578-1868"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: devices-1
+            option: ZWO
+            packages: ""
+            ranges: "zwo_camera_driver.cpp:1869-999999 zwo_camera_identity.cpp zwo_thermal_listing.cpp zwo_switch_driver.cpp zwo_fields.h zwo_schema.cpp zwo_catalog.cpp pwm_gpio.h pwm_gpio_misc_backend.h pwm_gpio_misc_backend.cpp zwo_asiair_plus_switch_driver.cpp:1-91"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: devices-2
+            option: ZWO
+            packages: ""
+            ranges: "zwo_asiair_plus_switch_driver.cpp:92-999999 zwo_asiair_switch_driver.cpp zwo_filterwheel_driver.cpp zwo_focuser_driver.cpp zwo_rotator_driver.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
@@ -998,10 +1131,9 @@ jobs:
         run: sudo scripts/build_bundled_gphoto.sh --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
 
       - name: Build libgpiod v2
-        # The catalog exercises iMate PowerBox registration, which requires libgpiod >= 2.0, so
-        # build the vendored tarball into /usr/local, ahead of the apt copy, as
-        # nightly-build.yml does. The pin is read from ci.yml, the one place it lives.
-        if: steps.select.outputs.run == 'true' && matrix.vendor == 'ioptron' && matrix.shard == 'catalog'
+        # ZWO's ASIAIR switches and the iOptron catalog's iMate PowerBox require libgpiod >= 2.0.
+        # Install the vendored version pinned in ci.yml ahead of the apt copy, as nightly-build.yml does.
+        if: steps.select.outputs.run == 'true' && (matrix.vendor == 'zwo' || (matrix.vendor == 'ioptron' && matrix.shard == 'catalog'))
         run: |
           set -euo pipefail
           gpiod_ver="$(sed -n 's/^  LIBGPIOD_VER: "\(.*\)"$/\1/p' .github/workflows/ci.yml)"

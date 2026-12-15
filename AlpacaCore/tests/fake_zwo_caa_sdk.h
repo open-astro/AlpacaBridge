@@ -69,6 +69,8 @@ public:
     // The logical (reverse-applied) angle CAAGetDegree() reports, as in the driver.
     double degree{0.0};
     double max_degree{360.0};
+    // CAAGetMaxDegree can disagree with the value in CAA_INFO.
+    std::optional<double> reported_max_degree;
     bool reverse{false};
     bool fail_info{false};
     // The connect's CAAGetMaxDegree and CAAGetType reads: a generic error (fail_*) or the rotator removed (*_removed).
@@ -258,7 +260,7 @@ public:
                 throw AlpacaException("CAAGetMaxDegree: CAA_ERROR_REMOVED", AlpacaError::NotConnected);
             if (fail_max_degree)
                 throw AlpacaException("CAAGetMaxDegree: CAA_ERROR_GENERAL_ERROR", AlpacaError::DriverException);
-            return max_degree;
+            return reported_max_degree.value_or(max_degree);
         });
     }
     double get_temperature(int rotator_id) override {
