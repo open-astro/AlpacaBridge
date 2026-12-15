@@ -13,6 +13,7 @@
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_alto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_alto_link.h>
@@ -219,7 +220,7 @@ public:
 
 private:
     enum class CoverTarget : std::uint8_t { None, Open, Closed };
-    using Reading = detail::UnitHolder<AltoLink, AltoStatus>::Reading;
+    using Reading = util::PolledState<AltoStatus>::Reading;
 
     void start_cover_move(bool open) {
         (void)unit_.served();

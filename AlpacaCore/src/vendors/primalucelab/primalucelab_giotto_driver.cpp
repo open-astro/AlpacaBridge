@@ -13,6 +13,7 @@
 #include <alpacacore/async_connectable.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_giotto_driver.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_giotto_link.h>
@@ -254,7 +255,7 @@ public:
     }
 
 private:
-    using Reading = detail::UnitHolder<GiottoLink, GiottoStatus>::Reading;
+    using Reading = util::PolledState<GiottoStatus>::Reading;
 
     // Caller holds transition_mutex_. The unit is unpublished under command_mutex_, so a command in flight either
     // commits before the frame is reset or sees the Disconnect and commits nothing.

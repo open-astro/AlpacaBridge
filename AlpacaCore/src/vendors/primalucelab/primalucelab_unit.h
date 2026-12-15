@@ -105,7 +105,7 @@ template <typename Link, typename Status>
 class UnitHolder {
 public:
     using Info = decltype(std::declval<Link&>().connect(std::declval<const PrimaLuceConnectionConfig&>()));
-    using Reading = typename util::StateSnapshot<Status>::Reading;
+    using Reading = typename util::PolledState<Status>::Reading;
 
     /// @p poll reads one status frame off the link, on the poll thread; a throw is a failed poll.
     UnitHolder(const TransportNames& names, PrimaLuceConnectionConfig config,
