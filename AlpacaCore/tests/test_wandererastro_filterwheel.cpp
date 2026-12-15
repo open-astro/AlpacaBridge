@@ -502,10 +502,18 @@ TEST_CASE("WandererAstro FilterWheel Driver - a move that never arrives fails af
     REQUIRE(driver->get_connected());
     REQUIRE(driver->get_position() == 2);
 
-    // Steps under the 10 s idle silence limit, each followed by a fresh frame, so the streaming wheel never reads as
-    // silent: only the move deadline can end the move.
+    // Steps under the 10 s idle silence limit, each ending with a frame the reader took after the clock moved, so its
+    // stamp is the new virtual time and silence never builds up across steps: only the move deadline can end the
+    // move. Two clock reads alone are not enough: the reader also reads the clock on a pass that found no frame.
     const auto step = [&](std::chrono::milliseconds d) {
         REQUIRE(advance_one_pass(clock, d));
+        REQUIRE(alpacacore::test::wanderer::wait_for_frames(wheel, 1));
+        REQUIRE(wait_until_sfw(
+            [&] {
+                int queued = 1;
+                return ioctl(wheel.keepalive_fd(), FIONREAD, &queued) == 0 && queued == 0;
+            },
+            std::chrono::milliseconds(5000)));
         const auto seen = clock.now_calls();
         REQUIRE(clock.wait_for_now_calls(seen + 2, std::chrono::milliseconds(5000)));
     };
