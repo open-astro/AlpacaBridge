@@ -222,6 +222,7 @@ if(TARGET alpacacore_ioptron)
     list(APPEND TEST_SOURCES test_ioptron_site_writes.cpp)
     # The fake mount's ConformU mode answers from the shared motion model (#2614).
     list(APPEND TEST_SOURCES test_ioptron_fake_motion_mode.cpp)
+    list(APPEND TEST_SOURCES test_ioptron_mount_sequences.cpp)
     # Clock-sync body runs on an operation slot (issue #1368).
     list(APPEND TEST_SOURCES test_ioptron_clock_sync_slot.cpp)
     # Connected takes no lock the connect holds (issue #910).
@@ -268,6 +269,7 @@ if(TARGET alpacacore_onstep)
     # The OnStep TCP read slice of the whole binary (#3274): onstep_read_slice.h.
     list(APPEND TEST_SOURCES onstep_read_slice.cpp)
     list(APPEND TEST_SOURCES test_onstep_fake_motion_mode.cpp)
+    list(APPEND TEST_SOURCES test_onstep_mount_sequences.cpp)
     list(APPEND TEST_SOURCES test_onstep_clock_trust.cpp)
     # Same telescope [stress] coverage as SynScan/iOptron (audit 3.0.1 follow-up).
     list(APPEND TEST_SOURCES test_onstep_concurrency_stress.cpp)
@@ -442,6 +444,7 @@ if(TARGET alpacacore_bisque)
     list(APPEND TEST_SOURCES test_bisque_telescope_snapshot.cpp)
     # FakeBisqueMount's ConformU mode on the shared motion model (#2697).
     list(APPEND TEST_SOURCES test_bisque_fake_motion_mode.cpp)
+    list(APPEND TEST_SOURCES test_bisque_mount_sequences.cpp)
     # Connected takes no lock the connect holds (issue #910).
     list(APPEND TEST_SOURCES test_bisque_getter_locks.cpp)
     # In the [stress] pool for the connect/disconnect lifecycle (PR #115

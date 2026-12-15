@@ -211,9 +211,10 @@ The build and test gates are reported `[SKIP]` in that run, because CI runs them
 
 ### Replay a nightly mount sequence
 
-The nightly `mount-sequences` job runs 128 ZWO AM seeds even on an unchanged commit.
-PR tests keep the three fixed seeds. If a nightly fails, download the `zwo-am-sequence`
-artifact. Check out the revision in `failure.json` and build with ZWO and tests enabled.
+The nightly `mount-sequences` job runs 128 fresh seeds for each mount with a sequence test
+(ZWO AM, OnStep, iOptron and Bisque), even on an unchanged commit. PR tests keep three fixed
+seeds per mount. If a nightly fails, download that mount's `<vendor>-mount-sequence` artifact.
+Check out the revision in `failure.json` and build with that vendor and tests enabled.
 Run the following command on arm64 from the repository root.
 
 ```sh
@@ -225,8 +226,13 @@ removes its fault. The runner first removes groups of commands, then single comm
 action and accepts a deletion only if the same check fails with the requested steps.
 This gives a sequence where no single earlier command can be removed. It does not
 search every possible subsequence. A timeout or crash can leave only the seed.
-To run the original sequence, set `ZWO_AM_SEED` to the recorded seed and run
-`alpacacore_tests "[zwo-sequence]"`.
+To run the original sequence, set `MOUNT_SEQUENCE_SEED` to the recorded seed and run
+`alpacacore_tests "[<vendor>-sequence]"`.
+
+To add a mount, describe its fake to `WireSequence` with a `WireMount`
+(`AlpacaCore/tests/mount_sequence.h`), as `test_onstep_mount_sequences.cpp` does, and add a row to
+the nightly job. A known driver defect gets a flag there that names its issue. Remove the flag
+with the fix.
 
 ### Mutation testing with Mull
 
