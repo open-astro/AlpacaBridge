@@ -345,6 +345,81 @@ TEST_CASE("ZWO mount reply sync - a reply that arrives during the blind drain le
     });
 }
 
+namespace {
+
+// :GU never answers on its own (its reply is pushed by the case), :GR answers after `ra_delay`, and blind
+// commands (:Q) get no reply.
+Responder silent_status_mount(std::chrono::milliseconds ra_delay) {
+    return [ra_delay](const std::string& chunk) {
+        std::string out;
+        std::size_t pos = 0;
+        while (pos < chunk.size()) {
+            const std::size_t end = chunk.find('#', pos);
+            if (end == std::string::npos) break;
+            const std::string cmd = chunk.substr(pos, end - pos);
+            pos = end + 1;
+            if (cmd == ":GR") {
+                std::this_thread::sleep_for(ra_delay);  // real-time mount latency
+                out += "02:30:15#";
+            }
+        }
+        return out;
+    };
+}
+
+}  // namespace
+
+TEST_CASE("ZWO mount reply sync - a blind command on a silent line returns at the end of its 40 ms drain",
+          "[zwo][reply-sync][issue3676]") {
+    on_both_transports(slow_position_mount(), [](ZWOMountProtocolWrapper& wrapper) {
+        // No late-byte grace after the drain: before #3676 this took 140 ms over serial and 240 ms over TCP.
+        const auto start = Clock::now();
+        CHECK_NOTHROW(wrapper.send_command_blind(":Q"));
+        CHECK(ms_since(start) < 100);  // 40 ms drain plus room for a loaded runner; before the fix 140 or 240 ms
+    });
+}
+
+TEST_CASE("ZWO mount reply sync - an owed reply whose '#' comes 20 ms into the blind drain leaves nothing owed",
+          "[zwo][reply-sync][issue3676]") {
+    on_both_transports(silent_status_mount(std::chrono::milliseconds(0)),
+                       [](ZWOMountProtocolWrapper& wrapper, const Push& push) {
+                           CHECK_THROWS(wrapper.send_command(":GU", true, kQueryTimeoutMs));
+                           std::thread late([&] {
+                               std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                               push("GN#");
+                           });
+                           CHECK_NOTHROW(wrapper.send_command_blind(":Q"));
+                           late.join();
+                           // The drain read the '#': the next query has no owed reply to wait for.
+                           const auto start = Clock::now();
+                           std::string ra;
+                           CHECK_NOTHROW(ra = wrapper.send_command(":GR", true, kQueryTimeoutMs));
+                           CHECK(ra == "02:30:15");
+                           CHECK(ms_since(start) < 150);
+                       });
+}
+
+TEST_CASE("ZWO mount reply sync - an owed reply that comes after the blind drain is settled by the next query",
+          "[zwo][reply-sync][issue3676]") {
+    // :GR answers 100 ms after it is sent, so an owed "GN#" landing 70 ms after the blind command, past its drain,
+    // would be read as the RA reply if nothing were still owed.
+    on_both_transports(silent_status_mount(std::chrono::milliseconds(100)),
+                       [](ZWOMountProtocolWrapper& wrapper, const Push& push) {
+                           CHECK_THROWS(wrapper.send_command(":GU", true, kQueryTimeoutMs));
+                           const auto start = Clock::now();
+                           std::thread late([&] {
+                               std::this_thread::sleep_for(std::chrono::milliseconds(70));
+                               push("GN#");
+                           });
+                           CHECK_NOTHROW(wrapper.send_command_blind(":Q"));
+                           CHECK(ms_since(start) < 70);
+                           std::string ra;
+                           CHECK_NOTHROW(ra = wrapper.send_command(":GR", true, kQueryTimeoutMs));
+                           late.join();
+                           CHECK(ra == "02:30:15");
+                       });
+}
+
 TEST_CASE("ZWO mount reply sync - a query the fence left no time for returns no reply, not its first byte",
           "[zwo][reply-sync][issue2103]") {
     on_both_transports(slow_position_mount(true), [](ZWOMountProtocolWrapper& wrapper) {

@@ -720,7 +720,9 @@ public:
 
         // A blind command never waits for an owed reply: a guide pulse or an abort (":Q") must not be delayed
         // by the fence. The owed reply stays owed for the next query to settle, unless this command's own input
-        // flush or 40 ms drain reads the reply's '#': then it is gone and nothing is owed any more.
+        // flush or 40 ms drain reads the reply's '#': then it is gone and nothing is owed any more. The drain ends at
+        // its 40 ms with no late-byte grace (#3676): the grace would hold the I/O lock 100 ms (serial) or 200 ms (TCP)
+        // past it on a silent line, and a '#' that comes after the drain leaves the reply owed for the next fence.
         bool saw_hash = false;
         discard_pending_input(&saw_hash);
         if (!write_data(full_command)) {
@@ -731,7 +733,8 @@ public:
         ALPACA_LOG_TRACE("ZWO", "CMD " + full_command + " (blind)");
 
         try {
-            (void)read_response(false, 40, false, &saw_hash);
+            (void)read_response(/*require_hash_terminator=*/false, 40, /*reply_expected=*/false, &saw_hash,
+                                /*preserve_whitespace=*/false, /*late_grace=*/false);
         } catch (const std::exception&) {
             // Ignore best-effort drain failures for fire-and-forget commands.
         }
@@ -1005,7 +1008,7 @@ private:
     }
 
     std::string read_response(bool require_hash_terminator, int timeout_ms, bool reply_expected,
-                              bool* saw_hash = nullptr, bool preserve_whitespace = false) {
+                              bool* saw_hash = nullptr, bool preserve_whitespace = false, bool late_grace = true) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
         std::string response;
 
@@ -1064,12 +1067,13 @@ private:
         // so the byte in flight then (one read slice: 100 ms over serial, the socket's 200 ms SO_RCVTIMEO over
         // TCP) settled the reply: a '#' still ended it, any other byte was kept and the reply had timed out. A
         // strict deadline would leave a late '#' to answer the next command; a deadline one slice later would take
-        // a whole late reply.
+        // a whole late reply. A read with no late_grace (the blind drain) ends at its timeout.
         util::ReadSpec late_spec;
         late_spec.stop = util::ReadSpec::Stop::Length;
         late_spec.length = 1;
         late_spec.skip = spec.skip;
-        const auto late_until = end + std::chrono::milliseconds(connection_type_ == ConnectionType::Serial ? 100 : 200);
+        const auto grace = std::chrono::milliseconds(connection_type_ == ConnectionType::Serial ? 100 : 200);
+        const auto late_until = late_grace ? end + grace : end;
         std::string late;
         while (late.empty() && std::chrono::steady_clock::now() < late_until) {
             late = read_slice(late_spec, late_until).bytes;

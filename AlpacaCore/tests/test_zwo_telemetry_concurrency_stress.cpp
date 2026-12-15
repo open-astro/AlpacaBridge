@@ -623,6 +623,10 @@ TEST_CASE("ZWO mandatory telemetry alone controls fault recovery and loss", "[zw
         rig.fail(":GR", false);
         rig.fail(":GD", false);
         rig.silence(false);
+        // Real time, not the task clock: each silent read left its reply owed, and the wrapper's fence gives an
+        // owed reply that never comes up 600 ms after its timeout (kOwedReplyBoundMs). Until then the fence would
+        // spend this rig's whole 200 ms reply timeout. The stops above used to take that long (#3676).
+        if (failure == 3) std::this_thread::sleep_for(700ms);
         rig.tick();
         CHECK(rig.driver->get_link_fault().empty());
         CHECK(rig.driver->get_connected());
