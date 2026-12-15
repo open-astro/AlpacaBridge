@@ -3418,11 +3418,11 @@ int main() {
         Watchdog watchdog(std::chrono::seconds(20), "interrupted select");
         LogWaiter logs;
         std::atomic<bool> interrupt{false};
-        std::atomic<int> interrupted{0};
+        Gate interrupted;
         alpacahttp::Server::SystemCalls calls;
         calls.select = [&](int fd, fd_set* read_fds, fd_set* write_fds, fd_set* except_fds, timeval* timeout) {
             if (interrupt.exchange(false)) {
-                ++interrupted;
+                interrupted.open();
                 errno = EINTR;
                 return -1;
             }
@@ -3434,8 +3434,10 @@ int main() {
         EXPECT(eintr_port != 0);
         if (eintr_port != 0) {
             interrupt = true;
+            // The connection ends the running select, so the next one is interrupted. A worker can answer before that.
             EXPECT(is_ok(request_once(eintr_port, kApiVersionsRequest)));
-            EXPECT(interrupted.load() == 1);
+            EXPECT(interrupted.wait());
+            EXPECT(is_ok(request_once(eintr_port, kApiVersionsRequest)));
             EXPECT(logs.count("Server select error") == 0);
             EXPECT(eintr_server.is_running());
         }
