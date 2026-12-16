@@ -76,7 +76,7 @@ class NightlySequences(unittest.TestCase):
     def test_replay(self):
         binary = os.environ["MOUNT_SEQUENCE_BINARY"]
         jog = "MoveAxis axis=0"
-        for mount in ("zwo", "onstep", "ioptron", "bisque"):
+        for mount in ("zwo", "onstep", "ioptron", "bisque", "synscan", "celestron", "skywatcher"):
             with self.subTest(mount=mount):
                 self.assertEqual(
                     sequences.run(binary, mount, 2097, [jog, "PulseGuide direction=2 fault=repeated"]), (None, []))

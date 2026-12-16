@@ -43,12 +43,11 @@ WireMount make_mount(FakeTaskClock& clock) {
                     info.response_timeout_ms = 800;
                     return ioptron::create_ioptron_telescope(0, info, task_clock);
                 },
-            .position_read = ":GEP#",
+            .poll_reads = {":GEP#"},
             .stops = {":Q#", ":q"},
             .stop_reply = "1",
             .reply_timeout = 800ms,
-            .jog_rate = 256 * 15.0 / 3600,
-            .park_keeps_jog = true};
+            .traits = {.jog_rate = 256 * 15.0 / 3600, .park_keeps_jog = true}};
 }
 
 }  // namespace

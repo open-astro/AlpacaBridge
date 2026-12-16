@@ -42,7 +42,7 @@ WireMount make_mount(FakeTaskClock& clock) {
                     info.response_timeout_ms = 800;
                     return onstep::create_onstep_telescope(0, info, task_clock);
                 },
-            .position_read = ":GRa#",
+            .poll_reads = {":GRa#"},
             .stops = {":Q"},
             .stop_reply = "",
             .reply_timeout = 800ms,
