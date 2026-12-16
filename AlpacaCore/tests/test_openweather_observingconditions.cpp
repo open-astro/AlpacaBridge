@@ -187,6 +187,19 @@ TEST_CASE("OpenWeather current parsing - the main object, not the weather array'
     CHECK_FALSE(ow::parse_openweather_current(R"({"main")").has_value());
 }
 
+// #3483 (the WeeWX parser's sibling): a brace inside a string in the main object does not end it, and a string that
+// never closes is a cut-off reply.
+// Falsified by: object_block() counting a brace inside a string (the main object ends at "}" in the note, so
+// Temperature reads NaN).
+TEST_CASE("OpenWeather current parsing - a brace inside a string does not end the object", "[openweather]") {
+    const auto values = ow::parse_openweather_current(R"({"main":{"note":"} \"{","temp":5.5,"humidity":40}})");
+    REQUIRE(values.has_value());
+    CHECK(near(values->temperature_c, 5.5));
+    CHECK(near(values->humidity, 40.0));
+
+    CHECK_FALSE(ow::parse_openweather_current(R"({"main":{"temp":5.5,"note":"}})").has_value());
+}
+
 // Magnus with the Sonntag constants: 10 C at 50 % is about 0.04 C, 20 C at 50 % about 9.26 C; no humidity, no
 // temperature or a humidity of 0 gives no dew point.
 // Falsified by: openweather_dew_point() returning a number for humidity 0 (log(0) is -inf: DewPoint reads -243 C).

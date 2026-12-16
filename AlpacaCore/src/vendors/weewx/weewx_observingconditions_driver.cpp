@@ -83,28 +83,89 @@ bool is_ascom_sensor_name(const std::string& normalized) {
     return kSensorNames.count(normalized) != 0;
 }
 
-std::optional<std::string_view> extract_object_block(std::string_view payload, std::string_view key) {
-    const std::string target = "\"" + std::string(key) + "\"";
-    std::size_t key_pos = payload.find(target);
-    if (key_pos == std::string_view::npos) {
-        return std::nullopt;
+constexpr std::size_t kNpos = std::string_view::npos;
+
+std::size_t skip_space(std::string_view text, std::size_t i) {
+    while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {
+        ++i;
     }
-    std::size_t brace_pos = payload.find('{', key_pos + target.size());
-    if (brace_pos == std::string_view::npos) {
-        return std::nullopt;
-    }
-    int depth = 0;
-    for (std::size_t i = brace_pos; i < payload.size(); ++i) {
-        if (payload[i] == '{') {
-            ++depth;
-        } else if (payload[i] == '}') {
-            --depth;
-            if (depth == 0) {
-                return payload.substr(brace_pos + 1, i - brace_pos - 1);
-            }
+    return i;
+}
+
+// One past the closing quote of the JSON string whose opening quote is text[open], stepping over escapes; npos when
+// the string never closes.
+std::size_t string_end(std::string_view text, std::size_t open) {
+    for (std::size_t i = open + 1; i < text.size(); ++i) {
+        if (text[i] == '\\') {
+            ++i;
+        } else if (text[i] == '"') {
+            return i + 1;
         }
     }
-    return std::nullopt;
+    return kNpos;
+}
+
+// The index of the bracket that closes the object or array opening at text[open]; a bracket inside a string does not
+// count. npos when it never closes (a cut-off reply).
+std::size_t closing_bracket(std::string_view text, std::size_t open) {
+    int depth = 0;
+    std::size_t i = open;
+    while (i < text.size()) {
+        const char ch = text[i];
+        if (ch == '"') {
+            i = string_end(text, i);
+            continue;
+        }
+        if (ch == '{' || ch == '[') {
+            ++depth;
+        } else if ((ch == '}' || ch == ']') && --depth == 0) {
+            return i;
+        }
+        ++i;
+    }
+    return kNpos;
+}
+
+// The members of the object opening at text[open] (between its braces); nullopt when text[open] is not '{' or the
+// object never closes.
+std::optional<std::string_view> object_body(std::string_view text, std::size_t open) {
+    if (open >= text.size() || text[open] != '{') {
+        return std::nullopt;
+    }
+    const std::size_t close = closing_bracket(text, open);
+    if (close == kNpos) {
+        return std::nullopt;
+    }
+    return text.substr(open + 1, close - open - 1);
+}
+
+// Where the value of the object's own member `key` starts, given the object's body; a member of a nested object or
+// array does not count. npos when the object has no such member.
+std::size_t member_value_pos(std::string_view body, std::string_view key) {
+    std::size_t i = 0;
+    while (i < body.size()) {
+        const char ch = body[i];
+        if (ch == '"') {
+            const std::size_t end = string_end(body, i);
+            const std::size_t colon = skip_space(body, end);
+            if (colon < body.size() && body[colon] == ':' && body.substr(i + 1, end - i - 2) == key) {
+                return skip_space(body, colon + 1);
+            }
+            i = end;
+            continue;
+        }
+        if (ch == '{' || ch == '[') {
+            i = std::min(closing_bracket(body, i), body.size());  // step over the nested value
+        }
+        ++i;
+    }
+    return kNpos;
+}
+
+// The body of the object the member `key` of the object `body` holds; nullopt when that member's own value is not an
+// object (#3483: never a following field's object, nor one in a nested object).
+std::optional<std::string_view> member_object(std::string_view body, std::string_view key) {
+    return object_body(body, member_value_pos(body, key));
 }
 
 std::optional<double> parse_numeric_value(std::string_view text, std::size_t start) {
@@ -127,40 +188,26 @@ std::optional<double> parse_numeric_value(std::string_view text, std::size_t sta
     return value;
 }
 
-std::optional<double> parse_current_value(std::string_view current_block, std::string_view key) {
-    const std::string target = "\"" + std::string(key) + "\"";
-    std::size_t key_pos = current_block.find(target);
-    if (key_pos == std::string_view::npos) {
+// The number the member `key` of the object `body` holds: the "value" member of that member's own object or, when
+// `bare_allowed`, a bare number right after its colon. Nothing past the member's own value is read, so a key holding
+// null, a bare number, a string or an object with no "value" never takes a following field's number, and a key of a
+// nested object is not the member (#3483).
+std::optional<double> parse_current_value(std::string_view body, std::string_view key, bool bare_allowed = false) {
+    const std::size_t value_pos = member_value_pos(body, key);
+    if (const auto object = object_body(body, value_pos)) {
+        return parse_numeric_value(*object, member_value_pos(*object, "value"));
+    }
+    if (!bare_allowed) {
         return std::nullopt;
     }
-    std::size_t value_pos = current_block.find("\"value\"", key_pos + target.size());
-    if (value_pos == std::string_view::npos) {
-        return std::nullopt;
-    }
-    std::size_t colon_pos = current_block.find(':', value_pos + 7);
-    if (colon_pos == std::string_view::npos) {
-        return std::nullopt;
-    }
-    return parse_numeric_value(current_block, colon_pos + 1);
+    return parse_numeric_value(body, value_pos);
 }
 
 // Parse a Unix-epoch timestamp field (either a bare number after the key, or a
 // nested {"value": n} object like the sensor fields). Values that look like
 // milliseconds are converted to seconds.
 std::optional<double> parse_epoch_seconds(std::string_view block, std::string_view key) {
-    std::optional<double> value = parse_current_value(block, key);
-    if (!value.has_value()) {
-        const std::string target = "\"" + std::string(key) + "\"";
-        std::size_t key_pos = block.find(target);
-        if (key_pos == std::string_view::npos) {
-            return std::nullopt;
-        }
-        std::size_t colon_pos = block.find(':', key_pos + target.size());
-        if (colon_pos == std::string_view::npos) {
-            return std::nullopt;
-        }
-        value = parse_numeric_value(block, colon_pos + 1);
-    }
+    const std::optional<double> value = parse_current_value(block, key, /*bare_allowed=*/true);
     if (!value.has_value() || value.value() <= 0.0) {
         return std::nullopt;
     }
@@ -185,11 +232,13 @@ WeeWxCurrentValues to_values(const SensorSnapshot& snapshot) {
 
 SensorSnapshot parse_snapshot(std::string_view payload) {
     SensorSnapshot snapshot;
-    const auto lcd_block = extract_object_block(payload, "lcd_datasheet");
+    // Each key is a member of its own object (#3483): lcd_datasheet of the top-level object, current of lcd_datasheet.
+    const auto top_block = object_body(payload, skip_space(payload, 0));
+    const auto lcd_block = top_block ? member_object(*top_block, "lcd_datasheet") : std::nullopt;
     if (!lcd_block) {
         throw AlpacaException("WeeWX payload missing lcd_datasheet", AlpacaError::DriverException);
     }
-    const auto current_block = extract_object_block(*lcd_block, "current");
+    const auto current_block = member_object(*lcd_block, "current");
     if (!current_block) {
         throw AlpacaException("WeeWX payload missing current data", AlpacaError::DriverException);
     }
@@ -240,7 +289,7 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
         epoch = parse_epoch_seconds(*lcd_block, "dateTime");
     }
     if (!epoch.has_value()) {
-        epoch = parse_epoch_seconds(payload, "generation_time");
+        epoch = parse_epoch_seconds(*top_block, "generation_time");
     }
     const auto fetched = std::chrono::system_clock::now();
     if (epoch.has_value() && epoch.value() <= std::chrono::duration<double>(fetched.time_since_epoch()).count()) {

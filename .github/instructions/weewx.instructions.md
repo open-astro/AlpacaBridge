@@ -43,3 +43,10 @@ fake evidence only.
 carries none of them, or when the one it carries is ahead of the bridge clock: a skewed station clock or a broken feed,
 including an epoch too large for `system_clock` (about 9.2e9 s on libstdc++). The check runs on the parsed number,
 before any `time_point` conversion, so no epoch can overflow and the age is never negative from a feed timestamp.
+
+Every key is read only as a member of its own object (a `"key"` followed by `:`, never a string that spells it nor a
+key of a nested object): `lcd_datasheet` and `generation_time` of the top-level object, `current` and the fallback
+`dateTime` of `lcd_datasheet`, each sensor and the first `dateTime` of `current`. A sensor or epoch is the `"value"`
+member of that key's own object, and for an epoch also a bare number right after its colon. A key holding `null`, a
+bare number (a sensor), a string or an object with no `"value"` is unset, and nothing is read from a following field
+(#3483: a bare `dateTime` before the sensors read the next sensor's value as the time, an age of about 57 years).
