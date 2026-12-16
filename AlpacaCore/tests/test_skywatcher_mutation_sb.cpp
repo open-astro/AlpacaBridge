@@ -434,6 +434,34 @@ TEST_CASE("Sky-Watcher telescope - a Park that takes the axes from a jog ends th
     rig.driver->abort_slew();
 }
 
+// A jog supersedes the MoveAxis stop body still polling its axis. Not superseded, the body polls the jogging axis to
+// its 5 s deadline and its tail then clears the jog's Slewing, which turns the next MoveAxis(axis, 0) into the at-rest
+// no-op and leaves the axis running.
+TEST_CASE("Sky-Watcher telescope - a jog ends the MoveAxis stop body still polling its axis",
+          "[skywatcher][mutation]") {
+    Rig rig;
+    WatchedBody stop;
+    sw::set_move_axis_stop_spawn_for_testing(*rig.driver, stop.spawn());
+    call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 1.0); });
+    rig.mount.hold_running(2, true);  // the stop body keeps polling an axis that reads running
+    call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 0.0); });
+    REQUIRE(stop.started->load() == 1);
+    REQUIRE_FALSE(stop.returned->load());
+    rig.mount.hold_running(2, false);  // from here the axis reads running only while the jog below drives it
+    call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 1.0); });
+    // Past the stop body's deadline, a step at a time so each of its polls runs.
+    for (int i = 0; i < 120; ++i) {
+        rig.clock.advance(50ms);
+        static_cast<void>(rig.clock.wait_for_woken_settled(100ms));
+    }
+    CHECK(wait_until([&] { return stop.returned->load(); }, 2s));
+    CHECK(rig.mount.axis_running(2));
+    CHECK(rig.driver->get_slewing());
+    const int stops = rig.mount.frames_seen('K') + rig.mount.frames_seen('L');
+    call_stepping(rig.clock, [&] { rig.driver->move_axis(1, 0.0); });
+    CHECK(rig.mount.frames_seen('K') + rig.mount.frames_seen('L') > stops);  // a stop, not the at-rest no-op
+}
+
 TEST_CASE("Sky-Watcher telescope - a Park that supersedes a pulse clears the pulse's hold window",
           "[skywatcher][mutation]") {
     Rig rig;
