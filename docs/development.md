@@ -293,13 +293,16 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   The job now fails in seconds, right after checkout and before the build, when a row's workers times `memory_max` is over the runner's
   memory less a margin set in the script, naming the row and both values (`.github/scripts/mull-memory-check.sh`, #3516).
 - Split by where the slow mutants are, not by mutant count: a mutant that hangs holds a worker for Mull's
-  timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so it
-  shares a row only with the small files. Measure a shard's wall time on the first weekly run and move a boundary if
+  timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so two
+  rows share it, with only the small files next to it. Measure a shard's wall time on the first weekly run and move a boundary if
   it nears 360 minutes.
-- Celestron (#3672) uses 20 rows of 16 workers at 768M per test, with libstdc++ assertions.
+- Celestron (#3672) uses 17 rows of 16 workers and six of 8 workers, at 768M per test, with libstdc++ assertions.
+  The six were three rows of 16 workers that lost their runner in run 49766611875, after 121 to 264 minutes. The cause
+  is not known: the logs end with a shutdown signal. If a row of 8 workers loses its runner too, the worker count is
+  not the cause.
   The full arm64 binary took 559 seconds after #3638 and the new tests. Across 4,648 distinct
   mutation IDs, the measured work would take about 3,300 minutes on 16 workers, which would fill
-  about ten 360-minute rows before allowing for slower runners, so the work is split across twenty. Each row estimates the sum of its
+  about ten 360-minute rows before allowing for slower runners, so the work was split across twenty. Each row estimates the sum of its
   worker times divided by 16, adds 34% for runner differences, then allows the longest run
   to start last. A timeout costs ten clean runs (93 minutes). The largest row needs about
   300 minutes for mutations. Allow another 19 for warm-up and baseline and 10 for setup and build.
