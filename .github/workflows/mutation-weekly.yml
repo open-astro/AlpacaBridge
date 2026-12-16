@@ -1616,7 +1616,10 @@ jobs:
         # capped at the row's `memory_max` (3 GB by default: 4 workers, 12 GB at
         # most; a 16-worker row sets 768M, #3274). The runaway mutant dies alone
         # with 137, which Mull counts as killed, and Mull runs outside any limit
-        # (it is small). One scope around Mull and the mutants took Mull down
+        # (it is small as long as it does not keep the mutants' output: --no-mutant-output).
+        # A mutant that makes the CGX driver's stop loop endless logs over 1 GB in two
+        # minutes, and Mull would hold all of it (#3716).
+        # One scope around Mull and the mutants took Mull down
         # with them on Ubuntu 24.04's systemd 255. Not `ulimit -d`: it counts
         # reserved address space, and Bisque's binary reserves about 7 GB with
         # under 60 MB resident.
@@ -1624,6 +1627,7 @@ jobs:
         run: |
           export MULL_TEST_BINARY="${PWD}/${TEST_TARGET:-alpacacore_tests}"
           mull-runner-18 --workers "${WORKERS:-$(nproc)}" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
+            --no-mutant-output \
             --test-program "${GITHUB_WORKSPACE}/.github/scripts/mull-test-scope.sh" \
             --reporters IDE --reporters Elements \
             --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${REPORT_NAME}" \
