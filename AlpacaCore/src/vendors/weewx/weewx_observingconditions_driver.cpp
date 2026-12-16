@@ -168,18 +168,12 @@ std::optional<std::string_view> member_object(std::string_view body, std::string
     return object_body(body, member_value_pos(body, key));
 }
 
+// The number at text[start], the start of a value as member_value_pos gives it.
 std::optional<double> parse_numeric_value(std::string_view text, std::size_t start) {
-    if (start >= text.size()) {
+    if (start >= text.size() || text.substr(start, 4) == "null") {
         return std::nullopt;
     }
-    std::size_t i = start;
-    while (i < text.size() && std::isspace(static_cast<unsigned char>(text[i]))) {
-        ++i;
-    }
-    if (i + 4 <= text.size() && text.substr(i, 4) == "null") {
-        return std::nullopt;
-    }
-    std::string temp(text.substr(i));
+    std::string temp(text.substr(start));
     char* end = nullptr;
     const double value = std::strtod(temp.c_str(), &end);
     if (end == temp.c_str()) {
