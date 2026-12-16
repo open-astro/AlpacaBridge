@@ -25,6 +25,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <mutex>
@@ -134,6 +135,9 @@ public:
             poll_op_.cancel_all_and_join();
             connected_.store(false);
             std::lock_guard<std::mutex> lock(mutex_);
+            // After Connected turns false: a read still in flight (an IsSafe or a status) has a lower number and is
+            // dropped, and one that takes a number after this one finds the monitor disconnected.
+            applied_read_ = next_read_.fetch_add(1);
             ok_since_.reset();
             safe_ = false;
             reasons_ = "not connected";
@@ -147,11 +151,13 @@ public:
         // "unsafe" (the sources' own connect errors name what is wrong with them).
         connect_source(config_.weather_device);
         if (config_.cloud_device >= 0) connect_source(config_.cloud_device);
+        const std::uint64_t read = next_read_.fetch_add(1);
         const Findings findings = read_sources();
         // Decision 0006 rule 1: the poll is a slot body, started without mutex_ held (rule 4; only transition_mutex_,
         // which the body never takes). Started before the verdict is applied and before Connected turns true, so a
         // start the slot refuses changes nothing: the monitor stays disconnected and "not connected". The connect has
-        // just read the sources, so the body waits one interval before its first read.
+        // just read the sources, so the body waits one interval before its first read; its first number is so taken
+        // after the connect's, and its findings never land before the connect's verdict (with a poll_interval above 0).
         poll_op_.start([this](util::OperationContext& ctx) {
             while (ctx.wait_for(config_.poll_interval)) poll();
         });
@@ -159,19 +165,22 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             ok_since_.reset();
             safe_ = false;
-            apply_locked(findings);
+            apply_locked(read, findings);
         }
         connected_.store(true);
         ALPACA_LOG_INFO(kTag, "Connected; " + get_description());
     }
 
     bool get_is_safe() const override {
+        // The number first, then the Connected check: a Disconnect stores false before it takes its number, so a read
+        // numbered after the Disconnect's sees false here, and one numbered before it is dropped by apply_locked().
+        const std::uint64_t read = next_read_.fetch_add(1);
         if (!connected_.load()) {
             throw AlpacaException("Conditions safety monitor is not connected", AlpacaError::NotConnected);
         }
         const Findings findings = read_sources();  // the sources' cached readings; no device I/O
         std::lock_guard<std::mutex> lock(mutex_);
-        apply_locked(findings);
+        apply_locked(read, findings);
         return safe_;
     }
 
@@ -181,10 +190,11 @@ public:
         if (normalize_action_name(std::string(name)) != "status") {
             throw AlpacaException("Action not supported: " + std::string(name), AlpacaError::ActionNotImplemented);
         }
+        const std::uint64_t read = next_read_.fetch_add(1);  // before the Connected check, as in get_is_safe()
         if (!connected_.load()) throw AlpacaException("Conditions safety not connected", AlpacaError::NotConnected);
         const Findings findings = read_sources();
         std::lock_guard<std::mutex> lock(mutex_);
-        apply_locked(findings);
+        apply_locked(read, findings);
         return std::string(safe_ ? "safe" : "unsafe") + ": " + reasons_;
     }
     bool can_action(std::string_view name) const override {
@@ -229,9 +239,10 @@ private:
     // or this monitor again (decision 0009 rule 4). A Disconnect joins it before it resets the verdict, so a read it
     // finishes after the cancel is overwritten.
     void poll() {
+        const std::uint64_t read = next_read_.fetch_add(1);
         const Findings findings = read_sources();
         std::lock_guard<std::mutex> lock(mutex_);
-        apply_locked(findings);
+        apply_locked(read, findings);
     }
 
     // Reads the sources' getters, which answer from their own caches. No lock of this driver is held.
@@ -332,9 +343,14 @@ private:
         }
     }
 
-    // Caller holds mutex_. Applies the findings and moves the hold-off, measured on the task clock (decision 0005): a
-    // step of the wall clock neither ends it early nor makes it negative.
-    void apply_locked(const Findings& f) const {
+    // Caller holds mutex_. Applies the findings of read @p read and moves the hold-off, measured on the task clock
+    // (decision 0005): a step of the wall clock neither ends it early nor makes it negative. IsSafe, the status action
+    // and the poll each number their read before it starts and apply after it ends, so two can finish out of order:
+    // findings older than the last applied ones are dropped, so an all-clear read before a newer unsafe one never
+    // replaces it (with a hold-off of 0 it would turn the monitor safe at once).
+    void apply_locked(std::uint64_t read, const Findings& f) const {
+        if (read < applied_read_) return;
+        applied_read_ = read;
         const auto now = clock_.now();
         const bool was_safe = safe_;
         if (!f.unsafe.empty()) {
@@ -367,6 +383,8 @@ private:
     std::mutex transition_mutex_;
 
     mutable std::mutex mutex_;  // leaf: the verdict only; never held across a source read
+    mutable std::atomic<std::uint64_t> next_read_{1};  // the number the next read of the sources takes
+    mutable std::uint64_t applied_read_ = 0;           // the newest read applied (or a Disconnect's); under mutex_
     mutable std::optional<util::TaskClock::clock::time_point> ok_since_;
     mutable bool safe_ = false;
     mutable std::string reasons_ = "not connected";

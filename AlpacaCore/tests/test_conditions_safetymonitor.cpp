@@ -20,8 +20,10 @@
 #include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
 #include <alpacacore/version.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -306,6 +308,70 @@ TEST_CASE("Conditions SafetyMonitor Driver - a source lost after connect is unsa
     site.unregister(0);
     CHECK_FALSE(d->get_is_safe());
     CHECK(status(*d) == "unsafe: no ObservingConditions 0 registered, no ObservingConditions 1 registered");
+}
+
+namespace {
+
+// Parks the next read of the camera's cloud cover (the last sensor a read takes, after the weather station's) until
+// the latch opens; later reads pass.
+void park_next_cloud_read(FakeObservingConditionsSource& camera, alpacacore::test::Latch& latch,
+                          std::atomic<bool>& armed) {
+    camera.set_read_hook([&latch, &armed](const std::string& sensor) {
+        if (sensor == "cloudcover" && armed.exchange(false)) latch.block();
+    });
+}
+
+}  // namespace
+
+// IsSafe, the status action and the poll read the sources outside the monitor's lock and apply what they read after.
+// An all-clear read that started before rain was reported must not land after the rain's reading and win: with no
+// hold-off it would turn the monitor safe while it rains.
+// Falsified by: conditions_safetymonitor_driver.cpp:352 delete the stale-read return in apply_locked() (the parked
+// IsSafe then applies its older all-clear and answers true).
+TEST_CASE("Conditions SafetyMonitor Driver - an older all-clear never replaces a newer unsafe reading",
+          "[conditions][safetymonitor][unit]") {
+    Site site;
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
+    d->set_connected(true);
+    REQUIRE(d->get_is_safe());
+    alpacacore::test::Latch latch;
+    std::atomic<bool> armed{true};
+    park_next_cloud_read(*site.camera, latch, armed);
+    auto older = std::async(std::launch::async, [&] { return d->get_is_safe(); });
+    const bool parked = latch.wait_entered();  // its weather readings are in, and all clear
+    site.weather->set("rainrate", 0.3);
+    const bool newer = d->get_is_safe();  // reads the rain and applies it first
+    latch.release();
+    const bool older_answer = older.get();
+    site.camera->set_read_hook(nullptr);
+    REQUIRE(parked);
+    CHECK_FALSE(newer);
+    CHECK_FALSE(older_answer);  // the verdict of the newer read
+    CHECK(status(*d).find("rain 0.30 mm/h") != std::string::npos);
+    d->set_connected(false);
+}
+
+// An IsSafe that read the sources before a Disconnect and applies after it must not leave a verdict behind.
+// Falsified by: conditions_safetymonitor_driver.cpp:140 delete the read-number bump in set_connected(false) (the
+// parked IsSafe then applies its all-clear to the disconnected monitor and answers true).
+TEST_CASE("Conditions SafetyMonitor Driver - a read in flight across a Disconnect is dropped",
+          "[conditions][safetymonitor][unit]") {
+    Site site;
+    auto d = cs::create_conditions_safetymonitor(0, no_hold_off(), site.source(), site.clock);
+    d->set_connected(true);
+    REQUIRE(d->get_is_safe());
+    alpacacore::test::Latch latch;
+    std::atomic<bool> armed{true};
+    park_next_cloud_read(*site.camera, latch, armed);
+    auto in_flight = std::async(std::launch::async, [&] { return d->get_is_safe(); });
+    const bool parked = latch.wait_entered();
+    d->set_connected(false);
+    latch.release();
+    const bool answer = in_flight.get();
+    site.camera->set_read_hook(nullptr);
+    REQUIRE(parked);
+    CHECK_FALSE(answer);
+    CHECK_FALSE(d->get_connected());
 }
 
 TEST_CASE("Conditions SafetyMonitor Driver - the poll goes on past a source it cannot reach",
