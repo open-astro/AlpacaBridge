@@ -59,7 +59,8 @@ public:
     using State = FakeMountMotionModel::State;
     enum class Step { GoTo, Jog, Pulse, Park, Unpark, Abort, IgnoreStop, Reconnect };
     enum class Fault { Lost, Late, Cut, Repeated, Drop };
-    static constexpr std::chrono::seconds kBound{5};  // real time, for a rendezvous
+    // Real time, for a rendezvous. A silent Sky-Watcher board takes 7 s to fail every stop.
+    static constexpr std::chrono::seconds kBound{20};
 
     MountSequence() = default;
     MountSequence(const MountSequence&) = delete;
@@ -85,7 +86,8 @@ public:
         if (steps) REQUIRE(*steps != '\0');
         std::istringstream input(steps ? steps : "");
         std::string history;
-        for (std::size_t i = 0; i < 18; ++i) {
+        // Go on past 18 steps while a fault is left: the last steps may all be pulses, which take none.
+        for (std::size_t i = 0; i < 18 || (!steps && injected < std::size(faults)); ++i) {
             const auto before = state();
             std::string line;
             if (steps && !std::getline(input, line)) return;
