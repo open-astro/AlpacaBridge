@@ -4082,15 +4082,12 @@ TEST_CASE("Player One Camera Driver - an AbortExposure whose stop meets a gone c
           "[playerone][camera][unit][link][issue3639]") {
     alpacacore::test::FakePlayerOneSDK sdk;
     sdk.set_image_ready(false);
-    alpacacore::test::FakeTaskClock clock;
-    auto driver = make_clocked_driver(sdk, clock);
-    driver->start_exposure(8.0, true);
-    REQUIRE(wait_until([&] { return sdk.image_ready_polls() > 0; }));
-
     const auto caller = std::this_thread::get_id();
+    std::atomic<bool> gone{false};
     std::atomic<bool> stopped{false};
     std::atomic<int> reads_after_stop{0};
-    sdk.before_call = [&](const std::string& call) {
+    sdk.before_call = [&](const std::string& call) {  // set before the exposure body polls: no race on the function
+        if (!gone) return;
         if (call == "stop_exposure") {
             stopped = true;
             throw alpacacore::AlpacaException("POAStopExposure: invalid camera id",
@@ -4098,13 +4095,19 @@ TEST_CASE("Player One Camera Driver - an AbortExposure whose stop meets a gone c
         }
         if (call == "image_ready" && stopped && std::this_thread::get_id() == caller) ++reads_after_stop;
     };
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    driver->start_exposure(8.0, true);
+    REQUIRE(wait_until([&] { return sdk.image_ready_polls() > 0; }));
+
+    gone = true;
     const std::string reason = not_connected_text([&] { driver->abort_exposure(); });
     CHECK(reads_after_stop.load() == 0);  // a stop that found the camera gone needs no readiness read
     CHECK(driver->get_link_fault().find("POAStopExposure: invalid camera id") != std::string::npos);
     CHECK(reason == driver->get_link_fault());
     CHECK_FALSE(driver->get_connected());
 
-    sdk.before_call = nullptr;
+    gone = false;
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK(sdk.open_count() == sdk.close_count());
     driver->set_connected(true);
