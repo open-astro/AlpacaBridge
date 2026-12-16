@@ -302,7 +302,7 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   not the cause.
   The full arm64 binary took 559 seconds after #3638 and the new tests. Across 4,648 distinct
   mutation IDs, the measured work would take about 3,300 minutes on 16 workers, which would fill
-  about ten 360-minute rows before allowing for slower runners, so the work was split across twenty. Each row estimates the sum of its
+  about ten 360-minute rows before allowing for slower runners, so the work was split across twenty. Each of those twenty estimates the sum of its
   worker times divided by 16, adds 34% for runner differences, then allows the longest run
   to start last. A timeout costs ten clean runs (93 minutes). The largest row needs about
   300 minutes for mutations. Allow another 19 for warm-up and baseline and 10 for setup and build.

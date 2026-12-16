@@ -106,7 +106,7 @@ jobs:
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
-          # Celestron (#3672) uses 16 workers, each with a 768 MiB limit.
+          # Celestron (#3672) uses 17 rows of 16 workers and six of 8 workers, each worker with a 768 MiB limit.
           # The ranges account for measured arm64 run times and a timeout starting last.
           - vendor: celestron
             shard: part-1
