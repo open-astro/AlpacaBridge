@@ -86,8 +86,9 @@ public:
         if (steps) REQUIRE(*steps != '\0');
         std::istringstream input(steps ? steps : "");
         std::string history;
-        // Go on past 18 steps while a fault is left: the last steps may all be pulses, which take none.
-        for (std::size_t i = 0; i < 18 || (!steps && injected < std::size(faults)); ++i) {
+        // Go on past 18 steps while a fault is left: the last steps may all be pulses, which take none. A replay ends
+        // with its steps.
+        for (std::size_t i = 0; steps || i < 18 || injected < std::size(faults); ++i) {
             const auto before = state();
             std::string line;
             if (steps && !std::getline(input, line)) return;
@@ -188,10 +189,6 @@ public:
                 }
             }
         }
-        if (steps)
-            REQUIRE(input.peek() == std::char_traits<char>::eof());
-        else
-            REQUIRE(injected == std::size(faults));
     }
 
 protected:
@@ -291,7 +288,8 @@ private:
     }
 
 protected:
-    bool failed_stop_ = false;  // the last stop was missed, and Slewing raises it
+    // The last stop was missed, and Slewing raises it. abort() clears it when the mount landed by itself.
+    bool failed_stop_ = false;
 };
 
 /// The body of a mount's sequence case: `seeds`, or the one seed MOUNT_SEQUENCE_SEED names.

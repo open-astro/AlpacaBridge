@@ -213,7 +213,7 @@ The build and test gates are reported `[SKIP]` in that run, because CI runs them
 
 The nightly `mount-sequences` job runs 128 fresh seeds for each mount with a sequence test
 (ZWO AM, OnStep, iOptron, Bisque, SynScan, Celestron NexStar and Sky-Watcher), even on an
-unchanged commit. PR tests keep three fixed seeds per mount. If a nightly fails, download that mount's `<vendor>-mount-sequence` artifact.
+unchanged commit. PR tests keep three or four fixed seeds per mount. If a nightly fails, download that mount's `<vendor>-mount-sequence` artifact.
 Check out the revision in `failure.json` and build with that vendor and tests enabled.
 Run the following command on arm64 from the repository root.
 
