@@ -25,10 +25,12 @@
 #include <alpacacore/util/error_handling.h>
 
 #include <atomic>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
 
 namespace alpacacore::test {
@@ -56,6 +58,9 @@ public:
         age_s_ = seconds;
     }
     void set_connect_fails(bool fails) { connect_fails_.store(fails); }
+    // Runs before each sensor read, outside the fake's lock (a case parks a read here). Set it before the monitor
+    // reads, and clear it only once no read is in flight.
+    void set_read_hook(std::function<void(const std::string& sensor)> hook) { read_hook_ = std::move(hook); }
     void drop() { connected_.store(false); }
     int connects() const { return connects_.load(); }
     int connect_attempts() const { return connect_attempts_.load(); }
@@ -110,6 +115,7 @@ private:
         if (!connected_.load()) throw AlpacaException("fake source not connected", AlpacaError::NotConnected);
     }
     double read(const std::string& sensor) const {
+        if (read_hook_) read_hook_(sensor);
         require_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = sensors_.find(sensor);
@@ -127,6 +133,7 @@ private:
     std::atomic<int> connects_{0};
     std::atomic<int> connect_attempts_{0};
     mutable std::atomic<int> connected_reads_{0};
+    std::function<void(const std::string&)> read_hook_;
     mutable std::mutex mutex_;
     std::map<std::string, std::variant<double, int, std::string>> sensors_;
     double age_s_ = 60.0;
