@@ -110,7 +110,7 @@ TEST_CASE("ZWO Dew Heater Switch Driver - a staleness loss names the camera, its
           "[zwo][mutation][switch][unit][link]") {
     FakeTaskClock clock;
     FakeDew sdk;
-    sdk.info_name = "ZWO ASI2600MC Pro";
+    sdk.info_name.emplace("ZWO ASI2600MC Pro");
     sdk.serial_by_id = {{3, std::string("AB\x01 C\x7f")}};
     auto driver = zwo::create_zwo_dew_heater_switch(0, 3, sdk, clock);
     driver->set_connected(true);
@@ -123,7 +123,7 @@ TEST_CASE("ZWO Dew Heater Switch Driver - a staleness loss of a camera with no s
           "[zwo][mutation][switch][unit][link]") {
     FakeTaskClock clock;
     FakeDew sdk;
-    sdk.info_name = "ZWO ASI2600MC Pro";
+    sdk.info_name.emplace("ZWO ASI2600MC Pro");
     sdk.serial_by_id = {{3, ""}};
     auto driver = zwo::create_zwo_dew_heater_switch(0, 3, sdk, clock);
     driver->set_connected(true);
@@ -168,7 +168,7 @@ TEST_CASE("ZWO Dew Heater Switch Driver - the Name comes from the listing, else 
     {
         FakeDew sdk;
         sdk.cameras = {dew_camera(3, 0, "ZWO ASI2600MC Pro")};
-        sdk.info_name = "";  // the info read answers, with no name: the listed name stays
+        sdk.info_name.emplace("");  // the info read answers, with no name: the listed name stays
         auto by_index = zwo::create_zwo_dew_heater_switch_by_index(0, 0, sdk);
         by_index->set_connected(true);
         CHECK(by_index->get_name() == "ZWO ASI2600MC Pro Dew Heater");
@@ -189,7 +189,7 @@ TEST_CASE("ZWO Dew Heater Switch Driver - a binding refusal with no unreadable s
 TEST_CASE("ZWO Dew Heater Switch Driver - an id camera missing from the listing is refused at index -1",
           "[zwo][mutation][switch][unit]") {
     FakeDew sdk;
-    sdk.info_name = "ZWO ASI120MM Mini";
+    sdk.info_name.emplace("ZWO ASI120MM Mini");
     sdk.heater_by_id = {{3, false}};
     auto driver = zwo::create_zwo_dew_heater_switch(0, 3, sdk);
     std::string message;

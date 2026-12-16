@@ -926,7 +926,7 @@ TEST_CASE("Celestron telescope - AbortSlew during a blocking slew's settle time 
         rig.driver->abort_slew();
         verifying = rig.driver->get_slewing();
     }
-    (void)step_until(rig, [&] { return slew.done.load(); }, 200);
+    (void)step_until(rig, [&] { return slew.done.load(); }, 200, WaitFor::Motion);
     if (!slew.done.load()) rig.driver->set_connected(false);
     slew.join();
     REQUIRE(landed);
@@ -1072,12 +1072,12 @@ TEST_CASE("Celestron telescope - AbortSlew during a blocking slew's landing wait
     rig.connect();
     BlockingSlew slew(rig);
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
-    rig.handset->unsettled.store(true);               // the landing never settles
-    (void)step_until(rig, [] { return false; }, 16);  // past the GOTO's 1.5 s: in the landing wait
+    rig.handset->unsettled.store(true);                                // the landing never settles
+    (void)step_until(rig, [] { return false; }, 16, WaitFor::Motion);  // past the GOTO's 1.5 s: in the landing wait
     REQUIRE_FALSE(slew.done.load());
     REQUIRE_NOTHROW(rig.driver->abort_slew());
-    const bool ended = step_until(rig, [&] { return slew.done.load(); }, 8);
-    (void)step_until(rig, [&] { return slew.done.load(); }, 600);
+    const bool ended = step_until(rig, [&] { return slew.done.load(); }, 8, WaitFor::Motion);
+    (void)step_until(rig, [&] { return slew.done.load(); }, 600, WaitFor::Motion);
     if (!slew.done.load()) rig.driver->set_connected(false);
     slew.join();
     CHECK(ended);
@@ -1097,9 +1097,11 @@ TEST_CASE("Celestron telescope - a blocking slew whose status reads fail reports
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
     rig.handset->malformed_slew_status.store(1);
     rig.handset->reject_stop.store(true);
-    (void)step_until(rig, [&] { return slew.done.load(); }, 200);
-    if (!slew.done.load()) rig.driver->set_connected(false);
+    (void)step_until(rig, [&] { return slew.done.load(); }, 200, WaitFor::Motion);
+    const bool ended = slew.done.load();  // by itself, not through the disconnect below
+    if (!ended) rig.driver->set_connected(false);
     slew.join();
+    REQUIRE(ended);
     CHECK(slew.message.find("stopping after failure failed") != std::string::npos);
 }
 
@@ -1209,7 +1211,7 @@ TEST_CASE("Celestron telescope - FindHome, Park and a blocking slew each clear a
         rig.connect();
         store_failed_slew(rig);
         BlockingSlew slew(rig);
-        (void)step_until(rig, [&] { return slew.done.load(); }, 200);
+        (void)step_until(rig, [&] { return slew.done.load(); }, 200, WaitFor::Motion);
         if (!slew.done.load()) rig.driver->set_connected(false);
         slew.join();
         CHECK(slewing_text(*rig.driver) == "false");
