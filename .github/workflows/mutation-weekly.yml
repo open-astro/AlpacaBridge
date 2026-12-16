@@ -106,7 +106,7 @@ jobs:
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
-          # Celestron (#3672) uses 16 workers, each with a 768 MiB limit.
+          # Celestron (#3672) uses 17 rows of 16 workers and six of 8 workers, each worker with a 768 MiB limit.
           # The ranges account for measured arm64 run times and a timeout starting last.
           - vendor: celestron
             shard: part-1
@@ -148,12 +148,23 @@ jobs:
             libstdcxx_assertions: true
             mutant_timeout_ms: 1200000
             minutes: 360
+          # Run 49766611875: part-5 lost its runner after 141 minutes with 16 workers; two shards with 8 workers each.
           - vendor: celestron
-            shard: part-5
+            shard: part-5a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_telescope_driver.cpp:2308-3103"
-            workers: 16
+            ranges: "celestron_telescope_driver.cpp:2308-2675"
+            workers: 8
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-5b
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_telescope_driver.cpp:2676-3103"
+            workers: 8
             memory_max: 768M
             libstdcxx_assertions: true
             mutant_timeout_ms: 1200000
@@ -218,12 +229,23 @@ jobs:
             libstdcxx_assertions: true
             mutant_timeout_ms: 1200000
             minutes: 360
+          # Run 49766611875: part-12 lost its runner after 121 minutes with 16 workers; two shards with 8 workers each.
           - vendor: celestron
-            shard: part-12
+            shard: part-12a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_cgx_telescope_driver.cpp:2217-2605"
-            workers: 16
+            ranges: "celestron_cgx_telescope_driver.cpp:2217-2430"
+            workers: 8
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-12b
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:2431-2605"
+            workers: 8
             memory_max: 768M
             libstdcxx_assertions: true
             mutant_timeout_ms: 1200000
@@ -288,12 +310,23 @@ jobs:
             libstdcxx_assertions: true
             mutant_timeout_ms: 1200000
             minutes: 360
+          # Run 49766611875: part-19 lost its runner after 264 minutes with 16 workers; two shards with 8 workers each.
           - vendor: celestron
-            shard: part-19
+            shard: part-19a
             option: CELESTRON
             packages: ""
-            ranges: "celestron_protocol_wrapper.cpp:872-999999 celestron_dew_heater_switch_driver.cpp:1-277"
-            workers: 16
+            ranges: "celestron_protocol_wrapper.cpp:872-1196"
+            workers: 8
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-19b
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_protocol_wrapper.cpp:1197-999999 celestron_dew_heater_switch_driver.cpp:1-277"
+            workers: 8
             memory_max: 768M
             libstdcxx_assertions: true
             mutant_timeout_ms: 1200000
@@ -457,13 +490,21 @@ jobs:
           # Bisque: 888 mutants, 598 minutes on a loaded 12-core x86_64 host (2-shard
           # trial, #3166), so an estimated 150 to 200 minutes per shard on x86_64
           # and up to x1.5 of that on the arm64 runner. Its hung mutants hold a worker for ten times the
-          # warm-up, and the protocol wrapper had 13% timeouts, so the wrapper and the
-          # small files share a shard and the 3036-line driver splits into thirds.
+          # warm-up, and the protocol wrapper had 13% timeouts, so it shares its shards (1a and 1b) with
+          # the small files only, and the 3036-line driver splits into thirds (2, 3a with 3b, and 4).
+          # Run 49766611875: 207 mutants, 21 of them timeouts, in 335 minutes; two shards of about 104, half of the timeouts each, estimated at 3 hours.
           - vendor: bisque
-            shard: 1
+            shard: 1a
             option: BISQUE
             packages: ""
-            ranges: "bisque_catalog.cpp bisque_schema.cpp bisque_protocol_wrapper.cpp bisque_fields.h"
+            ranges: "bisque_protocol_wrapper.cpp:1-390"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: bisque
+            shard: 1b
+            option: BISQUE
+            packages: ""
+            ranges: "bisque_catalog.cpp bisque_schema.cpp bisque_protocol_wrapper.cpp:391-999999 bisque_fields.h"
             mutant_timeout_ms: 475000
             minutes: 360
           - vendor: bisque
@@ -473,11 +514,19 @@ jobs:
             ranges: "bisque_telescope_driver.cpp:1-1000"
             mutant_timeout_ms: 475000
             minutes: 360
+          # Run 49766611875: 250 of 284 mutants in 349 minutes, cancelled at the 360-minute limit; two shards of about 142, estimated at 3.3 hours.
           - vendor: bisque
-            shard: 3
+            shard: 3a
             option: BISQUE
             packages: ""
-            ranges: "bisque_telescope_driver.cpp:1001-2000"
+            ranges: "bisque_telescope_driver.cpp:1001-1473"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: bisque
+            shard: 3b
+            option: BISQUE
+            packages: ""
+            ranges: "bisque_telescope_driver.cpp:1474-2000"
             mutant_timeout_ms: 475000
             minutes: 360
           - vendor: bisque
@@ -677,13 +726,23 @@ jobs:
             ranges: "qhy_camera_driver.cpp:1985-2163"
             mutant_timeout_ms: 600000
             minutes: 360
+          # Run 49766611875: camera-4b reached 141 of 143 mutants in 332 minutes and hit the 360-minute limit on the last two; two shards of about 70, estimated at 3 hours.
           - vendor: qhy
             shard: camera-4b
             scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
             option: QHY
             libstdcxx_assertions: true
             packages: ""
-            ranges: "qhy_camera_driver.cpp:2164-999999"
+            ranges: "qhy_camera_driver.cpp:2164-2367"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera-4c
+            scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
+            option: QHY
+            libstdcxx_assertions: true
+            packages: ""
+            ranges: "qhy_camera_driver.cpp:2368-999999"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
@@ -693,12 +752,23 @@ jobs:
             packages: ""
             mutant_timeout_ms: 600000
             minutes: 360
+          # Run 49766611875: 222 of 231 mutants in 344 minutes, cancelled at the 360-minute limit; two shards of about 115, estimated at 3 hours.
           - vendor: qhy
-            shard: cfw3-wire
+            shard: cfw3-wire-1
             scope: 'vendors/qhy/qhy_cfw3_protocol_wrapper[.]cpp$'
             option: QHY
             libstdcxx_assertions: true
             packages: ""
+            ranges: "qhy_cfw3_protocol_wrapper.cpp:1-351"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: cfw3-wire-2
+            scope: 'vendors/qhy/qhy_cfw3_protocol_wrapper[.]cpp$'
+            option: QHY
+            libstdcxx_assertions: true
+            packages: ""
+            ranges: "qhy_cfw3_protocol_wrapper.cpp:352-999999"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
@@ -1458,8 +1528,9 @@ jobs:
 
       - name: Build libgpiod v2
         # ZWO's ASIAIR switches and the iOptron catalog's iMate PowerBox require libgpiod >= 2.0.
+        # Every iOptron row needs it: without the PowerBox, the contract sweep fails in the clean run (run 49766611875).
         # Install the vendored version pinned in ci.yml ahead of the apt copy, as nightly-build.yml does.
-        if: steps.select.outputs.run == 'true' && (matrix.vendor == 'zwo' || (matrix.vendor == 'ioptron' && matrix.shard == 'catalog'))
+        if: steps.select.outputs.run == 'true' && (matrix.vendor == 'zwo' || matrix.vendor == 'ioptron')
         run: |
           set -euo pipefail
           gpiod_ver="$(sed -n 's/^  LIBGPIOD_VER: "\(.*\)"$/\1/p' .github/workflows/ci.yml)"
