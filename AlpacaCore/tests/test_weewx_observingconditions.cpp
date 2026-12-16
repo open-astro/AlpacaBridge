@@ -1160,6 +1160,123 @@ TEST_CASE("WeeWX ObservingConditions Driver - an unusable observation time falls
     }
 }
 
+namespace {
+
+// A feed whose current block opens with a bare dateTime of `epoch`, before the sensors.
+std::string feed_with_bare_epoch_first(long long epoch) {
+    return R"({"lcd_datasheet":{"current":{"dateTime":)" + std::to_string(epoch) +
+           R"(,"outTemp":{"value":43.7},"outHumidity":{"value":40.0}}}})";
+}
+
+}  // namespace
+
+// #3483: a bare dateTime before the sensors is the observation time, never the next sensor's value (which made the
+// reading 1970 and the age about 1.8e9 s).
+TEST_CASE("WeeWX ObservingConditions Driver - a bare dateTime before the sensors is the observation time", "[weewx]") {
+    const double age = temperature_age_over(feed_with_bare_epoch_first(now_s() - 600));
+    INFO("age=" << age);
+    CHECK(age >= 599.0);
+    CHECK(age < 640.0);
+}
+
+// #3483: a bare future dateTime before the sensors still takes the #3025 fetch-time fallback, for a clock an hour
+// ahead (enough that a slow runner's fetch is still behind it), one far ahead and an epoch past system_clock's range.
+TEST_CASE("WeeWX ObservingConditions Driver - a bare future dateTime before the sensors falls back to the fetch time",
+          "[weewx]") {
+    for (const long long epoch : {now_s() + 3600, now_s() + 3'000'000'000LL, 500'000'000'000LL}) {
+        const double age = temperature_age_over(feed_with_bare_epoch_first(epoch));
+        INFO("epoch=" << epoch << " age=" << age);
+        CHECK(age >= 0.0);
+        CHECK(age < 60.0);
+    }
+}
+
+// #3483: a sensor holding a bare null or a bare number is unset, and the sensor after it keeps its own value.
+TEST_CASE("WeeWX current parsing - a bare sensor value never takes the next sensor's value", "[weewx]") {
+    using alpacacore::vendor::weewx::parse_weewx_current;
+    for (const char* out_temp : {"null", "50.0"}) {
+        INFO("outTemp=" << out_temp);
+        const auto values = parse_weewx_current(std::string(R"({"lcd_datasheet":{"current":{"outTemp":)") + out_temp +
+                                                R"(,"outHumidity":{"value":40.0}}}})");
+        REQUIRE(values.has_value());
+        CHECK(std::isnan(values->temperature_c));
+        CHECK(std::abs(values->humidity - 40.0) < 1e-6);
+    }
+}
+
+// #3483: a sensor object with no "value" of its own (none at all, or one only inside a nested object) is unset, and
+// the sensor after it keeps its own value.
+TEST_CASE("WeeWX current parsing - a sensor object with no value never takes the next sensor's value", "[weewx]") {
+    using alpacacore::vendor::weewx::parse_weewx_current;
+    for (const char* out_temp : {R"({"units":"F"})", R"({"meta":{"value":1.0}})"}) {
+        INFO("outTemp=" << out_temp);
+        const auto values = parse_weewx_current(std::string(R"({"lcd_datasheet":{"current":{"outTemp":)") + out_temp +
+                                                R"(,"outHumidity":{"value":40.0}}}})");
+        REQUIRE(values.has_value());
+        CHECK(std::isnan(values->temperature_c));
+        CHECK(std::abs(values->humidity - 40.0) < 1e-6);
+    }
+}
+
+// #3483: a current key that holds no object is no current block, never the object of the field after it.
+TEST_CASE("WeeWX current parsing - a current key that holds no object is refused", "[weewx]") {
+    using alpacacore::vendor::weewx::parse_weewx_current;
+    CHECK_FALSE(
+        parse_weewx_current(R"({"lcd_datasheet":{"current":null,"daily":{"outTemp":{"value":50.0}}}})").has_value());
+}
+
+// #3483: a string that spells a sensor key is not that key, and a brace or an escaped quote inside a string does not
+// end the sensor's object.
+TEST_CASE("WeeWX current parsing - a string value is never read as a key or a brace", "[weewx]") {
+    const auto values = alpacacore::vendor::weewx::parse_weewx_current(
+        R"({"lcd_datasheet":{"current":{"station":"outTemp","outHumidity":{"units":"} \"value\":1","value":40.0}}}})");
+    REQUIRE(values.has_value());
+    CHECK(std::isnan(values->temperature_c));
+    CHECK(std::abs(values->humidity - 40.0) < 1e-6);
+
+    // A brace inside a string that never closes (a cut-off reply) does not close the datasheet either.
+    CHECK_FALSE(alpacacore::vendor::weewx::parse_weewx_current(
+                    R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0}},"note":"}})")
+                    .has_value());
+}
+
+// #3483: each key is a member of its own object. A sensor key inside a nested object, a lcd_datasheet key inside
+// another top-level object and a key whose name only ends in the sensor's name (an escaped quote) are not the key.
+TEST_CASE("WeeWX current parsing - a key is read only as a member of its own object", "[weewx]") {
+    using alpacacore::vendor::weewx::parse_weewx_current;
+    const char* const payloads[] = {
+        R"({"lcd_datasheet":{"current":{"x":{"outTemp":5},"outTemp":{"value":50.0}}}})",
+        R"({"skins":{"lcd_datasheet":"on"},"lcd_datasheet":{"current":{"outTemp":{"value":50.0}}}})",
+        R"({"lcd_datasheet":{"current":{"a \"outTemp":{"value":99.0},"outTemp":{"value":50.0}}}})",
+    };
+    for (const char* payload : payloads) {
+        INFO("payload=" << payload);
+        const auto values = parse_weewx_current(payload);
+        REQUIRE(values.has_value());
+        CHECK(std::abs(values->temperature_c - 10.0) < 1e-6);
+    }
+}
+
+// #3483: an unusable current dateTime falls back to the datasheet's own dateTime, never to current's again, and the
+// generation_time fallback is the top-level one, never a generation_time nested in the datasheet.
+TEST_CASE("WeeWX ObservingConditions Driver - each observation time fallback reads its own object's key", "[weewx]") {
+    const std::string datasheet_time = R"("dateTime":{"value":)" + std::to_string(now_s() - 600) + "}";
+    for (const char* current_time : {"null", R"("n/a")", R"({"value":0})"}) {
+        const double age = temperature_age_over(R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0},"dateTime":)" +
+                                                std::string(current_time) + "}," + datasheet_time + "}}");
+        INFO("current dateTime=" << current_time << " age=" << age);
+        CHECK(age >= 599.0);
+        CHECK(age < 640.0);
+    }
+
+    const double generation = temperature_age_over(
+        R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0}},"generation_time":{"value":)" +
+        std::to_string(now_s() - 3600) + R"(}},"generation_time":{"value":)" + std::to_string(now_s() - 600) + "}}");
+    INFO("generation=" << generation);
+    CHECK(generation >= 599.0);
+    CHECK(generation < 640.0);
+}
+
 // #2894: the feed URL is required.
 TEST_CASE("WeeWX ObservingConditions Driver - an empty URL is refused at construction", "[weewx]") {
     alpacacore::test::FakeHttpClient fake{canned_feed};
