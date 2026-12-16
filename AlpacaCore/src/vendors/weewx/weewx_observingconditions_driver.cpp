@@ -235,7 +235,7 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
     // Each key is a member of its own object (#3483): lcd_datasheet of the top-level object, current of lcd_datasheet.
     const auto top_block = object_body(payload, skip_space(payload, 0));
     const auto lcd_block = top_block ? member_object(*top_block, "lcd_datasheet") : std::nullopt;
-    if (!lcd_block) {
+    if (!top_block || !lcd_block) {
         throw AlpacaException("WeeWX payload missing lcd_datasheet", AlpacaError::DriverException);
     }
     const auto current_block = member_object(*lcd_block, "current");
