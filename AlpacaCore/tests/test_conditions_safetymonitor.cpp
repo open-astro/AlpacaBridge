@@ -326,7 +326,7 @@ void park_next_cloud_read(FakeObservingConditionsSource& camera, alpacacore::tes
 // IsSafe, the status action and the poll read the sources outside the monitor's lock and apply what they read after.
 // An all-clear read that started before rain was reported must not land after the rain's reading and win: with no
 // hold-off it would turn the monitor safe while it rains.
-// Falsified by: conditions_safetymonitor_driver.cpp:347 delete the stale-read return in apply_locked() (the parked
+// Falsified by: conditions_safetymonitor_driver.cpp:352 delete the stale-read return in apply_locked() (the parked
 // IsSafe then applies its older all-clear and answers true).
 TEST_CASE("Conditions SafetyMonitor Driver - an older all-clear never replaces a newer unsafe reading",
           "[conditions][safetymonitor][unit]") {
@@ -352,7 +352,7 @@ TEST_CASE("Conditions SafetyMonitor Driver - an older all-clear never replaces a
 }
 
 // An IsSafe that read the sources before a Disconnect and applies after it must not leave a verdict behind.
-// Falsified by: conditions_safetymonitor_driver.cpp:138 delete the read-number bump in set_connected(false) (the
+// Falsified by: conditions_safetymonitor_driver.cpp:140 delete the read-number bump in set_connected(false) (the
 // parked IsSafe then applies its all-clear to the disconnected monitor and answers true).
 TEST_CASE("Conditions SafetyMonitor Driver - a read in flight across a Disconnect is dropped",
           "[conditions][safetymonitor][unit]") {

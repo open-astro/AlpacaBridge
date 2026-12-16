@@ -135,7 +135,9 @@ public:
             poll_op_.cancel_all_and_join();
             connected_.store(false);
             std::lock_guard<std::mutex> lock(mutex_);
-            applied_read_ = next_read_.fetch_add(1);  // a read still in flight (an IsSafe or a status) is older
+            // After Connected turns false: a read still in flight (an IsSafe or a status) has a lower number and is
+            // dropped, and one that takes a number after this one finds the monitor disconnected.
+            applied_read_ = next_read_.fetch_add(1);
             ok_since_.reset();
             safe_ = false;
             reasons_ = "not connected";
@@ -154,7 +156,8 @@ public:
         // Decision 0006 rule 1: the poll is a slot body, started without mutex_ held (rule 4; only transition_mutex_,
         // which the body never takes). Started before the verdict is applied and before Connected turns true, so a
         // start the slot refuses changes nothing: the monitor stays disconnected and "not connected". The connect has
-        // just read the sources, so the body waits one interval before its first read.
+        // just read the sources, so the body waits one interval before its first read; its first number is so taken
+        // after the connect's, and its findings never land before the connect's verdict (with a poll_interval above 0).
         poll_op_.start([this](util::OperationContext& ctx) {
             while (ctx.wait_for(config_.poll_interval)) poll();
         });
@@ -169,10 +172,12 @@ public:
     }
 
     bool get_is_safe() const override {
+        // The number first, then the Connected check: a Disconnect stores false before it takes its number, so a read
+        // numbered after the Disconnect's sees false here, and one numbered before it is dropped by apply_locked().
+        const std::uint64_t read = next_read_.fetch_add(1);
         if (!connected_.load()) {
             throw AlpacaException("Conditions safety monitor is not connected", AlpacaError::NotConnected);
         }
-        const std::uint64_t read = next_read_.fetch_add(1);
         const Findings findings = read_sources();  // the sources' cached readings; no device I/O
         std::lock_guard<std::mutex> lock(mutex_);
         apply_locked(read, findings);
@@ -185,8 +190,8 @@ public:
         if (normalize_action_name(std::string(name)) != "status") {
             throw AlpacaException("Action not supported: " + std::string(name), AlpacaError::ActionNotImplemented);
         }
+        const std::uint64_t read = next_read_.fetch_add(1);  // before the Connected check, as in get_is_safe()
         if (!connected_.load()) throw AlpacaException("Conditions safety not connected", AlpacaError::NotConnected);
-        const std::uint64_t read = next_read_.fetch_add(1);
         const Findings findings = read_sources();
         std::lock_guard<std::mutex> lock(mutex_);
         apply_locked(read, findings);
