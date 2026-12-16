@@ -288,7 +288,8 @@ private:
         return {};  // Catch2 does not mark FAIL as noreturn.
     }
 
-    bool failed_stop_ = false;
+protected:
+    bool failed_stop_ = false;  // the last stop was missed, and Slewing raises it
 };
 
 /// The body of a mount's sequence case: `seeds`, or the one seed MOUNT_SEQUENCE_SEED names.
@@ -497,7 +498,15 @@ protected:
         call([this] { driver().abort_slew(); });
         if (ignored) {
             REQUIRE(slewing(state()));
-            REQUIRE(until([this] { return error_code_of([this] { (void)driver().get_slewing(); }) != 0; }));
+            const auto raised = [this] { return error_code_of([this] { (void)driver().get_slewing(); }) != 0; };
+            REQUIRE(until([&] { return raised() || !slewing(state()); }));
+            if (!raised()) {
+                // The GOTO landed by itself before the last round. The check finds the mount at rest, or fails on the
+                // reads it took before that.
+                step_clock(std::chrono::milliseconds(util::kStopVerifyBudget));
+                failed_stop_ = raised();
+                if (!failed_stop_) miss_stops(false);
+            }
         } else {
             REQUIRE(until([this] { return !moving(state()) && !driver().get_slewing(); }));
         }
