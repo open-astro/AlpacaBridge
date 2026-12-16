@@ -490,8 +490,8 @@ jobs:
           # Bisque: 888 mutants, 598 minutes on a loaded 12-core x86_64 host (2-shard
           # trial, #3166), so an estimated 150 to 200 minutes per shard on x86_64
           # and up to x1.5 of that on the arm64 runner. Its hung mutants hold a worker for ten times the
-          # warm-up, and the protocol wrapper had 13% timeouts, so the wrapper and the
-          # small files share a shard and the 3036-line driver splits into thirds.
+          # warm-up, and the protocol wrapper had 13% timeouts, so it shares its shards (1a and 1b) with
+          # the small files only, and the 3036-line driver splits into thirds (2, 3a with 3b, and 4).
           # Run 49766611875: 207 mutants, 21 of them timeouts, in 335 minutes; two shards of about 104, half of the timeouts each, estimated at 3 hours.
           - vendor: bisque
             shard: 1a

@@ -361,8 +361,10 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   `scripts/mutation_baselines/`.
 - The Gemini power hub protocol and flat panel driver shards enable libstdc++ assertions to detect
   invalid array indices and reads of empty optionals.
-- Bisque has four rows and RemoteAlpaca six: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
+- Bisque has six rows and RemoteAlpaca six: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
   on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
+  Bisque's rows 1 and 3 were then split into 1a, 1b, 3a and 3b: in run 49766611875 row 1 took 335 of its
+  360 minutes and row 3 was cancelled at the limit (#3716).
   RemoteAlpaca's shard 3 was then split into 3a and 3b, and ten Gemini, QHY, WandererAstro, ToupTek and
   RemoteAlpaca rows into 23, after run 47633472569 stopped them at 360 minutes (#3259). Those cuts are by mutant
   count from the 12-01 full reports; re-measure them on the next weekly run.
