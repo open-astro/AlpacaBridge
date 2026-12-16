@@ -422,7 +422,10 @@ private:
                     return "#";
                 }
                 goto_seen.store(false);
-                if (motion_) motion_->stop();
+                if (motion_) {
+                    motion_->stop();
+                    ra_variable_move_.store(false);
+                }
                 return "#";
             case 't':  // tracking mode: chr(mode) & "#"
                 if (reject_tracking_read.load()) return "";
@@ -484,6 +487,7 @@ private:
         if (!hc_wire::parse_aim(chunk, ra_degrees, dec_degrees)) return;
         if (tracking_mode.load() == 0) tracking_mode.store(2);
         motion_->set_tracking(true);
+        ra_variable_move_.store(false);  // the GOTO takes the RA motor over
         (void)motion_->goto_radec(ra_degrees / 15.0, dec_degrees);
     }
 

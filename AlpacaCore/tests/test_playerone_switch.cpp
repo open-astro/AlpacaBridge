@@ -1198,6 +1198,7 @@ TEST_CASE("Player One Switch Driver - a camera that reads below absolute zero is
     namespace AlpacaError = alpacacore::AlpacaError;
     alpacacore::test::FakeTaskClock clock;  // first: it and the SDK outlive the driver
     FakeThermalSdk sdk;
+    sdk.temperature = -273.15;  // absolute zero itself is still a reading, at connect and at the refill
     auto driver = alpacacore::vendor::playerone::create_playerone_switch(0, 0, sdk, clock);
     driver->set_connected(true);
     CHECK(driver->get_switch_value(0) == 40.0);
@@ -1348,7 +1349,7 @@ TEST_CASE("Player One Switch Driver - a pulled camera is found through the camer
     namespace AlpacaError = alpacacore::AlpacaError;
     alpacacore::test::FakeTaskClock clock;
     FakePlayerOneSDK sdk;
-    add_cooled_camera(sdk, 18, "Uranus-C Pro", "POA-18");
+    add_cooled_camera(sdk, 0, "Uranus-C Pro", "POA-0");  // 0 is an id the loss must close too
     auto driver =
         alpacacore::vendor::playerone::create_playerone_switch(0, alpacacore::util::kAutoThermalCamera, "", sdk, clock);
     driver->set_connected(true);
@@ -1359,7 +1360,7 @@ TEST_CASE("Player One Switch Driver - a pulled camera is found through the camer
     advance_past_status_ttl(clock);
     require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
-    CHECK(driver->get_link_fault().find("Player One camera POA-18 was removed") != std::string::npos);
-    CHECK(sdk.open_refs(18) == 0);  // the switch closed its own open
+    CHECK(driver->get_link_fault().find("Player One camera POA-0 was removed") != std::string::npos);
+    CHECK(sdk.open_refs(0) == 0);  // the switch closed its own open
     CHECK_FALSE(sdk.operation_after_close());
 }

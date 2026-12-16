@@ -159,11 +159,9 @@ private:
             if (const int latency_ms = latency_ms_.load(); latency_ms > 0)
                 std::this_thread::sleep_for(std::chrono::milliseconds(latency_ms));
             std::function<void()> hook;
-            std::function<std::vector<std::string>(const std::string&)> edit;
             {
                 std::lock_guard<std::mutex> lock(hook_mutex_);
                 hook = reply_hook_;
-                edit = std::exchange(edit_reply_, nullptr);
             }
             if (hook) hook();
             // Decide silence before the count is visible: a case that waits for the count and then
@@ -172,6 +170,12 @@ private:
             const bool drop = silent_.load();
             served_.fetch_add(1);
             if (drop) continue;
+            std::function<std::vector<std::string>(const std::string&)> edit;
+            {
+                // After the drop: a silent board keeps the edit for its next reply.
+                std::lock_guard<std::mutex> lock(hook_mutex_);
+                edit = std::exchange(edit_reply_, nullptr);
+            }
             if (empty_datagram_first_.exchange(false))
                 ::sendto(fd_, reply.data(), 0, 0, reinterpret_cast<sockaddr*>(&peer), plen);
             for (const auto& datagram : edit ? edit(reply) : std::vector<std::string>{reply})
