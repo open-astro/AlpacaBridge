@@ -80,6 +80,26 @@ std::string format_dec_reply(double degrees) {
     return out;
 }
 
+// The :Sr/:Sd target text back to hours and degrees (NaN when it does not parse).
+double parse_ra_reply(const std::string& text) {
+    int h = 0;
+    int m = 0;
+    double sec = 0.0;
+    if (std::sscanf(text.c_str(), "%d:%d:%lf", &h, &m, &sec) != 3) return std::numeric_limits<double>::quiet_NaN();
+    return h + m / 60.0 + sec / 3600.0;
+}
+double parse_dec_reply(const std::string& text) {
+    char sign = '+';
+    int d = 0;
+    int m = 0;
+    double sec = 0.0;
+    if (std::sscanf(text.c_str(), "%c%d*%d:%lf", &sign, &d, &m, &sec) != 4) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    const double value = d + m / 60.0 + sec / 3600.0;
+    return sign == '-' ? -value : value;
+}
+
 // An OnStepX that answers what the driver asks, idle and tracking unless told otherwise, and counts every exchange.
 struct SnapshotMount {
     std::atomic<int> exchanges{0};
@@ -292,10 +312,6 @@ struct SnapshotMount {
             if (!std::isnan(target_ra) && !std::isnan(target_dec)) {
                 ra_text = format_ra_reply(target_ra);
                 dec_text = format_dec_reply(target_dec);
-                // #2241: running offsets go on from the synced position, so the motion so far is not added to it.
-                if (clock.load() != nullptr) advance_motion_locked();
-                ra_motion_arcsec = 0.0;
-                dec_motion_arcsec = 0.0;
             }
             if (!sync_alt_text.empty()) alt_text = sync_alt_text;
             if (!sync_az_text.empty()) az_text = sync_az_text;
