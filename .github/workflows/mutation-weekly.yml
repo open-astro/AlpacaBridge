@@ -1067,10 +1067,112 @@ jobs:
             memory_max: 768M
             mutant_timeout_ms: 900000
             minutes: 330
-          # SynScan (#3274): 2286 mutants; its binary runs about 385 s, so 16 workers with a 768M cap per test run
-          # (16 x 3G starved the 16 GB runner, which lost contact). Fork run at 16 workers: wire 394 mutants in
-          # 238 minutes; six driver shards of about 315 in 230 to 291 minutes. Nine driver shards of about 210,
-          # split on the measured cost (a timed-out mutant costs ten runs), estimated at 2.5 to 3.5 hours.
+          # Sky-Watcher (#3673): 3,236 distinct mutants. Clean arm64 runs took 556 to 582 s.
+          # Split by elapsed time on 16 workers. With two clean runs, the longest mutant starting
+          # last and 34% extra for runner differences, the largest row needs about 307 min before setup.
+          - vendor: skywatcher
+            shard: part-1
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:1-1699"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-2
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:1700-2740"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-3
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:2741-4065"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-4
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:4066-5197"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-5
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:5198-5980"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-6
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:5981-6829"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-7
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:6830-7564"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-8
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:7565-999999 skywatcher_protocol_wrapper.cpp:1-390"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-9
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_protocol_wrapper.cpp:391-1268"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-10
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_protocol_wrapper.cpp:1269-999999 skywatcher_catalog.cpp skywatcher_schema.cpp skywatcher_fields.h"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          # SynScan (#3274) ran 2,223 mutants in run 49563371239 with 16 workers and 768M per test.
+          # Wire took 218m06s. Driver shards 1 to 9 took 180m12s, 155m05s, 200m59s, 157m24s,
+          # 218m09s, 227m06s, 170m56s, 200m30s and 221m05s. At 3G per worker the 16 GB runner lost contact.
           - vendor: synscan
             shard: wire
             option: SYNSCAN

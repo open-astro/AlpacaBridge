@@ -2558,6 +2558,8 @@ TEST_CASE("SkyWatcher serial - a refused connect names the port or host:port and
         CHECK(last.find("No such file or directory") != std::string::npos);
     }
     SECTION("a UDP endpoint that never answers the handshake") {
+        // A mutation that removes the socket timeout can strand the connect thread even after the check fails.
+        alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(30));
         sw::ConnectionInfo info;
         info.type = sw::ConnectionType::Network;
         info.host = "127.0.0.1";

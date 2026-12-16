@@ -866,6 +866,7 @@ TEST_CASE("SkyWatcher limits - Tracking off that supersedes a synchronous slew l
 // virtual time follow wall time.
 TEST_CASE("SkyWatcher limits - a floor crossed before the guard's first sample is stopped",
           "[skywatcher][telescope][limits][guard]") {
+    alpacacore::test::CaseLog log;
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
@@ -889,6 +890,13 @@ TEST_CASE("SkyWatcher limits - a floor crossed before the guard's first sample i
     REQUIRE(follow_until(clock, [&] { return mount.start_count(2) > starts; }, std::chrono::milliseconds(2000)));
     CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(2); }, std::chrono::seconds(6)));
     CHECK(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
+    const std::string head = "Minimum altitude limit (32.1 deg) crossed at altitude ";
+    REQUIRE(log.count(head, alpacacore::logging::LogLevel::Warn) > 0);
+    const auto lines = log.lines(head);
+    REQUIRE_FALSE(lines.empty());
+    const auto& line = lines.front();
+    INFO(line);
+    CHECK(line.find("deg: stopping MoveAxis") != std::string::npos);
     driver->set_connected(false);
 }
 
@@ -897,6 +905,7 @@ TEST_CASE("SkyWatcher limits - a floor crossed before the guard's first sample i
 // The driver and the mount share one FakeTaskClock, as in the floor case above.
 TEST_CASE("SkyWatcher limits - a meridian limit crossed before tracking's first sample is stopped",
           "[skywatcher][telescope][limits][guard]") {
+    alpacacore::test::CaseLog log;
     FakeTaskClock clock;
     FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
@@ -909,6 +918,16 @@ TEST_CASE("SkyWatcher limits - a meridian limit crossed before tracking's first 
     driver->set_tracking(true);
     CHECK(pump_until(clock, mount, [&] { return !driver->get_tracking(); }, std::chrono::seconds(8)));
     CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(6)));
+    const std::string head = "Meridian limit (10.0 min) crossed at ";
+    REQUIRE(log.count(head, alpacacore::logging::LogLevel::Warn) > 0);
+    const auto lines = log.lines(head);
+    REQUIRE_FALSE(lines.empty());
+    const auto& line = lines.front();
+    INFO(line);
+    const double past = std::stod(line.substr(head.size()));
+    CHECK(past > 15.0);
+    CHECK(past < 17.0);
+    CHECK(line.find(" min past the meridian: stopping tracking") != std::string::npos);
     driver->set_connected(false);
 }
 

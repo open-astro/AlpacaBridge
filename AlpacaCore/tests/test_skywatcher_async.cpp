@@ -39,6 +39,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <future>
 #include <memory>
@@ -286,19 +287,24 @@ void elapse(FakeTaskClock& clock, std::chrono::milliseconds total, std::chrono::
 // thread until the clock moves.
 bool call_on_clock(FakeTaskClock& clock, const std::function<void()>& call, std::chrono::milliseconds budget) {
     std::atomic<bool> finished{false};
+    std::exception_ptr error;
     std::thread worker([&] {
-        call();
+        try {
+            call();
+        } catch (...) {
+            error = std::current_exception();
+        }
         finished = true;
     });
-    bool ok = true;
     for (std::chrono::milliseconds done{0}; !finished.load() && done < budget; done += kClockStep) {
         if (clock.wait_for_waiters(kPollerWaiter + 1, std::chrono::milliseconds(20))) {
             clock.advance(kClockStep);
             clock.wait_for_woken_settled(kRendezvous);  // the call reacts before the next step
         }
     }
-    ok = wait_until([&] { return finished.load(); }, 2s);
-    worker.join();
+    const bool ok = wait_until([&] { return finished.load(); }, 2s);
+    alpacacore::test::join_or_abort(worker, [&] { return finished.load(); }, clock, kClockStep);
+    if (error) std::rethrow_exception(error);
     return ok;
 }
 
@@ -6078,6 +6084,20 @@ TEST_CASE(
     }
 }
 
+TEST_CASE("Sky-Watcher telescope - a client UTCDate offset survives the discipline re-sample of an undisciplined host",
+          "[skywatcher][telescope][mutation]") {
+    const ProbeGuard probe([] { return false; }, 1ms);
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    const auto ahead = std::chrono::system_clock::now() + std::chrono::hours(24);
+    driver->set_utc_date(ahead);
+    std::this_thread::sleep_for(5ms);   // The host discipline probe reads the real steady clock.
+    (void)driver->get_sidereal_time();  // the time path re-samples the discipline
+    CHECK(std::chrono::abs(driver->get_utc_date() - ahead) < std::chrono::minutes(1));
+    driver->set_connected(false);
+}
+
 // #2889: a zero resample interval turns the #405 re-sample off: a host that becomes disciplined after the write
 // leaves the client's offset in force, with no probe call.
 TEST_CASE("SkyWatcher async - a zero discipline resample interval keeps the client's offset (#405)",
@@ -6309,7 +6329,7 @@ TEST_CASE("SkyWatcher async - the rate check reports a restart that did not take
 
     // Both attempts ran, and the second one said so. Without the re-seed the
     // loop exits after attempt 0 and gave_up can never become true.
-    CHECK(condemned.load() >= 2);
+    CHECK(condemned.load() == 2);
     CHECK(gave_up.load());
 
     driver->set_tracking(false);
@@ -6852,6 +6872,7 @@ TEST_CASE("SkyWatcher async - a refusal in the post-slew restore or rate check i
     PostSlewRig rig;
     SlewLog log;
     std::string expected;
+    bool restart_refused = false;
     SECTION("the restore's start is refused") {
         log.on_line = [&](std::string_view message) {
             if (message.rfind("MC :I1", 0) == 0) rig.mount.reject_start_motion(1, 1);
@@ -6876,6 +6897,7 @@ TEST_CASE("SkyWatcher async - a refusal in the post-slew restore or rate check i
             "completed a measurement: ";
     }
     SECTION("the restart is refused") {
+        restart_refused = true;
         rig.mount.restart_tracking_at_wrong_rate(1, 1);
         log.on_line = [&](std::string_view message) {
             if (message.rfind("Post-slew tracking restart", 0) == 0) rig.mount.reject_start_motion(1, 1);
@@ -6894,6 +6916,7 @@ TEST_CASE("SkyWatcher async - a refusal in the post-slew restore or rate check i
     INFO(log.dump());
     REQUIRE(seen);
     REQUIRE(run_clock_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, std::chrono::milliseconds(5000)));
+    if (restart_refused) CHECK_FALSE(rig.driver->get_tracking());
 }
 
 // #2889: the check's own restart is a motion command: an AbortSlew during its stop-wait, or Tracking off while the
@@ -10294,6 +10317,7 @@ TEST_CASE("SkyWatcher slot - a Park body cancelled before it starts sends no got
     CHECK(returned);
     CHECK_FALSE(driver->get_at_home());
     CHECK_FALSE(driver->get_at_park());
+    CHECK_FALSE(driver->get_slewing());  // The cancelled worker must leave both in-progress flags clear.
     driver->set_connected(false);
 }
 
