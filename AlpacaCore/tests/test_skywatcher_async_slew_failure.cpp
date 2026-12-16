@@ -476,6 +476,8 @@ TEST_CASE("SkyWatcher async - AutoHome failure surfaces through Slewing and leav
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    REQUIRE(driver->get_tracking());
     mount.reject_start_motion(1, 1);
     mount.reject_instant_stop(1, 1);
 
@@ -489,6 +491,7 @@ TEST_CASE("SkyWatcher async - AutoHome failure surfaces through Slewing and leav
     CHECK(message.find("axis 1") != std::string::npos);
     CHECK(read_slewing(*driver) == SlewingRead::Threw);
     CHECK_FALSE(driver->get_at_home());
+    CHECK_FALSE(driver->get_tracking());  // The initial AutoHome stops turned tracking off before the failure.
     CHECK(mount.stop_count(2) > 0);  // DEC stop is still attempted after the RA stop fails.
     REQUIRE_NOTHROW(driver->abort_slew());
     CHECK(read_slewing(*driver) == SlewingRead::False);

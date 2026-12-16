@@ -311,9 +311,19 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   result. The filter leaves named locals and indirect calls alone.
   For example, a tracking update and a switch link check survived in some runs and failed in others.
   Recheck the failing assertion or crash before pruning an entry with conflicting results.
-- Issue #3274 tracks the remaining drivers and hosted timings. The original Celestron and Sky-Watcher
-  trials took 935 and 1205 seconds per test binary (#3166, #3255). A job that reaches the hosted
-  time limit writes no report.
+- Sky-Watcher (#3673) uses ten rows with 16 workers each and 768M per test. The clean binary took 9 to 10 minutes
+  on arm64. The build enables libstdc++ assertions to catch a serial scan that reads an empty
+  USB descriptor. A watchdog bounds the silent UDP handshake if a mutation removes the socket timeout.
+  To adjust the ranges, measure the full test binary for each mutant. Divide each row's total by 16,
+  allow for its longest run starting last and include both clean runs. The pulse slot index mutation
+  at line 7565 in `stop_pulse_op` hung during the contract sweep. Count it as ten clean runs
+  (97 minutes) in part 8. With 34% extra time for runner differences, the longest estimate is
+  307 minutes before setup. Check the first weekly run against its 360-minute limit.
+  Replay the cancellation mutation in `hold_for_sky_locked` before pruning its baseline entry.
+  The #3669 replacement case caught it intermittently and the full replay passed.
+- Issue #3274 records the speedups. The original Celestron and Sky-Watcher trials took 935 and
+  1205 seconds per test binary respectively (#3166, #3255). A job that reaches the hosted time limit
+  writes no report.
 - ZWO (#3674) runs the camera, EAF, EFW and CAA SDK wrappers in `alpacacore_zwo_c_api_tests`.
   Only this binary replaces the SDK entry points with fakes. The main `alpacacore_tests` binary
   owns every other file, including the shared camera, switch and camera identity sources. To check
