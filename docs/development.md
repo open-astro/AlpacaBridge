@@ -234,7 +234,8 @@ To add a mount, describe its fake to `WireSequence` with a `WireMount`
 the nightly job. A fake with its own motion or its own link, such as the Sky-Watcher board over UDP,
 derives from `SteppedSequence` (`test_skywatcher_mount_sequences.cpp`). The test trusts the state the
 fake reports: a fake that keeps any motion outside its `FakeMountMotionModel` must set `WireMount::state`,
-or a moving mount reads as at rest and the checks pass. A known driver defect gets a flag there that names its issue. Remove the flag
+or a moving mount reads as at rest and the checks pass. A known driver defect gets a
+flag in `MountTraits` that names its issue (`WireMount::traits`, or `traits_` in a `SteppedSequence`). Remove the flag
 with the fix.
 
 ### Mutation testing with Mull
@@ -349,8 +350,9 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   wrapper, and `alpacacore_playerone_c_api_tests` owns the two Player One SDK wrappers and the camera listing,
   which reaches the SDK through them. Every other file of the two drivers stays with `alpacacore_tests`. Both
   suites ran on the moved files: the main suite killed 1 of the 197 GPhoto edits and 3 of the 191 Player One
-  edits, and the C API suites kill the same four. A `misreport` entry that blames "a binary the job does not run" is out of date for a moved
-  file. Prune it once a weekly run reports the edit killed.
+  edits, and the C API suites kill the same four. The hosted runs then confirmed the kills, and the `misreport`
+  entries that blamed the missing binary were pruned. Wall times on the arm64 runner: `gphoto` `main` 65 minutes and
+  `sdk` 2, `playerone` `main` 287 minutes and `sdk` 1.
 - A manual run takes a `vendors` input (space-separated vendor names, empty for every row). A row of another
   vendor finishes at once, doing nothing. `compare` only visits drivers that have a file in
   `scripts/mutation_baselines/`.
@@ -477,8 +479,9 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
 - SVBONY's SDK is an arm64 static library. On x86_64 the trial linked a stub archive with one empty
   function per `SVB*` name in `SVBCameraSDK.h` and turned the architecture check in its
   `CMakeLists.txt` into a message; the tests use the fake SDK, so the stub is never called. Keep both
-  out of the tree. As with gphoto, the wrapper's own cases are in a second binary,
-  `alpacacore_svbony_c_api_tests`, and the baseline lists the wrapper mutants they kill as `misreport`.
+  out of the tree. The wrapper's own cases are in a second binary,
+  `alpacacore_svbony_c_api_tests`, which the weekly job does not run, so the baseline lists the wrapper mutants
+  they kill as `misreport`.
 - Altair also enables ToupTek because it uses the ToupTek camera driver. The weekly row instruments
   only `AlpacaCore/src/vendors/altair/`. The catalog test checks factory availability without
   constructing or connecting a camera.
@@ -496,8 +499,7 @@ python3 scripts/mutation_survivors.py --report AlpacaCore/build-mull/tests/mull-
   turned the architecture check in its `CMakeLists.txt` into a message; the tests use the fake SDKs.
   Keep both out of the tree. Its two wrappers' cases are in a second binary,
   `alpacacore_playerone_c_api_tests`, which the weekly job's `playerone` `sdk` row runs on both wrappers and
-  the camera listing (see the GPhoto and Player One bullet above, #3577). The catalog's thermal lister
-  registration is `skipped-gap`.
+  the camera listing (see the GPhoto and Player One bullet above, #3577).
 - RemoteAlpaca has 2626 mutants and its binary runs about 103 s, so the trial used `--timeout 308400`
   (308.4 s, 3 times the 102.8 s warm-up) and ran the binary with `"~[contract-sweep-guard]"`.
   The run took 791 minutes on 6 shared x86_64 workers, which is above the 360 minutes a hosted job may

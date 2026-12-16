@@ -1072,8 +1072,10 @@ TEST_CASE("Celestron telescope - AbortSlew during a blocking slew's landing wait
     rig.connect();
     BlockingSlew slew(rig);
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
+    const auto goto_sent = rig.clock.now();
     rig.handset->unsettled.store(true);                                // the landing never settles
     (void)step_until(rig, [] { return false; }, 16, WaitFor::Motion);  // past the GOTO's 1.5 s: in the landing wait
+    REQUIRE(rig.clock.now() - goto_sent > 1500ms);                     // a short walk would abort the GOTO instead
     REQUIRE_FALSE(slew.done.load());
     REQUIRE_NOTHROW(rig.driver->abort_slew());
     const bool ended = step_until(rig, [&] { return slew.done.load(); }, 8, WaitFor::Motion);

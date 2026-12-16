@@ -3062,6 +3062,11 @@ TEST_CASE("Player One Camera Driver - UniqueID is the serial form and the device
     sdk.add_listed_camera(info, {});
     CHECK(alpacacore::vendor::playerone::create_playerone_camera(4, 0, sdk)->get_unique_id() == "PLAYERONE_SN_fake-17");
     CHECK(alpacacore::vendor::playerone::create_playerone_camera(4, 1, sdk)->get_unique_id() == "PLAYERONE_4");
+    // A Disconnect of a camera that never connected is a no-op: the identity read at construction stays.
+    // Falsified by: playerone_camera_driver.cpp:303 the idempotency check reads `link_.reason().empty()` as false.
+    auto never_connected = alpacacore::vendor::playerone::create_playerone_camera(4, 0, sdk);
+    never_connected->set_connected(false);
+    CHECK(never_connected->get_unique_id() == "PLAYERONE_SN_fake-17");
 }
 
 // Falsified by: playerone_camera_driver.cpp:248 the Disconnect's `session_.fail(exposure_stop_error)` is removed
@@ -3701,6 +3706,8 @@ TEST_CASE("Player One Camera Driver - a -300 CCDTemperature is a lost link, neve
     alpacacore::test::FakeTaskClock clock;
     auto driver = make_clocked_driver(sdk, clock);
     CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());
+    sdk.set_temperature(-273.15);  // absolute zero itself is still a reading
+    CHECK(driver->get_ccd_temperature() == -273.15);
 
     clock.advance(1s);
     const auto lost_at = clock.now();
@@ -3833,6 +3840,48 @@ TEST_CASE("Player One Camera Driver - a loss during an exposure cancels a body p
     CHECK_FALSE(driver->get_image_ready());
     driver->set_connected(false);
     CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// The lost camera's exposure stop can fail, and the SDK exposure then stays marked as running. The Disconnect must not
+// retry that stop on a closed link: its failure would refuse the Disconnect.
+// Falsified by: playerone_camera_driver.cpp:1677 stop_sdk_exposure_locked() losing its `!link_.is_open()` check.
+TEST_CASE("Player One Camera Driver - a Disconnect of a camera lost during an exposure sends no SDK stop (#3254)",
+          "[playerone][camera][unit][link][issue3254]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(8.0, true);
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() > 0; }));
+
+    sdk.set_stop_failure(true);
+    sdk.set_temperature(-300.0);
+    (void)not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+    REQUIRE(wait_until([&] { return sdk.stop_count() == 1; }));  // the cancelled body's own stop, which fails
+
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(sdk.stop_count() == 1);
+    CHECK(driver->get_link_fault().empty());
+    CHECK(sdk.open_count() == sdk.close_count());
+}
+
+// A loss while the exposure body runs leaves the camera open for that body; the destructor closes it.
+// Falsified by: playerone_camera_driver.cpp:178 the destructor losing its `|| !link_.reason().empty()` check.
+TEST_CASE("Player One Camera Driver - destruction closes a camera lost during an exposure (#3254)",
+          "[playerone][camera][unit][link][issue3254]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    auto driver = alpacacore::vendor::playerone::create_playerone_camera(0, 0, sdk);
+    driver->set_connected(true);
+    driver->start_exposure(8.0, true);
+    REQUIRE(wait_until([&] { return sdk.exposure_start_count() > 0; }));
+
+    sdk.set_temperature(-300.0);
+    (void)not_connected_text([&] { (void)driver->get_ccd_temperature(); });
+    REQUIRE(sdk.close_count() == 0);
+    driver.reset();
+    CHECK(sdk.open_count() == 1);
+    CHECK(sdk.close_count() == 1);
 }
 
 // --- Decision 0009: a forgotten camera id is a lost link (issue #3639) ---------------------------------------------

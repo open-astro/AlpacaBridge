@@ -423,8 +423,8 @@ protected:
     /// Loses the link for good, or until the next Connect. The driver finds out
     /// by itself.
     virtual void lose_link() = 0;
-    /// Puts `fault` on one reply to the status poll and returns once the driver
-    /// has had it.
+    /// Puts `fault` on one reply, most often to the status poll (on Sky-Watcher,
+    /// to the next frame of any kind), and returns once the driver has had it.
     virtual void spoil_reply(Fault fault) = 0;
 
     double jog_rate() const override { return traits_.jog_rate; }
