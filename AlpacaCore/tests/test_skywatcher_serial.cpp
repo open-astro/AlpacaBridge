@@ -1319,8 +1319,8 @@ TEST_CASE("SkyWatcher serial - a loss seen while an exchange holds the link is c
     REQUIRE(proto->is_connected());  // still pending: only the poll is left to finish it
     sw::set_status_poll_paused_for_testing(*driver, false);
     for (int i = 0; i < 300 && proto->is_connected(); ++i) {
-        std::this_thread::sleep_for(10ms);
         clock.advance(100ms);
+        static_cast<void>(clock.wait_for_woken_settled(2s));
     }
     CHECK_FALSE(proto->is_connected());
     driver->set_connected(false);
