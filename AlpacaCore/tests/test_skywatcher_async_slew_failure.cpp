@@ -1387,7 +1387,7 @@ TEST_CASE("SkyWatcher async - a goto cancelled by AbortSlew sends no stop as its
     REQUIRE_NOTHROW(driver->abort_slew());
     REQUIRE(held.wait_entered());  // the cancelled body woke and is held before it takes a driver lock
     CHECK(read_slewing(*driver) == SlewingRead::False);
-    CHECK_FALSE(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_in_goto(1));  // RA tracks: AbortSlew keeps Tracking on (#3749)
     CHECK_FALSE(mount.axis_running(2));
     CHECK_FALSE(body_ended->load());
     CHECK(mount.motion_log().size() > motion_before_abort);  // AbortSlew's own stops

@@ -2129,6 +2129,41 @@ TEST_CASE("SkyWatcher async - AbortSlew during a Dec MoveAxis returns tracking t
     driver->set_connected(false);
 }
 
+// ITelescopeV4 AbortSlew: "equatorial slews by definition always start and
+// finish with Tracking on" (#3749, as #2000 on iOptron).
+TEST_CASE("SkyWatcher async - AbortSlew during an equatorial GOTO leaves Tracking on", "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+
+    const double lst = driver->get_sidereal_time();
+    driver->slew_to_coordinates_async(std::fmod(lst - 5.0 + 24.0, 24.0), 20.0);
+    REQUIRE(advance_through(clock, std::chrono::milliseconds(400)));
+    REQUIRE(driver->get_slewing());
+    driver->abort_slew();
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::milliseconds(10000)));
+    CHECK(driver->get_tracking());
+    CHECK(mount.axis_running(1));
+    CHECK_FALSE(mount.axis_running(2));
+    driver->set_connected(false);
+}
+
+TEST_CASE("SkyWatcher async - AbortSlew with nothing moving leaves Tracking on", "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+
+    driver->abort_slew();
+    REQUIRE(run_clock_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::milliseconds(10000)));
+    CHECK(driver->get_tracking());
+    CHECK(mount.axis_running(1));
+    driver->set_connected(false);
+}
+
 // open-astro#1341 item 1: a MoveAxis(RA, 0) stop body still polling when
 // AbortSlew lands. AbortSlew restores tracking itself and cancels the stop
 // body; before that, the body restored it a second time (another RA stop
@@ -2751,10 +2786,14 @@ TEST_CASE("SkyWatcher async - AbortSlew cancels the slew task without a refineme
     driver->abort_slew();
     REQUIRE_FALSE(driver->get_slewing());
 
-    // The cancelled slew task must not fire a refinement goto afterwards.
+    const int dec_starts = mount.start_count(2);
+
+    // The cancelled slew task must not fire a refinement goto afterwards. RA
+    // runs: AbortSlew left Tracking on (#3749).
     elapse(clock, std::chrono::milliseconds(1500));
     REQUIRE_FALSE(driver->get_slewing());
-    REQUIRE_FALSE(mount.axis_running(1));
+    REQUIRE(driver->get_tracking());
+    REQUIRE(mount.start_count(2) == dec_starts);
     REQUIRE_FALSE(mount.axis_running(2));
     driver->set_connected(false);
 }
@@ -2817,7 +2856,7 @@ TEST_CASE("SkyWatcher async - AbortSlew during the dispatch stop-wait kills the 
     REQUIRE(mount.start_count(1) == ra_starts);
     REQUIRE(mount.start_count(2) == dec_starts);
     REQUIRE_FALSE(driver->get_slewing());
-    REQUIRE_FALSE(mount.axis_running(1));
+    REQUIRE(driver->get_tracking());  // RA runs: AbortSlew left Tracking on (#3749)
     REQUIRE_FALSE(mount.axis_running(2));
     driver->set_connected(false);
 }
@@ -4802,7 +4841,10 @@ TEST_CASE("SkyWatcher async - a Sync whose stop-wait an AbortSlew takes over is 
     std::atomic<int> code{-2};
     std::thread syncer([&] { code = alpacacore::test::worker_code_of([&] { driver->sync_to_coordinates(ra, dec); }); });
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // the Sync is parked in its stop-wait
-    driver->abort_slew();
+    // AbortSlew restores tracking (#3749), so it too waits for RA on the clock.
+    const int instant_stops = mount.frames_seen('L');
+    std::thread aborter([&] { driver->abort_slew(); });
+    REQUIRE(wait_until([&] { return mount.frames_seen('L') > instant_stops; }, 5s));
     mount.hold_running(1, false);
     REQUIRE(wait_until(
         [&] {
@@ -4814,6 +4856,7 @@ TEST_CASE("SkyWatcher async - a Sync whose stop-wait an AbortSlew takes over is 
         },
         5s));
     syncer.join();
+    aborter.join();
     CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::DriverException));
     CHECK(mount.frames_seen('E') == sets);  // no count written
     driver->set_connected(false);
@@ -6960,7 +7003,8 @@ TEST_CASE("SkyWatcher async - a post-slew restart a newer command takes over is 
             log.has("Post-slew tracking rate check skipped: tracking was turned off while the axis settled, so the "
                     "drive was not restarted"));
     }
-    CHECK(rig.mount.start_count(1) == starts);  // the check restarted nothing
+    // The check restarted nothing; an AbortSlew restarts tracking itself (#3749).
+    CHECK(rig.mount.start_count(1) == starts + (abort ? 1 : 0));
 }
 
 // #2889: a synchronous slew that fails before it lands stops both axes; a refused stop is logged, since the mount
@@ -7257,7 +7301,7 @@ TEST_CASE("SkyWatcher async - a synchronous slew aborted during a refining re-go
 }
 
 // #2889: an AbortSlew in the landing hold of a slew ends the hold: a synchronous slew returns superseded at the next
-// hold step, an async one at once; neither restarts tracking.
+// hold step, an async one at once; neither restarts tracking after AbortSlew has restored it (#3749).
 TEST_CASE("SkyWatcher async - an AbortSlew in the landing hold ends the slew there", "[skywatcher][async]") {
     const bool sync = GENERATE(true, false);
     INFO((sync ? "SlewToCoordinates" : "SlewToCoordinatesAsync"));
@@ -7290,10 +7334,10 @@ TEST_CASE("SkyWatcher async - an AbortSlew in the landing hold ends the slew the
         REQUIRE(wait_until([&] { return code.load() != -1; }, 5s));
         CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
     }
-    rig.clock.advance(std::chrono::seconds(6));  // past the hold: nothing restarts tracking
+    rig.clock.advance(std::chrono::seconds(6));  // past the hold: nothing restarts tracking again
     rig.clock.wait_for_woken_settled(kRendezvous);
-    CHECK(rig.mount.start_count(1) == ra_starts);
-    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK(rig.mount.start_count(1) == ra_starts + 1);  // AbortSlew's own restore (#3749)
+    CHECK(rig.driver->get_tracking());
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
@@ -7464,11 +7508,11 @@ TEST_CASE("SkyWatcher async - AbortSlew and MoveAxis in the slew settle time tak
     const auto settle_from = rig.clock.now() + 2s;  // past the rate check
     REQUIRE(rig.run_until([&] { return rig.clock.now() >= settle_from; }, 5s));
     REQUIRE(rig.driver->get_slewing());
-    SECTION("AbortSlew ends the slew and leaves tracking off") {
+    SECTION("AbortSlew ends the slew and keeps tracking on (#3749)") {
         rig.driver->abort_slew();
         CHECK_FALSE(rig.driver->get_slewing());
-        CHECK_FALSE(rig.driver->get_tracking());
-        CHECK_FALSE(rig.mount.axis_running(1));
+        CHECK(rig.driver->get_tracking());
+        CHECK(rig.mount.axis_running(1));
     }
     SECTION("a Dec jog leaves RA tracking, and Slewing ends with the jog") {
         rig.driver->move_axis(1, 0.5);
@@ -7510,7 +7554,7 @@ TEST_CASE("SkyWatcher async - a slew that replaces another in its landing hold k
 }
 
 // #3669: AbortSlew in the settle time of a synchronous slew takes the mount; when the settle ends the call reports the
-// slew superseded rather than done, and tracking stays off.
+// slew superseded rather than done, and tracking stays on (#3749).
 TEST_CASE("SkyWatcher async - AbortSlew in the settle time of a synchronous slew fails the call (#3669)",
           "[skywatcher][async][settle]") {
     SettleRig rig(20);
@@ -7532,9 +7576,9 @@ TEST_CASE("SkyWatcher async - AbortSlew in the settle time of a synchronous slew
     rig.driver->abort_slew();
     REQUIRE(rig.run_until([&] { return code.load() != -1; }, 30s));
     CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::InvalidOperation));
-    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK(rig.driver->get_tracking());
     CHECK_FALSE(rig.driver->get_slewing());
-    CHECK_FALSE(rig.mount.axis_running(1));
+    CHECK(rig.mount.axis_running(1));
 }
 
 // #2889: a Park or FindHome failure a disconnect cancels while its stop is on the wire, and a Park deadline a
@@ -9080,17 +9124,15 @@ TEST_CASE("SkyWatcher - AbortSlew on a braking board reads Slewing until the axe
     auto driver = connected_driver(mount, clock);
     driver->set_tracking(true);
 
-    const double lst = driver->get_sidereal_time();
-    driver->slew_to_coordinates_async(std::fmod(lst - 4.0 + 24.0, 24.0), 10.0);
+    // A Dec slew, as on the rig: AbortSlew restores tracking (#3749), and RA has no slew to brake from first.
+    const double dec_start = mount.axis_degrees(2);
+    driver->slew_to_coordinates_async(driver->get_right_ascension(), driver->get_declination() - 10.0);
     REQUIRE(run_clock_until(
-        clock, [&] { return std::abs(mount.axis_degrees(1)) > 2.0 || std::abs(mount.axis_degrees(2)) > 2.0; },
-        std::chrono::seconds(30)));
+        clock, [&] { return std::abs(mount.axis_degrees(2) - dec_start) > 2.0; }, std::chrono::seconds(30)));
     driver->abort_slew();
-    const double ra_at_abort = mount.axis_degrees(1);
     const double dec_at_abort = mount.axis_degrees(2);
     clock.advance(std::chrono::milliseconds(300));
-    REQUIRE((std::abs(mount.axis_degrees(1) - ra_at_abort) > 0.01 ||
-             std::abs(mount.axis_degrees(2) - dec_at_abort) > 0.01));  // the board is still braking
+    REQUIRE(std::abs(mount.axis_degrees(2) - dec_at_abort) > 0.01);  // the board is still braking
     CHECK(driver->get_slewing());
     REQUIRE(run_clock_until(
         clock, [&] { return !mount.axis_running(2) && !driver->get_slewing(); }, std::chrono::seconds(10)));
