@@ -2609,3 +2609,42 @@ TEST_CASE("SynScan Telescope Driver - a relink with no motion under way sends no
     CHECK(d.get_connected());
     CHECK(rig.handset.command_count('M') == stops);
 }
+
+// #3739: a pulse guide running when the link is lost owes the mount a stop, as a GOTO does (#3709).
+namespace {
+namespace ss = alpacacore::vendor::synscan;
+
+// The first command the reconnect sent after `from` that is not an echo check is the stop.
+void check_stops_lead(HandsetRig& rig, std::size_t from) {
+    const auto commands = rig.handset.command_snapshot();
+    REQUIRE(commands.size() > from);
+    const auto first = std::find_if(commands.begin() + static_cast<std::ptrdiff_t>(from), commands.end(),
+                                    [](const std::string& c) { return c.empty() || c[0] != 'K'; });
+    REQUIRE(first != commands.end());
+    CHECK(*first == "M");
+}
+}  // namespace
+
+TEST_CASE("SynScan Link - a pulse guide running when the link is lost is stopped by the next Connect",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);                  // a mode the driver knows, so the relink restores it
+    const int direction = GENERATE(3, 0);  // West: RA; North: Dec
+    const bool disconnect_first = GENERATE(false, true);
+    INFO("direction " << direction << (disconnect_first ? ", Disconnect first" : ""));
+    d.pulse_guide(direction, 5000);  // its stop body waits out the pulse on the task clock
+    REQUIRE(d.get_is_pulse_guiding());
+    rig.server->reset_connections();
+    ss::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    if (disconnect_first) d.set_connected(false);
+    const int stops = rig.handset.command_count('M');
+    const int modes = rig.handset.command_count('T');
+    const auto from = rig.handset.command_snapshot().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    CHECK(rig.handset.command_count('M') > stops);
+    CHECK(rig.handset.command_count('T') > modes);  // the RA stop ends tracking, so its mode goes back
+    check_stops_lead(rig, from);
+}

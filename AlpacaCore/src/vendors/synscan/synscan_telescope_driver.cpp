@@ -446,7 +446,7 @@ public:
             // lost link. A Disconnect over a live link records nothing: the client left the motion on a link it could
             // still command.
             std::lock_guard<std::mutex> lock(mutex_);
-            note_motion_on_lost_link_locked(motion_under_way_locked());
+            note_motion_on_lost_link_locked(relink_motion_locked());
         }
         if (!connected || relink) {
             // closing_ before the initiator wait: the poll already stops at its next exchange boundary, and a probe
@@ -2849,6 +2849,13 @@ private:
     // Slewing from its own state. mutex_ held.
     bool motion_under_way_locked() const { return slew_.running() || slewing_by_driver_state_locked(); }
 
+    // What a link lost now leaves the next Connect to stop: motion_under_way_locked(), and a pulse guide whose stop
+    // body has not ended (#3739). Kept out of motion_under_way_locked(), which AbortSlew's "was moving" and the clock
+    // re-sync also read. A pulse that ended normally owes nothing. mutex_ held.
+    bool relink_motion_locked() const {
+        return motion_under_way_locked() || pulse_ops_[0].running() || pulse_ops_[1].running();
+    }
+
     // Records the stop the next Connect owes `moving` (decision 0009, #2412). Called after every exchange, because a
     // body or a command that meets the lost link drops its motion state next, long before that Connect (#3709). A
     // body that is joined by the teardown still counts; a handshake's exchanges (connected_ false) do not. mutex_ held.
@@ -3204,7 +3211,7 @@ private:
             std::unique_lock<std::mutex>& lock;
             ~Relock() {
                 lock.lock();
-                driver.note_motion_on_lost_link_locked(driver.motion_under_way_locked());
+                driver.note_motion_on_lost_link_locked(driver.relink_motion_locked());
             }
         } relock{*this, lock};
         lock.unlock();
@@ -4965,7 +4972,7 @@ private:
             }
             lock.lock();
             // The mount may have been disconnected while the lock was released, or the poll may have lost the link.
-            note_motion_on_lost_link_locked(motion_under_way_locked());
+            note_motion_on_lost_link_locked(relink_motion_locked());
             check_connected();
         };
         while (true) {
