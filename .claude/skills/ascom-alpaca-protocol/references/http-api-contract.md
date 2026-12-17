@@ -103,7 +103,7 @@ The HTTP status describes whether the transaction layer understood and attempted
 | 404 | The URL matched no route at all (see the AlpacaBridge note below) | Protocol-level response |
 | 500 | Catastrophic internal failure prevented normal transaction processing | Text diagnostic; do not use for ordinary device errors |
 
-**AlpacaBridge splits "invalid URL" deliberately, and this is not a defect to correct.** An Alpaca-shaped URL the server cannot satisfy -- unknown device type, misspelt member, unregistered device number -- is a 400, matching V12. A URL that matches no device or management route at all stays 404 (`AlpacaHTTP/src/http/router.cpp:1489`, asserted in `AlpacaHTTP/tests/test_routing.cpp`). `.github/instructions/alpaca-http-conformance.instructions.md` is the authority for this project; treat the split as settled rather than applying the Conflicts rule in `alpacabridge-integration.md` to it.
+**AlpacaBridge splits "invalid URL" deliberately, and this is not a defect to correct.** An Alpaca-shaped URL the server cannot satisfy -- unknown device type, misspelt member, unregistered device number -- is a 400, matching V12. A URL that matches no device or management route at all stays 404 (`AlpacaHTTP/src/http/router.cpp:1489`, asserted in `AlpacaHTTP/tests/test_routing_paths_and_camera_images.cpp`). `.github/instructions/alpaca-http-conformance.instructions.md` is the authority for this project; treat the split as settled rather than applying the Conflicts rule in `alpacabridge-integration.md` to it.
 
 Decision sequence:
 

@@ -681,7 +681,7 @@ if(ALPACAHTTP_BUILD_TESTS)
     add_test(NAME test_client_connection_ledger COMMAND test_client_connection_ledger)
     
     # Socket-level tests for the Server request-read path (read_request), which
-    # test_routing.cpp bypasses. Covers the header-size (431) boundary (#129).
+    # the test_routing cases bypass. Covers the header-size (431) boundary (#129).
     # Both this target and test_thread_join need src/ on the include path
     # because http/thread_join.h is an internal seam, not public API under
     # include/.
