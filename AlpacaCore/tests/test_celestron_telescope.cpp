@@ -3175,6 +3175,105 @@ TEST_CASE("Celestron Link - a failed relink stop after a lost GoTo is retried at
     driver.set_connected(false);
 }
 
+namespace {
+
+// The new session opened with the cancel and both axes' rate-0 moves, ahead of the handshake.
+void check_relink_stops_lead(SerialLinkRig& rig) {
+    const std::string received = rig.mount->received();
+    REQUIRE_FALSE(received.empty());
+    CHECK(received.front() == 'M');
+    CHECK(relink_stops_lead(received, 0x10));
+    CHECK(relink_stops_lead(received, 0x11));
+}
+
+// An async GOTO whose first completion read meets the pulled cable. `idle` is the waiter count with the GOTO body gone.
+std::size_t lose_link_during_goto(SerialLinkRig& rig) {
+    auto& driver = *rig.driver;
+    const auto idle = rig.clock.waiter_count();  // the paused poll body
+    rig.mount->unplug_on(after_goto());
+    rig.st->pier = '0';  // no pier side: no forced flip, which #2767 refuses
+    driver.slew_to_coordinates_async(5.5, 20.0);
+    REQUIRE(rig.clock.wait_for_waiters(idle + 1, std::chrono::seconds(5)));  // the GOTO is out, the body waits
+    rig.advance(std::chrono::milliseconds(250));
+    REQUIRE(rig.mount->unplugged());
+    check_lost(driver);
+    return idle;
+}
+
+}  // namespace
+
+// #3738: a client Disconnect over a lost link tears the session down too, so it keeps the stop owed for the motion
+// under way, as a Connect over the lost link does. The next Connect that opens the port sends it first.
+TEST_CASE("Celestron Link - a Disconnect over a lost link keeps the stop owed for the motion under way",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    SECTION("a MoveAxis") {
+        REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+        rig.mount->unplug_on(on_command('T'));
+        require_alpaca_error([&] { driver.set_tracking(false); }, err::NotConnected);
+        check_lost(driver);
+    }
+    SECTION("a GOTO") { (void)lose_link_during_goto(rig); }
+    driver.set_connected(false);
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    check_relink_stops_lead(rig);
+    driver.set_connected(false);
+}
+
+// #3738: a Disconnect over a live link records nothing, whatever moves: the client left the motion on a link it could
+// still command. The next Connect sends no relink stop.
+TEST_CASE("Celestron Link - a Disconnect over a live link with a MoveAxis running owes no relink stop",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    REQUIRE_NOTHROW(driver.move_axis(0, 1.0));
+    driver.set_connected(false);
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    const std::string received = rig.mount->received();
+    REQUIRE_FALSE(received.empty());
+    CHECK(received.front() != 'M');
+    driver.set_connected(false);
+}
+
+// #3738: a slew or Park body that meets the pulled cable ends on its own, long before the client sends Disconnect and
+// then Connect. The motion it was watching may still run, so that Connect stops it first.
+TEST_CASE("Celestron Link - a Disconnect after a body ended over the lost link keeps its stop owed",
+          "[celestron][telescope][unit][fake][link-lost][goto-safety]") {
+    SerialLinkRig rig;
+    auto& driver = *rig.driver;
+    rig.connect();
+    std::size_t idle = 0;
+    SECTION("an async GOTO") { idle = lose_link_during_goto(rig); }
+    SECTION("a Park") {
+        idle = rig.clock.waiter_count();
+        rig.mount->unplug_on(after_goto());
+        const int side = driver.get_destination_side_of_pier(driver.get_right_ascension(), driver.get_declination());
+        REQUIRE((side == 0 || side == 1));
+        rig.st->pier = side == 0 ? 'W' : 'E';
+        driver.park();
+        REQUIRE(rig.clock.wait_for_waiters(idle + 1, std::chrono::seconds(5)));
+        rig.advance(std::chrono::milliseconds(8250));  // past the park's forced-Slewing window: it reads the mount
+        REQUIRE(rig.mount->unplugged());
+        check_lost(driver);
+    }
+    for (int i = 0; i < 4 && rig.clock.waiter_count() > idle; ++i) rig.advance(std::chrono::milliseconds(250));
+    REQUIRE(rig.clock.waiter_count() == idle);  // the body has ended
+    rig.advance(std::chrono::seconds(10));      // and every Slewing hold window with it
+    driver.set_connected(false);
+    rig.replug();
+    driver.set_connected(true);
+    REQUIRE(driver.get_connected());
+    check_relink_stops_lead(rig);
+    driver.set_connected(false);
+}
+
 // #2409 review: a lost link clears neither motion flag (the relink stop reads them), so the site setters' motion check
 // must not answer first: while lost they answer NotConnected, as every member does (decision 0009 rule 3).
 TEST_CASE("Celestron Link - site writes answer NotConnected while lost with a MoveAxis running",

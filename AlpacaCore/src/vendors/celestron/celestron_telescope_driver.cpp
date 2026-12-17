@@ -316,9 +316,11 @@ public:
         // Decision 0009 point 4: a lost link is relinked only by the client's Connected=true, which tears the dead
         // session down (slew bodies included) and connects afresh.
         const bool relink = connected && connected_.load() && link_lost();
-        if (relink) {
+        if (connected_.load() && link_lost()) {
             // #2409 (#2396 AB-9): a motion this driver started may still run on the mount; the reconnect stops it
-            // before anything else (connect_session()).
+            // before anything else (connect_session()). Recorded before the teardown clears the motion state, on a
+            // Connect or a Disconnect over the lost link (#3738). A Disconnect over a live link records nothing: the
+            // client left the motion on a link it could still command.
             std::lock_guard<std::mutex> lock(mutex_);
             relink_stop_.note_link_lost(driver_motion_active_locked());
         }
@@ -4862,10 +4864,10 @@ private:
     mutable int home_status_poll_failures_ = 0;
     mutable util::HoldWindow slew_hold_;  // under mutex_; Slewing's 8 s hold from a GOTO's start (decision 0022)
     mutable bool manual_axis_slewing_[2] = {false, false};
-    // #2409: a relink found driver motion under way when the link was lost; the next connect_session() that opens the
-    // port sends the stops before anything else. Kept across a failed open and a Disconnect, since the mount may still
-    // be moving then too, and kept when the stop fails, whether the Connect then completes or not; only a stop that
-    // went out clears it (#3072 review). Under transition_mutex_.
+    // #2409: a Connect or a Disconnect over a lost link (#3738) found driver motion under way; the next
+    // connect_session() that opens the port sends the stops before anything else. Kept across a failed open and a
+    // Disconnect, since the mount may still be moving then too, and kept when the stop fails, whether the Connect then
+    // completes or not; only a stop that went out clears it (#3072 review). Under transition_mutex_.
     util::RelinkMotionStop relink_stop_;
     // #2409: the claim of each axis's running MoveAxis, so the cap's stop (move_axis_cap_hooks()) acts only
     // while that MoveAxis still owns the axis. Under mutex_.
