@@ -475,6 +475,31 @@ TEST_CASE("Remote Alpaca Switch Driver - CancelAsync refuses in the write order 
     }
 }
 
+// A write-through drops the poll in flight (decision 0010). A switch with no StateChangeComplete to write must not.
+// The poll is held between its reads and its publish, in the slow-poll WARN.
+// Falsified by: remotealpaca_switch_driver.cpp cancelled_through() without its polls_complete() return
+TEST_CASE("Remote Alpaca Switch Driver - CancelAsync on a synchronous switch keeps the poll in flight",
+          "[remotealpaca][switch][unit]") {
+    alpacacore::test::Latch held;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("poll period") != std::string_view::npos) held.block();
+                                       });
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{held};  // before the driver joins its poll
+    rig.connect();
+    auto& s = *rig.driver;
+    rig.upstream.set_for("getswitchvalue", "1", "55");
+    rig.upstream.set_call_hook([&] { rig.clock.advance(std::chrono::milliseconds(250)); });
+    rig.clock.advance(std::chrono::seconds(1));
+    REQUIRE(held.wait_entered());
+    rig.upstream.set_call_hook({});
+    s.cancel_async(0);
+    held.release();
+    REQUIRE(rig.clock.wait_for_woken_settled(kRendezvous));
+    CHECK(s.get_switch_value(1) == 55.0);
+}
+
 // Like a Halt, the cancel is a stop: refused only for a lost link, so a faulted link still forwards it.
 TEST_CASE("Remote Alpaca Switch Driver - CancelAsync is forwarded while the link is faulted",
           "[remotealpaca][switch][unit]") {

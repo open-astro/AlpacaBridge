@@ -470,6 +470,7 @@ TEST_CASE("Remote Alpaca SafetyMonitor Driver - a Disconnect while a connect tas
 
 // Falsified by: remotealpaca_safetymonitor_driver.cpp:99 the connected flag read as true (a Connect never consumes the
 // Disconnect recorded against the queued connect task, and connects).
+// Falsified by: the same line reading the flag as false (a no-op Connect eats the queued Disconnect).
 TEST_CASE("Remote Alpaca SafetyMonitor Driver - a Connect consumes the Disconnect recorded against a queued connect",
           "[remotealpaca][safetymonitor][unit]") {
     Rig rig;
@@ -499,6 +500,16 @@ TEST_CASE("Remote Alpaca SafetyMonitor Driver - a Connect consumes the Disconnec
         CHECK(alpacacore::test::wait_until([&] { return !s.get_connecting(); }, kRendezvous));
         CHECK(rig.upstream.calls("connect") == 0);
         CHECK(rig.upstream.calls("disconnect") == 0);
+        CHECK_FALSE(s.get_connected());
+    }
+    SECTION("a no-op Connect on a live link leaves the queued Disconnect to the task") {
+        rig.connect();
+        s.connect();
+        REQUIRE(held.wait_entered());
+        s.disconnect();         // queued behind the held connect
+        s.set_connected(true);  // already connected: must not consume the Disconnect
+        held.release();
+        CHECK(alpacacore::test::wait_until([&] { return !s.get_connecting(); }, kRendezvous));
         CHECK_FALSE(s.get_connected());
     }
 }

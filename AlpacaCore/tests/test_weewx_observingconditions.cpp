@@ -1489,7 +1489,7 @@ TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect before the async Conn
     auto driver = make_fake_driver(fake, clock);
     alpacacore::vendor::weewx::set_connection_spawn_for_testing(*driver, held_spawn(held));
     driver->connect();
-    REQUIRE(driver->get_connecting());
+    REQUIRE(held.wait_entered());  // the injected spawn runs the task, not the base's own thread
     driver->set_connected(false);
     held.release();
     REQUIRE(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }));
