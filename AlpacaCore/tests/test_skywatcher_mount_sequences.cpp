@@ -102,7 +102,8 @@ protected:
     // up on its stop.
     bool checks_stop(const State& s) const override { return !s.slewing && SteppedSequence::checks_stop(s); }
 
-    // This driver refuses a GOTO with Tracking off (#1274), and a stop that failed leaves it off (#3749).
+    // This driver refuses a GOTO with Tracking off (#1274). Every path that leaves it off (a stop that failed, #3749)
+    // is turned on here on purpose: the sequence checks motion, and test_skywatcher_async.cpp checks the Tracking rule.
     void go_to(const State& before) override {
         if (!driver_->get_tracking()) call([this] { driver_->set_tracking(true); });
         SteppedSequence::go_to(before);

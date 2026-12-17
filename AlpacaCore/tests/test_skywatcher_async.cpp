@@ -9124,16 +9124,28 @@ TEST_CASE("SkyWatcher - AbortSlew on a braking board reads Slewing until the axe
     auto driver = connected_driver(mount, clock);
     driver->set_tracking(true);
 
-    // A Dec slew, as on the rig: AbortSlew restores tracking (#3749), and RA has no slew to brake from first.
-    const double dec_start = mount.axis_degrees(2);
-    driver->slew_to_coordinates_async(driver->get_right_ascension(), driver->get_declination() - 10.0);
+    const double lst = driver->get_sidereal_time();
+    driver->slew_to_coordinates_async(std::fmod(lst - 4.0 + 24.0, 24.0), 10.0);
     REQUIRE(run_clock_until(
-        clock, [&] { return std::abs(mount.axis_degrees(2) - dec_start) > 2.0; }, std::chrono::seconds(30)));
-    driver->abort_slew();
+        clock, [&] { return std::abs(mount.axis_degrees(1)) > 2.0 || std::abs(mount.axis_degrees(2)) > 2.0; },
+        std::chrono::seconds(30)));
+    // AbortSlew restores tracking (#3749): it waits on the clock for the braking RA axis, so it runs on its own thread.
+    const int instant_stops = mount.frames_seen('L');
+    std::atomic<bool> aborted{false};
+    std::thread aborter([&] {
+        driver->abort_slew();
+        aborted = true;
+    });
+    REQUIRE(wait_until([&] { return mount.frames_seen('L') >= instant_stops + 2; }, 5s));  // both stops went out
+    const double ra_at_abort = mount.axis_degrees(1);
     const double dec_at_abort = mount.axis_degrees(2);
     clock.advance(std::chrono::milliseconds(300));
-    REQUIRE(std::abs(mount.axis_degrees(2) - dec_at_abort) > 0.01);  // the board is still braking
+    REQUIRE((std::abs(mount.axis_degrees(1) - ra_at_abort) > 0.01 ||
+             std::abs(mount.axis_degrees(2) - dec_at_abort) > 0.01));  // the board is still braking
     CHECK(driver->get_slewing());
+    REQUIRE(run_clock_until(clock, [&] { return aborted.load(); }, std::chrono::seconds(10)));
+    aborter.join();
+    CHECK(driver->get_tracking());
     REQUIRE(run_clock_until(
         clock, [&] { return !mount.axis_running(2) && !driver->get_slewing(); }, std::chrono::seconds(10)));
     clock.advance(std::chrono::seconds(4));  // past the stop check's whole budget

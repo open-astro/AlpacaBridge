@@ -3257,6 +3257,15 @@ public:
         set_commanded_rate_locked(1, 0.0);
         goto_in_progress_ = false;
         restoring_tracking_ = false;
+        // The restore below waits for RA to stop, and each exchange releases mutex_ (a cancelled body may take it
+        // and clear the slew flags): a braking RA axis reads Slewing true until this call ends (#2872, #3749).
+        abort_restoring_tracking_ = restore_tracking;
+        struct RestoreScope {  // a throw below still clears it, under the lock it holds
+            bool* flag;
+            ~RestoreScope() {
+                if (flag) *flag = false;
+            }
+        } restore_scope{&abort_restoring_tracking_};
         // open-astro#2604: AbortSlew owns the end of a Park or FindHome it
         // cancelled, as it does a goto's: Slewing reads false and SiteLongitude
         // is accepted once it returns. The cancelled body finds its flag down
@@ -3288,6 +3297,8 @@ public:
             need_duty = tracking_ && (ra_duty_rate_deg_s_ != 0.0 || dec_duty_rate_deg_s_ != 0.0);
             restarted = tracking_;
         }
+        abort_restoring_tracking_ = false;
+        restore_scope.flag = nullptr;  // cleared under the lock: the scope ends after the unlock below
         // The stop check ends once any newer motion command or stop reaches an axis (open-astro#2407).
         const util::MotionClaim abort_watch = motion_owner_.observe(util::MotionOwner::kBothAxes);
         // A board that brakes on ":L" still reports its axes running here: Slewing reads true until the stop check
@@ -6034,7 +6045,8 @@ private:
         // locked step -- ConformU polls Slewing for park completion, and a
         // fast (localhost) poller caught the gap between the slew ending and
         // parked_ being set, declaring the park failed.
-        if (parking_ || homing_ || goto_in_progress_ || restoring_tracking_ || abort_braking_locked()) {
+        if (parking_ || homing_ || goto_in_progress_ || restoring_tracking_ || abort_restoring_tracking_ ||
+            abort_braking_locked()) {
             return true;
         }
         return served_hardware_slewing_locked();
@@ -7831,6 +7843,7 @@ private:
     // get_slewing_locked() consults and axes_busy_locked() deliberately does
     // not (round-2 review).
     mutable bool restoring_tracking_ = false;
+    bool abort_restoring_tracking_ = false;  // AbortSlew's own tracking restore runs (#3749), under mutex_
     // slew_generation_ of the goto in its settle time (tracking_restart_pending_locked()). Never cleared: the next
     // goto, Park or FindHome bumps the generation.
     std::uint64_t settling_generation_ = 0;
