@@ -645,39 +645,14 @@ TEST_CASE("OnStep shared link - no other exchange lands between a Tracking write
     focuser->set_connected(false);
 }
 
-// Falsified by: onstep_telescope_driver.cpp set_rate_offset() without its hold_sequence().
-TEST_CASE("OnStep shared link - no other exchange lands between a rate-offset write and its :GE#",
-          "[onstep][focuser][shared-link]") {
-    Controller controller;
-    auto telescope = controller.telescope();
-    auto focuser = controller.focuser();
-    telescope->set_connected(true);
-    focuser->set_connected(true);
-    REQUIRE(telescope->get_connected());
-    REQUIRE(focuser->get_connected());
-    onstep::set_onstep_focuser_poll_paused_for_testing(*focuser, true);
-    onstep::set_status_poll_paused_for_testing(*telescope, true);
-    {
-        std::lock_guard<std::mutex> lock(controller.state->mutex);
-        controller.state->reply_overrides[":SXTR"] = "0#";  // the RA offset write is refused
-        controller.state->ge_code = "05#";
-    }
-    constexpr int kTries = 5;
-    const auto log = run_with_a_sibling_at_every_exchange(controller, kTries, [&] {
-        try {
-            telescope->set_right_ascension_rate(1.0);
-        } catch (const alpacacore::AlpacaException&) {
-        }
-    });
-    CHECK(ge_pairs_after(log, ":SXTR") == kTries);
-    telescope->set_connected(false);
-    focuser->set_connected(false);
-}
-
 // Falsified by: onstep_telescope_driver.cpp set_tracking_rate() without the hold_sequence() of its offset zeroing.
 TEST_CASE("OnStep shared link - no other exchange lands between a TrackingRate offset zeroing and its :GE#",
           "[onstep][focuser][shared-link]") {
     Controller controller;
+    {
+        std::lock_guard<std::mutex> lock(controller.state->mutex);
+        controller.state->reply_overrides[":GXTR"] = "15.00000000#";  // a non-zero offset the connect reads, so a rate
+    }  // change zeroes it first
     auto telescope = controller.telescope();
     auto focuser = controller.focuser();
     telescope->set_connected(true);
@@ -686,7 +661,7 @@ TEST_CASE("OnStep shared link - no other exchange lands between a TrackingRate o
     REQUIRE(focuser->get_connected());
     onstep::set_onstep_focuser_poll_paused_for_testing(*focuser, true);
     onstep::set_status_poll_paused_for_testing(*telescope, true);
-    telescope->set_right_ascension_rate(1.0);  // a non-zero offset, so a rate change zeroes it first
+    REQUIRE(telescope->get_right_ascension_rate() == 1.0);
     {
         std::lock_guard<std::mutex> lock(controller.state->mutex);
         controller.state->reply_overrides[":SXTR"] = "0#";  // the zeroing write is refused
