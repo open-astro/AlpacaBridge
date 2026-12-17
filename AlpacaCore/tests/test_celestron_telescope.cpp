@@ -57,6 +57,7 @@
 #include "fake_usb_serial_tree.h"
 #include "gps_status_check.h"
 #include "hc_motion_rig.h"
+#include "late_reply_checks.h"
 #include "pty_responder.h"
 #include "sidereal_time_check.h"
 
@@ -794,6 +795,8 @@ TEST_CASE("Celestron Telescope Driver - AbortSlew reports a stop it could not se
         log->push_back(command);
         if (command.empty()) return std::string("#");
         switch (command[0]) {
+            case 'K':
+                return command.substr(1, 1) + "#";
             case 'V':
                 return std::string("\x05\x23#", 3);
             case 'm':
@@ -980,6 +983,8 @@ std::string snapshot_reply(SnapshotMount& st, const std::string& chunk) {
     if (st.mute.load()) return "";
     if (st.latency_ms.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(st.latency_ms.load()));
     switch (chunk[0]) {
+        case 'K':  // echo, the check after a reply timeout (#3710)
+            return chunk.substr(1, 1) + "#";
         case 'm':  // CGX-L (24) by default: German equatorial
             return std::string(1, static_cast<char>(st.model_id.load())) + "#";
         case 'V':
@@ -1619,7 +1624,8 @@ TEST_CASE("Celestron snapshot - a failed location read ends the tick", "[celestr
     const int before = st->transactions.load();
     SECTION("the unanswered location consumes the only exchange") {
         (void)cel::poll_status_now_for_testing(*driver);
-        CHECK(st->transactions.load() - before == 1);
+        // 2 with the echo the connect's own unanswered read asks for (#3710).
+        CHECK(st->transactions.load() - before == 2);
     }
     SECTION("a disconnect after planning the location read ends the old tick") {
         bool disconnected = false;
@@ -1914,7 +1920,8 @@ TEST_CASE("Celestron PolledState - a site read that times out fails the tick and
     rig.clock().advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
     const int before = rig.fake().st->transactions.load();
     rig.poll_now();
-    CHECK(rig.fake().st->transactions.load() - before == 1);  // the location query alone: no second timeout
+    // The echo that the connect's own unanswered read asks for (#3710), and the location query: no second timeout.
+    CHECK(rig.fake().st->transactions.load() - before == 2);
     CHECK_FALSE(driver.get_connected());
 }
 
@@ -4770,4 +4777,29 @@ TEST_CASE("Celestron NexStar wrapper - every model id in the table has its name 
         wire.reply(std::string{static_cast<char>(id), '#'});
         CHECK(wire.wrapper.get_model_name() == name);
     }
+}
+
+// #3710: the checks and their scripted hand controller are in late_reply_checks.h, one set for both NexStar wrappers.
+using CelestronLateReplyRig = alpacacore::test::LateReplyRig<alpacacore::vendor::celestron::CelestronProtocolWrapper,
+                                                             alpacacore::vendor::celestron::ConnectionInfo,
+                                                             alpacacore::vendor::celestron::ConnectionType>;
+
+TEST_CASE("Celestron Link - a reply that comes after its timeout answers no later command",
+          "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_late_reply_is_skipped<CelestronLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("Celestron Link - a reply sent twice answers no later command", "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_repeated_reply_is_dropped<CelestronLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("Celestron Link - the stops after a reply timeout go out before the echo check",
+          "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_stops_go_before_the_echo<CelestronLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("Celestron Link - a hand controller that stays silent fails each command after one timeout",
+          "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_silence_fails_as_before<CelestronLateReplyRig>(GENERATE(false, true),
+                                                                           "Timeout waiting for Celestron response");
 }

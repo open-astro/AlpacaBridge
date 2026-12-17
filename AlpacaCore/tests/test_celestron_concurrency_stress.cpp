@@ -92,6 +92,8 @@ alpacacore::test::FakeMountServer::Responder celestron_responder(std::shared_ptr
                 return handset->goto_in_progress() ? "1#" : "0#";
             case 'M':  // cancel GOTO
                 return "#";
+            case 'K':  // echo: the check after a reply timeout (#3710)
+                return chunk.substr(1, 1) + "#";
             case 'J':  // alignment complete: the slew-safety gate
                 return "1#";
             case 'w':  // site read: eight binary bytes (a short answer would wait out the response timeout)

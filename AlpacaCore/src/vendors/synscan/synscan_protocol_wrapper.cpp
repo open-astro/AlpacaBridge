@@ -238,6 +238,7 @@ public:
         last_connect_error_.clear();
         link_lost_.store(false);
         interrupt_.store(false);
+        reply_overdue_ = false;
         set_fault("");
 
         bool success = false;
@@ -303,15 +304,21 @@ public:
             throw AlpacaException("Not connected to mount");
         }
 
+        int timeout_ms = timeout_ms_override;
+        if (timeout_ms <= 0) {
+            timeout_ms = connection_info_.response_timeout_ms;
+        }
+        discard_input_locked();
+        // Nor does a `T` wait: the tracking mode is what ends an RA guide pulse or a landing nudge
+        // (ra_motor_rate_locked in the driver), so it is a stop here.
+        if (reply_overdue_ && !util::is_stop_command(command) && command.rfind('T', 0) != 0) {
+            resync_locked(timeout_ms);
+        }
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to mount");
         }
 
-        int timeout_ms = timeout_ms_override;
-        if (timeout_ms <= 0) {
-            timeout_ms = connection_info_.response_timeout_ms;
-        }
         // TRACE-only wire log: every handset command and its reply (or the
         // timeout). Without it a "commands time out" report cannot show
         // which command stalled or what the handset actually said. Unlike
@@ -323,8 +330,10 @@ public:
         // every single wire round trip (position reads, GOTOs, pulse-guide,
         // tracking - dozens of calls per second while a client polls). Only
         // pay that cost when TRACE is actually active.
+        const bool still_overdue = std::exchange(reply_overdue_, true);  // stays so when the read throws
         try {
             std::string response = read_response(require_hash_terminator, timeout_ms, binary_bytes);
+            reply_overdue_ = still_overdue;  // a stop's answer does not settle an earlier command's
             if (alpacacore::logging::get_log_level() == alpacacore::logging::LogLevel::Trace) {
                 ALPACA_LOG_TRACE("SynScan", "HC " + printable(command) + " -> " + printable(response));
             }
@@ -342,6 +351,9 @@ public:
         if (!connected_) {
             throw AlpacaException("Not connected to mount");
         }
+        // Sent at once even when a reply is overdue: every SynScan stop goes out here, and a stop never waits for the
+        // echo check. The next send_command() makes it.
+        discard_input_locked();
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to mount");
@@ -361,6 +373,43 @@ public:
         // TRACE cannot show which direction byte a move sent.
         if (alpacacore::logging::get_log_level() == alpacacore::logging::LogLevel::Trace) {
             ALPACA_LOG_TRACE("SynScan", "HC " + printable(command) + " (blind) -> " + printable(drained));
+        }
+    }
+
+    // A byte that is already here answers no command still to come: a reply sent twice, or one that came after its
+    // command gave up (#3710). Read errors are left for the exchange itself to report.
+    void discard_input_locked() {
+        if (connection_type_ == ConnectionType::Serial) {
+            (void)::tcflush(link_.fd(), TCIFLUSH);
+            return;
+        }
+        char stale[256];
+        while (::recv(socket_fd_, stale, sizeof(stale), MSG_DONTWAIT) > 0) {
+        }
+    }
+
+    // After a reply timeout the owed reply may still come, and replies carry no command name (#3710). One echo settles
+    // it: the hand controller answers in order, so whatever comes before this echo's byte is stale. The byte changes
+    // each time, as an earlier echo may be owed too, and is not one a position, status or mode reply ends with. A
+    // silent hand controller throws the timeout of the command that asked, and the next command tries again.
+    void resync_locked(int timeout_ms) {
+        echo_byte_ = echo_byte_ == 'z' ? 'g' : static_cast<char>(echo_byte_ + 1);
+        if (!write_data(std::string{'K', echo_byte_})) {
+            fail_link_if_gone_locked(errno);
+            throw AlpacaException("Failed to send command to mount");
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (true) {
+            const auto left =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+            if (left.count() <= 0) {
+                throw AlpacaException("Timeout waiting for SynScan response");
+            }
+            const std::string token = read_response(true, static_cast<int>(left.count()));
+            if (!token.empty() && token.back() == echo_byte_) {  // a cut stale reply may stand in front of it
+                reply_overdue_ = false;
+                return;
+            }
         }
     }
 
@@ -965,6 +1014,10 @@ private:
     std::function<int(const std::string&)> send_fault_;
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
+    // The last command's reply never came or came broken: the next command but a stop resynchronises first (#3710).
+    // Cleared by a matched echo and the next connect(). Under mutex_.
+    bool reply_overdue_ = false;
+    char echo_byte_ = 'z';
 
     util::SerialLink link_;
     int serial_fd_;  // link_.fd() while connected over serial, else -1
