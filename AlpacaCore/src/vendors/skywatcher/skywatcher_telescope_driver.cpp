@@ -3214,12 +3214,12 @@ public:
         stop_ops_[0].cancel();
         stop_ops_[1].cancel();
         move_axis_cap_.cancel_all();  // #2651: AbortSlew owns both axes; no cap stop follows its own
-        // ITelescopeV4: aborting a MoveAxis returns Tracking to the state it
-        // had before the move. A jog leaves tracking_ as it found it, so that
-        // state is still tracking_ here.
-        const bool restore_tracking = tracking_effectively_on_locked() &&
-                                      (manual_axis_slewing_[0] || manual_axis_slewing_[1]) && !goto_in_progress_ &&
-                                      !parking_ && !homing_;
+        // ITelescopeV4: an equatorial slew ends with Tracking on, and aborting a
+        // MoveAxis returns Tracking to the state it had before the move (#3749,
+        // as #2000 on iOptron). A GOTO, a jog and a pulse leave tracking_ as they
+        // found it, so that state is still tracking_ here; with nothing moving,
+        // AbortSlew changes nothing. Park and FindHome end without tracking.
+        const bool restore_tracking = tracking_effectively_on_locked() && !parking_ && !homing_;
         // AbortSlew is a stop: cancel both axes so any stop-wait sleeping in
         // an unlock window loses its claim and its dispatch aborts BEFORE
         // sending new motor commands (the cancel flag alone only catches it
