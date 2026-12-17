@@ -3594,7 +3594,7 @@ TEST_CASE(
 // it was taken with, so a relink that reads the rate again after judging the carried watch does not shorten it.
 // Falsified by: expire_watched_motion_locked() comparing against the fixed 20-minute floor again (the first three
 // sections), a session-level bound that the relink's reset_session_state_locked() puts back to the floor before the
-// carried watch is judged (the third), seed_park_home_bound_locked() dropping the floor (the fourth), or
+// carried watch is judged (the third), seed_motion_bounds_locked() dropping the floor (the fourth), or
 // dropping the std::min cap (the last), or kParkHomeTravelSeconds back at 1080 (the first: 72 minutes). A rate that
 // does not read keeps 20 minutes: the default mount answers "0#" to both, as in "OnStep park watch - a park ended
 // without parking or never ended fails AtPark, a slow park parks".
@@ -3662,6 +3662,123 @@ TEST_CASE("OnStep park watch - the park and home bound follows a slow mount's ba
         rig.clock.advance(milliseconds(1));
         CHECK(contains(thrown_by([&] { (void)rig.driver->get_at_park(); }).second,
                        "did not finish the park within 1440 minutes"));
+    }
+}
+
+// #3755: a slow mount's meridian flip can take longer than 120 s (OnStepX's default base slew rate is 1 deg/s, so a
+// 180-degree flip takes 3 minutes). The GOTO bound is 1080 s divided by the base slew rate read at connect (:GX93#
+// us/step, :GXE4# steps per degree), never under 120 s and never over 20 minutes; the failure text names the bound
+// the GOTO took. A rate that does not read keeps 120 s: the default mount answers "0#" to both, as in the
+// goto-safety tests of test_onstep_telescope.cpp.
+// Falsified by: the :MS# deadline or the stop text back at a fixed 120 s (the first two sections), the synchronous
+// wait back at 120 s (the third), seed_motion_bounds_locked() dropping the GOTO floor (the fourth) or its 20-minute
+// cap (the fifth), or reset_session_state_locked() leaving the scaled bound after a relink to a mount whose rate no
+// longer reads (the last).
+TEST_CASE("OnStep goto-safety - the GOTO bound follows a slow mount's base slew rate, never under 120 s",
+          "[onstep][telescope][snapshot][goto-safety]") {
+    Rig rig;
+    SECTION("a 1 deg/s base: a 3-minute flip lands") {
+        base_rate(rig, "250.000", "4000");
+        goto_started(rig);
+        show(rig, kGotoStatus);
+        elapse(rig, seconds(180) - seconds(3));
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);
+        rig.mount->set_position(2.0, 20.0);
+        show(rig, "NpEW180#");
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);
+    }
+    SECTION("a 1 deg/s base: a GOTO still running at 1080 s is stopped") {
+        base_rate(rig, "250.000", "4000");
+        goto_started(rig);
+        show(rig, kGotoStatus);
+        for (int i = 0; i < 35; ++i) {  // fresh frames: a frame no tick refreshes for 30 s is a lost link (#2495)
+            elapse(rig, seconds(30));
+        }
+        elapse(rig, seconds(1080) - seconds(3) - seconds(35 * 30) - milliseconds(1));
+        CHECK(rig.mount->count(":Q#") == 0);
+        elapse(rig, milliseconds(1));
+        CHECK(rig.mount->count(":Q#") >= 1);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second,
+                       "The GOTO did not end within 1080 s; the driver stopped it"));
+    }
+    SECTION("a 2 deg/s base: the synchronous wait takes the same bound") {
+        base_rate(rig, "125.000", "4000");  // 2 deg/s: 540 s
+        connect_rates(rig);
+        show(rig, "NpEW180#");
+        auto* mount = rig.mount.get();
+        rig.mount->set_on_command([mount](const std::string& c) {
+            if (c.rfind(":MS", 0) == 0) mount->set_status(kGotoStatus);  // the GOTO starts and never ends
+        });
+        const auto started = rig.clock.now();
+        std::string failure;
+        std::atomic<bool> done{false};
+        std::thread slew([&] {
+            failure = thrown_by([&] { rig.driver->slew_to_coordinates(2.0, 20.0); }).second;
+            done = true;
+        });
+        // The wait's 250 ms sleeps, with a poll tick each 29 s: a frame no tick refreshes for 30 s is a lost link
+        // (#2495).
+        auto last_tick = rig.clock.now();
+        const auto give_up = std::chrono::steady_clock::now() + seconds(60);
+        while (!done.load() && std::chrono::steady_clock::now() < give_up) {
+            if (!rig.clock.wait_for_waiters(1, milliseconds(50))) continue;
+            if (rig.clock.now() - last_tick >= seconds(29)) {
+                (void)rig.tick(false);
+                last_tick = rig.clock.now();
+            }
+            rig.clock.advance(milliseconds(250));
+            (void)rig.clock.wait_for_woken_settled(seconds(5));
+        }
+        slew.join();
+        INFO(failure);
+        rig.mount->set_on_command({});
+        CHECK(rig.clock.now() - started > seconds(540));
+        CHECK(rig.clock.now() - started < seconds(542));
+        CHECK(contains(failure, "The GOTO did not end within 540 s; the driver stopped it"));
+        CHECK(rig.mount->count(":Q#") >= 1);
+    }
+    SECTION("a fast mount keeps the floor") {
+        base_rate(rig, "25.000", "4000");  // 10 deg/s: 108 s, under the floor
+        goto_started(rig);
+        show(rig, kGotoStatus);
+        for (int i = 0; i < 3; ++i) {
+            elapse(rig, seconds(29));
+        }
+        elapse(rig, seconds(120) - seconds(3) - seconds(87) - milliseconds(1));
+        CHECK(rig.mount->count(":Q#") == 0);
+        elapse(rig, milliseconds(1));
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second,
+                       "The GOTO did not end within 120 s; the driver stopped it"));
+    }
+    SECTION("a very slow mount is capped at 20 minutes") {
+        base_rate(rig, "1000.000", "4000");  // 0.25 deg/s: 4320 s of travel
+        goto_started(rig);
+        show(rig, kGotoStatus);
+        for (int i = 0; i < 39; ++i) {  // fresh frames inside the 30 s staleness bound (#2495)
+            elapse(rig, seconds(30));
+        }
+        elapse(rig, seconds(1200) - seconds(3) - seconds(39 * 30) - milliseconds(1));
+        CHECK(rig.mount->count(":Q#") == 0);
+        elapse(rig, milliseconds(1));
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second,
+                       "The GOTO did not end within 1200 s; the driver stopped it"));
+    }
+    SECTION("a relink to a mount whose rate no longer reads goes back to 120 s") {
+        base_rate(rig, "250.000", "4000");
+        connect_rates(rig);
+        base_rate(rig, "", "");
+        lose_and_relink(rig);
+        show(rig, "NpEW180#");
+        rig.driver->slew_to_coordinates_async(2.0, 20.0);
+        show(rig, kGotoStatus);
+        for (int i = 0; i < 4; ++i) {
+            elapse(rig, seconds(29));
+        }
+        elapse(rig, seconds(4));  // 120 s
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second,
+                       "The GOTO did not end within 120 s; the driver stopped it"));
     }
 }
 
