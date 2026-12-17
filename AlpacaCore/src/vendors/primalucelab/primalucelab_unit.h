@@ -200,9 +200,9 @@ public:
             throw AlpacaException(std::string(names_.device) + " not connected", AlpacaError::NotConnected);
         }
         if (!link_up()) {
-            throw AlpacaException(std::string(names_.device) + " link lost; Connect again once the " + names_.noun +
-                                      " is back",
-                                  AlpacaError::NotConnected);
+            throw AlpacaException(
+                std::string(names_.device) + " link lost; Connect again once the " + names_.noun + " is back",
+                AlpacaError::NotConnected);
         }
     }
 

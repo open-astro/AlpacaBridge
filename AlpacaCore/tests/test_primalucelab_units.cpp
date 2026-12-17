@@ -333,8 +333,7 @@ TEMPLATE_TEST_CASE("PrimaLuceLab unit driver - A lost link asks the client to Co
     rig.clock.advance(kPeriod);
     REQUIRE(rig.clock.wait_for_woken_settled(kBound));
     REQUIRE_FALSE(rig.driver->get_connected());
-    const auto why =
-        alpaca_error_message([&] { (void)rig.driver->get_max_brightness(); }, AlpacaError::NotConnected);
+    const auto why = alpaca_error_message([&] { (void)rig.driver->get_max_brightness(); }, AlpacaError::NotConnected);
     CHECK(contains(why, std::string("Connect again once the ") + TestType::kNoun + " is back"));
     CHECK_FALSE(contains(why, "set Connected false then true"));
 }
