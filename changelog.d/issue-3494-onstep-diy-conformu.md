@@ -1,0 +1,3 @@
+### Changed (docs)
+
+- **OnStep focuser, rotator and switch validation** (issue #3494). First ConformU 4.6.0-rc.1 reports for the OnStep Focuser, Rotator and Switch, on the 7.0 code on Linux arm64, over USB and over Wi-Fi (0 errors, 0 issues, 0 timing issues on each), run on a DIY OnStepX 10.27m controller (CNC Shield V3, ESP32). The 7.0 hardware checks also passed on the same build: all four OnStep devices share one link to the controller and connect and disconnect on their own, and a member racing a Disconnect answers NotConnected. The ConformU README now describes how DIY OnStep reports are named.

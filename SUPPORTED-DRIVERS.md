@@ -595,6 +595,20 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 
 </details>
 
+### OnStep
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| DIY OnStepX controller (CNC Shield V3, ESP32), focuser | USB/Serial, Wi-Fi | ✓ | [ConformU Validation](AlpacaCore/conformu/OnStep/DIY%20OnStepX%20CNC3%20ESP32%20Focuser/) |
+
+<details>
+<summary><strong>OnStep Focuser Driver Notes</strong></summary>
+
+- **Driver**: the OnStep driver's Focuser (focuser 1-6 on an OnStepX controller), sharing the telescope's link. See the OnStep driver notes under Telescope Drivers.
+- **Tested build (DIY OnStepX CNC3 ESP32)**: an ESP32 (WROOM-32E) on a CNC Shield V3, official OnStepX 10.27m with `PINMAP CNC3` (Config.h settings only, no firmware code changes), one focuser and one rotator on A4988 drivers, and two auxiliary features (an on/off switch and a PWM output). AlpacaBridge was an OnStep-only build of `stable/7.0` at `55fe052de`, with ConformU 4.6.0-rc.1 (build 56430) on a Raspberry Pi 5 (Linux arm64) against localhost, 2026-12-17, over USB (CH340, 9600 baud) and over Wi-Fi (the controller's command channel, port 9998): 0 errors, 0 warnings, 0 issues and 0 timing violations on each. On both links the telescope, focuser, rotator and switch shared one link and each connected and disconnected on its own, and a member racing a Disconnect answered a value or NotConnected only. Focusers 2 to 6 were not tested (one focuser on the controller). OnStepX 10.30b's rotator comes up park-failed on every boot (hjd1964/OnStepX#158), so 10.27m was used.
+
+</details>
+
 ### PrimaLuceLab
 
 | Model Series | Connection | Linux<br>(arm64) | Status |
@@ -763,6 +777,20 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Rotator device
 
 </details>
 
+### OnStep
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| DIY OnStepX controller (CNC Shield V3, ESP32), rotator | USB/Serial, Wi-Fi | ✓ | [ConformU Validation](AlpacaCore/conformu/OnStep/DIY%20OnStepX%20CNC3%20ESP32%20Rotator/) |
+
+<details>
+<summary><strong>OnStep Rotator Driver Notes</strong></summary>
+
+- **Driver**: the OnStep driver's Rotator (an OnStepX controller's rotator axis), sharing the telescope's link. See the OnStep driver notes under Telescope Drivers.
+- **Tested build (DIY OnStepX CNC3 ESP32)**: an ESP32 (WROOM-32E) on a CNC Shield V3, official OnStepX 10.27m with `PINMAP CNC3` (Config.h settings only, no firmware code changes), one focuser and one rotator on A4988 drivers, and two auxiliary features (an on/off switch and a PWM output). AlpacaBridge was an OnStep-only build of `stable/7.0` at `55fe052de`, with ConformU 4.6.0-rc.1 (build 56430) on a Raspberry Pi 5 (Linux arm64) against localhost, 2026-12-17, over USB (CH340, 9600 baud) and over Wi-Fi (the controller's command channel, port 9998): 0 errors, 0 warnings, 0 issues and 0 timing violations on each. On both links the telescope, focuser, rotator and switch shared one link and each connected and disconnected on its own, and a member racing a Disconnect answered a value or NotConnected only. Focusers 2 to 6 were not tested (one focuser on the controller). OnStepX 10.30b's rotator comes up park-failed on every boot (hjd1964/OnStepX#158), so 10.27m was used.
+
+</details>
+
 ### PrimaLuceLab
 
 | Model Series | Connection | Linux<br>(arm64) | Status |
@@ -916,6 +944,20 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
   - **Connection**: shares the unit's one Bluetooth session with the Jackery SafetyMonitor, so give both the same serial; the second to connect joins the open link at once. The cold-connect note under the SafetyMonitor applies.
   - **Tested model**: the same Explorer 1000 v2 on the StellaVita; on the rig the gauges matched the unit (75 %, 8 W out, 22.5 deg C, 57 h to empty).
   - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-08, AlpacaBridge built from commit `dc36481dd`, ConformU on the StellaVita over localhost with the device connected before the run. [Report](AlpacaCore/conformu/Jackery/Explorer%201000%20v2%20Switch/Linux-arm64.txt).
+
+</details>
+
+### OnStep
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| DIY OnStepX controller (CNC Shield V3, ESP32), switch | USB/Serial, Wi-Fi | ✓ | [ConformU Validation](AlpacaCore/conformu/OnStep/DIY%20OnStepX%20CNC3%20ESP32%20Switch/) |
+
+<details>
+<summary><strong>OnStep Switch Driver Notes</strong></summary>
+
+- **Driver**: the OnStep driver's Switch (an OnStepX controller's auxiliary features: on/off, PWM and dew heater outputs), sharing the telescope's link. See the OnStep driver notes under Telescope Drivers.
+- **Tested build (DIY OnStepX CNC3 ESP32)**: an ESP32 (WROOM-32E) on a CNC Shield V3, official OnStepX 10.27m with `PINMAP CNC3` (Config.h settings only, no firmware code changes), one focuser and one rotator on A4988 drivers, and two auxiliary features (an on/off switch and a PWM output). AlpacaBridge was an OnStep-only build of `stable/7.0` at `55fe052de`, with ConformU 4.6.0-rc.1 (build 56430) on a Raspberry Pi 5 (Linux arm64) against localhost, 2026-12-17, over USB (CH340, 9600 baud) and over Wi-Fi (the controller's command channel, port 9998): 0 errors, 0 warnings, 0 issues and 0 timing violations on each. On both links the telescope, focuser, rotator and switch shared one link and each connected and disconnected on its own, and a member racing a Disconnect answered a value or NotConnected only. Focusers 2 to 6 were not tested (one focuser on the controller). OnStepX 10.30b's rotator comes up park-failed on every boot (hjd1964/OnStepX#158), so 10.27m was used.
 
 </details>
 
@@ -1091,9 +1133,9 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
 - **SideOfPier**: On an OnStepX German mount, the side the mount is on, from `:GU#`'s pier-side letter (`T`/`W`); the hour-angle rule when the mount reports no side (parked or at home), and on fork or alt-az mounts and OnStep 4.x. OnStepX's default preferred side (Best) keeps the mount on its side past the meridian, so the hour-angle sign was wrong there and NINA skipped its flip (#2179). `DestinationSideOfPier` models the firmware's side choice, and on an OnStepX German mount `CanSetPierSide` is true: setting `SideOfPier` flips the mount with `:MNe#`/`:MNw#` (see `.github/instructions/onstep.instructions.md`).
 - **AlignmentMode**: from the mount type letter in `:GU#` (fork: Polar; alt-az and alt-alt: AltAz); OnStep 4.x sends the letter too; GermanPolar while disconnected; a status with no letter throws `DriverException` (no supported firmware omits it); connected with no `:GU#` answer since the connect it throws `DriverException`, and a latched fault throws. Not hardware-validated on a fork or alt-az mount (the HM-17 is a German mount).
 - **Tracking rates, rate offsets, guide rate, SyncToAltAz** (#2214, fake-tested; the rig check is pending): on OnStepX `TrackingRates` are sidereal, lunar, solar and King (`:TQ#`/`:TL#`/`:TS#`/`:TK#`; `TrackingRate` reads the `:GU#` rate letter, or the last known rate while tracking compensation hides it; `DriverException` before the first `:GU#` answer; a rate change zeroes a non-zero rate offset), and turning Tracking on uses `:Te#` so a lunar, solar or King rate is kept. `RightAscensionRate` and `DeclinationRate` are read-only on every firmware (`CanSetRightAscensionRate` and `CanSetDeclinationRate` are false, #3614): the getters report the mount's own offsets (`:GXTR#`/`:GXTD#`, 0 unless `TrackingRate` is sidereal), and a client cannot set an offset, so client-set offset tracking such as comet tracking is not available. OnStepX eases a tracking-rate change of 0.005x sidereal (about 0.075 arcsec/s) or less over several seconds, so a small offset cannot be served or verified accurately. `GuideRate` is the mount's pulse-guide rate (`:GX90#`, both firmwares); `CanSetGuideRates` stays false. `SyncToAltAz` converts to RA/Dec and syncs, also while tracking. OnStep 4.x keeps sidereal only and no rate offsets (see `.github/instructions/onstep.instructions.md`).
-- **Focuser** (#2223, fake-tested; no OnStepX focuser on a rig yet, so the ConformU Focuser check is tracked in the OnStep test plan, #2126): add an **OnStep** device of type Focuser and pick the focuser number (1-6) on the controller. It shares the telescope's link (the same serial port or network address; one link per controller, whichever device connects first), and each device connects and disconnects on its own; a lost link reaches both. OnStepX only: OnStep 4.x is refused with "requires OnStepX firmware", and a focuser the firmware does not have with "OnStepX reports no focuser N". `Position` and `MaxStep` count steps from the focuser's minimum, `StepSize` is the firmware's microns per step, `Temperature` is the focuser's probe (not implemented without one), and temperature compensation is offered only with a probe. Only the addressed `:F<n>...#` commands are sent, so the controller's active focuser (used by the handset and the OnStepX web page) is never changed (see `.github/instructions/onstep.instructions.md`).
-- **Rotator** (#2221, fake-tested; no OnStepX rotator on a rig yet, so the ConformU Rotator check is tracked in the OnStep test plan, #2126): add an **OnStep** device of type Rotator. It shares the telescope's link like the focuser, and connects and disconnects on its own. OnStepX only: OnStep 4.x is refused with "requires OnStepX firmware", and a controller built without a rotator (`:GX98#` not `R` or `D`) with "OnStepX reports no rotator". `MechanicalPosition` is the firmware's angle (`:rG#`, whole arcminutes) in 0-360, a move goes to the angle inside the firmware's travel (`:rI#`/`:rM#`) and a target outside it is refused with `InvalidValue`, `IsMoving` follows the polled `:rT#`, `StepSize` is `:rD#`, and `Sync` keeps its offset across restarts like the other rotators (decision 0008). A move while the firmware's derotation is on is refused with `InvalidOperation`; the driver never turns derotation on or off. `Reverse` is the driver's own (IRotatorV4 requires `CanReverse` true; the firmware's `:rR#` reverses only its derotator): it mirrors the angle and is kept until the service restarts (see `.github/instructions/onstep.instructions.md`).
-- **Switch** (#2222, fake-tested; no OnStepX auxiliary features on a rig yet, so the ConformU Switch check is tracked in the OnStep test plan, #2126): add an **OnStep** device of type Switch. It shares the telescope's link like the focuser and the rotator, and connects and disconnects on its own. OnStepX only (OnStep 4.x is refused with "requires OnStepX firmware"). At each connect it reads the controller's auxiliary feature slots (`:GXY0#`, `:GXY<n>#`): switch ids 0..N-1 are the included slots in slot order, under the firmware's names. An on/off output is a 0/1 switch, a PWM output 0-255, a dew heater a 0/1 enable; intervalometers and hidden switches are left out, and a controller with none of the three is refused. Values are polled (`:GXX<n>#`, the first field only; power telemetry is not read), so a change in the OnStepX web page shows in the client. Every switch is writable (`:SXX<n>,V<v>#`); a value outside its range is refused with `InvalidValue` before anything is sent, and none is async (see `.github/instructions/onstep.instructions.md`).
+- **Focuser** (#2223; validated on a DIY OnStepX controller, #3494, see the Focuser section): add an **OnStep** device of type Focuser and pick the focuser number (1-6) on the controller. It shares the telescope's link (the same serial port or network address; one link per controller, whichever device connects first), and each device connects and disconnects on its own; a lost link reaches both. OnStepX only: OnStep 4.x is refused with "requires OnStepX firmware", and a focuser the firmware does not have with "OnStepX reports no focuser N". `Position` and `MaxStep` count steps from the focuser's minimum, `StepSize` is the firmware's microns per step, `Temperature` is the focuser's probe (not implemented without one), and temperature compensation is offered only with a probe. Only the addressed `:F<n>...#` commands are sent, so the controller's active focuser (used by the handset and the OnStepX web page) is never changed (see `.github/instructions/onstep.instructions.md`).
+- **Rotator** (#2221; validated on a DIY OnStepX controller, #3494, see the Rotator section): add an **OnStep** device of type Rotator. It shares the telescope's link like the focuser, and connects and disconnects on its own. OnStepX only: OnStep 4.x is refused with "requires OnStepX firmware", and a controller built without a rotator (`:GX98#` not `R` or `D`) with "OnStepX reports no rotator". `MechanicalPosition` is the firmware's angle (`:rG#`, whole arcminutes) in 0-360, a move goes to the angle inside the firmware's travel (`:rI#`/`:rM#`) and a target outside it is refused with `InvalidValue`, `IsMoving` follows the polled `:rT#`, `StepSize` is `:rD#`, and `Sync` keeps its offset across restarts like the other rotators (decision 0008). A move while the firmware's derotation is on is refused with `InvalidOperation`; the driver never turns derotation on or off. `Reverse` is the driver's own (IRotatorV4 requires `CanReverse` true; the firmware's `:rR#` reverses only its derotator): it mirrors the angle and is kept until the service restarts (see `.github/instructions/onstep.instructions.md`).
+- **Switch** (#2222; validated on a DIY OnStepX controller, #3494, see the Switch section): add an **OnStep** device of type Switch. It shares the telescope's link like the focuser and the rotator, and connects and disconnects on its own. OnStepX only (OnStep 4.x is refused with "requires OnStepX firmware"). At each connect it reads the controller's auxiliary feature slots (`:GXY0#`, `:GXY<n>#`): switch ids 0..N-1 are the included slots in slot order, under the firmware's names. An on/off output is a 0/1 switch, a PWM output 0-255, a dew heater a 0/1 enable; intervalometers and hidden switches are left out, and a controller with none of the three is refused. Values are polled (`:GXX<n>#`, the first field only; power telemetry is not read), so a change in the OnStepX web page shows in the client. Every switch is writable (`:SXX<n>,V<v>#`); a value outside its range is refused with `InvalidValue` before anything is sent, and none is async (see `.github/instructions/onstep.instructions.md`).
 - **ConformU**: the TeSeek HM-17 report above is the OnStep validation (arm64, ConformU 4.6.0-rc.1). PulseGuide ±9 East-West movement occasionally lands 1-2 residual issues right at the 0.07 s tolerance boundary on older runs — documented in `.github/instructions/onstep.instructions.md` as inherent hardware noise, root-caused via 4 independent tests, not a driver bug — accepted rather than chased with a tolerance/behavior change.
 
 </details>
