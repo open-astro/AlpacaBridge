@@ -1141,8 +1141,11 @@ TEST_CASE("iOptron telescope - a deadline stop the mount could not be sent is WA
     });
 
     IoptronSendFault fault(EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
+    alpacacore::test::MotionWorker bound;  // the deadline watchdog parks before the first step (#3730)
+    io::set_motion_bound_watchdog_spawn_for_testing(*driver, bound.spawn());
     driver->slew_to_coordinates_async(5.5, 10.0);
     REQUIRE(wait_for_goto_dispatch(mount));
+    REQUIRE(bound.parked(clock));
     fault.arm();
     advance_polling(clock, 80s);
     REQUIRE(wait_until([&] { return fault.failed() >= 1; }, 10s));

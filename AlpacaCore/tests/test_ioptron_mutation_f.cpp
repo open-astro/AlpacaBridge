@@ -403,9 +403,14 @@ TEST_CASE("iOptron GOTO deadline - a reconnect with an unusable :GSR# reply drop
     REQUIRE(driver->get_connected());
     wait_for_ioptron_connect_parked(clock);
 
+    // The deadline watchdog waits for its deadline less the time it read: a step before it parks pushes the deadline
+    // back by that step (#3730).
+    alpacacore::test::MotionWorker bound;
+    io::set_motion_bound_watchdog_spawn_for_testing(*driver, bound.spawn());
     const int stops = mount.count(":Q#");
     driver->slew_to_coordinates_async(5.5, 10.0);  // 73 s at 6 degree/s from RA 0 h, Dec 0
     REQUIRE(wait_for_goto_dispatch(mount));
+    REQUIRE(bound.parked(clock));
     advance_polling(clock, 100s);
     static_cast<void>(clock.wait_for_woken_settled(5s));
     CHECK(mount.count(":Q#") == stops);
