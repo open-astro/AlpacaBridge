@@ -410,7 +410,7 @@ public:
 
     // Test seams: the thread factory of the poll slot and of the command slot, so a case can make a start fail. Set
     // while no start is in flight.
-    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+    void set_poll_spawn_for_testing(std::function<std::thread(std::function<void()>)>&& spawn) {
         state_.set_spawn_for_testing(std::move(spawn));
     }
     void set_command_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {

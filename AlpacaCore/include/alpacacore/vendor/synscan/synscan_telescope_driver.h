@@ -81,6 +81,10 @@ void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std:
 /// held, so a case that holds the wire in one exchange can tell a second sender is queued behind it. An empty
 /// function removes it.
 void set_wire_turn_wait_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Isolate the two cancellations a queued AbortSlew resend can see. Disconnect cancels the axes before it
+/// stops the slot. Destruction stops the slot first. Use only with a SynScan driver at the wire-turn hook.
+void cancel_motion_for_testing(TelescopeDriver& driver);
+void cancel_slew_slot_for_testing(TelescopeDriver& driver);
 /// Runs `hook` when a Disconnect or the destructor has decided whether to raise the wrapper interrupt, with no driver
 /// lock held, so a case can hold the teardown there and check whose exchanges it cuts (#2070). An empty function
 /// removes it.
@@ -122,6 +126,9 @@ std::unique_ptr<TelescopeDriver> create_synscan_telescope_deferred(
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the SynScan factories (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(TelescopeDriver& driver);
+
+/// Replace the resolver's whole scan. Install and clear only while no connect is running.
+void set_synscan_scan_for_testing(std::function<std::vector<SynScanPortInfo>()> scan);
 
 /// The serial scan behind create_synscan_telescope_auto(); throws when nothing answers.
 ConnectionInfo resolve_synscan_serial_auto(int mount_index);

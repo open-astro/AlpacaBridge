@@ -514,6 +514,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a wheel gone from USB is lost at 
     namespace AlpacaError = alpacacore::AlpacaError;
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakePlayerOnePWSDK fake;
+    fake.set_identity(0, "FakePhoenixWheel", "fake-pw-0");  // 0 is a handle the loss must close too
     auto driver = create_playerone_filterwheel(0, 0, fake, clock);
     driver->set_connected(true);
     CHECK(driver->get_position() == 0);
@@ -527,6 +528,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a wheel gone from USB is lost at 
     CHECK(driver->get_link_fault().find("Player One PW was removed") != std::string::npos);
     CHECK(driver->get_link_fault().find("no longer on USB") != std::string::npos);
     CHECK(fake.call_count("close_wheel") == closes + 1);
+    CHECK(fake.open_count() == 0);
     const int reads = fake.call_count("get_position");
     clock.advance(kPastTtl);
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);

@@ -422,6 +422,8 @@ private:
         }
         if (chunk[0] == 'W' || chunk[0] == 'H') goto_count_at_write.store(goto_count.load());
         switch (chunk[0]) {
+            case 'K':  // echo: chr(x) '#' (the check after a reply timeout, #3710)
+                return chunk.size() > 1 ? std::string(1, chunk[1]) + "#" : std::string();
             case 'V':  // HC version: chr(major) chr(minor) '#'
                 return std::string(1, static_cast<char>(firmware_major.load())) +
                        static_cast<char>(firmware_minor.load()) + "#";

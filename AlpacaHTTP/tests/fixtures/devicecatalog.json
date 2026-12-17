@@ -88,6 +88,25 @@
     ]
   },
   {
+    "vendor": "conditions",
+    "deviceType": "safetymonitor",
+    "displayName": "Conditions safety (rules over ObservingConditions devices)",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_CONDITIONS",
+    "fields": [
+      {"key": "weatherDevice", "type": "int", "default": 0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0, "max": 999}},
+      {"key": "cloudDevice", "type": "int", "default": -1, "required": false, "secret": false, "role": "Plain", "range": {"min": -1, "max": 999}},
+      {"key": "maxCloudCover", "type": "double", "default": 50.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 100.0}},
+      {"key": "maxWindSpeed", "type": "double", "default": 10.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 60.0}},
+      {"key": "maxWindGust", "type": "double", "default": 15.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 80.0}},
+      {"key": "maxHumidity", "type": "double", "default": 95.0, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 100.0}},
+      {"key": "holdOffMinutes", "type": "int", "default": 15, "required": false, "secret": false, "role": "Plain", "range": {"min": 0, "max": 240}},
+      {"key": "maxWeatherAgeMinutes", "type": "int", "default": 30, "required": false, "secret": false, "role": "Plain", "range": {"min": 1, "max": 240}},
+      {"key": "maxCloudAgeMinutes", "type": "int", "default": 15, "required": false, "secret": false, "role": "Plain", "range": {"min": 1, "max": 240}},
+      {"key": "pollIntervalSeconds", "type": "int", "default": 30, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 600}}
+    ]
+  },
+  {
     "vendor": "deepskydad",
     "deviceType": "covercalibrator",
     "displayName": "Deep Sky Dad Flat Panel (FP1/FP2)",

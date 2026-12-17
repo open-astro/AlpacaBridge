@@ -21,6 +21,7 @@
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/host_clock_trust.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
@@ -440,11 +441,13 @@ TEST_CASE("ZWO host clock - a re-sync gives up after the shared motion bound", "
 
     // Up to one poll short of the bound, in steps the status poll keeps answering through (a single 15 min jump
     // would trip the 30 s telemetry stall watchdog and drop the link instead); the body wakes and looks again each.
+    // A 20 s step stays inside the 30 s stall bound and is 45 steps, not 180 (#3274).
     const auto short_of_bound =
         alpacacore::util::kHostClockResyncMotionBound - alpacacore::util::kHostClockResyncMotionPoll;
+    static_assert(20s < alpacacore::util::kLinkStalenessBound);
     int looks = 1;
     for (std::chrono::nanoseconds spent{0}; spent < short_of_bound;) {
-        const std::chrono::nanoseconds step = std::min<std::chrono::nanoseconds>(5s, short_of_bound - spent);
+        const std::chrono::nanoseconds step = std::min<std::chrono::nanoseconds>(20s, short_of_bound - spent);
         rig.driver->move_axis(0, 1.0);  // renewed, so the 60 s MoveAxis dead-man (#2408) leaves the jog running
         rig.clock.advance(step);
         spent += step;

@@ -16,9 +16,9 @@
 // focus motor does not have. The probe sends only GET_VERSION and GET_MODEL to 0xBB, both read-only.
 
 #include <alpacacore/util/logging.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_protocol.h>
 #include <alpacacore/vendor/celestron/celestron_dew_heater_protocol.h>
 #include <alpacacore/vendor/celestron/celestron_dew_heater_scan.h>
@@ -28,14 +28,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <optional>
-#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <system_error>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -139,12 +135,6 @@ bool probe_port(const std::string& port_path, CelestronDewHeaterInfo& info) {
     return true;
 }
 
-bool raw_port_looks_like_dew_heater_candidate(const std::string& port_path, const std::filesystem::path& tty_class) {
-    auto descriptor = util::read_raw_tty_usb_descriptor(port_path, tty_class);
-    if (!descriptor) return false;
-    return util::usb_tty_descriptor_matches(*descriptor, celestron_dew_heater_usb_tokens());
-}
-
 }  // namespace
 
 void set_celestron_dew_heater_scan_hooks_for_testing(CelestronDewHeaterScanHooks hooks) {
@@ -157,93 +147,29 @@ bool probe_celestron_dew_heater_port(const std::string& port_path, CelestronDewH
 }
 
 std::vector<std::string> enumerate_celestron_dew_heater_ports(const catalog::AttachedDeviceRoots& roots) {
-    // Canonical paths already queued, so the raw pass never opens a port the by-id pass found.
-    std::set<std::string> queued;
-
-    struct Candidate {
-        std::string path;
-        std::string name;      // by-id name, empty for a raw node
-        bool sibling = false;  // held by a connected dew heater: listed, never probed
+    // A serial number can contain "15a2". Match that vendor ID only in the raw descriptor.
+    static const std::vector<std::string> by_id{"Celestron"};
+    const auto raw = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, celestron_dew_heater_usb_tokens());
     };
-    std::vector<Candidate> candidates;
-
-    // #1202: a port another kind of device holds (a connected CGX mount or focus motor) is never opened. One a
-    // connected dew heater holds keeps its place unprobed.
-    auto add_candidate = [&candidates](const std::string& resolved, const std::string& name) {
-        switch (util::serial_candidate_use(resolved, kSerialOwner)) {
-            case util::SerialCandidateUse::HeldByOther:
-                ALPACA_LOG_DEBUG(kTag, "Skipping " + resolved + ": held by another connected device");
-                return;
-            case util::SerialCandidateUse::HeldBySibling:
-                candidates.push_back({resolved, name, true});
-                return;
-            case util::SerialCandidateUse::Free:
-                candidates.push_back({resolved, name, false});
-                return;
-        }
+    const auto identify = [](const std::string& path) -> std::optional<CelestronDewHeaterInfo> {
+        CelestronDewHeaterInfo info;
+        if (!probe_celestron_dew_heater_port(path, info)) return std::nullopt;
+        ALPACA_LOG_DEBUG(kTag, "Dew heater firmware on " + path + ": " +
+                                   (info.firmware.empty() ? std::string("unknown") : info.firmware));
+        return info;
     };
-
-    if (util::path_exists(roots.serial_by_id)) {
-        for (const auto& sym : util::list_serial_by_id(roots.serial_by_id)) {
-            // udev names the port after its USB strings, e.g. usb-Celestron_..._v1-if00; a CGX mount's port
-            // looks the same, and the probe tells them apart.
-            if (sym.name.find("Celestron") == std::string::npos) continue;
-            std::error_code ec;
-            std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec) continue;  // unplugged mid-scan
-            if (!queued.insert(resolved).second) continue;
-            add_candidate(resolved, sym.name);
-        }
-    }
-
-    // Raw /dev/ttyACM* pass, run unconditionally and filtered by the USB descriptor, for a port udev gave no by-id
-    // name (two identical devices collide on it).
-    for (int i = 0; i < 10; ++i) {
-        const std::filesystem::path port = roots.dev / ("ttyACM" + std::to_string(i));
-        if (!util::path_exists(port)) continue;
-        std::error_code ec;
-        std::string resolved = std::filesystem::canonical(port, ec).string();
-        if (ec) continue;
-        if (queued.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_dew_heater_candidate(resolved, roots.tty_class)) continue;
-        queued.insert(resolved);
-        add_candidate(resolved, "");
-    }
-
-    // One thread per free candidate: a silent port (a CGX mount) costs one exchange timeout, not one per port.
-    std::vector<CelestronDewHeaterInfo> infos(candidates.size());
-    std::vector<char> found(candidates.size(), 0);
-    std::vector<std::thread> workers;
-    workers.reserve(candidates.size());
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) continue;
-        ALPACA_LOG_INFO(kTag, "Probing " + c.path + (c.name.empty() ? "" : " (" + c.name + ")") +
-                                  " for a Celestron Smart DewHeater Controller...");
-        workers.emplace_back(
-            [&, i] { found[i] = probe_celestron_dew_heater_port(candidates[i].path, infos[i]) ? 1 : 0; });
-    }
-    for (auto& w : workers) w.join();
-
     std::vector<std::string> results;
-    for (std::size_t i = 0; i < candidates.size(); ++i) {
-        const auto& c = candidates[i];
-        if (c.sibling) {
-            ALPACA_LOG_DEBUG(kTag, "Not probing " + c.path + ": a connected dew heater holds it");
-            results.push_back(c.path);
-            continue;
-        }
-        if (!found[i]) continue;
-        ALPACA_LOG_INFO(kTag, "Found Celestron Smart DewHeater Controller on " + c.path + " (firmware " +
-                                  (infos[i].firmware.empty() ? std::string("unknown") : infos[i].firmware) + ")");
-        results.push_back(c.path);
+    for (auto& port : util::scan_serial_ports<CelestronDewHeaterInfo>(
+             roots, {kSerialOwner, by_id, raw, "a Celestron Smart DewHeater Controller", identify, kTag})) {
+        results.push_back(std::move(port.path));
     }
     return results;
 }
 
-std::vector<std::string> scan_celestron_dew_heater_ports() {
+std::vector<std::string> scan_celestron_dew_heater_ports(const catalog::AttachedDeviceRoots& roots) {
     if (const auto& enumerate = scan_hooks().enumerate) return enumerate();
-    return enumerate_celestron_dew_heater_ports(scan_hooks().roots);
+    return enumerate_celestron_dew_heater_ports(roots);
 }
 
 const std::vector<std::string>& celestron_dew_heater_usb_tokens() {

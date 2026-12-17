@@ -1,0 +1,2 @@
+### Fixed (tests)
+- **Three test races that made CI on `main` fail at random** (AlpacaCore, AlpacaHTTP): the interrupted-select case of `test_server_socket.cpp` read its counter before the listener thread had set it, the Celestron overlapping-pulse case took its count of parked threads while the status poll could still be mid-tick, so a poll that parked later counted as a pulse chain, and the ZWO GOTO cancel case advanced the fake clock once where the landing could need more polls. Each test now waits for the event it checks.

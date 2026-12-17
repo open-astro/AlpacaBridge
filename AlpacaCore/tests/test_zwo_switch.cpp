@@ -163,7 +163,7 @@ TEST_CASE("ZWO Dew Heater Switch Driver - DeviceState reads the camera once per 
 // get_name() returning "ZWO Dew Heater" while connected.
 TEST_CASE("ZWO Dew Heater Switch Driver - the Name is the camera model and Dew Heater", "[zwo][switch][unit]") {
     FakeDewSdk sdk;
-    sdk.info_name = "ZWO ASI2600MC Pro";
+    sdk.info_name.emplace("ZWO ASI2600MC Pro");
     auto driver = alpacacore::vendor::zwo::create_zwo_dew_heater_switch(0, 3, sdk);
     CHECK(driver->get_name() == "ZWO Dew Heater");
     driver->set_connected(true);

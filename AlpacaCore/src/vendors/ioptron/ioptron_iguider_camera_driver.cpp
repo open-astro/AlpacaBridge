@@ -203,6 +203,8 @@ public:
         return link_fault_;
     }
 
+    CameraState session_state_for_testing() const { return session_.camera_state(); }
+
     std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing() {
         return link_lost_at_.consume();
     }
@@ -925,6 +927,10 @@ void set_iguider_stream_spawn_for_testing(CameraDriver& camera,
 void set_iguider_exposure_spawn_for_testing(CameraDriver& camera,
                                             std::function<std::thread(std::function<void()>)> spawn) {
     dynamic_cast<IGuiderCameraDriver&>(camera).set_exposure_spawn_for_testing(std::move(spawn));
+}
+
+CameraState iguider_session_state_for_testing(CameraDriver& camera) {
+    return dynamic_cast<IGuiderCameraDriver&>(camera).session_state_for_testing();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_iguider_link_lost_at_for_testing(CameraDriver& camera) {

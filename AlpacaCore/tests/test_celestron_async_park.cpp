@@ -686,8 +686,10 @@ TEST_CASE("Celestron sync slew - uncontended slew returns and runs the tracking 
 // slew or Park for their J read) waits out the one exchange in flight whatever the driver does. What it must not wait
 // for is the old body. That cannot be seen from the exchange alone, because a joined body returns right after the
 // held exchange does, so the cases below make the old body's thread outlive its body: the slot's spawn seam runs the
-// body and then sleeps kTailMs. A join waits out that tail; a claim does not. The exchange is held kHoldMs as well,
-// so the cases also cover an old body that is inside the wire when the new initiator arrives.
+// body and then waits kTailMs. A join waits out that tail; a claim does not. The exchange is held kHoldMs as well,
+// so the cases also cover an old body that is inside the wire when the new initiator arrives. Once a case has timed
+// the second initiator it ends the tail early (TailGate::release()), so its later stops and its Disconnect, which
+// join, do not wait out the rest of it (#3274); the timed call still meets the whole tail.
 namespace cel = alpacacore::vendor::celestron;
 
 namespace {
@@ -702,12 +704,32 @@ long ms_since(Clock::time_point t0) {
     return static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count());
 }
 
+// The old body thread's tail: it waits up to its tail, real time, or until the case releases it once it has timed the
+// second initiator. Shared with the spawned thread, which can outlive the rig's members until the driver joins it.
+struct TailGate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool released = false;
+    void wait(int tail_ms) {
+        std::unique_lock<std::mutex> lock(mutex);
+        static_cast<void>(cv.wait_for(lock, std::chrono::milliseconds(tail_ms), [this] { return released; }));
+    }
+    void release() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            released = true;
+        }
+        cv.notify_all();
+    }
+};
+
 struct SupersedeRig {
     alpacacore::test::FakeTaskClock clock;
     std::shared_ptr<FakeCelestronHandset> st = make_handset(clock);
     std::unique_ptr<alpacacore::test::FakeMountServer> server;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
     std::atomic<int> bodies_done{0};  // slew-slot bodies that have returned (counted by the spawn seam)
+    std::shared_ptr<TailGate> tail = std::make_shared<TailGate>();
     explicit SupersedeRig(int response_timeout_ms = 6000) {
         st->tracking_on.store(true);  // a slew needs tracking on
         server = std::make_unique<alpacacore::test::FakeMountServer>(st->responder());
@@ -722,14 +744,19 @@ struct SupersedeRig {
         auto spawns = std::make_shared<std::atomic<int>>(0);
         cel::set_slew_spawn_for_testing(*driver, [this, spawns, tail_ms](std::function<void()> body) {
             const bool first = spawns->fetch_add(1) == 0;
-            return std::thread([this, body = std::move(body), first, tail_ms] {
+            return std::thread([this, body = std::move(body), first, tail_ms, gate = tail] {
                 body();
                 bodies_done.fetch_add(1);
-                if (first && tail_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(tail_ms));
+                if (first && tail_ms > 0) gate->wait(tail_ms);
             });
         });
     }
-    ~SupersedeRig() { driver->set_connected(false); }
+    // Ends the first body thread's tail now: call it once the case has timed what the tail is there to show.
+    void release_tail() { tail->release(); }
+    ~SupersedeRig() {
+        release_tail();
+        CHECK_NOTHROW(driver->set_connected(false));
+    }
 };
 
 // Runs `first`, waits until the fake is inside the held GOTO exchange, then times `second` from another thread.
@@ -760,6 +787,7 @@ long time_second_initiator(const char* name, const std::function<void(alpacacore
         }
     });
     t.join();
+    rig.release_tail();  // timed: the Disconnect at the rig's end need not wait out the rest of the tail
     std::printf(
         "initiator %-16s hold=%d ms, old body thread alive %d ms past its body, returned %ld ms past the hold, "
         "threw=%d\n",
@@ -1497,13 +1525,13 @@ TEST_CASE("Celestron case B - already at park target still parks", "[park][celes
 namespace {
 
 // The first pulse body started keeps its thread alive tail_ms after the body returned.
-void keep_first_pulse_thread_alive(alpacacore::TelescopeDriver& driver, int tail_ms) {
+void keep_first_pulse_thread_alive(SupersedeRig& rig, int tail_ms) {
     auto spawns = std::make_shared<std::atomic<int>>(0);
-    cel::set_pulse_spawn_for_testing(driver, [spawns, tail_ms](std::function<void()> body) {
+    cel::set_pulse_spawn_for_testing(*rig.driver, [spawns, tail_ms, gate = rig.tail](std::function<void()> body) {
         const bool first = spawns->fetch_add(1) == 0;
-        return std::thread([body = std::move(body), first, tail_ms] {
+        return std::thread([body = std::move(body), first, tail_ms, gate] {
             body();
-            if (first) std::this_thread::sleep_for(std::chrono::milliseconds(tail_ms));
+            if (first) gate->wait(tail_ms);
         });
     });
 }
@@ -1521,7 +1549,7 @@ std::size_t start_long_ra_pulse(SupersedeRig& rig) {
     REQUIRE(rig.driver->get_can_pulse_guide());
     REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the paused poll, parked
     const std::size_t idle = rig.clock.waiter_count();
-    keep_first_pulse_thread_alive(*rig.driver, kTailMs);
+    keep_first_pulse_thread_alive(rig, kTailMs);
     rig.driver->pulse_guide(2, 25500);
     REQUIRE(rig.clock.wait_for_waiters(idle + 1, std::chrono::seconds(5)));  // the chain body, between chunks
     REQUIRE(rig.st->guide_command_count(0) == 1);
@@ -1537,6 +1565,7 @@ TEST_CASE("Celestron motion owner - MoveAxis supersedes the pulse on its axis wi
     const auto t0 = Clock::now();
     rig.driver->move_axis(0, 0.5);
     const long took = ms_since(t0);
+    rig.release_tail();  // timed: the final MoveAxis(0, 0) joins the pulse slot
     std::printf("MoveAxis over an RA pulse took %ld ms (old pulse thread alive %d ms past its body)\n", took, kTailMs);
     CHECK(took < kPastHoldMarginMs);
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());  // the pulse ended when the MoveAxis took RA
@@ -1554,6 +1583,7 @@ TEST_CASE("Celestron motion owner - a second PulseGuide supersedes the older pul
     const auto t0 = Clock::now();
     rig.driver->pulse_guide(2, 1000);  // one chunk of 100 cs, no chain
     const long took = ms_since(t0);
+    rig.release_tail();  // timed: the rig's Disconnect joins the pulse slot
     std::printf("PulseGuide over an RA pulse took %ld ms (old pulse thread alive %d ms past its body)\n", took,
                 kTailMs);
     CHECK(took < kPastHoldMarginMs);
@@ -1580,6 +1610,7 @@ TEST_CASE("Celestron motion owner - a slew, Park or FindHome supersedes a pulse 
         rig.driver->find_home();
     }
     const long took = ms_since(t0);
+    rig.release_tail();  // timed: the AbortSlew below joins the pulse slot
     std::printf("operation %d over an RA pulse took %ld ms (old pulse thread alive %d ms past its body)\n", operation,
                 took, kTailMs);
     CHECK(took < kPastHoldMarginMs);
@@ -1820,6 +1851,8 @@ TEST_CASE(
     CHECK(zero_rate_stops(*rig.st, jog_axis) == stops);
     CHECK(rig.driver->get_slewing());  // the jog still runs
     rig.driver->move_axis(jog_axis, 0.0);
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(jog_direction, 500));
+    CHECK(rig.st->guide_command_count(jog_axis) == 1);
 }
 
 // A stop that fails may leave the GOTO running on either axis: the MoveAxis reports the failure, and Slewing raises it

@@ -57,6 +57,7 @@ option(ALPACACORE_ENABLE_DEEPSKYDAD "Enable Deep Sky Dad flat panel (CoverCalibr
 option(ALPACACORE_ENABLE_PRIMALUCELAB "Enable PrimaLuceLab ESATTO / SESTO SENSO 3 focuser and ARCO rotator support" OFF)
 option(ALPACACORE_ENABLE_GPHOTO "Enable libgphoto2 DSLR/mirrorless camera vendor support" OFF)
 option(ALPACACORE_ENABLE_JACKERY "Jackery Explorer power stations over Bluetooth LE (links libsystemd)" OFF)
+option(ALPACACORE_ENABLE_CONDITIONS "Enable the conditions safety monitor (rules over ObservingConditions devices)" OFF)
 # The gphoto driver links the bundled libgphoto2 built by
 # scripts/build_bundled_gphoto.sh from AlpacaCore/external/libgphoto2/. PREFIX is
 # where the library lives (and is loaded from) at run time; STAGE is a DESTDIR
@@ -92,6 +93,7 @@ if(ALPACACORE_ENABLE_ALL_VENDORS)
     set(ALPACACORE_ENABLE_PRIMALUCELAB ON)
     set(ALPACACORE_ENABLE_GPHOTO ON)
     set(ALPACACORE_ENABLE_JACKERY ON)
+    set(ALPACACORE_ENABLE_CONDITIONS ON)
 endif()
 
 # Compiler warnings (Linux)
@@ -181,6 +183,7 @@ add_library(alpacacore_builtins STATIC
     src/vendors/zwo/zwo_schema.cpp
     src/vendors/ioptron/ioptron_schema.cpp
     src/vendors/jackery/jackery_schema.cpp
+    src/vendors/conditions/conditions_schema.cpp
 )
 target_link_libraries(alpacacore_builtins PUBLIC alpacacore)
 add_library(AlpacaCore::alpacacore_builtins ALIAS alpacacore_builtins)
@@ -292,6 +295,16 @@ if(ALPACACORE_ENABLE_JACKERY)
         target_link_libraries(alpacacore_builtins PRIVATE alpacacore_jackery)
         # register_builtin_factories() guards its Jackery factory behind this macro.
         target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_JACKERY)
+    endif()
+endif()
+
+# The conditions safety monitor: rules over this bridge's own ObservingConditions devices (issue #3631).
+if(ALPACACORE_ENABLE_CONDITIONS)
+    add_subdirectory(src/vendors/conditions)
+    if(TARGET alpacacore_conditions)
+        target_link_libraries(alpacacore_builtins PRIVATE alpacacore_conditions)
+        # register_builtin_factories() guards its conditions factory behind this macro.
+        target_compile_definitions(alpacacore_builtins PRIVATE ALPACACORE_ENABLE_CONDITIONS)
     endif()
 endif()
 
@@ -555,6 +568,14 @@ endif()
 
 if(ALPACACORE_ENABLE_JACKERY AND TARGET alpacacore_jackery)
     install(TARGETS alpacacore_jackery
+        EXPORT AlpacaCoreTargets
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib
+        RUNTIME DESTINATION bin
+    )
+endif()
+if(ALPACACORE_ENABLE_CONDITIONS AND TARGET alpacacore_conditions)
+    install(TARGETS alpacacore_conditions
         EXPORT AlpacaCoreTargets
         LIBRARY DESTINATION lib
         ARCHIVE DESTINATION lib

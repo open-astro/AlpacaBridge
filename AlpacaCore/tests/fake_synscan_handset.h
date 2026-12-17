@@ -422,7 +422,10 @@ private:
                     return "#";
                 }
                 goto_seen.store(false);
-                if (motion_) motion_->stop();
+                if (motion_) {
+                    motion_->stop();
+                    ra_variable_move_.store(false);
+                }
                 return "#";
             case 't':  // tracking mode: chr(mode) & "#"
                 if (reject_tracking_read.load()) return "";
@@ -439,7 +442,14 @@ private:
                 }
                 if (hold_tracking_write.exchange(false)) park_tracking_write();
                 if (chunk.size() > 1) tracking_mode.store(static_cast<unsigned char>(chunk[1]));
-                if (motion_ && chunk.size() > 1) motion_->set_tracking(chunk[1] != 0);
+                if (motion_ && chunk.size() > 1) {
+                    // A tracking mode takes the RA motor over from a
+                    // variable-rate move: it ends a pulse on its own (measured,
+                    // synscan.instructions.md "Pulse guiding").
+                    if (chunk[1] != 0 && ra_variable_move_.exchange(false))
+                        motion_->move_axis(FakeMountMotionModel::Axis::Ra, 0.0);
+                    motion_->set_tracking(chunk[1] != 0);
+                }
                 return "#";
             case 'P':  // passthrough: "P" & chr(len) & chr(dev) & chr(op) & ...
                 // A variable-rate move on the RA motor is the motor's own speed and replaces tracking on the handset,
@@ -477,6 +487,7 @@ private:
         if (!hc_wire::parse_aim(chunk, ra_degrees, dec_degrees)) return;
         if (tracking_mode.load() == 0) tracking_mode.store(2);
         motion_->set_tracking(true);
+        ra_variable_move_.store(false);  // the GOTO takes the RA motor over
         (void)motion_->goto_radec(ra_degrees / 15.0, dec_degrees);
     }
 
@@ -495,6 +506,7 @@ private:
             const double west_sign = motion_->site_latitude_degrees() < 0.0 ? -1.0 : 1.0;
             tracking_mode.store(0);
             motion_->set_tracking(false);
+            ra_variable_move_.store(true);
             motion_->move_axis(Axis::Ra, -west_sign * positive);  // positive motor = west on a northern site
         } else if (dev == 17) {
             const bool pier_flipped = motion_->pier_side() == 1;  // OTA west of the pier, pointing state 'E'
@@ -510,6 +522,7 @@ private:
         const double deg_per_s =
             hc_wire::kFixedRateSidereal[rate] * FakeMountMotionModel::kSiderealDegPerSec * (code == 36 ? 1.0 : -1.0);
         if (dev == 16) {
+            ra_variable_move_.store(false);
             motion_->move_axis(Axis::Ra, -deg_per_s);  // positive motor = west
         } else if (dev == 17) {
             motion_->move_axis(Axis::Dec, deg_per_s);
@@ -567,6 +580,7 @@ private:
     util::TaskClock& clock_;
     std::unique_ptr<FakeMountMotionModel> motion_;  // ConformU mode only
     std::atomic<std::int64_t> clock_offset_s_{0};   // handset clock less the model's, set by H
+    std::atomic<bool> ra_variable_move_{false};     // ConformU mode: the RA motor runs a variable-rate move
     std::atomic<Clock::rep> goto_started_{0};
     std::mutex mutex_;  // position_, gotos_
     std::string position_;

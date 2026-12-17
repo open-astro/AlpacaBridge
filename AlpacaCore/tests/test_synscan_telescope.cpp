@@ -14,6 +14,7 @@
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 #include <alpacacore/version.h>
 #include <unistd.h>
@@ -45,6 +46,7 @@
 #include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
 #include "hc_motion_rig.h"
+#include "late_reply_checks.h"
 #include "sidereal_time_check.h"
 
 using alpacacore::DeviceType;
@@ -2443,4 +2445,167 @@ TEST_CASE("SynScan Telescope Driver - an Alt-Az Park whose landing read has no a
         std::chrono::milliseconds(100), std::chrono::seconds(60)));
     CHECK(message.find("Park: the mount did not report its altitude and azimuth") != std::string::npos);
     CHECK_FALSE(d.get_at_park());
+}
+
+// #3710: the checks and their scripted hand controller are in late_reply_checks.h, one set for both NexStar wrappers.
+using SynScanLateReplyRig = alpacacore::test::LateReplyRig<alpacacore::vendor::synscan::SynScanProtocolWrapper,
+                                                           alpacacore::vendor::synscan::ConnectionInfo,
+                                                           alpacacore::vendor::synscan::ConnectionType>;
+
+TEST_CASE("SynScan Link - a reply that comes after its timeout answers no later command",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_late_reply_is_skipped<SynScanLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("SynScan Link - a reply sent twice answers no later command", "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_repeated_reply_is_dropped<SynScanLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("SynScan Link - the stops after a reply timeout go out before the echo check",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_stops_go_before_the_echo<SynScanLateReplyRig>(GENERATE(false, true));
+}
+
+// On this handset the tracking command alone ends an RA guide pulse, so it waits no more than a stop does.
+TEST_CASE("SynScan Link - a tracking command after a reply timeout goes out before the echo check",
+          "[synscan][telescope][unit][fake]") {
+    SynScanLateReplyRig rig(GENERATE(false, true));
+    rig.answer_late('e');
+    CHECK_THROWS(rig.wrapper().get_ra_dec_raw(true));
+    rig.wrapper().set_tracking_mode(2);
+    CHECK(rig.take_commands() == "eT");
+    CHECK(rig.wrapper().get_tracking_mode() == 2);
+    CHECK(rig.take_commands() == "Kt");
+}
+
+TEST_CASE("SynScan Link - a hand controller that stays silent fails each command after one timeout",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_silence_fails_as_before<SynScanLateReplyRig>(GENERATE(false, true),
+                                                                         "Timeout waiting for SynScan response");
+}
+
+TEST_CASE("SynScan Link - an echo check that cannot be written fails its command and keeps the link",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_unsent_echo_keeps_the_link<SynScanLateReplyRig>("Failed to send command to mount");
+}
+
+TEST_CASE("SynScan Link - an echo check with no time left is a timeout", "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_spent_echo_time_is_a_timeout<SynScanLateReplyRig>(GENERATE(false, true),
+                                                                              "Timeout waiting for SynScan response");
+}
+
+// #3709: the motion a link loss ended is stopped by the next Connect even when the driver's own body, or the command
+// that met the loss, had dropped the motion state by then. Fourteen virtual seconds pass before the reconnect: every
+// body has ended and the 8 s start window is over.
+namespace {
+void check_relink_stops(HandsetRig& rig, int stops_before) {
+    auto& d = *rig.driver;
+    for (int i = 0; i < 56; ++i) {
+        rig.clock.advance(std::chrono::milliseconds(250));
+        REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    }
+    REQUIRE_FALSE(d.get_connected());
+    const int modes_before = rig.handset.command_count('T');
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    CHECK(d.get_connected());
+    CHECK(rig.handset.command_count('M') > stops_before);
+    CHECK(rig.handset.command_count('T') > modes_before);  // the RA stop ended tracking, so its mode goes back
+    CHECK_FALSE(d.get_slewing());
+}
+
+// A GOTO or Park that never ends, run past its 8 s start window.
+void start_endless(HandsetRig& rig, const std::function<void()>& start) {
+    rig.handset.goto_never_ends.store(true);
+    start();
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }));
+    for (int i = 0; i < 40; ++i) {
+        rig.clock.advance(std::chrono::milliseconds(250));
+        REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    }
+    REQUIRE(rig.driver->get_slewing());
+}
+}  // namespace
+
+TEST_CASE("SynScan Telescope Driver - a relink stops the motion whose own body ended over the lost link",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);  // a mode the driver knows, so the relink restores it
+    SECTION("a SlewToCoordinatesAsync that was waiting") { rig.drop_link_during_goto(); }
+    SECTION("a SlewToCoordinatesAsync whose GOTO met the loss") {
+        rig.server->hang_up_on("r");
+        d.slew_to_coordinates_async(2.0, 46.0);
+        REQUIRE(alpacacore::test::wait_until([&] { return !d.get_connected(); }));
+    }
+    SECTION("a Park that was waiting") {
+        start_endless(rig, [&] { d.park(); });
+        rig.server->reset_connections();
+    }
+    SECTION("a blocking SlewToCoordinates") {
+        rig.handset.goto_never_ends.store(true);
+        std::thread dropper([&] {
+            (void)alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; });
+            rig.server->reset_connections();
+        });
+        int code = 0;
+        alpacacore::test::call_stepping(
+            rig.clock, [&] { code = alpacacore::test::error_code_of([&] { d.slew_to_coordinates(2.0, 46.0); }); });
+        dropper.join();
+        CHECK(code == alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("an AbortSlew that was verifying its stops") {
+        start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+        d.abort_slew();
+        rig.server->reset_connections();
+    }
+    SECTION("a MoveAxis whose time limit met the loss") {
+        d.move_axis(1, 1.0);
+        rig.server->reset_connections();
+        for (int i = 0; i < 260; ++i) {
+            rig.clock.advance(std::chrono::milliseconds(250));
+            REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        }
+    }
+    check_relink_stops(rig, rig.handset.command_count('M'));
+}
+
+TEST_CASE("SynScan Telescope Driver - a relink stops the motion that a command over the lost link was to end",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    const auto fails = [&](const std::function<void()>& command) {
+        rig.server->reset_connections();
+        CHECK(alpacacore::test::error_code_of(command) != 0);
+    };
+    SECTION("AbortSlew of a GOTO") {
+        start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+        fails([&] { d.abort_slew(); });
+    }
+    SECTION("Unpark during a Park") {
+        start_endless(rig, [&] { d.park(); });
+        fails([&] { d.unpark(); });
+    }
+    SECTION("a Dec MoveAxis stop") {
+        d.move_axis(1, 1.0);
+        fails([&] { d.move_axis(1, 0.0); });
+    }
+    SECTION("an RA MoveAxis that replaces a GOTO") {
+        start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+        fails([&] { d.move_axis(0, 1.0); });
+    }
+    check_relink_stops(rig, rig.handset.command_count('M'));
+}
+
+TEST_CASE("SynScan Telescope Driver - a relink with no motion under way sends no stop", "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.move_axis(1, 1.0);
+    d.move_axis(1, 0.0);
+    const int stops = rig.handset.command_count('M');
+    rig.server->reset_connections();
+    CHECK(alpacacore::test::error_code_of([&] { d.set_tracking(false); }) != 0);
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    CHECK(d.get_connected());
+    CHECK(rig.handset.command_count('M') == stops);
 }

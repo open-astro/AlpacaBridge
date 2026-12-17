@@ -42,7 +42,7 @@ namespace {
 
 constexpr const char* kLogTag = "ToupTek";
 
-} // namespace
+}  // namespace
 
 class ToupTekFocuserDriver : public FocuserDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -540,4 +540,4 @@ void set_read_gap_hook_for_testing(FocuserDriver& driver, std::function<void()> 
     dynamic_cast<ToupTekFocuserDriver&>(driver).set_read_gap_hook_for_testing(std::move(hook));
 }
 
-} // namespace alpacacore::vendor::touptek
+}  // namespace alpacacore::vendor::touptek

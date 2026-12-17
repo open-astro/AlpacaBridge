@@ -387,6 +387,7 @@ TEST_CASE("WandererAstro FilterWheel Driver - selecting the current slot sends n
 
 #include <alpacacore/util/serial_port_registry.h>
 
+#include "fake_usb_serial_tree.h"
 #include "wandererastro_serial_ownership_helpers.h"
 
 // #2204: PIN (the WSFW prefix already accepts other versions; this keeps it accepting them under the generic name).
@@ -504,18 +505,13 @@ TEST_CASE("WandererAstro FilterWheel Driver - a move that never arrives fails af
 
     // Steps under the 10 s idle silence limit, each ending with a frame the reader took after the clock moved, so its
     // stamp is the new virtual time and silence never builds up across steps: only the move deadline can end the
-    // move. Two clock reads alone are not enough: the reader also reads the clock on a pass that found no frame.
+    // move. The wheel is muted while the reader catches up: a slow reader never empties the queue of a live stream.
     const auto step = [&](std::chrono::milliseconds d) {
         REQUIRE(advance_one_pass(clock, d));
         REQUIRE(alpacacore::test::wanderer::wait_for_frames(wheel, 1));
-        REQUIRE(wait_until_sfw(
-            [&] {
-                int queued = 1;
-                return ioctl(wheel.keepalive_fd(), FIONREAD, &queued) == 0 && queued == 0;
-            },
-            std::chrono::milliseconds(5000)));
-        const auto seen = clock.now_calls();
-        REQUIRE(clock.wait_for_now_calls(seen + 2, std::chrono::milliseconds(5000)));
+        wheel.set_muted(true);
+        REQUIRE(drain_after_mute(wheel, clock));
+        wheel.set_muted(false);
     };
     driver->set_position(5);
     REQUIRE(wait_until_sfw([&] { return wheel.received("2006"); }, std::chrono::milliseconds(5000)));
@@ -563,6 +559,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a move that never arrives fails af
     }
     step(std::chrono::milliseconds(1));
     require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    // Selecting the current slot after a failed move sent nothing: the failed move no longer counts as running.
+    CHECK_FALSE(wheel.received("2003"));
 
     // A reconnect clears it too.
     driver->set_connected(false);
@@ -614,14 +612,11 @@ int wheel_fd(const std::string& port, const std::set<int>& before) {
 // The three cases above: Falsified by: wandererastro_filterwheel_driver.cpp dropping ALPACA_EXPOSE_CONNECT_ERROR(),
 // naming an SFW50 "WandererAstro Filter Wheel", and sending a move for the slot the wheel is on.
 
-// Falsified by: wandererastro_filterwheel_protocol_wrapper.cpp enumerate_wanderer_filterwheel_ports() not adding a
-// by-id port to `probed`, so its raw node is probed again and the wheel is listed twice.
+// Falsified by: serial_scan.h ignoring raw ttyUSB nodes above 9 or probing a by-id port again as a raw node.
 TEST_CASE("WandererAstro FilterWheel scan - lists wheels by-id and by raw node and skips what it must not open",
           "[wandererastro][filterwheel][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
-                                                            tree);
     alpacacore::test::FakeSerialStreamer by_id(kSfw50Frame, std::chrono::milliseconds(20));
     REQUIRE(alpacacore::test::wanderer::stage_stale_frame(by_id, kSfwFrame));
     alpacacore::test::FakeSerialStreamer no_descriptor(kSfwFrame, std::chrono::milliseconds(20));
@@ -638,7 +633,6 @@ TEST_CASE("WandererAstro FilterWheel scan - lists wheels by-id and by raw node a
     const std::string not_a_tty = tree.add_port("ttyUSB2", "1a86", "", "USB Serial", "usb-1a86_CH341_file-if00");
     tree.add_by_id_link("usb-1a86_USB_Serial_gone-if00", (tree.dev() / "ttyUSB_gone").string());
     tree.add_by_id_link("usb-FTDI_FT232R_USB_UART-if00", unnamed.slave_path());
-    // Both endpoints respond, but the raw fallback stops before ttyUSB10.
     tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB2.0-Serial");
     tree.add_linked_port("ttyUSB10", unnamed.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB3", ftdi.slave_path(), "0403", "FTDI", "FT232R USB UART");
@@ -660,9 +654,11 @@ TEST_CASE("WandererAstro FilterWheel scan - lists wheels by-id and by raw node a
                 probed_dangling.store(true);
             }
         });
-    const auto found = wanderer::enumerate_wanderer_filterwheel_ports();
+    const auto found = wanderer::enumerate_wanderer_filterwheel_ports(tree.roots());
     CHECK_FALSE(probed_dangling.load());
-    REQUIRE(found.size() == 3);
+    REQUIRE(found.size() == 4);
+    CHECK(found[3].port_path == unnamed.slave_path());
+    CHECK(found[3].device_id.empty());
     CHECK(found[0].port_path == by_id.slave_path());
     CHECK(found[0].device_id == "usb-1a86_USB_Serial-if00-port0");
     CHECK(found[0].model == "WSFW368");
@@ -683,8 +679,6 @@ TEST_CASE("WandererAstro FilterWheel scan - a transient read error does not end 
           "[wandererastro][filterwheel][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
-                                                            tree);
     alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
     tree.add_linked_port("ttyUSB0", wheel.slave_path(), "1a86", "", "USB Serial");
 
@@ -701,7 +695,7 @@ TEST_CASE("WandererAstro FilterWheel scan - a transient read error does not end 
         return ::read(fd, buffer, size);
     })};
 
-    const auto found = wanderer::enumerate_wanderer_filterwheel_ports();
+    const auto found = wanderer::enumerate_wanderer_filterwheel_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(reads.load() > 2);
     CHECK(found[0].port_path == wheel.slave_path());
@@ -728,8 +722,6 @@ TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is re
           "[wandererastro][filterwheel][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
-                                                            tree);
     // A token that is no status keeps the probe reading, so the first counted read says it is past open().
     alpacacore::test::FakeSerialStreamer wheel("noise\n", std::chrono::milliseconds(20));
     const std::string port = wheel.slave_path();
@@ -742,7 +734,8 @@ TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is re
     } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
 
     const auto started = std::chrono::steady_clock::now();
-    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_filterwheel_ports(); });
+    auto scan = std::async(std::launch::async,
+                           [&tree] { return wanderer::enumerate_wanderer_filterwheel_ports(tree.roots()); });
     // Not the registry claim: a cut between the claim and open() leaves the probe nothing to read.
     REQUIRE(wait_until([] { return g_wheel_probe_reads.load() > 0; }, std::chrono::seconds(5)));
     wheel.sever_link();
@@ -756,8 +749,6 @@ TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is re
           "[wandererastro][filterwheel][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
-                                                            tree);
     // A token that is no status keeps the probe reading, so the first counted read says it is past open().
     alpacacore::test::FakeSerialStreamer wheel("noise\n", std::chrono::milliseconds(20));
     const std::string port = wheel.slave_path();
@@ -769,7 +760,8 @@ TEST_CASE("WandererAstro FilterWheel scan - a port that hangs up mid-probe is re
         ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
     } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
 
-    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_filterwheel_ports(); });
+    auto scan = std::async(std::launch::async,
+                           [&tree] { return wanderer::enumerate_wanderer_filterwheel_ports(tree.roots()); });
     // Not the registry claim: a cut between the claim and open() leaves the probe nothing to read.
     REQUIRE(wait_until([] { return g_wheel_probe_reads.load() > 0; }, std::chrono::seconds(5)));
     wheel.sever_link();
@@ -785,8 +777,6 @@ TEST_CASE("WandererAstro FilterWheel scan - a read error that persists is retrie
           "[wandererastro][filterwheel][autodetect]") {
     namespace util = alpacacore::util;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
-                                                            tree);
     alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
     tree.add_linked_port("ttyUSB0", wheel.slave_path(), "1a86", "", "USB Serial");
     g_wheel_probe_reads.store(0);
@@ -796,28 +786,25 @@ TEST_CASE("WandererAstro FilterWheel scan - a read error that persists is retrie
         ~RestoreRead() { util::tty_read_syscall_for_testing().store(previous); }
     } restore{util::tty_read_syscall_for_testing().exchange(counting_probe_read)};
 
-    CHECK(wanderer::enumerate_wanderer_filterwheel_ports().empty());
+    CHECK(wanderer::enumerate_wanderer_filterwheel_ports(tree.roots()).empty());
     CHECK(g_wheel_probe_reads.load() > 5);
     CHECK(g_wheel_probe_reads.load() < 200);
 }
 
-// Falsified by: wandererastro_filterwheel_driver.cpp set_connected not assigning the auto-detected port to
-// effective.serial_port, so the connect refuses an empty portPath.
+// Falsified by: dropping ttyACM nodes in serial_scan.h or ignoring the requested index in select_port().
 TEST_CASE("WandererAstro FilterWheel Driver - auto-detect picks the indexed wheel and names what it found",
           "[wandererastro][filterwheel][autodetect]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
-                                                            tree);
-    auto none = wanderer::create_wandererastro_filterwheel_by_index(0, 0);
+    auto none = wanderer::create_wandererastro_filterwheel_by_index(0, 0, tree.roots());
     CHECK(alpaca_error_message([&] { none->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
           "No Wanderer filter wheel found on any serial port.");
 
     alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
-    tree.add_linked_port("ttyUSB0", wheel.slave_path(), "1a86", "", "USB Serial");
-    auto second = wanderer::create_wandererastro_filterwheel_by_index(0, 1);
+    tree.add_linked_port("ttyACM12", wheel.slave_path(), "1a86", "", "USB Serial");
+    auto second = wanderer::create_wandererastro_filterwheel_by_index(0, 1, tree.roots());
     CHECK(alpaca_error_message([&] { second->set_connected(true); }, alpacacore::AlpacaError::NotConnected) ==
           "Filter wheel index 1 out of range (detected 1)");
-    auto first = wanderer::create_wandererastro_filterwheel_by_index(0, 0);
+    auto first = wanderer::create_wandererastro_filterwheel_by_index(0, 0, tree.roots());
     first->set_connected(true);
     CHECK(first->get_connected());
     CHECK(first->get_position() == 2);
@@ -940,6 +927,38 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware zero does not m
     CHECK(saw_zero_frame.load());
     CHECK(wrapper.get_firmware_date() == "2026-12-31");
     wrapper.disconnect();
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp:258 starting
+// `seeded` true, and :266 making the std::exchange(seeded, false) test read true, so a frame with firmware 0 and no
+// scan seed is not counted as seen.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a lone frame with firmware zero is old firmware",
+          "[wandererastro][filterwheel][unit][fake]") {
+    // One frame inside the 1 s Connect: the next is due at 2.1 s.
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A0A3A\n", std::chrono::seconds(2),
+                                               std::chrono::milliseconds(100));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper;
+    CHECK(alpaca_error_message([&] { wrapper.connect(wheel_config(wheel.slave_path(), 1)); },
+                               alpacacore::AlpacaError::NotConnected) ==
+          "Wanderer filter wheel firmware 0 is too old (minimum 20260124); update it with the vendor's "
+          "WandererEmpire application");
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp:261 making the seed
+// function return true for a stale scan frame, so the previous session's last frame lands as this Connect's status.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a stale scan frame does not revive the last session's status",
+          "[wandererastro][filterwheel][unit][fake][autodetect]") {
+    alpacacore::test::FakeSerialStreamer live(kSfw50Frame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer silent(kSfw50Frame, std::chrono::milliseconds(300), std::chrono::seconds(60));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(wheel_config(live.slave_path())) == "WSFW508");
+    wrapper.disconnect();
+
+    auto config = wheel_config(silent.slave_path(), 1);
+    config.scan_frame = wanderer::FilterWheelStatus{};
+    config.scan_frame_at = std::chrono::steady_clock::now() - std::chrono::seconds(10);  // past the 3.5 s bound
+    CHECK(alpaca_error_message([&] { wrapper.connect(config); }, alpacacore::AlpacaError::NotConnected) ==
+          "No Wanderer filter wheel status detected on " + silent.slave_path());
 }
 
 // Falsified by: wandererastro_stream_session.cpp handshake() returning Ready on a landed seed without asking ready(),
@@ -1404,14 +1423,13 @@ TEST_CASE("WandererAstro FilterWheel scan - a token stream that never goes quiet
           "[wandererastro][filterwheel][autodetect]") {
     using namespace std::chrono_literals;
     alpacacore::test::FakeUsbSerialTree tree;
-    const alpacacore::test::wanderer::ScopedScanRoots roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing,
-                                                            tree);
     std::string flood;
     while (flood.size() < 256 * 1024) flood += "xA";
     alpacacore::test::FakeSerialStreamer wheel(flood, 0ms);
     tree.add_linked_port("ttyUSB0", wheel.slave_path(), "1a86", "", "USB Serial");
 
-    auto scan = std::async(std::launch::async, [] { return wanderer::enumerate_wanderer_filterwheel_ports(); });
+    auto scan = std::async(std::launch::async,
+                           [&tree] { return wanderer::enumerate_wanderer_filterwheel_ports(tree.roots()); });
     const bool ended = scan.wait_for(20s) == std::future_status::ready;
     if (!ended) wheel.sever_link();  // unblock the hung probe so the case can fail instead of hanging
     CHECK(ended);

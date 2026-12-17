@@ -131,6 +131,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         if (auto* listed = find_listed_locked(camera_id)) {
             if (listed->open_refs > 0) --listed->open_refs;
+        } else if (camera_id != camera_.camera_id) {
+            return;  // no such camera: nothing closes, so open_count() and close_count() differ
         } else {
             if (downloads_in_flight_ != 0) close_during_download_.store(true);
             if (open_refs_ > 0) --open_refs_;

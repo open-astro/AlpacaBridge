@@ -185,7 +185,7 @@ void case_imagebytes_header_fields() {
 
 // case: ImageBytes picks the narrowest element type and packs X-major little-endian
 // The transmission type is the narrowest that holds the data, and pixels go out X-major little-endian.
-// Falsified by: wrong range cut-offs in choose_image_bytes_format; big-endian packing; missing clamp.
+// Falsified by: wrong range cut-offs in choose_image_bytes_format; big-endian packing.
 void case_imagebytes_element_types() {
     struct Row {
         std::vector<std::int32_t> data;

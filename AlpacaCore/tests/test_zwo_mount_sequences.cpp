@@ -1,0 +1,199 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+#include <alpacacore/util/motion_guards.h>
+#include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
+
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <semaphore>
+#include <thread>
+#include <utility>
+
+#include "catch2_compat.h"
+#include "driver_rig.h"
+#include "fake_task_clock.h"
+#include "fake_zwo_mount.h"
+#include "mount_sequence.h"
+
+namespace {
+
+using namespace std::chrono_literals;
+using alpacacore::test::connect_and_park;
+using alpacacore::test::FakeMountMotionModel;
+using alpacacore::test::FakeTaskClock;
+using alpacacore::test::FakeZwoMount;
+using alpacacore::test::MountSequence;
+using alpacacore::test::require_alpaca_error;
+using alpacacore::test::tick;
+using alpacacore::test::wait_until;
+namespace zwo = alpacacore::vendor::zwo;
+namespace error = alpacacore::AlpacaError;
+
+// The AM5 on its own fake's link controls. It steps the clock one poll at a time, so it can also check what each
+// poll sent; WireSequence has the looser waits the other mounts share.
+class ZwoSequence final : public MountSequence {
+public:
+    ZwoSequence() {
+        REQUIRE(mount_.ok());
+        model().set_position(model().lst_hours(), -55.0);
+        model().set_tracking(true);
+        zwo::ConnectionInfo info;
+        info.type = zwo::ConnectionType::Network;
+        info.host = "127.0.0.1";
+        info.tcp_port = mount_.port();
+        info.response_timeout_ms = 800;  // Above the 600 ms late-reply fence, below the delayed reply.
+        driver_ = zwo::create_zwo_telescope_with_site(0, info, config_.latitude_degrees, config_.longitude_degrees,
+                                                      42.0, false, clock_);
+        zwo::set_goto_spawn_for_testing(*driver_, [this](std::function<void()> body) {
+            return std::thread([this, body = std::move(body)] {
+                body();
+                goto_returned_.release();
+            });
+        });
+    }
+
+protected:
+    alpacacore::TelescopeDriver& driver() override { return *driver_; }
+    State state() override { return model().state(); }
+    void connect() override { REQUIRE(connect_and_park(*driver_, clock_, kBound)); }
+
+    void go_to(const State& before) override {
+        // Always above the horizon at the model site and far enough away to observe motion.
+        driver_->slew_to_coordinates_async(model().lst_hours(), before.dec_degrees < -60 ? -50 : -75);
+        // The model moves before the :MS reply reaches the driver. Wait for dispatch to resume polling
+        // before advancing the clock or injecting a fault into the next poll.
+        REQUIRE(goto_returned_.try_acquire_for(kBound));
+        REQUIRE(model().slewing());
+        REQUIRE(driver_->get_slewing());
+    }
+
+    void jog(int axis) override {
+        driver_->move_axis(axis, 1.0);
+        REQUIRE(wait_until([&] { return state().axis_moving[axis]; }, kBound));
+        REQUIRE(driver_->get_slewing());
+    }
+
+    void pulse_guide(int direction) override {
+        driver_->pulse_guide(direction, 500);
+        REQUIRE(wait_until([&] { return model().pulse_active(); }, kBound));
+    }
+
+    void park() override {
+        driver_->park();
+        // #2097: this AM5 ignores the blind park command while tracking.
+        REQUIRE_FALSE(model().tracking());
+        REQUIRE(wait_until([&] { return model().slewing() || model().parked(); }, kBound));
+        if (model().slewing()) REQUIRE(driver_->get_slewing());
+        // At 6 degrees/s the trip from the test targets to the pole takes less than seven seconds.
+        for (int n = 0; n < 4; ++n) {
+            tick(clock_, 2s, kBound);
+            if (model().slewing()) REQUIRE(driver_->get_slewing());
+        }
+    }
+
+    void unpark() override {
+        driver_->unpark();
+        REQUIRE_FALSE(model().parked());
+        driver_->set_tracking(true);
+    }
+
+    void abort(bool ignored) override {
+        mount_.ignore_stops(ignored ? alpacacore::util::kStopResendRounds : 0);
+        // The poll and verifier both ask for status on the first tick, in either order.
+        if (ignored) mount_.go_silent(":GU", 2);
+        const auto other_waiters = clock_.waiter_threads();
+        driver_->abort_slew();
+        // The wire stop is blind. Check before time advances so a pulse cannot simply expire.
+        if (!ignored) REQUIRE(wait_until([&] { return !moving(state()); }, kBound));
+        REQUIRE(clock_.wait_for_waiter_other_than(other_waiters, kBound));
+        // A successful stop takes two still samples 500 ms apart. A failure takes three one-second rounds.
+        const auto budget = ignored ? alpacacore::util::kStopVerifyBudget : 750ms;
+        for (auto elapsed = 0ms; elapsed < budget; elapsed += 250ms) tick(clock_, 250ms, kBound);
+        if (ignored) REQUIRE(slewing(state()));
+    }
+
+    void reconnect() override {
+        driver_->set_connected(false);
+        REQUIRE_FALSE(driver_->get_connected());
+        connect();
+    }
+
+    // Let the model move and the telemetry poll run between commands.
+    void poll() override { tick(clock_, 250ms, kBound); }
+
+    void inject(Fault fault) override {
+        if (fault == Fault::Drop) {
+            REQUIRE(mount_.drop_link());
+            clock_.advance(250ms);  // The poll exits on loss, so tick() cannot wait for another waiter.
+            REQUIRE(clock_.wait_for_woken_settled(kBound));
+            REQUIRE_FALSE(driver_->get_connected());
+            REQUIRE_FALSE(driver_->get_link_fault().empty());
+            require_alpaca_error([&] { (void)driver_->get_slewing(); }, error::NotConnected);
+            // A reconnect during motion starts both the poll and the stop verifier.
+            const int stops = mount_.count(":Q");
+            REQUIRE(connect_and_park(*driver_, clock_, kBound));
+            if (mount_.count(":Q") > stops) {
+                REQUIRE(clock_.wait_for_waiters(2, kBound));
+                for (int n = 0; n < 3; ++n) tick(clock_, 250ms, kBound);
+            }
+            REQUIRE_FALSE(moving(state()));
+        } else {
+            const int ra = mount_.count(":GR");
+            const int dec = mount_.count(":GD");
+            const auto reply = mount_.respond_to(":GR");
+            if (fault == Fault::Lost) mount_.go_silent(":GR", 1);
+            if (fault == Fault::Late) mount_.delay_next(":GR", 1200ms);
+            if (fault == Fault::Cut) mount_.override_wire_reply(":GR", reply.substr(0, 3), 1);
+            if (fault == Fault::Repeated) mount_.override_wire_reply(":GR", reply + reply, 1);
+            tick(clock_, 250ms, kBound);
+            REQUIRE(mount_.count(":GR") > ra);
+            if (fault == Fault::Late) REQUIRE(mount_.wait_for_delayed_reply(kBound));
+            if (fault == Fault::Repeated) {
+                REQUIRE(mount_.count(":GD") > dec);
+                // A second RA frame must not become the declination (rounded to wire seconds).
+                REQUIRE(std::abs(driver_->get_declination() - state().dec_degrees) < 1.0 / 3600);
+            } else {
+                REQUIRE(mount_.count(":GD") == dec);
+            }
+            if (slewing(state())) REQUIRE(driver_->get_slewing());
+        }
+        // The next exchange must get its own answer, even with stale bytes on the wire.
+        REQUIRE(driver_->command_string(":GVP", false) == "AM5");
+        // The poll reaches park status only after accepting a complete position.
+        const int polls = mount_.count(":Gps");
+        tick(clock_, 250ms, kBound);
+        REQUIRE(mount_.count(":Gps") > polls);
+        REQUIRE(driver_->get_link_fault().empty());
+    }
+
+    void check_budget() override { REQUIRE(clock_.now().time_since_epoch() <= 3min); }
+
+private:
+    FakeMountMotionModel& model() { return *mount_.motion(); }
+
+    FakeTaskClock clock_;
+    const FakeMountMotionModel::Config config_ =
+        alpacacore::test::sequence_motion(FakeZwoMount::conformu_motion_config(), clock_);
+    FakeZwoMount mount_{clock_, config_, "AM5"};
+    std::binary_semaphore goto_returned_{0};
+    std::unique_ptr<alpacacore::TelescopeDriver> driver_;
+};
+
+}  // namespace
+
+TEST_CASE("ZWO AM - seeded commands keep the reported motion consistent with the mount",
+          "[zwo][telescope][unit][zwo-sequence]") {
+    alpacacore::test::run_mount_sequences({3547u, 2097u, 2459u}, [] { return std::make_unique<ZwoSequence>(); });
+}

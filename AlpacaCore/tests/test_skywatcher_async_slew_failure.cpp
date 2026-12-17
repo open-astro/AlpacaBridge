@@ -68,6 +68,8 @@ std::unique_ptr<alpacacore::TelescopeDriver> connected_driver(const FakeSkyWatch
 
 constexpr auto kClockStep = std::chrono::milliseconds(50);
 constexpr auto kRendezvous = std::chrono::milliseconds(2000);
+// The first look for a parked task, which a task between two polls reaches at once.
+constexpr auto kQuickRendezvous = std::chrono::milliseconds(50);
 // A connected driver keeps its status poll (decision 0010) parked on the clock
 // between polls: one waiter that is always there, counted before any task a
 // case is waiting for.
@@ -76,14 +78,20 @@ constexpr std::size_t kPollerWaiter = 1;
 // Moves the shared fake clock forward in steps, once a driver thread is parked
 // on it, until pred() holds; false when `budget` of virtual time passes first.
 // A slew task's polls and the mount's motion both run on that clock, so nothing
-// here sleeps for real time.
+// here sleeps for real time. A task that ends instead of parking again (a slew
+// body that stored its failure) leaves only the poll parked: the wait for it
+// then also ends once pred() holds, not at the rendezvous bound (#3274).
 bool run_clock_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred,
                      std::chrono::milliseconds budget) {
+    const auto task_parked = [&] { return clock.waiter_count() >= kPollerWaiter + 1; };
     for (std::chrono::milliseconds done{0}; done < budget; done += kClockStep) {
         if (pred()) {
             return true;
         }
-        if (clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous)) {
+        if (!clock.wait_for_waiters(kPollerWaiter + 1, kQuickRendezvous)) {
+            static_cast<void>(alpacacore::test::wait_until([&] { return task_parked() || pred(); }, kRendezvous));
+        }
+        if (task_parked()) {
             clock.advance(kClockStep);
             clock.wait_for_woken_settled(kRendezvous);
         }
@@ -468,6 +476,8 @@ TEST_CASE("SkyWatcher async - AutoHome failure surfaces through Slewing and leav
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
     auto driver = connected_driver(mount, clock);
+    driver->set_tracking(true);
+    REQUIRE(driver->get_tracking());
     mount.reject_start_motion(1, 1);
     mount.reject_instant_stop(1, 1);
 
@@ -481,6 +491,7 @@ TEST_CASE("SkyWatcher async - AutoHome failure surfaces through Slewing and leav
     CHECK(message.find("axis 1") != std::string::npos);
     CHECK(read_slewing(*driver) == SlewingRead::Threw);
     CHECK_FALSE(driver->get_at_home());
+    CHECK_FALSE(driver->get_tracking());  // The initial AutoHome stops turned tracking off before the failure.
     CHECK(mount.stop_count(2) > 0);  // DEC stop is still attempted after the RA stop fails.
     REQUIRE_NOTHROW(driver->abort_slew());
     CHECK(read_slewing(*driver) == SlewingRead::False);

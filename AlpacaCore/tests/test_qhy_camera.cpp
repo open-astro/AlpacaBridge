@@ -393,6 +393,22 @@ TEST_CASE("QHY Camera Driver - Reconnect reuses the driver cleanly", "[qhy][came
     CHECK(fake.underflow_closes == 0);
 }
 
+// A Disconnect with nothing to tear down returns before the teardown, so it never waits on a cooler-off cleanup.
+TEST_CASE("QHY Camera Driver - a Disconnect of a disconnected camera runs no teardown", "[qhy][camera][unit]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    int teardowns = 0;
+    alpacacore::vendor::qhy::set_disconnect_stop_hook_for_testing(*driver, [&] { ++teardowns; });
+    driver->set_connected(false);
+    CHECK(teardowns == 0);
+    driver->set_connected(true);
+    driver->set_connected(false);
+    REQUIRE(teardowns == 1);
+    driver->set_connected(false);
+    CHECK(teardowns == 1);
+}
+
 TEST_CASE("QHY Camera Driver - aborting and destroying an idle camera never cancels an SDK exposure",
           "[qhy][camera][unit]") {
     auto fake = make_fake();
@@ -1683,6 +1699,28 @@ void cooler_on_stepping(FakeTaskClock& clock, alpacacore::CameraDriver& driver) 
     if (error) std::rethrow_exception(error);
 }
 
+// start_exposure on a helper thread while virtual time steps. A body publishes its frame and clears its in-SDK flag
+// before the session counts it finished, so a start right after ImageReady or that flag can still find the session
+// busy and wait for it on the fake clock; a start on the test thread would wait with nobody stepping it (the
+// coverage-job hang, run 48936822282). The call's exception is rethrown here.
+void start_stepping(FakeTaskClock& clock, alpacacore::CameraDriver& driver, double duration, bool light = true) {
+    std::atomic<bool> done{false};
+    std::exception_ptr error;
+    std::thread t([&] {
+        try {
+            driver.start_exposure(duration, light);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        done = true;
+    });
+    {
+        JoinPumped joiner{clock, t};
+        step_until(clock, [&] { return done.load(); });
+    }
+    if (error) std::rethrow_exception(error);
+}
+
 // Disconnects a driver with a wedged worker: steps virtual time until the
 // reap logs `reaped`, then releases the gate (the wedged SDK call holds the
 // SDK lock, so the rest of the disconnect cannot finish before that) and steps
@@ -1827,7 +1865,7 @@ TEST_CASE("QHY Camera Driver - pending cancelled and timed out frames cannot pub
         }
     };
     gate.armed = true;
-    driver->start_exposure(2.0, true);
+    start_stepping(clock, *driver, 2.0);
     REQUIRE(wait_until([&] { return gate.entered.load(); }));
     unchanged();
     CHECK_FALSE(driver->get_image_ready());
@@ -2668,10 +2706,13 @@ TEST_CASE("QHY Camera Driver - mode transactions serialize exposure setup and re
         std::atomic<bool> exposure_setup{false};
         std::atomic<bool> closed{false};
         std::atomic<bool> cancelled{false};
-        std::shared_ptr<std::atomic<bool>> running;
-        void register_exposure_worker(const std::string& id, std::shared_ptr<std::atomic<bool>> flag) override {
-            running = flag;
-            LockedQHYSDK::register_exposure_worker(id, std::move(flag));
+        std::promise<void> first_body_ended;
+        std::once_flag first_frame;
+        // Runs on the exposure body's thread.
+        bool get_single_frame(const std::string& id, uint8_t* buffer, uint32_t& width, uint32_t& height, uint32_t& bpp,
+                              uint32_t& channels) override {
+            std::call_once(first_frame, [this] { first_body_ended.set_value_at_thread_exit(); });
+            return LockedQHYSDK::get_single_frame(id, buffer, width, height, bpp, channels);
         }
         void cancel_exposure(const std::string& id) override {
             if (gate.entered.load() && !gate.release.load()) cancelled = true;
@@ -2694,12 +2735,15 @@ TEST_CASE("QHY Camera Driver - mode transactions serialize exposure setup and re
     gate.arm(fake, blocked_call);
     gate.armed = false;
     ObservedSDK sdk(fake, gate);
+    const std::future<void> first_body_ended = sdk.first_body_ended.get_future();
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
     TeardownGuard teardown{clock, driver, &gate};
     driver->set_connected(true);
     if (completed_exposure) {
         driver->start_exposure(0.02, true);
-        REQUIRE(wait_until([&] { return !sdk.running->load(); }));
+        // The body's thread exits after CaptureSession counts the body finished, unlike the in-SDK flag, which clears
+        // while the session is still busy (#3576).
+        REQUIRE(first_body_ended.wait_for(seconds(20)) == std::future_status::ready);
         REQUIRE(driver->get_image_ready());
     }
     gate.armed = true;
@@ -3126,7 +3170,7 @@ TEST_CASE("QHY Camera Driver - a failed exposure setup answers DriverException a
     }
     const int arms = fake.call_count("start_single_frame");
     fake.throw_from.insert(failing_call);
-    CHECK(error_code_of([&] { driver->start_exposure(1.0, false); }) == AlpacaError::DriverException);
+    CHECK(error_code_of([&] { start_stepping(clock, *driver, 1.0, false); }) == AlpacaError::DriverException);
     fake.throw_from.clear();
     CHECK(fake.call_count("start_single_frame") == arms);
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
@@ -3138,7 +3182,7 @@ TEST_CASE("QHY Camera Driver - a failed exposure setup answers DriverException a
     } else {
         alpacacore::test::require_last_exposure_unset(*driver);
     }
-    driver->start_exposure(1.0, true);
+    start_stepping(clock, *driver, 1.0);
     REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
     CHECK(driver->get_last_exposure_duration() == 1.0);
 }
@@ -3173,7 +3217,7 @@ TEST_CASE("QHY Camera Driver - an unpolled deadline rejects a late successful fr
         previous_start = driver->get_last_exposure_start_time();
     }
     gate.armed = true;
-    driver->start_exposure(2.0, true);
+    start_stepping(clock, *driver, 2.0);
     REQUIRE(wait_until([&] { return gate.entered.load(); }));
     clock.advance(seconds(63));  // exposure + default 60s margin, with no watchdog getter
     gate.release = true;
@@ -3900,7 +3944,7 @@ TEST_CASE("QHY Camera Driver - StartExposure is refused while a cancelled body s
     CHECK(fake.call_count("set_param") == writes);  // no setup write queued behind the held call
     gate.release = true;
     REQUIRE(wait_until([&] { return !sdk.running->load(); }));
-    driver->start_exposure(0.05, true);
+    start_stepping(clock, *driver, 0.05);
     CHECK(wait_until([&] {
         try {
             return driver->get_image_ready();
@@ -6180,7 +6224,11 @@ TEST_CASE("QHY Camera Driver - a removal code on a device call is a lost link; t
     REQUIRE(driver->get_connected());
     CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());
 
-    fake.remove_from.insert("set_param");
+    // A finished exposure leaves no body to close the handle for a later loss.
+    driver->start_exposure(0.05, true);
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
+
+    fake.remove_now("set_param");
     const std::string reason = not_connected_text([&] { driver->set_gain(5); });
     CHECK(reason.find("0xfffffffd") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
@@ -6193,7 +6241,7 @@ TEST_CASE("QHY Camera Driver - a removal code on a device call is a lost link; t
     CHECK(consume_link_lost_at_for_testing(*driver).has_value());  // stamped once, by the first call
     CHECK_FALSE(consume_link_lost_at_for_testing(*driver).has_value());
 
-    fake.remove_from.clear();
+    fake.remove_now("");
     driver->set_connected(true);  // the relink reopens the camera and clears the reason
     REQUIRE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
@@ -6789,6 +6837,10 @@ TEST_CASE("QHY Camera Driver - a bare pull fails a guide pulse with the loss, un
     LockedQHYSDK sdk(fake);
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
     TeardownGuard teardown{clock, driver};
+    std::atomic<int> warns{0};
+    alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.find("PulseGuide worker failed") != std::string_view::npos) ++warns;
+    });
     driver->set_connected(true);
     fake.set_pulled(true);
     driver->pulse_guide(0, 10);  // the initiator returns before the guide call runs
@@ -6801,6 +6853,7 @@ TEST_CASE("QHY Camera Driver - a bare pull fails a guide pulse with the loss, un
     CHECK(text.find("no longer listed") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault() == text);
+    CHECK(warns.load() == 1);
 
     fake.set_pulled(false);
     driver->set_connected(true);
@@ -6836,6 +6889,23 @@ TEST_CASE("QHY Camera Driver - a guide call that fails after a reconnect keeps i
 }
 
 namespace {
+// The WARN a body's throw leaves once something else has already failed the exposure. Declare before the driver.
+struct StaleFailureLog {
+    std::mutex mutex;
+    std::string seen;
+    alpacacore::test::CaseLogSink sink{alpacacore::logging::LogLevel::Warn,
+                                       [this](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message.find("stale exposure failed") != std::string_view::npos) {
+                                               std::lock_guard<std::mutex> lock(mutex);
+                                               seen = message;
+                                           }
+                                       }};
+    std::string line() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return seen;
+    }
+};
+
 // A camera on the task clock whose frame read fails with no code (a bare pull's answer) while the SDK still lists
 // it: the body's first list check finds it listed and waits for the next one.
 struct FrameFailureRig {
@@ -6886,6 +6956,7 @@ TEST_CASE("QHY Camera Driver - a buffer size of 0 on a listed camera finds the p
 // check found it still listed, and the exposure failed with "The camera failed to deliver the frame".
 TEST_CASE("QHY Camera Driver - a frame read the camera list still holds finds the pull on a later check (#3591)",
           "[qhy][camera][unit][link][issue3591][taskclock]") {
+    StaleFailureLog log;
     FrameFailureRig rig;
     TeardownGuard teardown{rig.clock, rig.driver};
     REQUIRE(rig.start_and_reach_recheck());
@@ -6894,6 +6965,8 @@ TEST_CASE("QHY Camera Driver - a frame read the camera list still holds finds th
     rig.fake.set_pulled(true);  // the SDK drops the camera from its list
     rig.clock.advance(milliseconds(250));
     REQUIRE(wait_until([&] { return !rig.driver->get_connected(); }, std::chrono::seconds(5)));
+    REQUIRE(wait_until([&] { return !log.line().empty(); }, std::chrono::seconds(5)));
+    CHECK(log.line().find("no longer listed") != std::string::npos);
     CHECK(rig.driver->get_link_fault().find("no longer listed") != std::string::npos);
     CHECK(error_code_of([&] { (void)rig.driver->get_image_ready(); }) == AlpacaError::NotConnected);
     CHECK(rig.fake.call_count("is_camera_listed") == rig.scans_before + 2);
@@ -6903,18 +6976,48 @@ TEST_CASE("QHY Camera Driver - a frame read the camera list still holds finds th
 
 TEST_CASE("QHY Camera Driver - a frame read that fails on a listed camera fails after the re-check window (#3591)",
           "[qhy][camera][unit][link][issue3591][taskclock]") {
+    // The failing call, and the text the exposure keeps: the SDK's own when it threw and the camera stayed listed.
+    const auto [failing, expected] = GENERATE(table<std::string, std::string>({
+        {"", "The camera failed to deliver the frame"},
+        {"get_single_frame", "fake: injected failure in get_single_frame"},
+        {"get_mem_length", "The camera reported no frame buffer for the exposure"},
+    }));
+    INFO("throwing call: " << failing);
     FrameFailureRig rig;
     TeardownGuard teardown{rig.clock, rig.driver};
+    rig.fake.fail_from(failing);
     REQUIRE(rig.start_and_reach_recheck());
     REQUIRE(rig.clock.drain_until(
         [&] { return error_code_of([&] { (void)rig.driver->get_image_ready(); }) == AlpacaError::DriverException; },
         milliseconds(250), seconds(5)));
     std::string text;
     (void)error_code_of([&] { (void)rig.driver->get_image_ready(); }, &text);
-    CHECK(text == "The camera failed to deliver the frame");
+    CHECK(text == expected);
     CHECK(rig.driver->get_connected());
-    CHECK(rig.fake.call_count("is_camera_listed") == rig.scans_before + 5);  // at once, then every 250 ms for 1 s
+    // One window, whatever failed: at once, then every 250 ms for 1 s.
+    CHECK(rig.fake.call_count("is_camera_listed") == rig.scans_before + 5);
     CHECK(disconnect_stepping(rig.clock, *rig.driver) < seconds(2));
+}
+
+// The loss fails the exposure itself, so the body's own throw reaches only the log: it names the loss too.
+TEST_CASE("QHY Camera Driver - a loss the exposure body finds is the reason its failure is logged with",
+          "[qhy][camera][unit][link]") {
+    const std::string call = GENERATE(as<std::string>{}, "start_single_frame", "get_mem_length", "get_single_frame");
+    INFO("pulled inside " << call);
+    StaleFailureLog log;
+    auto fake = make_fake();
+    fake.read_directly = true;
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == call) fake.set_pulled(true);  // this call then fails with the generic error
+    };
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    driver->start_exposure(0.05, true);
+    REQUIRE(wait_until([&] { return !log.line().empty(); }, std::chrono::seconds(5)));
+    CHECK(log.line().find("no longer listed") != std::string::npos);
+    driver->set_connected(false);  // joins the body
+    fake.before_call = nullptr;
 }
 
 TEST_CASE("QHY Camera Driver - an AbortExposure during the list re-check ends it at once (#3591)",

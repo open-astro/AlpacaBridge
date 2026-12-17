@@ -225,6 +225,34 @@ TEST_CASE("SoftPwmPorts - edges are absolute deadlines, a late wake does not shi
     CHECK(at_us(writes[3]) == 30000);
 }
 
+// Falsified by: soft_pwm_ports.cpp pwm_loop() dropping the `now - start > period_` restart (the edges then burst at
+// 20, 30 and 40 ms to catch up).
+TEST_CASE("SoftPwmPorts - a worker a whole period behind restarts at now instead of bursting",
+          "[util][soft-pwm][unit]") {
+    Rig rig(board(50, {{"Dew", 5u, true, true}}));
+    rig.ports.open();
+    const auto base = rig.clock.wait_count();
+    rig.ports.set_value(0, 50);
+    wait_for_waits(rig, base + 1);  // high written at 0, parked on the low edge at 10 ms
+    rig.clock.advance(45ms);        // the worker wakes 25 ms after the next period (20 ms) was due: over one period
+    wait_for_waits(rig, base + 2);  // parked on the low edge of the restarted period
+    auto writes = rig.backend.writes_to(0);
+    REQUIRE(writes.size() == 3);
+    CHECK(writes[0].high);
+    CHECK(at_us(writes[0]) == 0);
+    CHECK_FALSE(writes[1].high);
+    CHECK(at_us(writes[1]) == 45000);
+    CHECK(writes[2].high);
+    CHECK(at_us(writes[2]) == 45000);
+
+    rig.clock.advance(10ms);  // the restarted period's low edge is due at 45 ms + 10 ms
+    wait_for_waits(rig, base + 3);
+    writes = rig.backend.writes_to(0);
+    REQUIRE(writes.size() == 4);
+    CHECK_FALSE(writes[3].high);
+    CHECK(at_us(writes[3]) == 55000);
+}
+
 // Falsified by: soft_pwm_ports.cpp pwm_loop() using a fixed half period instead of duty / 100 of the period.
 TEST_CASE("SoftPwmPorts - PWM 25 % puts the low edge at 5 ms", "[util][soft-pwm][unit]") {
     Rig rig(board(50, {{"Dew", 5u, true, true}}));

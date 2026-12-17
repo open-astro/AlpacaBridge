@@ -68,7 +68,7 @@ struct NexstarRig {
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         cel::set_status_poll_paused_for_testing(*driver, true);  // the poll sends nothing of its own
     }
-    ~NexstarRig() { driver->set_connected(false); }
+    ~NexstarRig() { CHECK_NOTHROW(driver->set_connected(false)); }
 };
 
 // Steps the fake clock `span` in 250 ms steps, each settled.
@@ -160,7 +160,9 @@ TEST_CASE("Celestron motion owner - a blocking slew whose pier read fails leaves
     rig.driver->pulse_guide(3, 5000);  // RA: no pier read of its own
     REQUIRE(rig.clock.wait_for_waiters(idle + 1, std::chrono::seconds(5)));
     REQUIRE(rig.st->guide_command_count(0) == 1);
-    rig.st->pier_hold_ms.store(1000);  // the flip decision's pier read now outlasts the 300 ms response timeout
+    // The flip decision's pier read outlasts the 300 ms response timeout and its 200 ms read slice, by less than the
+    // echo check of the next chunk waits (#3710).
+    rig.st->pier_hold_ms.store(600);
     bool threw = false;
     try {
         rig.driver->slew_to_coordinates(5.5, 20.0);

@@ -39,10 +39,7 @@ bool probe_primalucelab_giotto_port(const std::string& port_path, std::string& m
 std::vector<PrimaLucePortInfo> enumerate_primalucelab_giotto_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The unit's identity and range, read once at connect.
-struct GiottoInfo {
-    std::string modname;     // as reported
-    std::string serial;      // SN, empty when the unit does not answer it
-    std::string firmware;    // SWVERS.SWAPP, empty when the unit does not answer it
+struct GiottoInfo : PrimaLuceUnitInfo {
     int max_brightness = 0;  // MAX_BRIGHTNESS, always above 0 on a connected link
 };
 

@@ -1,0 +1,3 @@
+### Fixed (CI)
+
+- **The nightly optimized job finishes inside its bound again** (`AlpacaHTTP/CMakeLists.txt`, `.github/workflows/nightly-build.yml`, issue #3715): runs 48612811744 and 49954593651 were cancelled at the 75-minute bound of "Test all vendors, optimized (arm64)" while GCC still compiled `AlpacaHTTP/tests/test_routing.cpp`. The file is one ~12,900-line `main()`, and GCC's optimizer grows superlinearly with function size: 46 minutes at -O3 and 42 to over 69 minutes at -O1. In a Release build `test_routing` now compiles at -O0, which takes about half a minute in the pull request CI. The `alpacahttp` and AlpacaCore libraries it tests stay at -O3 with `-DNDEBUG`. Debug, coverage and sanitizer builds do not change.

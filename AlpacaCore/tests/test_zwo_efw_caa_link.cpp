@@ -63,6 +63,13 @@ struct WarnCapture {
     WarnCapture& operator=(const WarnCapture&) = delete;
 };
 
+bool logged(const WarnCapture& log, const std::string& text) {
+    for (const auto& message : log.messages) {
+        if (message.find(text) != std::string::npos) return true;
+    }
+    return false;
+}
+
 std::size_t lost_lines(const WarnCapture& log, const std::string& serial) {
     std::size_t count = 0;
     for (const auto& message : log.messages) {
@@ -134,6 +141,7 @@ TEST_CASE("ZWO EFW link - a wheel removed from USB reads Connected false at once
     require_alpaca_error([&] { rig.driver->set_position(1); }, NotConnected);
     CHECK(rig.sdk.holders(5) == 0);  // the table closed the dead handle
     CHECK(lost_lines(log, "EFW-SN-1") == 1);
+    CHECK_FALSE(logged(log, "status read failed"));  // USB removal must stay out of the cache fault count
     CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // rule 3
 
     rig.driver->set_connected(false);  // a lost wheel's Disconnect completes and clears the reason (rule 5)
@@ -256,10 +264,13 @@ TEST_CASE("ZWO CAA link - a rotator removed from USB reads Connected false at on
 // configured id 7, gone after the replug).
 TEST_CASE("ZWO CAA link - a replugged rotator is reopened by one Connect under its new id",
           "[zwo][rotator][unit][link]") {
+    WarnCapture log;
     Rotator rig;
     rig.sdk.remove();
     rig.clock.advance(kPastTtl);
     require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);
+    CHECK(lost_lines(log, "CAA-SN-1") == 1);
+    CHECK_FALSE(logged(log, "status read failed"));  // USB removal must stay out of the cache fault count
     rig.sdk.replug(11);
 
     rig.driver->set_connected(true);
@@ -385,18 +396,26 @@ TEST_CASE("ZWO CAA link - a first connect that fails after resolving the index p
     CHECK(sdk.holders(sdk.id) == 0);
 }
 
-// ---- #2895: the paths no case reached ----
-
-namespace {
-
-bool logged(const WarnCapture& log, const std::string& text) {
-    for (const auto& message : log.messages) {
-        if (message.find(text) != std::string::npos) return true;
+// Positive control for the two removal cases' CHECK_FALSE(logged(log, "status read failed")): an ordinary failed
+// status read does log that WARN, so a reworded warning fails here instead of letting those checks pass vacuously.
+// Falsified by: util/ttl_status_cache.h refresh(): rewording the " status read failed: " WARN text.
+TEST_CASE("ZWO EFW and CAA link - an ordinary failed status read logs the WARN the removal cases rule out",
+          "[zwo][filterwheel][rotator][unit][link]") {
+    {
+        WarnCapture log;
+        Wheel rig;
+        rig.latch();
+        CHECK(logged(log, "status read failed"));
     }
-    return false;
+    {
+        WarnCapture log;
+        Rotator rig;
+        rig.latch();
+        CHECK(logged(log, "status read failed"));
+    }
 }
 
-}  // namespace
+// ---- #2895: the paths no case reached ----
 
 TEST_CASE("FakeZWOEFWSDK - open_failures, close_failures, sdk_version and fail_reads_unmapped",
           "[zwo][filterwheel][unit][fake-sdk]") {
