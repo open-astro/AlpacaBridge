@@ -1282,6 +1282,50 @@ TEST_CASE("SkyWatcher serial - an operation that hits a dead link fails NotConne
     proto.disconnect();
 }
 
+// #3673: a loss latched while an exchange holds the link leaves its close pending (see "closed by the next caller"
+// above). With no client exchange to come, the driver's status poll finishes it on its exit. The poll stays paused
+// until the loss is latched, so it cannot be the caller that latches it and closes at once.
+TEST_CASE("SkyWatcher serial - a loss seen while an exchange holds the link is closed by the status poll",
+          "[skywatcher][serial][linkhealth]") {
+    FakeSkyWatcherSerialBoard board;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::Latch held;
+    std::atomic<bool> hold_next_write{false};
+    auto write = [&](int fd, const char* buf, std::size_t n) -> std::ptrdiff_t {
+        if (hold_next_write.exchange(false)) held.block();
+        return ::write(fd, buf, n);
+    };
+    auto owned = std::make_unique<sw::SkyWatcherProtocolWrapper>(sw::SkyWatcherProtocolWrapper::SerialRead{}, write);
+    auto* proto = owned.get();
+    auto info = serial_info(board.slave_path());
+    info.response_timeout_ms = 100;
+    auto driver = sw::create_skywatcher_telescope(0, info, -37.0, 175.0, 50.0, std::move(owned), {}, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    sw::set_status_poll_paused_for_testing(*driver, true);
+    board.set_muted(true);
+    for (int i = 0; i < 3; ++i) {
+        CHECK(alpacacore::test::error_code_of([&] { (void)proto->inquire_position(1); }) != 0);
+    }
+    clock.advance(alpacacore::util::kLinkStalenessBound + 1s);
+    board.set_muted(false);
+    hold_next_write = true;
+    // jthread: a failed REQUIRE below joins it (the latch is bounded) instead of terminating the binary.
+    std::jthread in_flight([&] { (void)alpacacore::test::worker_code_of([&] { (void)proto->inquire_position(1); }); });
+    REQUIRE(held.wait_entered());
+    CHECK_FALSE(proto->link_alive());  // lost; the close waits for the exchange that holds the link
+    held.release();
+    in_flight.join();
+    REQUIRE(proto->is_connected());  // still pending: only the poll is left to finish it
+    sw::set_status_poll_paused_for_testing(*driver, false);
+    for (int i = 0; i < 300 && proto->is_connected(); ++i) {
+        std::this_thread::sleep_for(10ms);
+        clock.advance(100ms);
+    }
+    CHECK_FALSE(proto->is_connected());
+    driver->set_connected(false);
+}
+
 TEST_CASE("SkyWatcher serial - Connected=true on a stale link reconnects instead of short-circuiting",
           "[skywatcher][serial][connected]") {
     // The #445 recovery path: the adapter comes back (here under the same
