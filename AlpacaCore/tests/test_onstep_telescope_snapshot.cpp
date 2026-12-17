@@ -3784,6 +3784,98 @@ TEST_CASE("OnStep goto-safety - the GOTO bound follows a slow mount's base slew 
 
 namespace {
 
+// The RA (hours) and Dec (degrees) of the last :Sr and :Sd the mount received.
+std::pair<double, double> sent_target(const Rig& rig) {
+    double ra = 0.0;
+    double dec = 0.0;
+    for (const auto& command : rig.mount->commands()) {
+        int h = 0;
+        int m = 0;
+        int sec = 0;
+        char sign = '+';
+        if (std::sscanf(command.c_str(), ":Sr%d:%d:%d#", &h, &m, &sec) == 3) ra = h + m / 60.0 + sec / 3600.0;
+        if (std::sscanf(command.c_str(), ":Sd%c%d*%d:%d#", &sign, &h, &m, &sec) == 4) {
+            dec = (sign == '-' ? -1.0 : 1.0) * (h + m / 60.0 + sec / 3600.0);
+        }
+    }
+    return {ra, dec};
+}
+
+}  // namespace
+
+// #3756: a GOTO sent with Tracking off (an Alt/Az slew) holds its target's hour angle, so the RA the mount reports at
+// the end has moved on by the sidereal time since the :MS#. The landing is judged against the target RA advanced by
+// that time, so a slow Alt/Az slew that landed is not stopped (on stable/7.0 a 49 s slew on a DIY OnStepX controller
+// was stopped as a 718 arcsec miss), an untracked GOTO that really ended far away still is, and a tracked GOTO is
+// judged against its fixed RA as before. OnStepX turns tracking on for the first GOTO after a boot or a home reset
+// (Goto.cpp, firstGoto), so an Alt/Az slew whose end frame shows tracking held its RA: both the landing judgment and
+// the #2296 watch, which judges a stop code's landing, keep the RA then.
+// Falsified by: judge_landing_locked() not advancing the target RA (the first section), or advancing it for every
+// GOTO (the third), or for an end frame that shows tracking (the fourth); watched_goto_landed_locked() advancing it
+// for an end status that shows tracking (the fourth: its stop code then fails the slew).
+TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour angle",
+          "[onstep][telescope][snapshot][goto-safety]") {
+    Rig rig;
+    constexpr double kSiderealHoursPerSecond = 1.00273790935 / 3600.0;
+    constexpr int kSlewSeconds = 90;
+    // The GOTO runs `slew_seconds`, with a tick each 30 s (a frame no tick refreshes for 30 s is a lost link, #2495),
+    // and ends at `ra_offset_hours` past the target RA it was sent.
+    const auto run_and_end = [&](const char* running, const char* ended, double ra_offset_hours, int slew_seconds) {
+        const auto [ra, dec] = sent_target(rig);
+        REQUIRE(ra != 0.0);
+        show(rig, running);
+        for (int i = 0; i < slew_seconds / 30; ++i) {
+            elapse(rig, seconds(30));
+        }
+        rig.mount->set_position(ra + ra_offset_hours, dec);
+        show(rig, ended);
+    };
+    SECTION("an Alt/Az slew that lands after 90 s is not stopped") {
+        connect_rates(rig);
+        show(rig, "nNpEW180#");  // Tracking off
+        rig.mount->clear_log();
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        run_and_end("npEW180#", "nNpEW180#", kSlewSeconds * kSiderealHoursPerSecond, kSlewSeconds);
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);
+    }
+    SECTION("an Alt/Az slew that ends far from its hour angle is stopped") {
+        connect_rates(rig);
+        show(rig, "nNpEW180#");
+        rig.mount->clear_log();
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        // 0.1 h (1.5 degrees) short of the hour angle it holds
+        run_and_end("npEW180#", "nNpEW180#", kSlewSeconds * kSiderealHoursPerSecond + 0.1, kSlewSeconds);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
+        CHECK(rig.mount->count(":Q#") >= 1);
+    }
+    SECTION("a tracked GOTO is judged against its RA") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");  // tracking
+        rig.mount->clear_log();
+        rig.driver->slew_to_coordinates_async(2.0, 20.0);
+        // Where an untracked GOTO would have landed: 1350 arcsec off the RA a tracked GOTO holds.
+        run_and_end("pEW180#", "NpEW180#", kSlewSeconds * kSiderealHoursPerSecond, kSlewSeconds);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
+    }
+    SECTION("an Alt/Az slew the firmware tracks (OnStepX's first GOTO) lands on its RA") {
+        base_rate(rig, "1000.000", "4000");  // 0.25 deg/s: a 6-minute GOTO is inside its bound (#3755)
+        connect_rates(rig);
+        show(rig, "nNpEW180#");  // Tracking off
+        rig.mount->clear_log();
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        // OnStepX turned tracking on with the GOTO; it ends on the RA it was sent, with a stop code (a limit the
+        // tracking then crossed), which the #2296 watch judges by where the mount ended. 6 minutes: the watch takes
+        // an end within 1 degree as landed, and the RA an untracked GOTO would hold moves 1.5 degrees in that time.
+        run_and_end("pEW180#", "NpEW187#", 0.0, 360);
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);
+    }
+}
+
+namespace {
+
 // #2495: the fake OnStepX of this file behind its loopback server, for alpacacore::test::PolledRig.
 struct PolledOnStep {
     std::shared_ptr<SnapshotMount> mount = std::make_shared<SnapshotMount>();

@@ -416,6 +416,13 @@ constexpr double kStopLandedToleranceDegrees = 1.0;
 // Sidereal seconds per SI second: a target held at a fixed hour angle moves this fast in RA (#2296).
 constexpr double kSiderealPerSolar = 1.00273790935;
 
+// #2296, #3756: how far in RA (hours) a target held at a fixed hour angle moves from `from` to `to`. Both firmwares
+// hold the hour angle of a GOTO that runs with tracking off (OnStepX Goto.cpp moves the target only while tracking;
+// OnStep 4.x likewise), so its landing is judged against its target RA advanced by this.
+double fixed_hour_angle_ra_drift_hours(util::TaskClock::clock::time_point from, util::TaskClock::clock::time_point to) {
+    return std::chrono::duration<double>(to - from).count() * kSiderealPerSolar / 3600.0;
+}
+
 // #2296: a park or home the driver started that has not ended within its bound fails. The bound is
 // kParkHomeTravelSeconds divided by the mount's base slew rate in deg/s (:GX93# us/step and :GXE4# steps per degree,
 // read at connect), clamped to [kParkHomeBoundFloor, kParkHomeBoundCap]. Both firmwares move a park or home at no less
@@ -3681,9 +3688,11 @@ private:
 
     // Whether a watched GOTO that ended with a stop code is at its target: within kStopLandedToleranceDegrees of it,
     // and a flip also on the requested pier side when the frame reports one (OnStepX derives the side from axis2
-    // alone, so a flip stopped part-way can already show it). A GOTO started with tracking off holds its target's
-    // hour angle, so its target RA is advanced by the sidereal time since the command (the Alt/Az slews: the mount sits
-    // at the requested Alt/Az while the RA it reports moves on). nullopt when the position cannot be read now.
+    // alone, so a flip stopped part-way can already show it). A GOTO started with tracking off whose end status still
+    // shows no tracking held its target's hour angle, so its target RA is advanced by the sidereal time since the
+    // command (the Alt/Az slews: the mount sits at the requested Alt/Az while the RA it reports moves on); one whose
+    // end status shows tracking held its RA (#3756: OnStepX turns tracking on for the first GOTO after a boot or a
+    // home reset, Goto.cpp firstGoto). nullopt when the position cannot be read now.
     // Decision 0016 rule 6: the read drops mutex_, and the watch needs no re-check after it: every caller holds the
     // operation lock across the read, as does every write that starts, replaces or ends a slew's watch
     // (watch_motion_locked(), the target writes after a GOTO dispatch and a flip, the relink, AbortSlew, a disconnect,
@@ -3712,8 +3721,8 @@ private:
             }
         }
         auto [ra, dec] = target;
-        if (fixed_hour_angle) {
-            ra += std::chrono::duration<double>(clock_.now() - commanded_at).count() * kSiderealPerSolar / 3600.0;
+        if (fixed_hour_angle && !status.is_tracking) {
+            ra += fixed_hour_angle_ra_drift_hours(commanded_at, clock_.now());
         }
         return separation_degrees(position->ra_hours, position->dec_degrees, ra, dec) <= kStopLandedToleranceDegrees;
     }
@@ -4353,6 +4362,11 @@ private:
         goto_running_ = true;
         goto_seen_slewing_ = false;
         if (watched_motion_) {
+            // #3756: a GOTO sent with tracking off (an Alt/Az slew) holds its target's hour angle, so its landing is
+            // judged with the target RA advanced by the sidereal time since the :MS#, as the #2296 watch does
+            // (watch_motion_locked() just took both from the status before the GOTO).
+            goto_commanded_at_ = watched_motion_->commanded_at;
+            goto_fixed_hour_angle_ = watched_motion_->fixed_hour_angle;
             watched_motion_->target = std::make_pair(ra, dec);  // #2296: a stop code at the end is judged against it
         }
         store_target_locked(ra, dec, targets);
@@ -4947,12 +4961,20 @@ private:
     // raises it. One frame is taken as still, without util::LandingGate's stillness pair.
     // Only a GOTO a :GU# has shown running is judged: a frame from before the mount started it holds the position
     // before the slew. A GOTO never seen running is left to the GOTO bound.
+    // #3756: a GOTO sent with tracking off (SlewToAltAz) that ends with tracking still off held its target's hour
+    // angle, not its RA, so its target RA is advanced by the sidereal time from the :MS# to the frame's sample, as
+    // watched_goto_landed_locked() does; otherwise a slew longer than about 40 s reads as a far miss. A frame that
+    // shows tracking keeps the RA: OnStepX turns tracking on for the first GOTO after a boot or a home reset
+    // (Goto.cpp, firstGoto), and that GOTO lands on its RA.
     // TODO(#2406): check on a rig that :GU# shows no GOTO only once both axes have stopped.
     void judge_landing_locked(const PolledFrame& frame) const {
         if (!goto_target_ || !goto_seen_slewing_ || frame.status.is_slewing || !frame.equatorial_known) {
             return;
         }
-        const util::MountPosition target = *goto_target_;
+        util::MountPosition target = *goto_target_;
+        if (goto_fixed_hour_angle_ && !frame.status.is_tracking) {
+            target.ra_hours += fixed_hour_angle_ra_drift_hours(goto_commanded_at_, frame.sampled_at);
+        }
         goto_target_.reset();
         goto_seen_slewing_ = false;
         const double miss = util::axis_miss_arcsec({frame.ra_hours, frame.dec_degrees}, target);
@@ -5012,7 +5034,7 @@ private:
     // util::kStopVerifyPollInterval it reads :GU# and the position; the stop is verified when :GU# shows no GOTO, home
     // search or guide move (a pulse guide is not motion) and two position reads util::kStillSampleSpacing apart agree.
     // AbortSlew's stops go out again when a round ends unverified, util::kStopResendRounds stops in all. One that never
-    // verifies appends util::kStopNotVerifiedText to bound_error_, so a GOTO the 120 s bound stopped still says so.
+    // verifies appends util::kStopNotVerifiedText to bound_error_, so a GOTO its bound stopped still says so.
     // Every hook takes the operation lock for its own exchange only (decision 0016) and sends nothing once the check
     // is cancelled or its `epoch` is over (decision 0006 rule 6). A body that owns nothing never cancels the slot:
     // cancel() would reach a newer body.
@@ -5543,6 +5565,10 @@ private:
     // #2406: the last GOTO's target, until a frame with no GOTO after one that showed it running judges its landing
     // (judge_landing_locked()); cleared like goto_deadline_ otherwise. Under mutex_.
     mutable std::optional<util::MountPosition> goto_target_;
+    // #3756: when the last GOTO's :MS# was answered, and that it was sent with tracking off, so its landing is judged
+    // in hour angle (judge_landing_locked()). Written with goto_target_. Under mutex_.
+    mutable util::TaskClock::clock::time_point goto_commanded_at_{};
+    mutable bool goto_fixed_hour_angle_ = false;
     // #2406: no frame has shown the GOTO end since its :MS#. Under mutex_.
     mutable bool goto_running_ = false;
     // #2406: a :GU# showed the GOTO running since its :MS# (not the write-through), so its end is judged. Under
@@ -5627,8 +5653,9 @@ private:
     // none); `saw_motion` and `saw_switch_home`: a status has shown it running, and running as a home with switches;
     // `commanded_at` and `fixed_hour_angle`: when the GOTO was sent, and that it started with tracking off, so both
     // firmwares hold its target's hour angle, not its RA (OnStepX Goto.cpp moves the target only while tracking; OnStep
-    // 4.x Astro.ino/OnStep.ino likewise); `bound`: the park and home bound, park_home_bound_ when it was taken. Under
-    // mutex_.
+    // 4.x Astro.ino/OnStep.ino likewise), unless the end status shows tracking (#3756: OnStepX's first GOTO after a
+    // boot or a home reset turns it on); `bound`: the park and home bound, park_home_bound_ when it was taken.
+    // Under mutex_.
     struct WatchedMotion {
         MotionKind motion;
         const char* who;
