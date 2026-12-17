@@ -2385,7 +2385,7 @@ public:
         slew_hold_.clear();
         position_override_until_ = util::TaskClock::clock::time_point::min();
         set_manual_motion_locked({});
-        motion_stop_unverified_ = false;  // a verified stop
+        motion_stop_unverified_ = false;  // an AbortSlew that sent its stops
     }
 
     // The slew-slot body of an AbortSlew that stopped a motion (#3202): verifies the stop as abort_slew() did inline

@@ -2627,9 +2627,10 @@ void check_stops_lead(HandsetRig& rig, std::size_t from) {
 }
 
 // Steps the task clock until `done` holds; every woken body parks again or ends between steps.
-void step_until(HandsetRig& rig, const std::function<bool()>& done) {
+void step_until(HandsetRig& rig, const std::function<bool()>& done,
+                std::chrono::milliseconds step = std::chrono::milliseconds(250)) {
     for (int i = 0; i < 400 && !done(); ++i) {
-        rig.clock.advance(std::chrono::milliseconds(250));
+        rig.clock.advance(step);
         REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
     }
     REQUIRE(done());
@@ -2670,6 +2671,48 @@ void fail_stops_by_silence(HandsetRig& rig, bool park) {
         step_until(rig, [&] { return log.count("AbortSlew: the stop was not verified") > 0; });
     }
 }
+
+bool is_stop(const std::string& c) { return !c.empty() && (c[0] == 'M' || c[0] == 'P'); }
+
+// The other stops after a motion fault (#3739): each fails to send, so it is never verified. The poll is paused, so
+// no answer clears the record before the loss; a superseded or ended body is stepped out after the fault is gone.
+void fail_stop_by_send_fault(HandsetRig& rig, const std::string& site) {
+    auto& d = *rig.driver;
+    SynScanLogLines log;
+    if (site == "Unpark") {
+        start_endless(rig, [&] { d.park(); });
+    } else if (site == "a GOTO past its deadline" || site == "a refused slew start") {
+        start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+    }
+    ss::set_status_poll_paused_for_testing(d, true);
+    {
+        const SendFault fault(is_stop);
+        if (site == "Unpark") {
+            CHECK(alpacacore::test::error_code_of([&] { d.unpark(); }) == alpacacore::AlpacaError::DriverException);
+        } else if (site == "AbortSlew send") {
+            CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
+        } else if (site == "an unstarted GOTO") {
+            rig.handset.no_motion.store(true);
+            d.slew_to_coordinates_async(2.0, 46.0);
+            step_until(rig, [&] { return log.count("GOTO not confirmed") > 0; });
+        } else if (site == "a GOTO past its deadline") {
+            step_until(rig, [&] { return log.count("stop after slew timeout failed") > 0; }, std::chrono::seconds(1));
+        } else {
+            ss::set_slew_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            });
+            alpacacore::test::call_stepping(rig.clock, [&] {
+                CHECK(alpacacore::test::error_code_of([&] { d.slew_to_coordinates_async(6.5, 25.0); }) != 0);
+            });
+            ss::set_slew_spawn_for_testing(d, {});
+            CHECK(log.count("stop after refused slew start failed") > 0);
+        }
+    }
+    for (int i = 0; i < 8; ++i) {
+        rig.clock.advance(std::chrono::milliseconds(250));
+        REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    }
+}
 }  // namespace
 
 TEST_CASE("SynScan Link - a pulse guide running when the link is lost is stopped by the next Connect",
@@ -2696,14 +2739,19 @@ TEST_CASE("SynScan Link - a pulse guide running when the link is lost is stopped
     check_stops_lead(rig, from);
 }
 
-TEST_CASE("SynScan Link - a Park or AbortSlew whose stop was never confirmed is stopped once the link is lost",
+TEST_CASE("SynScan Link - a stop after a motion fault that was never confirmed is stopped once the link is lost",
           "[synscan][telescope][unit][link-lost][goto-safety]") {
     HandsetRig rig;
     auto& d = *rig.driver;
     d.set_tracking(true);
-    const bool park = GENERATE(true, false);
-    INFO((park ? "Park" : "AbortSlew"));
-    fail_stops_by_silence(rig, park);
+    const std::string site = GENERATE(as<std::string>{}, "Park", "AbortSlew verify", "Unpark", "AbortSlew send",
+                                      "an unstarted GOTO", "a GOTO past its deadline", "a refused slew start");
+    INFO(site);
+    if (site == "Park" || site == "AbortSlew verify") {
+        fail_stops_by_silence(rig, site == "Park");
+    } else {
+        fail_stop_by_send_fault(rig, site);
+    }
     lose_by_silence(rig);
     const int stops = rig.handset.command_count('M');
     const auto from = rig.handset.command_snapshot().size();
