@@ -4033,10 +4033,11 @@ TEST_CASE("Bisque MoveAxis - a MoveAxis(axis, 0) that lands as the cap fires get
     rig.mount.on_stop = [&] {
         if (!fired.exchange(true)) rig.clock.advance(std::chrono::seconds(2));  // 61 s, mid-stop
     };
+    const auto waits = rig.clock.wait_count();
     REQUIRE_NOTHROW(rig.driver->move_axis(0, 0.0));
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 2, std::chrono::seconds(5)));  // the cap body and the stop check
     rig.mount.on_stop = nullptr;
-    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
-    rig.advance_caps(std::chrono::seconds(1));
+    rig.advance_caps(std::chrono::seconds(0));  // no jump: 1 s ends a round of the stop check (#3701) on one read
     CHECK(rig.mount.move_stops.load() == 1);  // the client's own
     CHECK(slewing_failure(*rig.driver).empty());
 }
