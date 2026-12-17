@@ -403,7 +403,7 @@ private:
             throw AlpacaException("Deep Sky Dad flat panel not connected", AlpacaError::NotConnected);
         }
         if (!link_up()) {
-            throw AlpacaException("Deep Sky Dad flat panel link lost; set Connected false then true to reconnect",
+            throw AlpacaException("Deep Sky Dad flat panel link lost; Connect again once the panel is back",
                                   AlpacaError::NotConnected);
         }
     }

@@ -695,6 +695,7 @@ public:
             tracking_rate_override_until_ = std::chrono::steady_clock::time_point{};
             clear_hold_windows_locked();
             slew_in_progress_ = false;
+            reset_landing_sample_locked();
             note_unlanded_zero_search_locked();
             driver_motion_ = DriverMotion::None;
             utc_query_supported_ = true;
@@ -840,6 +841,7 @@ public:
         tracking_rate_override_until_ = std::chrono::steady_clock::time_point{};
         clear_hold_windows_locked();
         slew_in_progress_ = false;
+        reset_landing_sample_locked();
         note_unlanded_zero_search_locked();
         driver_motion_ = DriverMotion::None;
         pulse_guiding_hold_ra_hours_ = 0.0;
@@ -1655,110 +1657,101 @@ public:
         return slew_in_progress_;
     }
 
-    // What the poll decides once the status reads stopped and no early return applies: the GOTO's settle trim, the
-    // async landing gate and, when neither is pending, the end of the slew. `frame` is the
-    // tick's own sample, `sampled_at` the task-clock time its status exchange began.
+    // What the poll decides once the status reads stopped and no early return applies: the GOTO's settle gate and
+    // trim (goto_refine_active() mounts), the async landing gate and, when neither is pending, the end of the slew.
+    // `frame` is the tick's own sample, `sampled_at` the task-clock time its status exchange began.
     void advance_motion_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point sampled_at) const {
-        // Only the first probe after a connect may publish a partial position sample. It
-        // supplies neither a trim nor either of the two stable landing measurements.
+        // Only the first probe after a connect may publish a partial position sample. A tick with no position sample
+        // is no sample: it supplies neither a trim measurement nor either sample of a settle or landing pair.
         if (!frame.position_known) {
-            landing_prev_valid_ = false;
+            reset_landing_sample_locked();
             return;
         }
-        // HAE29C/HAE16 firmware quirk (hardware-verified 2026-07-14 / 2026-08-25): GOTO stops
-        // compensating sidereal motion during its final ~1 s approach, so
-        // slews settle a consistent ~11-16 arcsec east of the RA target
-        // (ConformU tolerance is +/-10"). Re-issuing the GOTO does NOT fix it:
-        // the firmware deadbands slews shorter than ~15". Instead, close the
-        // residual with a duration-computed pulse-guide trim (guide rate is
-        // known, so err/rate gives the exact pulse length), re-measuring and
-        // iterating up to kMaxSlewRefines. RA only: Dec settles within ~0.2"
-        // on this firmware and Dec pulse polarity flips with pier side.
-        // Slewing stays true while a trim pulse runs.
-        if (slew_in_progress_ && goto_refine_active() && slew_refine_count_ < kMaxSlewRefines) {
-            ++slew_refine_count_;
-            try {
-                const Wire protocol = wire();
-                // Use the tick's own position sample.
-                const double ra_err_hours = util::shortest_ra_delta_hours(frame.ra_hours, slew_target_ra_hours_);
-                const double ra_err_arcsec = ra_err_hours * 15.0 * 3600.0;
-                constexpr double kTrimMinArcsec = 5.0;    // below this: on target
-                constexpr double kTrimMaxArcsec = 120.0;  // above this: not a settle error
-                if (std::fabs(ra_err_arcsec) > kTrimMinArcsec && std::fabs(ra_err_arcsec) < kTrimMaxArcsec) {
-                    double guide_fraction = kDefaultGuideRateFraction;
-                    try {
-                        guide_fraction = protocol.get_guide_rates().first;
-                    } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the default is kept
-                        // Unreadable guide rate — fall back to the default fraction.
-                    }
-                    if (guide_fraction < 0.1 || guide_fraction > 1.0) {
-                        guide_fraction = kDefaultGuideRateFraction;
-                    }
-                    const double trim_rate_arcsec_per_s = guide_fraction * 15.041;
-                    int duration_ms = static_cast<int>(std::fabs(ra_err_arcsec) / trim_rate_arcsec_per_s * 1000.0);
-                    duration_ms = std::clamp(duration_ms, 100, 8000);
-                    // Reported RA too large -> mount is east of target -> pulse
-                    // west (RA-, direction 3); too small -> east (RA+, 2).
-                    const int direction = ra_err_arcsec > 0 ? 3 : 2;
-                    ALPACA_LOG_INFO("iOptron", "GOTO settled " + std::to_string(ra_err_arcsec) +
-                                                   " arcsec from RA target; pulse-guide trim " +
-                                                   std::to_string(slew_refine_count_) + "/" +
-                                                   std::to_string(kMaxSlewRefines) + " (" +
-                                                   std::to_string(duration_ms) + " ms, final-approach firmware quirk)");
-                    // The wire call, not pulse_guide(): the #2504 refusal must not block the GOTO's own trim.
-                    send_with_slew_hold_locked(std::chrono::milliseconds(duration_ms + 500),
-                                               [&] { protocol.pulse_guide(direction, duration_ms); });
-                    goto_seen_stopped_ = false;  // the trim pulse is part of the GOTO: Slewing stays true
-                    return;
-                }
-            } catch (const std::exception&) {
-                // Best-effort trim; fall through and report slew complete, unless the link was lost: then
-                // NotConnected, never a "not slewing" from a mount that is gone.
-                throw_if_link_lost();
-            }
-        }
-        // Issue #2396 (AB-7): an async GOTO ends only on a confirmed landing, never on the status alone.
-        if (slew_in_progress_ && equatorial_slew_ && landing_gate_claim_.has_value() &&
-            owns_locked(*landing_gate_claim_)) {
-            if (!async_goto_landed_locked(frame, sampled_at)) {
+        // The async GOTO's gates run while the GOTO's claim owns its axes; a synchronous GOTO has no
+        // landing_gate_claim_ of its own, and its waiter's deadline bounds it (wait_for_slew_completion()).
+        const bool async_gate =
+            slew_in_progress_ && landing_gate_claim_.has_value() && owns_locked(*landing_gate_claim_);
+        bool settled = false;
+        // Issue #3449: the HAE29C and HAE16 status reads stopped about 0.3 s before the final ~12 arcsec RA creep of a
+        // GOTO ends, so the trim is measured, and the GOTO lands, only once two position samples at least
+        // kLandingSampleGap apart agree within kGotoSettleArcsec. Slewing stays true meanwhile; an async GOTO's wait is
+        // bounded by its deadline as the landing gate is: still not settled then, it is stopped. The gate and the trim
+        // need a frame that reads tracking: an untracked mount (an Alt/Az GOTO runs with Tracking off, #1377) gains RA
+        // at the sidereal rate at rest, so no RA pair of it agrees and no RA error of it is a settle error; it lands
+        // on its first stopped status, as since #3328.
+        if (slew_in_progress_ && goto_refine_active() && frame.status.is_tracking) {
+            if (!landing_sample_pair_agrees_locked(frame, sampled_at, kGotoSettleArcsec, /*ra_on_sky=*/false)) {
+                if (async_gate && sampled_at >= slew_bound_deadline_) stop_unsettled_goto_locked();
                 return;
             }
+            settled = true;
+            if (slew_refine_count_ < kMaxSlewRefines && send_settle_trim_locked(frame)) return;
         }
+        // Issue #2396 (AB-7): an async GOTO ends only on a confirmed landing, never on the status alone.
+        if (async_gate && equatorial_slew_ && !async_goto_landed_locked(frame, sampled_at, settled)) return;
         slew_in_progress_ = false;
     }
 
-    // Issue #2396 (AB-7): the async GOTO landing gate, run by the poll once the status reads stopped. The
-    // HAE29C status can read stopped while the mount still moves (over Wi-Fi by tens of degrees, and over USB 1 to 2 s
-    // early, #2396 RC51 trace), so Slewing stays true until two position samples at least kLandingSampleGap apart agree
-    // within kLandingStableArcsec, unless a sample finds it within kLandingOnTargetArcsec of the target, which lands it
-    // at once (a GOTO that arrived reads as before). A tick with no position sample is no sample: Slewing stays true.
-    // A mount that came to rest more than util::kLandingFarMissArcsec from the target did not land: the failure is
-    // stored and raised (the mount is at rest, so no stop is sent). The gate keeps one sample and its time and never
-    // sleeps.
-    bool async_goto_landed_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point now) const {
+    // HAE29C/HAE16 firmware quirk (hardware-verified 2026-07-14 / 2026-08-25): GOTO stops compensating sidereal motion
+    // during its final ~1 s approach, so slews settle a consistent ~11-16 arcsec east of the RA target (ConformU
+    // tolerance is +/-10"). Re-issuing the GOTO does NOT fix it: the firmware deadbands slews shorter than ~15".
+    // Instead, close the residual with a duration-computed pulse-guide trim (guide rate is known, so err/rate gives the
+    // exact pulse length), re-measuring on a settled mount (#3449) and iterating up to kMaxSlewRefines. RA only: Dec
+    // settles within ~0.2" on this firmware and Dec pulse polarity flips with pier side. Measures the settled sample
+    // `frame`; returns true when a trim pulse went out (Slewing stays true while it runs, and the mount settles again
+    // before the next measurement or the landing).
+    bool send_settle_trim_locked(const PolledFrame& frame) const {
+        ++slew_refine_count_;
+        try {
+            const Wire protocol = wire();
+            const double ra_err_hours = util::shortest_ra_delta_hours(frame.ra_hours, slew_target_ra_hours_);
+            const double ra_err_arcsec = ra_err_hours * 15.0 * 3600.0;
+            constexpr double kTrimMinArcsec = 5.0;    // below this: on target
+            constexpr double kTrimMaxArcsec = 120.0;  // above this: not a settle error
+            if (std::fabs(ra_err_arcsec) <= kTrimMinArcsec || std::fabs(ra_err_arcsec) >= kTrimMaxArcsec) {
+                return false;
+            }
+            double guide_fraction = kDefaultGuideRateFraction;
+            try {
+                guide_fraction = protocol.get_guide_rates().first;
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): the default is kept
+                // Unreadable guide rate — fall back to the default fraction.
+            }
+            if (guide_fraction < 0.1 || guide_fraction > 1.0) {
+                guide_fraction = kDefaultGuideRateFraction;
+            }
+            const double trim_rate_arcsec_per_s = guide_fraction * 15.041;
+            int duration_ms = static_cast<int>(std::fabs(ra_err_arcsec) / trim_rate_arcsec_per_s * 1000.0);
+            duration_ms = std::clamp(duration_ms, 100, 8000);
+            // Reported RA too large -> mount is east of target -> pulse
+            // west (RA-, direction 3); too small -> east (RA+, 2).
+            const int direction = ra_err_arcsec > 0 ? 3 : 2;
+            ALPACA_LOG_INFO("iOptron", "GOTO settled " + std::to_string(ra_err_arcsec) +
+                                           " arcsec from RA target; pulse-guide trim " +
+                                           std::to_string(slew_refine_count_) + "/" + std::to_string(kMaxSlewRefines) +
+                                           " (" + std::to_string(duration_ms) + " ms, final-approach firmware quirk)");
+            // The wire call, not pulse_guide(): the #2504 refusal must not block the GOTO's own trim.
+            send_with_slew_hold_locked(std::chrono::milliseconds(duration_ms + 500),
+                                       [&] { protocol.pulse_guide(direction, duration_ms); });
+            goto_seen_stopped_ = false;     // the trim pulse is part of the GOTO: Slewing stays true
+            reset_landing_sample_locked();  // #3449: the next measurement waits for the mount to settle again
+            return true;
+        } catch (const std::exception&) {
+            // Best-effort trim; fall through and report slew complete, unless the link was lost: then
+            // NotConnected, never a "not slewing" from a mount that is gone.
+            throw_if_link_lost();
+        }
+        return false;
+    }
+
+    // Issue #2396 (AB-7), #3449: keeps one position sample (landing_prev_*) and answers whether the tick's sample
+    // `frame` and the kept one, at least kLandingSampleGap apart, agree within `tolerance_arcsec` on each axis: RA on
+    // the sky (times cos Dec) when `ra_on_sky`, else as the RA axis angle the settle trim measures. A sample under the
+    // gap is not taken; one past it becomes the kept sample. Never sleeps.
+    bool landing_sample_pair_agrees_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point now,
+                                           double tolerance_arcsec, bool ra_on_sky) const {
         const double ra = frame.ra_hours;
         const double dec = frame.dec_degrees;
-        const auto target_miss_arcsec = [&](double ra_hours, double dec_degrees) {
-            const double ra_sky = std::abs(util::shortest_ra_delta_hours(ra_hours, slew_target_ra_hours_)) * 15.0 *
-                                  3600.0 * std::cos(slew_target_dec_degrees_ * std::numbers::pi / 180.0);
-            return std::pair<double, double>{ra_sky, std::abs(dec_degrees - slew_target_dec_degrees_) * 3600.0};
-        };
-        // On the target: landed at once, so a GOTO that arrived reads as before (the gate only holds a mount that
-        // reads stopped away from its target).
-        if (const auto [ra_miss, dec_miss] = target_miss_arcsec(ra, dec);
-            ra_miss <= kLandingOnTargetArcsec && dec_miss <= kLandingOnTargetArcsec) {
-            landing_gate_claim_.reset();
-            return true;
-        }
-        // The gate is bounded too: a mount still not settled at the GOTO's deadline (#2769) is stopped.
-        if (now >= slew_bound_deadline_) {
-            landing_gate_claim_.reset();
-            if (!stop_bounded_motion_locked("The slew did not settle within " + std::to_string(slew_budget_seconds()) +
-                                            " s")) {
-                throw_if_link_lost();  // NotConnected; the relink stop is recorded from the flags kept
-            }
-            throw AlpacaException(last_slew_error_);
-        }
         if (!landing_prev_valid_) {
             landing_prev_valid_ = true;
             landing_prev_ra_hours_ = ra;
@@ -1770,16 +1763,61 @@ public:
             return false;
         }
         const double ra_delta = std::abs(util::shortest_ra_delta_hours(ra, landing_prev_ra_hours_)) * 15.0 * 3600.0 *
-                                std::cos(dec * std::numbers::pi / 180.0);
+                                (ra_on_sky ? std::cos(dec * std::numbers::pi / 180.0) : 1.0);
         const double dec_delta = std::abs(dec - landing_prev_dec_degrees_) * 3600.0;
         landing_prev_ra_hours_ = ra;
         landing_prev_dec_degrees_ = dec;
         landing_prev_time_ = now;
-        if (ra_delta >= kLandingStableArcsec || dec_delta >= kLandingStableArcsec) {
-            return false;
+        return ra_delta < tolerance_arcsec && dec_delta < tolerance_arcsec;
+    }
+
+    // A new GOTO, a trim pulse, AbortSlew, MoveAxis, a connect, a disconnect and a failed dispatch start the settle and
+    // landing pair afresh (#3449), as does a tick with no position sample.
+    void reset_landing_sample_locked() const { landing_prev_valid_ = false; }
+
+    // Issue #2769: an async GOTO still not settled at its deadline is stopped with :Q#, and the stored error is raised
+    // by Slewing (the failed-async-body rule). Throws.
+    [[noreturn]] void stop_unsettled_goto_locked() const {
+        landing_gate_claim_.reset();
+        if (!stop_bounded_motion_locked("The slew did not settle within " + std::to_string(slew_budget_seconds()) +
+                                        " s")) {
+            throw_if_link_lost();  // NotConnected; the relink stop is recorded from the flags kept
+        }
+        throw AlpacaException(last_slew_error_);
+    }
+
+    // Issue #2396 (AB-7): the async GOTO landing gate, run by the poll once the status reads stopped. The
+    // HAE29C status can read stopped while the mount still moves (over Wi-Fi by tens of degrees, and over USB 1 to 2 s
+    // early, #2396 RC51 trace), so Slewing stays true until two position samples at least kLandingSampleGap apart agree
+    // within kLandingStableArcsec, unless a sample finds it within kLandingOnTargetArcsec of the target, which lands it
+    // at once (a GOTO that arrived reads as before). `settled`: the settle gate (#3449) already found such a pair on
+    // this tick, so the gate does not wait for another. A tick with no position sample is no sample: Slewing stays
+    // true. A mount that came to rest more than util::kLandingFarMissArcsec from the target did not land: the failure
+    // is stored and raised (the mount is at rest, so no stop is sent). The gate keeps one sample and its time and never
+    // sleeps.
+    bool async_goto_landed_locked(const PolledFrame& frame, std::chrono::steady_clock::time_point now,
+                                  bool settled) const {
+        const auto target_miss_arcsec = [&](double ra_hours, double dec_degrees) {
+            const double ra_sky = std::abs(util::shortest_ra_delta_hours(ra_hours, slew_target_ra_hours_)) * 15.0 *
+                                  3600.0 * std::cos(slew_target_dec_degrees_ * std::numbers::pi / 180.0);
+            return std::pair<double, double>{ra_sky, std::abs(dec_degrees - slew_target_dec_degrees_) * 3600.0};
+        };
+        // On the target: landed at once, so a GOTO that arrived reads as before (the gate only holds a mount that
+        // reads stopped away from its target).
+        if (const auto [ra_miss, dec_miss] = target_miss_arcsec(frame.ra_hours, frame.dec_degrees);
+            ra_miss <= kLandingOnTargetArcsec && dec_miss <= kLandingOnTargetArcsec) {
+            landing_gate_claim_.reset();
+            return true;
+        }
+        if (!settled) {
+            // The gate is bounded too: a mount still not settled at the GOTO's deadline (#2769) is stopped.
+            if (now >= slew_bound_deadline_) stop_unsettled_goto_locked();
+            if (!landing_sample_pair_agrees_locked(frame, now, kLandingStableArcsec, /*ra_on_sky=*/true)) {
+                return false;
+            }
         }
         landing_gate_claim_.reset();
-        const auto [ra_sky_arcsec, dec_arcsec] = target_miss_arcsec(ra, dec);
+        const auto [ra_sky_arcsec, dec_arcsec] = target_miss_arcsec(frame.ra_hours, frame.dec_degrees);
         if (ra_sky_arcsec > util::kLandingFarMissArcsec || dec_arcsec > util::kLandingFarMissArcsec) {
             slew_in_progress_ = false;
             last_slew_error_ = "Async GoTo failed: the mount stopped " +
@@ -2051,6 +2089,7 @@ public:
         const std::optional<bool> restore_tracking = tracking_to_restore_after_stop_locked();
         slew_in_progress_ = false;
         equatorial_slew_ = false;
+        reset_landing_sample_locked();
         note_unlanded_zero_search_locked();
         driver_motion_ = DriverMotion::None;
         clear_jogs_locked();
@@ -2088,14 +2127,13 @@ public:
         // Issue #2063: a GOTO nobody polled is still flagged here, and so is a Park or FindHome (#2504). Ask the
         // mount before the pulse starts, while its status is still the motion's: the pulse itself makes the
         // firmware report slewing.
-        const auto own_motion_running = [&] {
-            return (slew_in_progress_ && !goto_seen_stopped_) || driver_motion_ != DriverMotion::None;
-        };
+        const auto own_motion_running = [&] { return goto_under_way_locked() || driver_motion_ != DriverMotion::None; };
         if (own_motion_running() && (!slew_hold_.active(clock_.now()) || slew_hold_motion_seen_)) {
             read_status_direct_locked();
             ensure_not_parked_fast_locked("PulseGuide");  // a Park that landed unpolled: the gate read the old frame
         }
-        // Issue #2504: a pulse would change the GOTO, Park or FindHome the driver started.
+        // Issue #2504: a pulse would change the GOTO, Park or FindHome the driver started; on a goto_refine_active()
+        // mount that includes the GOTO's settle wait (#3449), where the trim would undo the pulse.
         if (own_motion_running()) {
             throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
                                   AlpacaError::InvalidOperation);
@@ -2992,6 +3030,7 @@ private:
         slew_target_ra_hours_ = phys_ra;
         slew_target_dec_degrees_ = phys_dec;
         slew_refine_count_ = 0;
+        reset_landing_sample_locked();  // #3449: the settle pair starts with this GOTO
         // Arm the post-dispatch Slewing override HERE, not only after the
         // mount accepts the GOTO: the async initiators hand the wire commands
         // to a thread, and a Slewing poll that wins the mutex before that
@@ -3030,7 +3069,7 @@ private:
         slew_bound_deadline_ = clock_.now() + slew_budget_;
         slew_bound_claim_ = claim;
         landing_gate_claim_ = claim;  // AB-7: the Slewing read waits for a confirmed landing
-        landing_prev_valid_ = false;
+        reset_landing_sample_locked();
     }
 
     // Issue #2522: true while @p claim still owns its axes: no newer claim and no stop (MoveAxis, AbortSlew, Unpark,
@@ -3070,6 +3109,7 @@ private:
         end_fast_cache_grace_locked();
         slew_in_progress_ = false;
         equatorial_slew_ = false;
+        reset_landing_sample_locked();
         note_unlanded_zero_search_locked();
         driver_motion_ = DriverMotion::None;
     }
@@ -3134,7 +3174,8 @@ private:
             // Decision 0022 rule 2: re-armed before the :MS1# goes out, so the window runs from the GOTO itself
             // and not from an initiator whose body waited for mutex_.
             arm_slew_hold_locked(std::chrono::seconds(5));
-            goto_seen_stopped_ = false;  // a stop seen while the body waited predates this GOTO
+            goto_seen_stopped_ = false;     // a stop seen while the body waited predates this GOTO
+            reset_landing_sample_locked();  // #3449: and so does a sample taken meanwhile
             goto_attempted = true;
             reply = protocol.slew_to_ra_dec();
         } catch (...) {
@@ -3143,6 +3184,7 @@ private:
             relink_stop_.note_link_lost(goto_attempted && link_lost());
             slew_in_progress_ = false;
             clear_slew_hold_locked();
+            reset_landing_sample_locked();
             throw;
         }
         std::string failure;
@@ -3159,6 +3201,7 @@ private:
                 relink_stop_.note_link_lost(link_lost());
                 slew_in_progress_ = false;
                 clear_slew_hold_locked();
+                reset_landing_sample_locked();
                 throw;
             }
             if (!confirmed) {
@@ -3171,6 +3214,7 @@ private:
         if (!failure.empty()) {
             slew_in_progress_ = false;
             clear_slew_hold_locked();
+            reset_landing_sample_locked();
             if (async_ctx != nullptr) {
                 // open-astro#575: a reap by a newer initiator is not a failure -- that
                 // initiator already owns clearing/replacing last_slew_error_.
@@ -4395,13 +4439,18 @@ private:
         return text;
     }
 
-    // Under mutex_: a GOTO, Park, FindHome or MoveAxis the driver started is still under way. A GOTO counts until
-    // a status read shows it stopped (goto_seen_stopped_, #2063), so a client that never polls Slewing does not hold
-    // a re-sync back for ever.
+    // Under mutex_: a GOTO, Park, FindHome or MoveAxis the driver started is still under way. A GOTO counts as
+    // goto_under_way_locked() says, so a client that never polls Slewing does not hold a re-sync back for ever.
     bool driver_motion_active_locked() const {
-        return driver_motion_ != DriverMotion::None || (slew_in_progress_ && !goto_seen_stopped_) ||
-               axis_move_active_primary_ || axis_move_active_secondary_;
+        return driver_motion_ != DriverMotion::None || goto_under_way_locked() || axis_move_active_primary_ ||
+               axis_move_active_secondary_;
     }
+
+    // Under mutex_: the driver's GOTO is under way until a status read shows it stopped past the dispatch window
+    // (goto_seen_stopped_, #2063), and on a goto_refine_active() mount until the poll's settle gate lands it (#3449):
+    // Slewing reads true for that wait and the settle trim measures after it, so a client pulse in it would be undone
+    // by the trim, and the pulse mask would read Slewing false while the GOTO had not landed.
+    bool goto_under_way_locked() const { return slew_in_progress_ && (!goto_seen_stopped_ || goto_refine_active()); }
 
     // Issue #2765: a site write changes the limit maths of a motion under way. Moving is the driver's own motion, a
     // pulse, the post-dispatch Slewing hold, or a status of slewing (2) or meridian flip (4). A status that cannot be
@@ -4695,6 +4744,7 @@ private:
             if (owns_locked(claim)) {
                 slew_in_progress_ = false;
                 clear_slew_hold_locked();
+                reset_landing_sample_locked();
                 last_slew_error_ = std::move(previous_slew_error);
             }
             throw AlpacaException(std::string(failure_prefix) + ": " + e.what(), AlpacaError::DriverException);
@@ -4716,6 +4766,7 @@ private:
         if (!connected_ || ctx.stop_reason() != util::StopReason::None) {
             slew_in_progress_ = false;
             clear_slew_hold_locked();
+            reset_landing_sample_locked();
             return;
         }
         try {
@@ -4723,6 +4774,7 @@ private:
         } catch (const std::exception& e) {
             slew_in_progress_ = false;
             clear_slew_hold_locked();
+            reset_landing_sample_locked();
             if (ctx.stop_reason() == util::StopReason::None) {
                 last_slew_error_ = std::string(label) + " failed: " + e.what();
             }
@@ -4730,6 +4782,7 @@ private:
         } catch (...) {
             slew_in_progress_ = false;
             clear_slew_hold_locked();
+            reset_landing_sample_locked();
             if (ctx.stop_reason() == util::StopReason::None) {
                 last_slew_error_ = std::string(label) + " failed with an unknown error";
             }
@@ -5055,7 +5108,8 @@ private:
     // (refresh_goto_deadline_locked()). Empty when the connect could not read it.
     std::optional<double> max_slew_deg_per_sec_;
     // Issue #2396 (AB-7): the async landing gate (async_goto_landed_locked()), under mutex_. The gate runs for the
-    // GOTO of landing_gate_claim_ (empty: none) while that claim owns its axes, and keeps its last position sample.
+    // GOTO of landing_gate_claim_ (empty: none) while that claim owns its axes. landing_prev_* is the one position
+    // sample the landing gate and the settle gate (#3449) keep (landing_sample_pair_agrees_locked()).
     mutable std::optional<util::MotionClaim> landing_gate_claim_;
     mutable bool landing_prev_valid_ = false;
     mutable double landing_prev_ra_hours_ = 0.0;
@@ -5078,6 +5132,10 @@ private:
     // Issue #2396 (AB-7): the async landing gate's two samples are at least this far apart and agree within this.
     static constexpr std::chrono::milliseconds kLandingSampleGap{500};
     static constexpr double kLandingStableArcsec = 30.0;
+    // Issue #3449: the settle gate's tolerance on a goto_refine_active() mount, per axis (RA as the axis angle the
+    // trim measures). On the HAE29C trace a settled mount's samples 0.5 s apart differed by about 1 arcsec (tracking
+    // jitter), while the final-approach creep moved RA about 12 arcsec in 0.25 s after the status read stopped.
+    static constexpr double kGotoSettleArcsec = 3.0;
     // A first read this close to the target (on the sky, each axis) lands the GOTO at once: the HAE29C settles 11 to
     // 16 arcsec off and the trim works up to 120 arcsec.
     static constexpr double kLandingOnTargetArcsec = 120.0;

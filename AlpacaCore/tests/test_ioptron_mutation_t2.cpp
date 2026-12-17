@@ -372,7 +372,9 @@ TEST_CASE("iOptron telescope - PulseGuide with no status in the frame yet is not
     driver->set_connected(false);
 }
 
-TEST_CASE("iOptron telescope - a client pulse after a GOTO that landed unpolled sends no settle trim",
+// #3449: a HAE29C GOTO lands only through the poll's settle wait, so a status the pulse reads itself no longer
+// ends it; once the poll has trimmed and landed it, the client's pulse goes out with no settle trim after it.
+TEST_CASE("iOptron telescope - a HAE29C pulse is refused until the poll lands an unpolled GOTO, then sends no trim",
           "[ioptron][telescope][unit][fake][pulseguide][mutation]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(300));  // a hang fails, not stalls
     FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/12.0);
@@ -383,14 +385,20 @@ TEST_CASE("iOptron telescope - a client pulse after a GOTO that landed unpolled 
 
     driver->slew_to_coordinates_async(13.0, 20.0);
     REQUIRE(wait_for_goto_dispatch(mount));
-    advance_polling(clock, 6s);                       // past the GOTO's window, no poll
-    driver->pulse_guide(3, 2704);                     // its own status read sees the GOTO stopped
-    mount.set_position(13.0 + 12.0 / 54000.0, 20.0);  // the fake's pulse closed the error; the settle error stands
-    const int pulses = pulse_commands(mount);
-    io::poll_state_now_for_testing(*driver);
-    CHECK(pulse_commands(mount) == pulses);
+    advance_polling(clock, 6s);  // past the GOTO's window, no poll: the settle wait has not run
+    const int unpolled = pulse_commands(mount);
+    require_alpaca_error([&] { driver->pulse_guide(3, 2704); }, AlpacaError::InvalidOperation);
+    CHECK(pulse_commands(mount) == unpolled);
+
+    // The settle pair, the trim and its hold, then the settle pair again: the poll lands the GOTO.
     io::set_state_poll_paused_for_testing(*driver, false);
-    driver->abort_slew();
+    advance_polling(clock, 20s);
+    REQUIRE_FALSE(driver->get_slewing());
+    const int landed = pulse_commands(mount);
+    driver->pulse_guide(3, 2704);
+    CHECK(pulse_commands(mount) == landed + 1);
+    advance_polling(clock, 5s);
+    CHECK(pulse_commands(mount) == landed + 1);
     driver->set_connected(false);
 }
 

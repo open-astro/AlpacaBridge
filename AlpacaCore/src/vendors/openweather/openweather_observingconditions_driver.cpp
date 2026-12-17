@@ -70,6 +70,8 @@ bool is_ascom_sensor_name(const std::string& normalized) {
 
 // The body of the first object value of "key" (between its braces). The first occurrence of a key need not hold an
 // object: "weather":[{"main":"Clouds"}] comes before "main":{...}, so a key whose value is not an object is skipped.
+// A brace inside a string does not count (#3483, the WeeWX parser's sibling), and a string that never closes is a
+// cut-off reply.
 std::optional<std::string_view> object_block(std::string_view payload, std::string_view key) {
     const std::string target = "\"" + std::string(key) + "\"";
     for (auto key_pos = payload.find(target); key_pos != std::string_view::npos;
@@ -82,8 +84,17 @@ std::optional<std::string_view> object_block(std::string_view payload, std::stri
             continue;
         }
         int depth = 0;
+        bool in_string = false;
         for (auto j = i; j < payload.size(); ++j) {
-            if (payload[j] == '{') {
+            if (in_string) {
+                if (payload[j] == '\\') {
+                    ++j;  // the escaped character
+                } else if (payload[j] == '"') {
+                    in_string = false;
+                }
+            } else if (payload[j] == '"') {
+                in_string = true;
+            } else if (payload[j] == '{') {
                 ++depth;
             } else if (payload[j] == '}' && --depth == 0) {
                 return payload.substr(i + 1, j - i - 1);

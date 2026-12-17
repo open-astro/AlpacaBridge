@@ -324,6 +324,20 @@ TEMPLATE_TEST_CASE("PrimaLuceLab unit driver - A lost link stamps its loss time 
     }
 }
 
+// #3465: one Connect relinks a lost unit, so the lost-link error asks for that, not a Disconnect first.
+TEMPLATE_TEST_CASE("PrimaLuceLab unit driver - A lost link asks the client to Connect again once the unit is back",
+                   "[primalucelab][covercalibrator][fake][link-lost]", Alto, Giotto) {
+    Rig<TestType> rig;
+    REQUIRE(rig.connect());
+    rig.fake.unplug();
+    rig.clock.advance(kPeriod);
+    REQUIRE(rig.clock.wait_for_woken_settled(kBound));
+    REQUIRE_FALSE(rig.driver->get_connected());
+    const auto why = alpaca_error_message([&] { (void)rig.driver->get_max_brightness(); }, AlpacaError::NotConnected);
+    CHECK(contains(why, std::string("Connect again once the ") + TestType::kNoun + " is back"));
+    CHECK_FALSE(contains(why, "set Connected false then true"));
+}
+
 // Falsified by: primalucelab_unit.cpp UnitLink::connect() taking a unit whose MODNAME is not its model.
 TEMPLATE_TEST_CASE("PrimaLuceLab unit driver - A port without the unit refuses the connect",
                    "[primalucelab][covercalibrator][fake]", Alto, Giotto) {

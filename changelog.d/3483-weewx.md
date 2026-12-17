@@ -1,0 +1,4 @@
+### Fixed
+
+- **WeeWX: each reading comes only from its own field** (WeeWX ObservingConditions, issue #3483). A feed whose `dateTime` was a bare number placed before the sensors took the next sensor's value as its time, so TimeSinceLastUpdate read about 57 years, and a station clock running ahead never fell back to the fetch time. A sensor with no value (`null`, a bare number, or an object with no `"value"`) took the next sensor's reading. Now a sensor reads only the `"value"` of its own object and is unset otherwise; `dateTime` may also be a bare number. Keys of the same name inside a nested object are no longer mistaken for the field. This is an old fault, not new in 7.0.
+- **OpenWeather: a brace inside a text value no longer ends the object it is in** (OpenWeather ObservingConditions, issue #3483).
