@@ -277,9 +277,9 @@ std::optional<int> tracking_rate_for_hz(double hz) {
 
 // Standard spherical-trig horizontal-to-equatorial transform (azimuth
 // measured from North through East). Used to implement SlewToAltAz/
-// SlewToAltAzAsync via an ordinary equatorial slew — OnStep/LX200 has no
-// native Alt/Az goto command — mirroring the approach other equatorial-only
-// drivers in this project use for the same capability.
+// SlewToAltAzAsync via an ordinary equatorial slew. OnStepX has a native
+// Alt/Az GOTO (:Sz/:Sa, then :MA#, Goto.command.cpp); the conversion keeps one
+// GOTO path, with its watch, landing judgment and tracking restore.
 void alt_az_to_ra_dec(double alt_deg, double az_deg, double lat_deg, double lst_hours, double& ra_hours_out,
                       double& dec_deg_out) {
     const double lat_rad = lat_deg * std::numbers::pi / 180.0;
@@ -981,6 +981,7 @@ public:
             slew_hold_.clear();
             clear_pulse_guides_locked();
             tracking_before_slew_ = false;
+            untrack_after_slew_ = false;
             status_read_since_move_ = false;
             begin_motion_command_locked();  // no stored motion failure or stop check outlives a session (#2406)
             if (relink_stops_sent) {        // checked and sent again, as AbortSlew's (#3348)
@@ -1434,8 +1435,15 @@ public:
         // Write-through (decision 0010): the next Tracking read sees it before the next poll.
         write_status_locked([tracking](MountStatus& status) { status.is_tracking = tracking; });
         // The client has said what it wants; a pending GOTO restore must not
-        // override it when the slew ends (#1230).
+        // override it when the slew ends (#1230), nor the stop an untracked one owes.
         tracking_before_slew_ = false;
+        untrack_after_slew_ = false;
+        // A GOTO running now holds its target's hour angle while untracked and its RA while tracked, so after this
+        // write its end lies between the two: its landing is not judged, and its GOTO bound still runs.
+        // Clearing goto_seen_slewing_ too: judge_landing_locked() returns early without a target, so it would stay
+        // set after the mount stops; goto_running_ still covers a GOTO that runs.
+        goto_target_.reset();
+        goto_seen_slewing_ = false;
     }
 
     double get_focal_length() const override {
@@ -2412,7 +2420,7 @@ public:
         // slew. Decide now instead of at a later slew end the driver may never
         // see (#1230). Only an aborted GOTO costs the extra :GU#. A latched
         // fault gives the restore up without asking (the call refuses below).
-        if (tracking_before_slew_) {
+        if (tracking_before_slew_ || untrack_after_slew_) {
             try {
                 if (link_faulted()) {
                     throw AlpacaException("faulted", AlpacaError::DriverException);
@@ -2434,11 +2442,13 @@ public:
                 finish_slew_tracking_from_frame_locked();
             } catch (const AlpacaException& ex) {
                 tracking_before_slew_ = false;  // status unknown: never restart blind
+                untrack_after_slew_ = false;
                 if (ex.error_code() == AlpacaError::NotConnected) {
                     throw;  // the link is gone: reported, not swallowed (#1783)
                 }
             } catch (...) {
                 tracking_before_slew_ = false;
+                untrack_after_slew_ = false;
             }
         }
         // The stops went out, but a silent mount may not have heard them
@@ -3180,6 +3190,7 @@ private:
         clear_pulse_guides_locked();  // AbortSlew's stops end every guide, a pulse guide included
         slew_hold_.clear();
         tracking_before_slew_ = false;
+        untrack_after_slew_ = false;
         return true;
     }
 
@@ -3332,6 +3343,7 @@ private:
     // The mount took the park or home: it now moves to it with tracking off.
     void finish_park_or_home_locked(bool home) {
         tracking_before_slew_ = false;  // never restart tracking afterwards (#1218)
+        untrack_after_slew_ = false;    // the park or home ends with tracking off itself
         if (slew_claim_) {
             slew_claim_->taken = true;  // #2522: held until a status shows the park or home ended
         }
@@ -4341,6 +4353,7 @@ private:
         goto_deadline_ = clock_.now() + goto_bound_taken_;
         clear_manual_motion_locked();
         tracking_before_slew_ = frame_status_locked().is_tracking;
+        untrack_after_slew_ = !tracking_before_slew_;
         watch_motion_locked(MotionKind::Slew, context);  // #2296: before the write-through, from the status read
         slew_claim_->taken = true;                       // #2522: held until a status shows the GOTO ended
         // Write-through (decision 0010): Slewing reads true past the grace until a poll sampled after the GOTO
@@ -4413,32 +4426,53 @@ private:
     // mount off home (#1218). Every caller holds the operation lock, so no
     // command lands between the status read and the restore.
     //
-    // A restore that fails is logged and given up, except a lost link, which
-    // is reported (NotConnected): it is no longer swallowed (#1783).
-    // `tracking_now` is what that read says; true is returned when the restore went out, and the caller writes
-    // it through (the poll into the frame it is about to publish, which a write would drop).
-    bool finish_slew_tracking_locked(bool tracking_now) const {
+    // The reverse uses and clears untrack_after_slew_: a slew that started with
+    // tracking off and ends with it on gets :ST0#. OnStepX turns tracking on
+    // for the first GOTO after a boot or a home reset (Goto.cpp, firstGoto),
+    // and an Alt/Az slew is always sent with tracking off (#1377), so without
+    // it the mount would track away from the Alt/Az it was sent to. That flag
+    // outlives a stop code and a far miss, which clear the restore: stopping
+    // tracking is safe past a limit, and the :Q# of a far miss leaves it on.
+    //
+    // A restore or stop that fails is logged and given up, except a lost link,
+    // which is reported (NotConnected): it is no longer swallowed (#1783).
+    // `tracking_now` is what that read says; the tracking state the driver sent is returned (nullopt when it sent
+    // nothing, or the mount refused the stop), and the caller writes it through (the poll into the frame it is about
+    // to publish, which a write would drop).
+    std::optional<bool> finish_slew_tracking_locked(bool tracking_now) const {
         const bool restore_tracking = tracking_before_slew_ && !tracking_now;
+        const bool stop_tracking = untrack_after_slew_ && tracking_now;
         tracking_before_slew_ = false;
-        if (!restore_tracking) {
-            return false;
+        untrack_after_slew_ = false;
+        if (!restore_tracking && !stop_tracking) {
+            return std::nullopt;
         }
         try {
-            wire().start_tracking(onstepx_);
+            if (restore_tracking) {
+                wire().start_tracking(onstepx_);
+                return true;
+            }
+            if (!wire().set_tracking_checked(false, onstepx_)) {
+                ALPACA_LOG_WARN("OnStep", "Tracking stop after the GOTO (the firmware turned tracking on): refused");
+                return std::nullopt;
+            }
+            ALPACA_LOG_INFO("OnStep",
+                            "Tracking stopped after a GOTO sent with tracking off (the firmware turned it on)");
+            return false;
         } catch (const std::exception& ex) {
             if (is_link_lost(ex)) {
                 throw;
             }
-            ALPACA_LOG_WARN("OnStep", std::string("Tracking restore after the GOTO failed: ") + ex.what());
-            return false;
+            ALPACA_LOG_WARN("OnStep", std::string(restore_tracking ? "Tracking restore" : "Tracking stop") +
+                                          " after the GOTO failed: " + ex.what());
+            return std::nullopt;
         }
-        return true;
     }
 
     // finish_slew_tracking_locked() on the frame's status, written through.
     void finish_slew_tracking_from_frame_locked() const {
-        if (finish_slew_tracking_locked(frame_status_locked().is_tracking)) {
-            write_status_locked([](MountStatus& status) { status.is_tracking = true; });
+        if (const auto tracking = finish_slew_tracking_locked(frame_status_locked().is_tracking)) {
+            write_status_locked([on = *tracking](MountStatus& status) { status.is_tracking = on; });
         }
     }
 
@@ -4491,7 +4525,8 @@ private:
             throw AlpacaException(bound_error_, AlpacaError::DriverException);
         }
         // Decide the restore here; the status was just read (#1230). A slew the mount stopped owes none (#2296), and
-        // one the driver stopped for a far miss gave it up (#2406).
+        // one the driver stopped for a far miss gave it up (#2406). The tracking stop such a slew still owes (it
+        // threw above) goes out on the next poll tick's frame.
         finish_slew_tracking_from_frame_locked();
         if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
             lock.unlock();
@@ -4922,11 +4957,12 @@ private:
         slew_hold_.clear();  // landed: a frame with no GOTO (decision 0022 rules 2, 3)
         goto_running_ = false;
         judge_landing_locked(frame);  // a far miss stops the mount and gives up the restore (#2406)
-        if (!tracking_before_slew_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] || park_home_request_) {
+        if ((!tracking_before_slew_ && !untrack_after_slew_) || manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
+            park_home_request_) {
             return;
         }
-        if (finish_slew_tracking_locked(frame.status.is_tracking)) {
-            frame.status.is_tracking = true;
+        if (const auto tracking = finish_slew_tracking_locked(frame.status.is_tracking)) {
+            frame.status.is_tracking = *tracking;
         }
     }
 
@@ -4965,7 +5001,9 @@ private:
     // angle, not its RA, so its target RA is advanced by the sidereal time from the :MS# to the frame's sample, as
     // watched_goto_landed_locked() does; otherwise a slew longer than about 40 s reads as a far miss. A frame that
     // shows tracking keeps the RA: OnStepX turns tracking on for the first GOTO after a boot or a home reset
-    // (Goto.cpp, firstGoto), and that GOTO lands on its RA.
+    // (Goto.cpp, firstGoto), and that GOTO lands on its RA; the driver stops that tracking afterwards
+    // (finish_slew_tracking_locked()), so this frame is judged first. A Tracking write during the GOTO leaves it
+    // unjudged (set_tracking()).
     // TODO(#2406): check on a rig that :GU# shows no GOTO only once both axes have stopped.
     void judge_landing_locked(const PolledFrame& frame) const {
         if (!goto_target_ || !goto_seen_slewing_ || frame.status.is_slewing || !frame.equatorial_known) {
@@ -5554,6 +5592,9 @@ private:
     mutable bool status_read_since_move_ = false;
     // Set only by a coordinate slew; consumed when that slew completes (#1218).
     mutable bool tracking_before_slew_ = false;
+    // The same slew started with tracking off: if it ends with tracking on, the driver stops it
+    // (finish_slew_tracking_locked()). Cleared with tracking_before_slew_ except by a stop code and a far miss.
+    mutable bool untrack_after_slew_ = false;
     // #2406: the bound (goto_bound_taken_) from the last GOTO's :MS#; kept after it lands, since the mount may start a
     // GOTO only after a frame that shows none, and cleared at the deadline, by the next motion command, an AbortSlew
     // and a connect. A fail-safe timeout, not a hold window: Slewing's hold stays slew_hold_ (decision 0022 rule 1).

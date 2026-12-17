@@ -412,14 +412,14 @@ std::chrono::system_clock::time_point time_stamp(const alpacacore::TelescopeDriv
     return alpacacore::test::parse_timestamp(text);
 }
 
-// Runs a synchronous SlewToCoordinates on a thread and steps the clock in the slew loop's 250 ms waits until it
+// Runs a synchronous slew call on a thread and steps the clock in the slew loop's 250 ms waits until it
 // returns (the poll is paused, so the slew's wait is the only waiter). Rethrows the slew's exception.
-void synchronous_slew(Rig& rig, double ra, double dec) {
+void synchronous_call(Rig& rig, const std::function<void()>& call) {
     std::exception_ptr error;
     std::atomic<bool> done{false};
     std::thread slew([&] {
         try {
-            rig.driver->slew_to_coordinates(ra, dec);
+            call();
         } catch (...) {
             error = std::current_exception();
         }
@@ -435,6 +435,10 @@ void synchronous_slew(Rig& rig, double ra, double dec) {
     slew.join();
     REQUIRE(done.load());
     if (error) std::rethrow_exception(error);
+}
+
+void synchronous_slew(Rig& rig, double ra, double dec) {
+    synchronous_call(rig, [&] { rig.driver->slew_to_coordinates(ra, dec); });
 }
 
 }  // namespace
@@ -3871,6 +3875,105 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
         run_and_end("pEW180#", "NpEW187#", 0.0, 360);
         CHECK_NOTHROW(rig.driver->get_slewing());
         CHECK(rig.mount->count(":Q#") == 0);
+    }
+}
+
+// OnStepX turns tracking on for the first GOTO after a boot or a home reset (Goto.cpp, firstGoto), but an Alt/Az slew
+// is sent with Tracking off (ITelescopeV4), so the mount would track away from the Alt/Az it was sent to. A slew that
+// started untracked and ended tracked gets :ST0#, once; one that ended untracked gets none; a client Tracking write
+// during it owns the state and leaves its landing unjudged; and a tracked equatorial slew keeps the #1230 restore.
+// Falsified by: dispatch_goto_locked() not setting untrack_after_slew_ (a, e, f: no :ST0#);
+// finish_slew_tracking_locked() sending :ST0# without the end frame showing tracking (b), or without clearing the flag
+// (a: a second :ST0# on the next tick); set_tracking() not clearing untrack_after_slew_ (c: a :ST0# after the client's
+// write) or not resetting goto_target_ (c: a far miss :Q#) or not clearing goto_seen_slewing_ (c: SiteLatitude refused
+// after the GOTO); finish_slew_tracking_locked() sending :ST0# for a tracked slew, or not sending :Te# (d); the
+// synchronous wait not calling finish_slew_tracking_from_frame_locked() (e); abort_slew()'s restore block not running
+// for untrack_after_slew_ (f).
+TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stopped",
+          "[onstep][telescope][snapshot][goto-safety]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "nNpEW180#");  // Tracking off
+    rig.mount->clear_log();
+    SECTION("an Alt/Az slew whose end frame shows tracking gets :ST0# once") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");  // OnStepX turned tracking on with the GOTO
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra, dec);
+        show(rig, "NpEW180#");  // ended on its RA, tracking
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+        CHECK(rig.mount->count(":Q#") == 0);
+        elapse(rig, seconds(1));  // the fake keeps showing tracking, as a mount that ignored the stop would
+        CHECK(rig.mount->count(":ST0#") == 1);  // once
+    }
+    SECTION("an Alt/Az slew whose end frame shows tracking off gets none") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "npEW180#");
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra, dec);
+        show(rig, "nNpEW180#");
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 0);
+        CHECK_FALSE(rig.driver->get_tracking());
+    }
+    SECTION("a Tracking write during the GOTO: no :ST0# at its end, and a far end is not a far miss") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "npEW180#");
+        rig.driver->set_tracking(true);
+        rig.mount->clear_log();
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);  // 7.5 degrees from the target: a far miss otherwise
+        show(rig, "NpEW180#");
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 0);
+        CHECK(rig.mount->count(":Q#") == 0);
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.driver->get_tracking());
+        CHECK_NOTHROW(rig.driver->set_site_latitude(12.5));  // the landed GOTO no longer counts as running
+    }
+    SECTION("a tracked equatorial slew that ends untracked gets the #1230 restore, not :ST0#") {
+        show(rig, "NpEW180#");  // tracking
+        rig.driver->slew_to_coordinates_async(12.0, 45.0);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        show(rig, "nNpEW180#");  // ended with tracking off
+        CHECK(rig.mount->count(":Te#") == 1);
+        CHECK(rig.mount->count(":ST0#") == 0);
+        CHECK(rig.driver->get_tracking());
+    }
+    SECTION("a synchronous SlewToAltAz returns with :ST0# sent when the end frame showed tracking") {
+        std::atomic<int> reads_after_goto{-1};  // -1: the :MS# has not gone out
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":MS", 0) == 0) {
+                reads_after_goto = 0;
+                double ra = 0.0;
+                double dec = 0.0;
+                {
+                    std::lock_guard<std::mutex> lock(rig.mount->mutex);
+                    ra = rig.mount->target_ra;
+                    dec = rig.mount->target_dec;
+                }
+                rig.mount->set_position(ra, dec);  // lands on the target, tracking
+            } else if (chunk.rfind(":GU", 0) == 0 && reads_after_goto.load() >= 0) {
+                rig.mount->set_status(reads_after_goto.fetch_add(1) == 0 ? "pEW180#" : "NpEW180#");
+            }
+        });
+        REQUIRE_NOTHROW(synchronous_call(rig, [&] { rig.driver->slew_to_alt_az(40.0, 0.0); }));
+        rig.mount->set_on_command(nullptr);
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("AbortSlew of an untracked GOTO the firmware tracked sends :ST0#") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        show(rig, "pEW180#");  // tracking came on with the GOTO
+        rig.driver->abort_slew();
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
     }
 }
 
