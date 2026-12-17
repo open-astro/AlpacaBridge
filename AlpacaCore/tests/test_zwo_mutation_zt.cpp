@@ -802,7 +802,9 @@ TEST_CASE("ZWO telescope - a drain that has emptied its queue lets the next puls
     for (int i = 0; i < 8; ++i) rig.tick(250ms);  // the step, its reconciliation and the 500 ms hold
     REQUIRE_FALSE(rig.driver->get_is_pulse_guiding());
     rig.driver->pulse_guide(0, 100);
-    CHECK(rig.mount.wait_for_count(":Mg", 2, kReal));
+    // The reconciliation is a real exchange, so on a busy host the first drain can start its hold only after those
+    // ticks. This pulse then waits for that hold, which needs the clock to move on.
+    CHECK(rig.clock.drain_until([&] { return rig.mount.count(":Mg") >= 2; }, 250ms, kReal));
 }
 
 // A ConformU-mode mount moves on ":Mg" on the task clock, so the pulse's reconciliation reads where it went.
