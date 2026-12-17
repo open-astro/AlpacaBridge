@@ -2318,7 +2318,7 @@ TEST_CASE("Gemini PDH Switch Driver - A Disconnect recorded against a reconnect 
         });
     });
     driver->connect();
-    REQUIRE(driver->get_connecting());
+    REQUIRE(held.wait_entered());  // the injected spawn runs the task, not the base's own thread
     driver->set_connected(false);
     CHECK(driver->get_link_fault().empty());
     held.release();

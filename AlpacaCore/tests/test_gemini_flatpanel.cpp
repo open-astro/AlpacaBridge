@@ -22,11 +22,13 @@
 #include <alpacacore/version.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <termios.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -1701,6 +1703,73 @@ TEST_CASE("Gemini flat panel wrapper - a cover exchange restores the ordinary re
     CHECK_THROWS_AS(wrapper.get_motorized_status(), gemini::FlatPanelReplyTimeout);
 }
 
+// Falsified by: gemini_flatpanel_protocol_wrapper.cpp cover_command() setting cover_timeout_ms_ to 42 instead of
+// the override; set_gemini_flatpanel_cover_timeout_for_testing() storing 42 instead of its argument.
+TEST_CASE("Gemini flat panel wrapper - a cover move waits for the configured cover deadline",
+          "[gemini][flatpanel][unit][fake]") {
+    const ShortCoverTimeout restore_default;
+    gemini::set_gemini_flatpanel_cover_timeout_for_testing(milliseconds(5000));
+    alpacacore::test::FakeGeminiFlatPanel fake(alpacacore::test::GeminiPanelFirmware::Pro);
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(panel_config(fake.slave_path(), gemini::FlatPanelModel::Pro)) == "107");
+    fake.set_reply_delay(">O#", milliseconds(300));
+    REQUIRE_NOTHROW(wrapper.open_cover());
+}
+
+namespace {
+
+// Every watched serial node reads as removed while this lives; the pty itself stays usable.
+struct NodesGone {
+    alpacacore::util::NodeStatFn previous =
+        alpacacore::util::node_stat_syscall_for_testing().exchange([](const char*, struct stat*) -> int {
+            errno = ENOENT;
+            return -1;
+        });
+    NodesGone() = default;
+    NodesGone(const NodesGone&) = delete;
+    NodesGone& operator=(const NodesGone&) = delete;
+    ~NodesGone() { alpacacore::util::node_stat_syscall_for_testing().store(previous); }
+};
+
+}  // namespace
+
+// Falsified by: gemini_flatpanel_protocol_wrapper.cpp fail_link_locked() or lose_unplugged_link() without
+// disconnect_locked()
+TEST_CASE("Gemini flat panel wrapper - the call that finds a lost link releases the port",
+          "[gemini][flatpanel][unit][fake][link-lost]") {
+    alpacacore::test::FakeGeminiFlatPanel fake;
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(panel_config(fake.slave_path(), gemini::FlatPanelModel::Pro)) == "107");
+    SECTION("a command meets the dead port") {
+        fake.unplug();
+        CHECK(error_of([&] { wrapper.light_on(); }).first == alpacacore::AlpacaError::NotConnected);
+        CHECK_FALSE(wrapper.is_connected());
+    }
+    SECTION("link_alive() finds the node gone") {
+        const NodesGone gone;
+        CHECK_FALSE(wrapper.link_alive());
+        CHECK_FALSE(wrapper.is_connected());
+    }
+}
+
+// Falsified by: gemini_flatpanel_protocol_wrapper.cpp release_lost_port() dropping the lock.owns_lock() test
+TEST_CASE("Gemini flat panel wrapper - link_alive() leaves the port to a running exchange",
+          "[gemini][flatpanel][unit][fake][link-lost]") {
+    alpacacore::test::FakeGeminiFlatPanel fake;
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(panel_config(fake.slave_path(), gemini::FlatPanelModel::Pro)) == "107");
+    fake.set_reply_delay(">J#", milliseconds(500));  // the exchange holds the port
+    auto exchange =
+        std::async(std::launch::async, [&] { return error_of([&] { (void)wrapper.get_brightness(); }).first; });
+    REQUIRE(slot_wait_until([&] { return fake.count(">J#") == 1; }, milliseconds(3000)));
+    const NodesGone gone;
+    CHECK_FALSE(wrapper.link_alive());  // latches the loss
+    CHECK_FALSE(wrapper.link_alive());  // and the next getter sees it latched
+    CHECK(exchange.get() == 0);         // neither closed the port under the read
+    CHECK_FALSE(wrapper.link_alive());  // the port is free now
+    CHECK_FALSE(wrapper.is_connected());
+}
+
 TEST_CASE("Gemini flat panel wrapper - the reply cap includes the terminator", "[gemini][flatpanel][unit][fake]") {
     alpacacore::test::FakeGeminiFlatPanel fake(alpacacore::test::GeminiPanelFirmware::Lite);
     gemini::GeminiFlatPanelProtocolWrapper wrapper;
@@ -2766,7 +2835,7 @@ void require_recorded_disconnect_ends_fault(alpacacore::CoverCalibratorDriver& d
         });
     });
     driver.connect();
-    REQUIRE(driver.get_connecting());
+    REQUIRE(held.wait_entered());  // the injected spawn runs the task, not the base's own thread
     driver.set_connected(false);
     CHECK(driver.get_link_fault().empty());
     held.release();
