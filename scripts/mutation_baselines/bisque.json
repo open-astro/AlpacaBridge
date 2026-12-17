@@ -232,6 +232,22 @@
     "reason": "Comparing a shorter reply with the 21-char prefix can never be equal, so the code throws the same 'TheSkyX error' as before."
   },
   {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
+    "at": 515,
+    "mutator": "cxx_ge_to_gt",
+    "line": "if (socket_fd_ >= 0) {",
+    "classification": "equivalent",
+    "reason": "Differs only for a socket on descriptor 0, which socket() cannot return while stdin is open."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/bisque/bisque_protocol_wrapper.cpp",
+    "at": 517,
+    "mutator": "cxx_assign_const",
+    "line": "socket_fd_ = -1;",
+    "classification": "equivalent",
+    "reason": "Every use tests the descriptor with < 0 or >= 0, so another negative value reads the same as -1."
+  },
+  {
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 154,
     "mutator": "cxx_init_const",
@@ -875,7 +891,7 @@
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 2307,
     "mutator": "cxx_remove_void_call",
-    "line": "arm_slew_stop_locked(kFailedStopRetry, reason);",
+    "line": "arm_slew_stop_locked(kFailedStopRetry, reason, of);",
     "classification": "misreport",
     "reason": "Covered by 'Bisque async slew - a bound stop that is not verified is retried 10 s later, not on every tick' (3 then 6 Aborts). Temporary-destructor artifact."
   },
@@ -899,7 +915,7 @@
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 2356,
     "mutator": "cxx_remove_void_call",
-    "line": "fail_slew_stop_start(window, session, e.what());",
+    "line": "fail_slew_stop_start(window, of, session, e.what());",
     "classification": "misreport",
     "reason": "Covered by 'Bisque slew - an unconfirmed slew whose stop cannot start sends Abort once and Slewing raises it'. e.what() builds a std::string temporary, so the mutant is a destructor artifact."
   },
@@ -907,7 +923,7 @@
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 2400,
     "mutator": "cxx_remove_void_call",
-    "line": "stop_at_deadline(ctx, owns_locked, reason, [this] { slewing_cached_ = false; }, window, true);",
+    "line": "stop_at_deadline(ctx, of, owns_locked, reason, [this] { slewing_cached_ = false; }, window, true);",
     "classification": "misreport",
     "reason": "Covered by 'Bisque async slew - a slew still in flight 300 s after its start is stopped'. The lambda becomes a std::function temporary, so the mutant is a destructor artifact."
   },
@@ -931,7 +947,7 @@
     "file": "AlpacaCore/src/vendors/bisque/bisque_telescope_driver.cpp",
     "at": 2523,
     "mutator": "cxx_remove_void_call",
-    "line": "stop_at_deadline(ctx, owns,",
+    "line": "stop_at_deadline(ctx, Motion::Home, owns,",
     "classification": "misreport",
     "reason": "Covered by 'Bisque FindHome - a home still running at 299 s is left alone, and the 300 s home-search bound stops it'. The string and lambda temporaries give a destructor artifact."
   },
