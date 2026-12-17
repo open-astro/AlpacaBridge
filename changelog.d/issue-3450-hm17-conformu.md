@@ -1,0 +1,3 @@
+### Changed (docs)
+
+- **TeSeek HM-17 7.0 validation** (issue #3450). New ConformU 4.6.0-rc.1 reports for the HM-17 (OnStepX) over USB and over Wi-Fi, on the 7.0 code on Linux arm64 (0 errors, 0 issues, 0 timing issues), replace the earlier USB report and add the first Wi-Fi report on this branch. The 7.0 hardware checks for OnStep also passed on the same build: SideOfPier and the meridian flip, tracking rates and read-only rate offsets, GoTo, Park and FindHome stopped at a limit, the raw motion command gate, PulseGuide refusals while the mount moves, and two telescopes on two controllers. Site and clock values in both reports are redacted.
