@@ -167,7 +167,7 @@ public:
             if (step == Step::Abort) REQUIRE_FALSE(moving(after));
             const bool relinked = step == Step::Reconnect || fault == Fault::Drop;
             if (before.parked && step != Step::Unpark && !(relinked && connect_unparks())) REQUIRE(after.parked);
-            if (!failed_stop_ || !at_park_raises_stop_error()) REQUIRE(driver().get_at_park() == after.parked);
+            REQUIRE(driver().get_at_park() == after.parked);
             if (after.parked) {
                 REQUIRE_FALSE(moving(after));
                 REQUIRE_FALSE(after.tracking);
@@ -199,8 +199,6 @@ protected:
 
     /// Whether AbortSlew finds out when the mount in `s` misses its stops.
     virtual bool checks_stop(const State& s) const { return s.axis_moving[0] || s.axis_moving[1]; }
-    virtual bool at_park_raises_stop_error() const { return false; }
-    virtual bool park_keeps_jog() const { return false; }
     /// The mount has no parked state to read back, so each Connect starts
     /// unparked.
     virtual bool connect_unparks() const { return false; }
@@ -259,7 +257,6 @@ private:
         }
         std::erase_if(allowed, [&](Step step) {
             return (step == Step::IgnoreStop && !checks_stop(s)) ||
-                   (step == Step::Park && slewing(s) && park_keeps_jog()) ||
                    (step == Step::GoTo && !driver().get_can_slew_async()) ||
                    (step == Step::Jog && !(driver().get_can_move_axis(0) && driver().get_can_move_axis(1))) ||
                    (step == Step::Pulse && !driver().get_can_pulse_guide()) ||
@@ -401,10 +398,6 @@ inline MountSequence::State state_parked_at_pole(const FakeMountMotionModel& mod
 struct MountTraits {
     double jog_rate = 1.0;         // degrees per second, one AxisRates accepts
     bool connect_unparks = false;  // no parked state to read back: each Connect starts unparked
-    bool checks_jog_stop = true;   // AbortSlew verifies the stop of a MoveAxis, not only of a slew
-    // Known defects, off once the driver is fixed.
-    bool at_park_raises_stop_error = false;  // #3702: AtPark raises a failed AbortSlew, not only a failed Park
-    bool park_keeps_jog = false;             // #3700: a MoveAxis that a Park ended still counts as running
 };
 
 /// MountSequence against a driver on a FakeTaskClock. Every wait is virtual
@@ -429,10 +422,8 @@ protected:
         if (s.slewing) return true;
         // A fake's Dec axis rests at the pole: a jog that gets there looks like one
         // that took the stop.
-        return traits_.checks_jog_stop && (s.axis_moving[0] || std::abs(s.dec_degrees) < 90 - 20 * traits_.jog_rate);
+        return s.axis_moving[0] || std::abs(s.dec_degrees) < 90 - 20 * traits_.jog_rate;
     }
-    bool at_park_raises_stop_error() const override { return traits_.at_park_raises_stop_error; }
-    bool park_keeps_jog() const override { return traits_.park_keeps_jog; }
     bool connect_unparks() const override { return traits_.connect_unparks; }
     bool reads_idle() override {
         return until([this] { return !driver().get_slewing(); });
