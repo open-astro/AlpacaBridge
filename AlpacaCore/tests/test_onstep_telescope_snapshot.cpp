@@ -3965,6 +3965,31 @@ TEST_CASE("OnStepX rates - an offset read after a TrackingRate write that times 
     rig.mount->set_on_command({});
 }
 
+// A TrackingRate change that zeroes the offsets keeps the zeros it wrote: a read-back that times out cannot bring the
+// old offset back, so the next change has nothing to zero.
+// Falsified by: set_tracking_rate() storing anything but 0.0 after the zeroing write (the next change would send
+// :SXTR/:SXTD again).
+TEST_CASE("OnStepX rates - a TrackingRate change keeps the zeroed offsets when the read-back times out",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxtr = "15.00000000";
+    }
+    connect_rates(rig);
+    REQUIRE(rig.driver->get_right_ascension_rate() == Approx(1.0).margin(1e-6));
+    auto* mount = rig.mount.get();
+    rig.mount->set_on_command([mount](const std::string& c) { mount->mute = c == ":GXTR#"; });
+    REQUIRE_NOTHROW(rig.driver->set_tracking_rate(1));
+    rig.mount->set_on_command({});
+    rig.mount->mute = false;
+    CHECK(rig.mount->count(":SXTR,0.000000#") == 1);
+    rig.mount->clear_log();
+    rig.driver->set_tracking_rate(0);
+    CHECK(rig.mount->count(":SXT") == 0);
+    CHECK(rig.driver->get_right_ascension_rate() == 0.0);
+}
+
 // The rate state the poll reads again when the frame changes (#2214): a read that fails for any reason but a lost link
 // is logged and keeps what was known, and the tick goes on.
 TEST_CASE("OnStepX rates - a poll rate read that fails keeps the rate state", "[onstep][telescope][rates]") {
@@ -4376,6 +4401,23 @@ TEST_CASE("OnStep snapshot - a full tick whose site read loses the link ends the
     CHECK(rig.mount->count(":Gt#") == 1);  // the connect's; the tick's never reached the mount
     CHECK(published.load() == 0);
     CHECK_FALSE(rig.driver->get_connected());
+}
+
+// A site read that loses the link is the lost link, not a failed site read: nothing logs it as one (#1754 logs a
+// read that failed with the link up).
+// Falsified by: ensure_site_info_cached_locked() keeping a NotConnected as a failed read (the WARN would name it).
+TEST_CASE("OnStep snapshot - a connect whose site read loses the link logs no failed site read",
+          "[onstep][telescope][snapshot]") {
+    Rig rig(/*with_site=*/false);
+    LevelCounter failed("Could not read the site");
+    rig.server.hang_up_on(":Gt#");
+    try {
+        rig.driver->set_connected(true);
+    } catch (const alpacacore::AlpacaException&) {  // NOLINT(bugprone-empty-catch): the link loss fails it
+    }
+    CHECK(rig.mount->count(":Gt#") == 0);  // hung up on: the read never reached the mount
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(failed.warn() == 0);
 }
 
 // The tenth tick's pier-side refresh that loses the link ends the tick: no publish (#2179).

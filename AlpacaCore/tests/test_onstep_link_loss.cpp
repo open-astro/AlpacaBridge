@@ -101,6 +101,11 @@ public:
         return ::cfgetospeed(&tty);
     }
 
+    /// Bytes the controller sent before the port was opened (boot output): queued on the slave, unasked.
+    void push_unasked(const std::string& bytes) {
+        REQUIRE(::write(pty_.master_fd(), bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()));
+    }
+
     /// USB unplug: stop answering and close both pty ends, so the slave node
     /// is gone, writes fail with EIO and reads see the hang-up.
     void sever_link() {
@@ -2778,6 +2783,22 @@ TEST_CASE("OnStep auto-detect - a port unplugged during its probe is not listed"
     const auto ports = alpacacore::vendor::onstep::enumerate_onstep_ports(tree.roots(), waits);
     CHECK(ports.empty());
     CHECK(mount.commands().size() == 1);  // the first :GVP#; the retry's never reached the fake
+}
+
+// The probe flushes what the controller sent before the port opened (boot output after the DTR reset), so the
+// :GVP# and :GVN# replies answer their own commands.
+// Falsified by: probe_onstep_port() flushing a descriptor other than the link's (the stale frame answers :GVP#, the
+// retry reads the first :GVP#'s reply and :GVN# reads the second's).
+TEST_CASE("OnStep auto-detect - the probe drops bytes queued before the port opened", "[onstep][serial][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeOnStepSerialMount mount;
+    mount.push_unasked("boot#");
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // let the line discipline queue it
+    tree.add_by_id_link("usb-1a86_USB_Serial-if00-port0", mount.slave_path());
+    const auto ports = alpacacore::vendor::onstep::enumerate_onstep_ports(tree.roots(), kNoResetWait);
+    REQUIRE(ports.size() == 1);
+    CHECK(ports[0].version_string == "10.23a");
+    CHECK(mount.commands() == std::vector<std::string>{":GVP#", ":GVN#"});
 }
 
 TEST_CASE("OnStep auto-detect - the mount index picks a found port, and a scan that finds none refuses",

@@ -86,7 +86,7 @@ class NightlySequences(unittest.TestCase):
             (["GoTo fault=unknown"], "found != std::end(labels)"),
             (["PulseGuide direction=2 fault=late"], "eligible"),
             ([" fault=repeated"], "action.empty()"),
-            (["Reconnect"] * 19, "input.peek()"),
+            (["Reconnect"] * 18 + ["AbortSlew"], "Invalid replay step"),  # a replay runs every step, past 18 too
         ]:
             with self.subTest(steps=steps):
                 rule, _ = sequences.run(binary, "zwo", 2097, steps)

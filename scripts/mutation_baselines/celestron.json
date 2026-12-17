@@ -1265,11 +1265,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
-    "at": 1724,
+    "at": 1720,
     "mutator": "cxx_remove_void_call",
-    "line": "protocol_.goto_axis_slow(CgxAxis::Declination, target.second);",
+    "line": "protocol_.goto_axis_slow(CgxAxis::RightAscension, target.first);",
     "classification": "misreport",
-    "reason": "Clang 18 with Mull 0.39.1 still emits an LLVM invoke of goto_axis_slow in the mutant function. Enabling the reported ID leaves the call in place."
+    "reason": "Removing the RA MC_GOTO_SLOW by hand fails 14 cases, the GOTO arrival and refinement cases on USB and TCP among them. Which of the two goto_axis_slow calls Mull leaves in place depends on the build: the full board build kept the Dec call at :1724 (killed in its own weekly row since), weekly row part-10 keeps this one (run 49766611875): the part-10 Mull build passes the whole suite with the reported ID on."
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
@@ -5051,14 +5051,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3300,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "return lost_locked(slew_claim_) ? util::MotionClaim{} : slew_claim_;",
-    "classification": "skipped-gap",
-    "reason": "needs a failure stop deferred by a busy initiator (Busy), handed on to a newer claim by an initiator whose start was refused (keep_pending_stop_locked), then retried under the old claim; no seam orders those three steps"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 3315,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "return a.axes == b.axes && a.generation == b.generation && a.cancels == b.cancels;",
@@ -5120,26 +5112,10 @@
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 3335,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_cv_.wait(lock, [&] { return !owns() || motion_sends_in_flight_ == 0; });",
-    "classification": "skipped-gap",
-    "reason": "needs two motion sends racing for the send gate; the wrapper's per-link lock still serialises the exchanges, so only their wire order can change, and no seam holds a sender between the gate test and its exchange (the hand removal passes the NexStar cases)"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3335,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "send_cv_.wait(lock, [&] { return !owns() || motion_sends_in_flight_ == 0; });",
     "classification": "skipped-gap",
-    "reason": "needs two motion sends racing for the send gate; the wrapper's per-link lock still serialises the exchanges, so only their wire order can change, and no seam holds a sender between the gate test and its exchange"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
-    "at": 3335,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "send_cv_.wait(lock, [&] { return !owns() || motion_sends_in_flight_ == 0; });",
-    "classification": "skipped-gap",
-    "reason": "needs two motion sends racing for the send gate; the wrapper's per-link lock still serialises the exchanges, so only their wire order can change, and no seam holds a sender between the gate test and its exchange"
+    "reason": "needs a sender superseded while it is parked on the send gate behind another send in flight; with owns() read as true it keeps waiting for that send to drain instead of leaving at once, and returns as superseded either way, so only the time it leaves changes and no seam parks a sender there (the gate's removal and its zr flip are killed)"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",

@@ -6399,3 +6399,28 @@ TEST_CASE("OnStep Telescope Driver - the MoveAxis cap verifies its own axis",
     }
     driver->set_connected(false);
 }
+
+// #3305: a verified cap stop ends the jog on its own axis in the motion owner, so a PulseGuide there is accepted while
+// the other axis jogs on (with both axes stopped, clear_manual_motion_locked() would end it anyway).
+// Falsified by: keep_move_axis_cap_outcome() dropping motion_owner_.cancel_jog(axis) (the pulse would be refused as
+// one on an axis MoveAxis is moving).
+TEST_CASE("OnStep Telescope Driver - a MoveAxis cap stop frees its axis for a pulse while the other axis jogs",
+          "[onstep][telescope][unit][goto-safety][motion-owner]") {
+    MoveAxisFake fake(false);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    fake.start_move(*driver, 0, 1.0);
+    fake.advance(std::chrono::seconds(7));  // the re-send body ends at its first tick: no 'g'
+    fake.start_move(*driver, 1, 1.0);       // axis 1 jogs on past axis 0's cap
+    fake.advance(std::chrono::seconds(7));
+    fake.advance(std::chrono::seconds(46));  // 60 s from the start: axis 0's cap
+    REQUIRE(fake.count(":Qe#") == 1);
+    for (int i = 0; i < 6; ++i) {
+        fake.advance(std::chrono::milliseconds(500));  // the verify's reads
+    }
+    REQUIRE(fake.count(":Qn#") == 0);  // axis 1 still jogs
+    CHECK_NOTHROW(driver->pulse_guide(2, 100));
+    CHECK(fake.count(":Mge") == 1);
+    driver->set_connected(false);
+}

@@ -2055,6 +2055,28 @@ TEST_CASE("Celestron SiderealTime - follows the UTCDate source after a client wr
     driver->set_connected(false);
 }
 
+// DestinationSideOfPier takes the hour angle at the sidereal time of the UTCDate source. The other cases that read it
+// aim at the wall clock's sidereal time, so a constant sidereal time agreed with them for half of every day (weekly
+// Mull run 49766611875, #3672). One RA read 12 hours of UTCDate apart must land on both sides.
+// Falsified by: celestron_telescope_driver.cpp get_destination_side_of_pier() initializing lst_hours to 42.
+TEST_CASE("Celestron DestinationSideOfPier - takes the hour angle at the UTCDate source's sidereal time",
+          "[celestron][telescope][snapshot][utc-offset]") {
+    FakeTaskClock clock;
+    auto st = std::make_shared<SnapshotMount>();
+    alpacacore::test::FakeMountServer server([st](const std::string& c) { return snapshot_reply(*st, c); });
+    REQUIRE(server.ok());
+    auto driver = snapshot_driver(server, clock);
+    REQUIRE(driver->get_connected());
+
+    const auto first = std::chrono::system_clock::now() + std::chrono::hours(1);
+    driver->set_utc_date(first);
+    const double ra = std::fmod(driver->get_sidereal_time() + 3.0, 24.0);  // hour angle -3 h: pier West
+    CHECK(driver->get_destination_side_of_pier(ra, 20.0) == 1);
+    driver->set_utc_date(first + std::chrono::hours(12));  // hour angle about +9 h: pier East
+    CHECK(driver->get_destination_side_of_pier(ra, 20.0) == 0);
+    driver->set_connected(false);
+}
+
 // Decision 0016 rule 1 (#1437): a control-path exchange runs under the link's I/O lock only, never under the
 // driver mutex_ a getter takes. Each case parks one exchange in the fake mount and times the getters meanwhile.
 namespace {
