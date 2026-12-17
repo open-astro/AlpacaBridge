@@ -1,0 +1,8 @@
+### Fixed
+
+- **Celestron NexStar: a Disconnect after a lost link no longer forgets to stop the mount**, AlpacaCore, issue #3738. When the link to the hand controller was lost while the driver had the mount moving (a GoTo, Park or MoveAxis), the next Connect stops it first. A client Disconnect sent before that Connect dropped this record, so the Connect sent no stop and the mount could keep moving. The record now survives a Disconnect over the lost link. A Disconnect over a working link still records nothing. Tested with simulated hand controllers only, not on a real mount.
+- **SynScan: a pulse guide, or a Park or AbortSlew stop that was never confirmed, is now stopped at the next Connect after a lost link**, AlpacaCore, issue #3739. A pulse guide still running when the link was lost was not recorded, so its axis could keep moving at the guide rate after the reconnect. When the hand controller went silent during a Park or an AbortSlew, the driver could not confirm the stop and dropped the motion, so the Connect after the link was declared lost sent no stop either. The next Connect now sends the stops and restores tracking in both cases. If the hand controller answers again before the link is declared lost, nothing is owed. Tested with simulated hand controllers only, not on a real mount.
+
+### Added (tests)
+
+- **Lost link cases for the NexStar and SynScan reconnect stop**, AlpacaCore, issues #3738 and #3739. New cases disconnect over a lost link during a GoTo, a Park and a MoveAxis, lose the link during an RA and a Dec pulse guide, let a silent hand controller fail a Park and an AbortSlew stop, and check that a silence which ends before the link is declared lost leaves no stop owed.
