@@ -301,13 +301,17 @@ TEST_CASE("SynScan wrapper - an expired echo read retries before taking another 
     auto info = handset.info();
     info.response_timeout_ms = 0;
     WrapperSession session(info);
-    // Queue the mismatch and the matching byte together before the echo. A zero-time read can still take queued
-    // bytes, but the budget for reading past the mismatch is already spent. Fail the retry to tell the two apart.
-    handset.set_answer([](const std::string& command) { return command == "V" ? "042A00#X#B#" : ""; });
-    REQUIRE(wrapper.send_command("V", true, 1000) == "042A00");
+    // Queue the mismatch and the matching byte together as the echo goes out (what is there before it is dropped,
+    // #3710). A zero-time read can still take queued bytes, but the budget for reading past the mismatch is already
+    // spent. Fail the retry to tell the two apart.
+    handset.set_answer([](const std::string& command) { return command == "V" ? "042A00#" : ""; });
+    REQUIRE(wrapper.send_command("V", true, 1000) == "042A00");  // the server has the connection: push() reaches it
     int attempts = 0;
-    alpacacore::test::SendFaultGuard<SynScanProtocolWrapper> retry(
-        EHOSTUNREACH, [&](const std::string& command) { return command == "KB" && ++attempts == 2; });
+    alpacacore::test::SendFaultGuard<SynScanProtocolWrapper> retry(EHOSTUNREACH, [&](const std::string& command) {
+        if (command != "KB") return false;
+        if (++attempts == 1) handset.server.push("X#B#");
+        return attempts == 2;
+    });
     retry.arm();
     CHECK_FALSE(wrapper.echo_test());
     CHECK(retry.failed() == 1);

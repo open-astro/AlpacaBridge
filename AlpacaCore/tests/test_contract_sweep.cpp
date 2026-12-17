@@ -5066,6 +5066,8 @@ Tier3Recipe tier3_recipe_celestron_telescope() {
     auto responder = [started](const std::string& chunk) -> std::string {
         if (chunk.empty()) return "0#";
         switch (chunk[0]) {
+            case 'K':  // echo: the check after a reply timeout (#3710)
+                return chunk.substr(1, 1) + "#";
             case 'm':
                 return std::string(1, static_cast<char>(24)) + "#";
             case 'V':
@@ -7421,6 +7423,8 @@ std::string snapshot_celestron_reply(SnapshotNexStar& st, const std::string& chu
     if (chunk.empty()) return "0#";
     if (st.mute.load()) return "";
     switch (chunk[0]) {
+        case 'K':  // echo: the check after a reply timeout (#3710)
+            return chunk.substr(1, 1) + "#";
         case 'm':
             return std::string(1, static_cast<char>(24)) + "#";
         case 'V':

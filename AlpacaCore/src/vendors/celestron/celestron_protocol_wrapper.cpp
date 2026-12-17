@@ -215,6 +215,7 @@ public:
         connection_info_ = info;
         last_connect_error_.clear();
         link_lost_.store(false);
+        reply_overdue_ = false;
         set_fault("");
         // A connect starts with a clear verdict on the link too; a new port opened below brings its own clear one.
         link_.clear_loss();
@@ -286,16 +287,61 @@ public:
             throw AlpacaException("Not connected to Celestron mount");
         }
 
+        int timeout_ms = timeout_ms_override;
+        if (timeout_ms <= 0) {
+            timeout_ms = connection_info_.response_timeout_ms;
+        }
+        discard_input_locked();
+        // A stop goes out at once and reads its own reply; the next other command makes the echo check.
+        if (reply_overdue_ && !util::is_stop_command(command)) {
+            resync_locked(timeout_ms);
+        }
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to Celestron mount");
         }
 
-        int timeout_ms = timeout_ms_override;
-        if (timeout_ms <= 0) {
-            timeout_ms = connection_info_.response_timeout_ms;
+        const bool still_overdue = std::exchange(reply_overdue_, true);  // stays so when the read throws
+        std::string response = read_response(require_hash_terminator, timeout_ms, binary_bytes);
+        reply_overdue_ = still_overdue;  // a stop's answer does not settle an earlier command's
+        return response;
+    }
+
+    // A byte that is already here answers no command still to come: a reply sent twice, or one that came after its
+    // command gave up (#3710). Read errors are left for the exchange itself to report.
+    void discard_input_locked() {
+        if (connection_type_ == ConnectionType::Serial) {
+            (void)::tcflush(link_.fd(), TCIFLUSH);
+            return;
         }
-        return read_response(require_hash_terminator, timeout_ms, binary_bytes);
+        char stale[256];
+        while (::recv(socket_fd_, stale, sizeof(stale), MSG_DONTWAIT) > 0) {
+        }
+    }
+
+    // After a reply timeout the owed reply may still come, and replies carry no command name (#3710). One echo settles
+    // it: what comes before this echo's byte is stale. The byte changes each time, as an earlier echo may be owed too.
+    // No hex position, status or mode reply ends with it; a late binary reply (location, motor position) rarely can.
+    // A silent hand controller throws the timeout of the command that asked, and the next command tries again.
+    void resync_locked(int timeout_ms) {
+        echo_byte_ = echo_byte_ == 'z' ? 'g' : static_cast<char>(echo_byte_ + 1);
+        if (!write_data(std::string{'K', echo_byte_})) {
+            fail_link_if_gone_locked(errno);
+            throw AlpacaException("Failed to send command to Celestron mount");
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (true) {
+            const auto left =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+            if (left.count() <= 0) {
+                throw AlpacaException("Timeout waiting for Celestron response");
+            }
+            const std::string token = read_response(true, static_cast<int>(left.count()));
+            if (!token.empty() && token.back() == echo_byte_) {  // a cut stale reply may stand in front of it
+                reply_overdue_ = false;
+                return;
+            }
+        }
     }
 
     void send_command_blind(const std::string& command) {
@@ -303,6 +349,7 @@ public:
         if (!connected_) {
             throw AlpacaException("Not connected to Celestron mount");
         }
+        discard_input_locked();
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to Celestron mount");
@@ -1281,6 +1328,10 @@ private:
     std::string fault_;
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
+    // The last command's reply never came or came broken: the next command but a stop resynchronises first (#3710).
+    // Cleared by a matched echo and the next connect(). Under mutex_.
+    bool reply_overdue_ = false;
+    char echo_byte_ = 'z';
 
     // The serial port, and the errno verdict on it (util::SerialLink, #2262); this wrapper keeps no serial errno
     // list. It still publishes its own link_lost_ and fault text, which the driver reads: the vendor text ("Celestron

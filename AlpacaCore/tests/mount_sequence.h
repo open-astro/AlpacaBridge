@@ -399,10 +399,6 @@ inline MountSequence::State state_parked_at_pole(const FakeMountMotionModel& mod
 struct MountTraits {
     double jog_rate = 1.0;         // degrees per second, one AxisRates accepts
     bool connect_unparks = false;  // no parked state to read back: each Connect starts unparked
-    // Known defects, off once the driver is fixed.
-    bool relink_forgets_goto = false;        // #3709: a GOTO the link loss ended is not
-                                             // stopped by the reconnect
-    bool keeps_stale_reply = false;          // #3710: a late or repeated reply answers the next command
 };
 
 /// MountSequence against a driver on a FakeTaskClock. Every wait is virtual
@@ -514,15 +510,12 @@ protected:
     void poll() override { step_clock(std::chrono::seconds(2)); }
 
     void inject(Fault fault) override {
-        if (traits_.keeps_stale_reply && (fault == Fault::Late || fault == Fault::Repeated)) fault = Fault::Lost;
         if (fault == Fault::Drop) {
-            const bool was_slewing = state().slewing;
             lose_link();
             REQUIRE(until([this] { return !driver().get_connected(); }));
             REQUIRE_FALSE(driver().get_link_fault().empty());
             require_alpaca_error([this] { (void)driver().get_slewing(); }, AlpacaError::NotConnected);
             connect();
-            if (was_slewing && traits_.relink_forgets_goto) call([this] { driver().abort_slew(); });
             // A reconnect after a loss stops whatever it finds moving.
             REQUIRE(until([this] { return !moving(state()) && !driver().get_slewing(); }));
         } else {

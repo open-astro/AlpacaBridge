@@ -441,15 +441,12 @@ public:
         // Decision 0009 point 4: a lost link is relinked only by the client's Connected=true, which tears the dead
         // session down (slew bodies included) and connects afresh.
         const bool relink = connected && connected_.load() && link_lost();
-        if (connected_.load() && link_lost()) {
+        {
             // #2412 (#2396 AB-9): before the teardown clears the motion flags, on a Connect or a Disconnect over the
             // lost link. A Disconnect over a live link records nothing: the client left the motion on a link it could
             // still command.
             std::lock_guard<std::mutex> lock(mutex_);
-            if (slew_.running() || slewing_by_driver_state_locked()) {
-                relink_stop_.note_link_lost(true);
-                relink_tracking_mode_ = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
-            }
+            note_motion_on_lost_link_locked(motion_under_way_locked());
         }
         if (!connected || relink) {
             // closing_ before the initiator wait: the poll already stops at its next exchange boundary, and a probe
@@ -2030,6 +2027,7 @@ public:
             parked_ = false;
             was_parking = parking_;
             if (was_parking) {
+                const MotionTakenOver taken_over(*this, lock, true);
                 // Unpark during a park wins the race: supersede the park body,
                 // stop the park slew and drop the parking state. A failed stop leaves Slewing at its cached value,
                 // since the park slew may still be running.
@@ -2094,6 +2092,7 @@ public:
         cut_short.emplace(*this, axis);
         check_connected();
         check_not_parked_locked("MoveAxis");
+        const MotionTakenOver taken_over(*this, lock, motion_under_way_locked());
         claim_slew_slot_locked();  // supersedes a slew or park body in flight; it is not joined
         parking_ = false;          // a park body no longer clears it: the claim ended it
         // A moving MoveAxis claims its own axis, which also supersedes a slew or park (they own both); a stop claims
@@ -2256,7 +2255,7 @@ public:
             check_connected();
             check_not_fully_parked_locked("AbortSlew");  // AbortSlew may cancel a park in flight
             // Only a stop of motion is verified (#2412): an AbortSlew with nothing moving stays a plain no-op send.
-            was_moving = slew_.running() || slewing_by_driver_state_locked() || slewing_cached_;
+            was_moving = motion_under_way_locked() || slewing_cached_;
             claim_slew_slot_locked();                    // supersedes the slew or park body; it is not joined
             // A stop claims nothing (#2263). The cancel also ends a synchronous slew's landing nudge at once, so the
             // stops below wait for its stop only.
@@ -2269,6 +2268,7 @@ public:
             // A failed stop below leaves the slew state as it was, but clears the windows of pulses the join cut
             // short: those pulses are over either way.
             const CutShortPulseRelease cut_short(*this, -1);
+            const MotionTakenOver taken_over(*this, lock, was_moving);
             check_connected();
             check_not_fully_parked_locked("AbortSlew");
             // The wrapper serializes transactions, so a GOTO already in flight
@@ -2508,9 +2508,9 @@ private:
     // handshake runs; it is set last, after the first frame is held, so a getter that sees Connected sees identity,
     // site, UTC and a frame (decision 0016 points 3 and 4).
     // #2412 (#2396 AB-9): the motion running when the link dropped is stopped as the first commands after the echo
-    // test, with AbortSlew's stops. Under transition_mutex_ only. A stop that fails closes the port and fails the
-    // Connect, and the record stays for the next one.
-    void send_relink_stops(SynScanProtocolWrapper& protocol) {
+    // test, with AbortSlew's stops, and then the record's `tracking_mode`. Under transition_mutex_ only. A stop that
+    // fails closes the port and fails the Connect, and the record stays for the next one.
+    void send_relink_stops(SynScanProtocolWrapper& protocol, int tracking_mode) {
         // Each stop on its own, as AbortSlew's (#781): one lost command does not skip the others.
         std::string stop_error;
         const auto try_stop = [&stop_error](const std::function<void()>& stop) {
@@ -2526,8 +2526,8 @@ private:
             try_stop([&] { protocol.move_axis_fixed_rate(1, 0); });
             // The RA stop also stops sidereal tracking: the mode the client had asked for goes back, as AbortSlew's,
             // once every stop was answered.
-            if (stop_error.empty() && relink_tracking_mode_ > 0) {
-                try_stop([&] { protocol.set_tracking_mode(relink_tracking_mode_); });
+            if (stop_error.empty() && tracking_mode > 0) {
+                try_stop([&] { protocol.set_tracking_mode(tracking_mode); });
             }
         };
         send_stops();
@@ -2557,7 +2557,10 @@ private:
                 "take: " +
                 stop_error);
         }
-        relink_stop_.stop_sent();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            relink_stop_.stop_sent();
+        }
         ALPACA_LOG_WARN("SynScan", "Reconnected over a lost link with motion running; sent the stops");
     }
 
@@ -2603,8 +2606,15 @@ private:
                                               " - check that the cable is on the handset's PC port, the handset is "
                                               "powered and past its start-up prompts, and the baud rate is 9600");
                 }
-                if (relink_stop_.stop_owed()) {
-                    send_relink_stops(protocol);
+                bool stop_owed = false;
+                int tracking_mode = 0;
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    stop_owed = relink_stop_.stop_owed();
+                    tracking_mode = relink_tracking_mode_;
+                }
+                if (stop_owed) {
+                    send_relink_stops(protocol, tracking_mode);
                 }
             },
             "SynScan");
@@ -2834,6 +2844,40 @@ private:
     // Decision 0009: lost when the poll latched it (a fault past the staleness bound, or the probe's lose_link()), or
     // at once on positive evidence: the wrapper saw the serial port gone and released it. Lock-free.
     bool link_lost() const { return polled_.link_lost() || !SynScanProtocolWrapper::instance().link_alive(); }
+
+    // Motion the next Connect must stop if the link is lost now: a slew slot body, or what the driver reports as
+    // Slewing from its own state. mutex_ held.
+    bool motion_under_way_locked() const { return slew_.running() || slewing_by_driver_state_locked(); }
+
+    // Records the stop the next Connect owes `moving` (decision 0009, #2412). Called after every exchange, because a
+    // body or a command that meets the lost link drops its motion state next, long before that Connect (#3709). A
+    // body that is joined by the teardown still counts; a handshake's exchanges (connected_ false) do not. mutex_ held.
+    void note_motion_on_lost_link_locked(bool moving) const {
+        if (!moving || !connected_ || !link_lost()) {
+            return;
+        }
+        relink_stop_.note_link_lost(true);
+        relink_tracking_mode_ = tracking_mode_valid_ ? tracking_mode_cached_ : 0;
+    }
+
+    // A command that ends or replaces a motion drops that motion's state before it sends. When its exchange meets the
+    // lost link, the motion it took over (`moving`) still runs, so the record is made at the end of its scope (#3709).
+    // Built and destroyed with mutex_ held; a scope that released it for good had a live link.
+    class MotionTakenOver {
+    public:
+        MotionTakenOver(const SynScanTelescopeDriver& driver, const std::unique_lock<std::mutex>& lock, bool moving)
+            : driver_(driver), lock_(lock), moving_(moving) {}
+        ~MotionTakenOver() {
+            if (lock_.owns_lock()) driver_.note_motion_on_lost_link_locked(moving_);
+        }
+        MotionTakenOver(const MotionTakenOver&) = delete;
+        MotionTakenOver& operator=(const MotionTakenOver&) = delete;
+
+    private:
+        const SynScanTelescopeDriver& driver_;
+        const std::unique_lock<std::mutex>& lock_;
+        const bool moving_;
+    };
 
     // The connection check for a member that then sends with mutex_ released.
     void require_connected() const {
@@ -3154,11 +3198,15 @@ private:
     // its turn; a read may call this directly. After it returns the caller checks it still owns the slew state
     // before it touches any flag.
     template <typename Fn>
-    static auto without_lock(std::unique_lock<std::mutex>& lock, Fn&& fn) -> decltype(fn()) {
+    auto without_lock(std::unique_lock<std::mutex>& lock, Fn&& fn) const -> decltype(fn()) {
         struct Relock {
+            const SynScanTelescopeDriver& driver;
             std::unique_lock<std::mutex>& lock;
-            ~Relock() { lock.lock(); }
-        } relock{lock};
+            ~Relock() {
+                lock.lock();
+                driver.note_motion_on_lost_link_locked(driver.motion_under_way_locked());
+            }
+        } relock{*this, lock};
         lock.unlock();
         return fn();
     }
@@ -4916,7 +4964,8 @@ private:
                 clock_.sleep_for(d);
             }
             lock.lock();
-            // The mount may have been disconnected while the lock was released.
+            // The mount may have been disconnected while the lock was released, or the poll may have lost the link.
+            note_motion_on_lost_link_locked(motion_under_way_locked());
             check_connected();
         };
         while (true) {
@@ -5278,7 +5327,7 @@ private:
     // async GOTO body ends at the `R` and nothing clears the flag after the landing, so the handset is asked instead
     // (clock_resync_handset_slewing_locked()).
     bool clock_resync_motion_locked() const {
-        if (slew_.running() || slewing_by_driver_state_locked()) return true;
+        if (motion_under_way_locked()) return true;
         const auto now = clock_.now();
         for (std::size_t axis = 0; axis < pulse_hold_.size(); ++axis) {
             if (pulse_hold_[axis].active(now) || pulse_ops_[axis].running()) {
@@ -5536,12 +5585,12 @@ private:
     // Bumped by every MoveAxis on the axis: the cap's stop touches the axis flags after its send only while this is
     // the move it stopped (decision 0016 rule 6), so a renewal that lands during that exchange keeps its own flags.
     std::uint64_t manual_axis_move_id_[2] = {0, 0};
-    // #2412 (#2396 AB-9): a GOTO, Park or MoveAxis was running when the link dropped. Taken by a Connect or a
-    // Disconnect over the lost link, before the teardown clears the motion flags, and kept until the stops are sent
-    // as the first commands after the next Connect's echo test. Under transition_mutex_.
-    util::RelinkMotionStop relink_stop_;
+    // #2412 (#2396 AB-9): a GOTO, Park or MoveAxis was running when the link dropped. Taken by the exchange that met
+    // the loss (#3709) or by a Connect or a Disconnect over the lost link, before the motion flags are cleared, and
+    // kept until the stops are sent as the first commands after the next Connect's echo test. Under mutex_.
+    mutable util::RelinkMotionStop relink_stop_;
     // The tracking mode the relink stop restores after its RA stop, as AbortSlew does (taken with the record).
-    int relink_tracking_mode_ = 0;
+    mutable int relink_tracking_mode_ = 0;
     std::string mount_firmware_version_;
     // Web-UI firmware copy, guarded by its own narrow mutex (not mutex_) so the
     // get_device_firmware() poll never blocks on the coarse connect lock.

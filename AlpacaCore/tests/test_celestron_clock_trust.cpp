@@ -81,6 +81,8 @@ std::string clock_reply(ClockMount& st, const std::string& chunk) {
     st.transactions.fetch_add(1);
     if (chunk.empty()) return "0#";
     switch (chunk[0]) {
+        case 'K':  // echo, the check after a reply timeout (#3710)
+            return chunk.substr(1, 1) + "#";
         case 'm':  // CGX-L: German equatorial
             return std::string(1, static_cast<char>(24)) + "#";
         case 'V':

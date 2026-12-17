@@ -247,8 +247,8 @@ TEST_CASE("SynScan - a garbled echo reply recovers on retry", "[synscan][telesco
         if (chunk.empty()) return "0#";
         switch (chunk[0]) {
             case 'K': {
-                const int attempt = echo_attempts->fetch_add(1);
-                if (attempt == 0) {
+                // Only the connect's own echo ('B'): a later query this fake answers too short sends another (#3710).
+                if (chunk == "KB" && echo_attempts->fetch_add(1) == 0) {
                     return "X#";  // wrong byte, first attempt only
                 }
                 return std::string(1, chunk.size() > 1 ? chunk[1] : 'K') + "#";
@@ -287,7 +287,7 @@ TEST_CASE("SynScan - a stale reply queued ahead of the echo does not fail the co
         if (chunk.empty()) return "0#";
         switch (chunk[0]) {
             case 'K':
-                echo_attempts->fetch_add(1);
+                if (chunk == "KB") echo_attempts->fetch_add(1);  // the connect's own echo, as above
                 return std::string("12AB0500,20000500#") + std::string(1, chunk.size() > 1 ? chunk[1] : 'K') + "#";
             case 'V':
                 return "042A00#";

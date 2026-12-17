@@ -66,7 +66,7 @@ WireMount make_mount(FakeTaskClock& clock) {
             .stops = {"M", "T", {"P\x02\x10", 3}, {"P\x02\x11", 3}, {"P\x03\x10", 3}, {"P\x03\x11", 3}},
             .stop_reply = "#",
             .reply_timeout = 800ms,
-            .traits = {.connect_unparks = true, .relink_forgets_goto = true, .keeps_stale_reply = true},
+            .traits = {.connect_unparks = true},
             .state = [fake] { return mount_state(*fake->motion()); }};
 }
 
