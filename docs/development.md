@@ -296,10 +296,12 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   timeout (ten times the warm-up run, by the trial's reading). Bisque's protocol wrapper had 13% timeouts, so two
   rows share it, with only the small files next to it. Measure a shard's wall time on the first weekly run and move a boundary if
   it nears 360 minutes.
+- The weekly job passes `--no-mutant-output`. Mull otherwise keeps the output of each mutant in its own memory, outside
+  the cap. With `--attempt` in place of `++attempt` in the CGX driver's `stop_axes_checked()`, the tests log over 1 GB
+  in two minutes (#3716). Run a survivor by hand to read its output.
 - Celestron (#3672) uses 17 rows of 16 workers and six of 8 workers, at 768M per test, with libstdc++ assertions.
-  The six were three rows of 16 workers that lost their runner in run 49766611875, after 121 to 264 minutes. The cause
-  is not known: the logs end with a shutdown signal. If a row of 8 workers loses its runner too, the worker count is
-  not the cause.
+  The six were three rows of 16 workers that lost their runner in run 49766611875, after 121 to 264 minutes. One of
+  them lost it again with 8 workers (run 49915493015), so the worker count was not the cause.
   The full arm64 binary took 559 seconds after #3638 and the new tests. Across 4,648 distinct
   mutation IDs, the measured work would take about 3,300 minutes on 16 workers, which would fill
   about ten 360-minute rows before allowing for slower runners, so the work was split across twenty. Each of those twenty estimates the sum of its
