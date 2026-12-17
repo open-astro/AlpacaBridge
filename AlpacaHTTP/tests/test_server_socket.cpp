@@ -11,8 +11,8 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Socket-level tests for the Server request-read path (read_request) and the
-// keep-alive connection loop, which the Router-level test_routing.cpp cannot
-// reach because it feeds Router::route directly. Covers the header-size (431)
+// keep-alive connection loop, which the Router-level test_routing cases cannot
+// reach because they feed Router::route directly. Covers the header-size (431)
 // boundary fixed in #128 (the cap must be enforced on the recv chunk that
 // contains the \r\n\r\n terminator, not only on earlier chunks; see issue
 // #129), HTTP/1.1 persistence and its bounds, the framing gate that decides

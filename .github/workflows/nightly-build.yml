@@ -111,8 +111,9 @@ jobs:
     # hit the old 40 min bound with 4242 of 5775 tests passed (run 45176256685),
     # 46 min on 2026-12-10 (run 48475717797), and over 69 min, cancelled at this
     # bound, the same day (run 48612811744). At -O1 it still took 42 min, and over
-    # 69 min on 2026-12-17 (run 49954593651). That TU now builds at -O0
-    # (AlpacaHTTP/CMakeLists.txt); the libraries under test stay -O3.
+    # 69 min on 2026-12-17 (run 49954593651). #3747 built it at -O0; since #3751
+    # its main() is split into runners of about 1,000 lines in 20 files, which
+    # build at -O3 like the rest.
     timeout-minutes: 75
     steps:
       - name: Checkout

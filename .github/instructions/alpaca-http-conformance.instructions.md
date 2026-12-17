@@ -81,7 +81,8 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   restated in four places, had nothing tying them to the code, and drifted
   repeatedly — including a fresh stale count introduced by the PR that was
   correcting the others. State the rule, not the arithmetic. Regression tests:
-  `AlpacaHTTP/tests/test_routing.cpp` (mutex-holding slow stub) and
+  the `test_routing` cases over the mutex-holding slow stub in
+  `AlpacaHTTP/tests/test_routing_support.h`, and
   `AlpacaCore/tests/test_synscan_async_park.cpp`.
   **`PUT connected` returns the outcome (issue #776).** It waits for the
   connect task to end (bounded by `Router::connect_wait_limit()`, 60 s) and
@@ -294,7 +295,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   the caller's casing for the wire), `get_header` and `to_string()`'s
   default-`close` check match case-insensitively. No handler sets a
   `Connection` header today; the override exists precisely for the day one
-  does. Test: the `Response` case at the end of `test_routing.cpp`.
+  does. Test: the `Response` case in `test_routing_clock_check_wifi_and_responses.cpp`.
 - **A connection with carried (pipelined) bytes is never parked** (issue
   #234). The reactor polls the *socket*, so bytes already read into
   `Connection::carried` would be invisible to it; the worker keeps serving
@@ -328,7 +329,7 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   `Request::parse_method`**: it would route, and the router answers with a
   body that a HEAD client must not receive. Tests: the HEAD and chunked cases
   in `test_server_socket.cpp`, and the `Content-Length` default case in
-  `test_routing.cpp` (every `Response::to_string()` emits exactly one).
+  `test_routing_clock_check_wifi_and_responses.cpp` (every `Response::to_string()` emits exactly one).
 - **`Transfer-Encoding` is rejected with 501, not ignored** (same review; listed as a deliberate departure in [the LAN surface threat model](../../docs/decisions/0007-lan-surface-threat-model.md)).
   `read_request` frames bodies from `Content-Length` only, so a chunked body
   read as zero-length left its chunk framing on the wire to be parsed as the
@@ -505,4 +506,4 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   response as "server closed". The test `send_all` must pass `MSG_NOSIGNAL`,
   since several cases deliberately provoke a server-side close and the suite
   installs no SIGPIPE handler.
-- Regression tests for the above live in `AlpacaHTTP/tests/test_routing.cpp` and run vendor-free.
+- Regression tests for the above live in the `test_routing` target (`AlpacaHTTP/tests/test_routing*.cpp`) and run vendor-free.

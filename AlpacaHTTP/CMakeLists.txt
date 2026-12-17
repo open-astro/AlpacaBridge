@@ -465,13 +465,30 @@ if(ALPACAHTTP_BUILD_TESTS)
     endif()
     
     # Test executables
-    add_executable(test_routing tests/test_routing.cpp)
+    # test_routing's main() calls one runner per file, in order. GCC's optimizer is superlinear in
+    # function size: as one ~12,900-line main() the file took 42 to over 69 min on the arm64
+    # nightly (#3715), so keep each runner to about 1,000 lines (#3751).
+    add_executable(test_routing tests/test_routing.cpp
+        tests/test_routing_host_time_zone.cpp
+        tests/test_routing_paths_and_camera_images.cpp
+        tests/test_routing_requests_and_telescope_motion.cpp
+        tests/test_routing_vendor_config_switches_and_serial.cpp
+        tests/test_routing_zwo_config.cpp
+        tests/test_routing_vendor_config_round_trips.cpp
+        tests/test_routing_remote_and_serial_vendor_config.cpp
+        tests/test_routing_skywatcher_config_and_site.cpp
+        tests/test_routing_persisted_config_validation.cpp
+        tests/test_routing_config_roundtrip_table.cpp
+        tests/test_routing_configureddevices_and_static_files.cpp
+        tests/test_routing_host_clock.cpp
+        tests/test_routing_clock_check_wifi_and_responses.cpp
+        tests/test_routing_connect_and_device_numbers.cpp
+        tests/test_routing_catalog_and_attached_devices.cpp
+        tests/test_routing_startup_guids_and_description.cpp
+        tests/test_routing_config_file_comments_and_refusals.cpp
+        tests/test_routing_http_errors_and_logs.cpp
+        tests/test_routing_client_limits_and_setters.cpp)
     target_link_libraries(test_routing alpacahttp)
-    # Release only: test_routing.cpp is one ~12,900-line main(), and GCC 13's optimizer is
-    # superlinear in function size. On the arm64 nightly it took 46 min at -O3 and 42 to over
-    # 69 min at -O1 (#3715); the unoptimized CI build takes 31 s.
-    # The libraries under test keep -O3; -O0 comes after CMAKE_CXX_FLAGS_RELEASE, so it wins.
-    target_compile_options(test_routing PRIVATE $<$<CONFIG:Release>:-O0>)
     # Own working directory (open-astro#274 review): the router resolves its
     # state file as the relative path config/registered_devices.json, so every
     # test binary sharing a cwd shares that file. test_routing now asserts on

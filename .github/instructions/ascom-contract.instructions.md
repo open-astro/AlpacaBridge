@@ -462,7 +462,7 @@ the driver's own `move_axis(axis, 0)`, one ERROR line naming the device, axis an
   are in the constant's comment.
 
 Tests: the `[move-axis-lease]` cases (`test_move_axis_lease.cpp`, `test_telescope_driver_watchdog.cpp`) and the
-`moveaxislease` cases in `AlpacaHTTP/tests/test_routing.cpp`.
+`moveaxislease` cases in `AlpacaHTTP/tests/test_routing_requests_and_telescope_motion.cpp`.
 
 ### Camera-attached thermal switches pick their camera (ZWO, ToupTek, Player One)
 
