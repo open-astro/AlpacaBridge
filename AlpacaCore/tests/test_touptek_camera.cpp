@@ -2592,11 +2592,14 @@ TEST_CASE("ToupTek Camera Driver - destroying a lost camera closes its handle (#
 TEST_CASE("ToupTek Camera Driver - a StartExposure that meets a loss after its connection check is refused (#3254)",
           "[touptek][camera][unit][link][issue3254]") {
     auto fake = make_fake_camera();
+    std::atomic<bool> armed{false};
+    // Set before the driver is made and switched by `armed`: the thermal poller reads the hook on its own thread.
+    fake.before_call = [&](const std::string& fn) {
+        if (armed && fn == "get_exposure_range") fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
+    };
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
     driver->set_connected(true);
-    fake.before_call = [&](const std::string& fn) {
-        if (fn == "get_exposure_range") fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
-    };
+    armed = true;
 
     CHECK(not_connected_text([&] { driver->start_exposure(0.01, true); }).find("disconnected") != std::string::npos);
     CHECK_FALSE(driver->get_connected());

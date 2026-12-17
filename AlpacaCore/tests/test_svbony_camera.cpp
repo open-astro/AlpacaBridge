@@ -911,22 +911,24 @@ TEST_CASE("SVBONY Camera Driver - a body refused at its capture start keeps the 
           "[svbony][camera][unit][fake-sdk][capture-session]") {
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeSVBSDK sdk;
+    // The AbortExposure's stop works; every stop after it (the aborted body's own) waits for the next StartExposure
+    // to wait in the session, then fails. Set before the body exists and switched by `armed`: the body polls the
+    // SDK every 250 ms, so a later assignment would race its hook read.
+    std::atomic<int> stops{0};
+    std::atomic<bool> start_waiting{false};
+    std::atomic<bool> fail_stops{true};
+    std::atomic<bool> armed{false};
+    sdk.before_call = [&](const std::string& call) {
+        if (!armed || call != "stop_video_capture" || ++stops == 1 || !fail_stops.load()) return;
+        alpacacore::test::hold_until(start_waiting);
+        throw alpacacore::AlpacaException("scripted SVBONY stop failure", alpacacore::AlpacaError::DriverException);
+    };
     auto camera = svbony_camera_on_clock(sdk, clock);
     ReleaseReadOnExit release{sdk};
     sdk.block_video_data();
     camera->start_exposure(0.001, true);
     REQUIRE(sdk.wait_for_video_data(2s));
-
-    // The AbortExposure's stop works; every stop after it (the aborted body's own) waits for the next StartExposure
-    // to wait in the session, then fails.
-    std::atomic<int> stops{0};
-    std::atomic<bool> start_waiting{false};
-    std::atomic<bool> fail_stops{true};
-    sdk.before_call = [&](const std::string& call) {
-        if (call != "stop_video_capture" || ++stops == 1 || !fail_stops.load()) return;
-        alpacacore::test::hold_until(start_waiting);
-        throw alpacacore::AlpacaException("scripted SVBONY stop failure", alpacacore::AlpacaError::DriverException);
-    };
+    armed = true;
     std::thread aborter([&] { camera->abort_exposure(); });
     std::atomic<int> start_code{-1};
     std::thread starter;
@@ -1298,8 +1300,8 @@ TEST_CASE("SVBONY Camera Driver - a PulseGuide refused behind four pending pulse
 TEST_CASE("SVBONY Camera Driver - a queued pulse that succeeds after a failed one leaves no failure",
           "[svbony][camera][unit][fake-sdk][issue2735]") {
     alpacacore::test::FakeSVBSDK sdk;
+    std::atomic<bool> queued{false};  // before the camera, so the hook outlives its last use; never reset the hook
     auto camera = svbony_connected_camera(sdk);
-    std::atomic<bool> queued{false};
     sdk.before_call = [&](const std::string& call) {
         if (call != "pulse_guide" || queued.exchange(true)) return;
         camera->pulse_guide(1, 10);    // queues behind this call
@@ -1312,7 +1314,6 @@ TEST_CASE("SVBONY Camera Driver - a queued pulse that succeeds after a failed on
         raised = error_of([&] { static_cast<void>(camera->get_is_pulse_guiding()); });
         return raised.first != 0 || !camera->get_is_pulse_guiding();
     }));
-    sdk.before_call = nullptr;
     CHECK(raised.first == 0);
     CHECK(camera->get_connected());
 }
@@ -1322,8 +1323,8 @@ TEST_CASE("SVBONY Camera Driver - a queued pulse that succeeds after a failed on
 TEST_CASE("SVBONY Camera Driver - a pulse queued behind a link loss raises the loss text",
           "[svbony][camera][unit][fake-sdk][link][issue2735]") {
     alpacacore::test::FakeSVBSDK sdk;
+    std::atomic<bool> queued{false};  // before the camera, so the hook outlives its last use; never reset the hook
     auto camera = svbony_connected_camera(sdk);
-    std::atomic<bool> queued{false};
     sdk.before_call = [&](const std::string& call) {
         if (call != "pulse_guide" || queued.exchange(true)) return;
         camera->pulse_guide(1, 10);            // queues behind this call (the drain thread holds no driver lock)
@@ -1335,7 +1336,6 @@ TEST_CASE("SVBONY Camera Driver - a pulse queued behind a link loss raises the l
         raised = error_of([&] { static_cast<void>(camera->get_is_pulse_guiding()); });
         return raised.first != 0;
     }));
-    sdk.before_call = nullptr;
     CHECK(raised.first == alpacacore::AlpacaError::NotConnected);
     CHECK(raised.second == "pulse_guide: SVB_ERROR_CAMERA_REMOVED");
     CHECK(sdk.call_count("pulse_guide") == 1);
