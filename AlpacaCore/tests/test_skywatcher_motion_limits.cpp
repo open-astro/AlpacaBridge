@@ -501,7 +501,8 @@ TEST_CASE("SkyWatcher limits - AbortSlew supersedes a blocking synchronous slew"
         alpacacore::test::skywatcher_clock::kIdleWaiters, sync_slew.get_id()));
     sync_slew.join();
     CHECK(result.load() == alpacacore::AlpacaError::InvalidOperation);
-    CHECK_FALSE(mount.axis_running(1));
+    CHECK(driver->get_tracking());  // AbortSlew keeps Tracking on (#3749)
+    CHECK_FALSE(mount.axis_in_goto(1));
     CHECK_FALSE(mount.axis_running(2));
     driver->set_connected(false);
 }

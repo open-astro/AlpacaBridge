@@ -476,6 +476,10 @@ datagrams before each send so replies cannot get off-by-one.
     `abort_braking_watch_` (the check's watch), and Slewing reads true until the check ends or a
     newer motion command or stop reaches them, so a client never reads a stopped mount that is still moving. A
     board that stops at once reads stopped there, and Slewing is false as AbortSlew returns, as before.
+    AbortSlew turns Tracking back on when it was on before, except after a Park or FindHome (#3749, ITelescopeV4: an
+    equatorial slew starts and ends with Tracking on). The restore waits for RA to stop with `mutex_` released, so
+    `abort_restoring_tracking_` holds Slewing true until AbortSlew returns: a braking RA axis is never read as stopped.
+    A cancelled goto body that wakes in that wait clears the slew flags, so the restore has its own flag.
   - *GoTo deadline* (#2699). A GoTo leg still running 180 s after it started (`wait_for_slew_complete()`'s
     `SlewTimedOut`; the deadline is unchanged, not `util::slew_time_budget()`'s 300 s) is stopped with the `:L` pair
     as before, and an answered pair then gets the same check (`start_deadline_stop_check()`, on the async body and
