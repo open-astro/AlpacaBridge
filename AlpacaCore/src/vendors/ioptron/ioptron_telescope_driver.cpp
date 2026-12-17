@@ -1915,6 +1915,7 @@ public:
                 return;
             }
 
+            stop_jogs_before_motion_locked();
             const Wire protocol = wire();
             // ASCOM FindHome locates home with sensors: :MSH# on the verified zero-search models, otherwise :MH#
             // (go to zero by the position model).
@@ -1964,6 +1965,7 @@ public:
             return false;
         }
 
+        stop_jogs_before_motion_locked();
         const Wire protocol = wire();
         try {
             send_with_slew_hold_locked(std::chrono::seconds(5), [&] { protocol.park(hae29c_quirks_active()); });
@@ -2363,6 +2365,7 @@ public:
             phys_dec = physical_goto_dec_locked(dec_degrees, "SlewToAltAzAsync");
             refuse_goto_on_altitude_limit_locked("SlewToAltAzAsync");  // the same :MS1# as an equatorial GOTO
             previous_slew_error = last_slew_error_;
+            stop_jogs_before_motion_locked();
             claim_slew_locked();
             claim = slew_claim_;
             slew_in_progress_ = true;
@@ -2975,6 +2978,7 @@ private:
         check_connected();
         ensure_not_parked_locked(label);
         if (supersede) {
+            stop_jogs_before_motion_locked();
             claim_slew_locked();
             slew_budget_ = goto_time_budget_locked(phys_ra, phys_dec);
         }
@@ -3036,12 +3040,24 @@ private:
     }
 
     // A slew, Park or FindHome (#2263, #2522): claims both axes before the command sets its flags (decision 0006
-    // rule 3), so every older slew body and waiter stands down, and clears the GOTO state it supersedes. The MoveAxis
-    // caps stay: a slew leaves the jog flags set, and the cap's :qR#/:qD# stops arrow motion only, so a jog under a
-    // GOTO still ends at its 60 s.
+    // rule 3), so every older slew body and waiter stands down, and clears the GOTO state it supersedes.
     void claim_slew_locked() {
-        slew_claim_ = motion_owner_.claim_slew_keep_jogs();
+        slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
         supersede_slew_dispatch_locked();
+    }
+
+    // #3700: the firmware starts a GOTO, Park or FindHome without ending arrow motion, so a running MoveAxis is
+    // stopped first. A stop that cannot be sent throws: the command is refused and the jog keeps its flag and cap.
+    // Tracking is left as it is: :qR#/:qD# do not change it, and the new motion decides it.
+    void stop_jogs_before_motion_locked() {
+        for (int axis = 0; axis < 2; ++axis) {
+            if (axis_move_active_locked(axis)) wire().send_command_blind(axis == 0 ? ":qR#" : ":qD#");
+        }
+        if (axis_move_active_primary_ || axis_move_active_secondary_) {
+            move_axis_cap_.cancel_all();
+            clear_jogs_locked();
+            tracking_state_before_move_.reset();
+        }
     }
 
     void invalidate_slew_error_locked() { last_slew_error_.clear(); }

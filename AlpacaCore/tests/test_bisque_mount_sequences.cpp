@@ -43,10 +43,7 @@ WireMount make_mount(FakeTaskClock& clock) {
             .poll_reads = {"GetRaDec"},
             .stops = {"Abort()", "DoCommand(10,"},
             .stop_reply = "|No error. Error = 0.OK#",
-            .reply_timeout = 800ms,
-            // IsSlewComplete says nothing about a MoveAxis, so the driver does
-            // not check DoCommand(10) (#3701).
-            .traits = {.checks_jog_stop = false, .at_park_raises_stop_error = true, .park_keeps_jog = true}};
+            .reply_timeout = 800ms};
 }
 
 }  // namespace

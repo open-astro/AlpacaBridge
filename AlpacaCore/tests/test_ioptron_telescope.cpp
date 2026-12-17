@@ -8298,3 +8298,84 @@ TEST_CASE("iOptron SlewToAltAz - after a Sync the GOTO it sends carries the Sync
     CHECK(synced.first == Catch::Approx(alpacacore::util::wrap_hours(sky.first - 0.3)).margin(1e-3));
     CHECK(synced.second == Catch::Approx(sky.second - 0.5).margin(1e-3));
 }
+
+// #3700: a Park, GOTO or FindHome stops a running MoveAxis before its own command goes out, so the jog's flag and its
+// 60 s cap do not outlive it.
+TEST_CASE("iOptron MoveAxis - a Park, a GOTO or a FindHome ends the jog and its cap",
+          "[ioptron][telescope][unit][fake][goto-safety][moveaxis]") {
+    const int axis = GENERATE(0, 1);
+    const std::string stop = axis == 0 ? ":qR#" : ":qD#";
+    CAPTURE(axis);
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    driver->move_axis(axis, driver->get_axis_rate_range(axis).second);
+    REQUIRE(driver->get_slewing());
+
+    std::string command;
+    SECTION("Park") {
+        command = ":MP1#";
+        mount.set_park_lands(true);
+        driver->park();
+    }
+    SECTION("FindHome") {
+        command = ":MH#";
+        driver->find_home();
+        mount.set_system_status(7);
+    }
+    SECTION("SlewToCoordinatesAsync") {
+        command = ":MS1#";
+        driver->slew_to_coordinates_async(13.0, 20.0);
+        REQUIRE(wait_for_goto_dispatch(mount));
+    }
+    SECTION("SlewToAltAzAsync") {
+        command = ":MS1#";
+        driver->set_tracking(false);
+        driver->slew_to_alt_az_async(45.0, 90.0);
+        REQUIRE(wait_for_goto_dispatch(mount));
+    }
+    CHECK(mount.count(stop) == 1);
+    const auto sent = mount.commands();
+    const auto stopped = std::find(sent.begin(), sent.end(), stop);
+    CHECK(stopped != sent.end());
+    CHECK(std::find(stopped, sent.end(), command) != sent.end());  // the stop went out first
+
+    advance_polling(clock, std::chrono::seconds(20));
+    CHECK(slewing_failure(*driver).empty());
+    CHECK_FALSE(driver->get_slewing());
+    if (command == ":MP1#") {
+        mount.set_system_status(1);
+        driver->unpark();
+        advance_polling(clock, std::chrono::seconds(5));
+    }
+    CHECK_NOTHROW(driver->pulse_guide(axis == 0 ? 2 : 0, 100));
+    advance_polling(clock, std::chrono::seconds(50));  // the jog's 60 s pass
+    CHECK(mount.count(stop) == 1);
+    CHECK(slewing_failure(*driver).empty());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron MoveAxis - a Park that runs past the jog's 60 s raises nothing",
+          "[ioptron][telescope][unit][fake][goto-safety][moveaxis]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_system_status(1);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    driver->move_axis(0, driver->get_axis_rate_range(0).second);
+    driver->park();
+    mount.set_system_status(2);
+    advance_polling(clock, std::chrono::seconds(70));
+    CHECK(slewing_failure(*driver).empty());
+    CHECK(driver->get_slewing());
+    CHECK(mount.count(":qR#") == 1);
+    mount.set_system_status(6);
+    advance_polling(clock, std::chrono::seconds(2));
+    CHECK(driver->get_at_park());
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
