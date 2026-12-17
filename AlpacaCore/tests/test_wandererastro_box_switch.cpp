@@ -675,6 +675,9 @@ TEST_CASE("WandererAstro Box scan - lists boxes by-id and by raw node and skips 
                 probed_dangling.store(true);
             }
         });
+    // A raw node sysfs knows nothing about: no USB descriptor, so never a candidate.
+    alpacacore::test::FakeSerialStreamer undescribed(kBoxFrame, std::chrono::milliseconds(20));
+    std::filesystem::create_symlink(undescribed.slave_path(), tree.dev() / "ttyUSB7");
     const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     CHECK_FALSE(probed_dangling.load());
     REQUIRE(found.size() == 4);
@@ -1347,6 +1350,30 @@ TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery skips a malform
     const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
     REQUIRE(found.size() == 1);
     CHECK(found.front().port_path == box.slave_path());
+    CHECK(found.front().firmware_version == 20250410);
+}
+
+// Only the 22 fields right after an identity token make a frame: not fields with no identity, not fields after a
+// malformed frame, and not an incomplete frame's fields carried into the next one. Each decoy says firmware 19990101.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp:137 starting
+// await_frame()'s in_frame true, :159 removing fields.clear() at an identity token, and :173 leaving in_frame true
+// after a malformed frame.
+TEST_CASE("WandererAstro Box Protocol Wrapper - Serial discovery reads only the fields after an identity token",
+          "[wandererastro][switch][unit][fake][autodetect]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::string headerless = std::string(kBoxFrame).substr(std::string(kBoxFrame).find('A') + 1);
+    headerless.pop_back();  // no newline
+    headerless.replace(0, 8, "19990101");
+    std::string malformed = headerless;
+    malformed.replace(malformed.find("45.20"), 5, "bad");
+    const std::string incomplete = "ZXWBProV3A19990101A-127.00A-127.00A";
+    alpacacore::test::FakeSerialStreamer box(
+        headerless + "ZXWBProV3A" + malformed + headerless + incomplete + kBoxFrame, std::chrono::milliseconds(500));
+    tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
+
+    const auto found = wanderer::enumerate_wandererbox_ports(tree.roots());
+    REQUIRE(found.size() == 1);
+    CHECK(found.front().model == "ZXWBProV3");
     CHECK(found.front().firmware_version == 20250410);
 }
 

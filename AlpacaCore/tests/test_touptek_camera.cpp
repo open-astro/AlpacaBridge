@@ -937,6 +937,19 @@ TEST_CASE("ToupTek Camera Driver - A set point beyond the int range is InvalidVa
         INFO("disconnected set point " << setpoint);
         require_alpaca_error([&] { driver->set_set_ccd_temperature(setpoint); }, alpacacore::AlpacaError::InvalidValue);
     }
+
+    // A non-finite set point is refused by the check every camera shares, with its text.
+    std::string message;
+    CHECK(error_code_of([&] { driver->set_set_ccd_temperature(inf); }, &message) ==
+          alpacacore::AlpacaError::InvalidValue);
+    CHECK(message.find("must be finite") != std::string::npos);
+
+    // The last tenths that fit an int are in range: they reach the connection check.
+    for (const int tenths : {std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
+        INFO("boundary tenths " << tenths);
+        require_alpaca_error([&] { driver->set_set_ccd_temperature(tenths / 10.0); },
+                             alpacacore::AlpacaError::NotConnected);
+    }
 }
 
 TEST_CASE("ToupTek Camera Driver - A camera without a TEC refuses cooler on", "[touptek][camera][unit]") {
@@ -1157,6 +1170,7 @@ TEST_CASE("ToupTek Camera Driver - a disconnect during an exposure stops the SDK
 TEST_CASE("ToupTek Camera Driver - a StartExposure during an exposure is refused and the first frame still arrives",
           "[touptek][camera][unit][capture-session]") {
     auto fake = make_fake_camera();
+    fake.cameras[0].supports_blacklevel = true;
     fake.deliver_frame = true;
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
     driver->set_connected(true);
@@ -1169,6 +1183,13 @@ TEST_CASE("ToupTek Camera Driver - a StartExposure during an exposure is refused
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Exposing);
     CHECK(fake.call_count("stop") == stops);
     CHECK(fake.call_count("trigger") == 1);
+    // Sensor register writes are refused too and reach no register: they would change the frame being integrated.
+    const int invalid_operation = alpacacore::AlpacaError::InvalidOperation;
+    require_alpaca_error([&] { driver->set_gain(driver->get_gain_min()); }, invalid_operation);
+    require_alpaca_error([&] { driver->set_offset(0); }, invalid_operation);
+    require_alpaca_error([&] { driver->set_readout_mode(0); }, invalid_operation);
+    CHECK(fake.call_count("put_gain") == 0);
+    CHECK(fake.call_count("put_blacklevel") == 0);
 
     fake.release_wait_image();
     REQUIRE(wait_until([&] { return frame_ready(*driver); }));
