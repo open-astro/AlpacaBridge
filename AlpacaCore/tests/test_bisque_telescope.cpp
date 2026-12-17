@@ -7116,3 +7116,26 @@ TEST_CASE("Bisque MoveAxis - a Park, a GOTO or a FindHome is refused when the jo
     CHECK(rig.mount.move_stops.load() > stops);
     CHECK(contains(slewing_failure(*rig.driver), "ran 60 s"));
 }
+
+// #3700: the jog's stop runs with mutex_ free, so a disconnect can end the session under it.
+TEST_CASE("Bisque MoveAxis - a Park whose session a disconnect ends during the jog's stop sends nothing more",
+          "[bisque][telescope][goto-safety][taskclock][moveaxis][park]") {
+    alpacacore::test::Latch held;
+    ClockedBisque rig;
+    rig.move(0, 0.5);
+    int stops = 0;  // the fake's server thread alone updates this
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (has_text(command, "DoCommand(10,") && ++stops == 1) held.block();
+        return reply;
+    });
+    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    const bool stop_out = held.wait_entered();
+    auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
+    const bool session_ended = wait_real([&] { return !rig.driver->get_connected(); }, std::chrono::seconds(2));
+    held.release();
+    disconnect.get();
+    REQUIRE(stop_out);
+    REQUIRE(session_ended);
+    require_alpaca_error([&] { parked.get(); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.mount.park_commands.load() == 0);
+}
