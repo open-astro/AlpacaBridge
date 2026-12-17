@@ -82,6 +82,9 @@ struct CoverLink {
     static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
         return alpacacore::vendor::wandererastro::create_wandererastro_covercalibrator(0, port, 19200, clock);
     }
+    static std::size_t scan(const alpacacore::catalog::AttachedDeviceRoots& roots) {
+        return wanderer::enumerate_wanderer_ports(roots).size();
+    }
     using Wrapper = wanderer::WandererProtocolWrapper;
     using Config = wanderer::ConnectionConfig;
     static wanderer::WandererStatus seed_frame() {
@@ -144,6 +147,9 @@ struct WheelLink {
     static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
         return alpacacore::vendor::wandererastro::create_wandererastro_filterwheel(0, port, 19200, clock);
     }
+    static std::size_t scan(const alpacacore::catalog::AttachedDeviceRoots& roots) {
+        return wanderer::enumerate_wanderer_filterwheel_ports(roots).size();
+    }
     using Wrapper = wanderer::WandererFilterWheelProtocolWrapper;
     using Config = wanderer::FilterWheelConnectionConfig;
     static wanderer::FilterWheelStatus seed_frame() {
@@ -200,6 +206,9 @@ struct BoxLink {
     }
     static std::unique_ptr<Driver> make(const std::string& port, FakeTaskClock& clock) {
         return alpacacore::vendor::wandererastro::create_wandererastro_box_switch(0, port, 19200, clock);
+    }
+    static std::size_t scan(const alpacacore::catalog::AttachedDeviceRoots& roots) {
+        return wanderer::enumerate_wandererbox_ports(roots).size();
     }
     using Wrapper = wanderer::WandererBoxProtocolWrapper;
     using Config = wanderer::BoxConnectionConfig;
@@ -587,6 +596,29 @@ TEMPLATE_TEST_CASE("WandererAstro stream link - EBADF on the device's fd loses t
 // waiting twice took an auto-detect Connect past ConformU's 5 s limit on hardware.
 // ---------------------------------------------------------------------------
 
+// A tty left in another program's settings: the probe sets the line itself before it listens.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_box_protocol_wrapper.cpp:68 (and the same line of
+// the cover's wandererastro_protocol_wrapper.cpp:58 and the wheel's wandererastro_filterwheel_protocol_wrapper.cpp:64)
+// removing util::make_raw_8n1(tty, B19200) from configure_line.
+TEMPLATE_TEST_CASE("WandererAstro stream link - the auto-detect probe sets 19200 raw before it listens",
+                   "[wandererastro][serial][autodetect]", CoverLink, WheelLink, BoxLink) {
+    alpacacore::test::FakeUsbSerialTree tree;
+    FakeSerialStreamer streamer(TestType::kFrame, milliseconds(20));
+    tree.add_linked_port("ttyUSB0", streamer.slave_path(), "1a86", "", "USB Serial");
+    struct termios tty {};
+    REQUIRE(tcgetattr(streamer.keepalive_fd(), &tty) == 0);
+    tty.c_lflag |= ICANON | ECHO;
+    cfsetispeed(&tty, B9600);
+    cfsetospeed(&tty, B9600);
+    REQUIRE(tcsetattr(streamer.keepalive_fd(), TCSANOW, &tty) == 0);
+
+    REQUIRE(TestType::scan(tree.roots()) == 1);
+
+    REQUIRE(tcgetattr(streamer.keepalive_fd(), &tty) == 0);
+    CHECK(cfgetospeed(&tty) == B19200);
+    CHECK((tty.c_lflag & (ICANON | ECHO)) == 0);
+}
+
 // Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_serial_scan.h select_port() not copying the scan's
 // frame into config.scan_frame, so the Connect waits for a frame the muted stream never sends.
 TEMPLATE_TEST_CASE("WandererAstro stream link - an auto-detect Connect lands the scan's frame without a second wait",
@@ -701,6 +733,7 @@ TEMPLATE_TEST_CASE("WandererAstro stream link - a Disconnect recorded against a 
         });
     });
     driver->connect();
+    REQUIRE(held.wait_entered());  // the connect task runs through the hook
     REQUIRE(driver->get_connecting());
     driver->set_connected(false);
     CHECK(driver->get_link_fault().empty());

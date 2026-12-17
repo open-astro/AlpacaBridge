@@ -559,6 +559,8 @@ TEST_CASE("WandererAstro FilterWheel Driver - a move that never arrives fails af
     }
     step(std::chrono::milliseconds(1));
     require_alpaca_error([&]() { (void)driver->get_position(); }, alpacacore::AlpacaError::DriverException);
+    // Selecting the current slot after a failed move sent nothing: the failed move no longer counts as running.
+    CHECK_FALSE(wheel.received("2003"));
 
     // A reconnect clears it too.
     driver->set_connected(false);
@@ -925,6 +927,38 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - firmware zero does not m
     CHECK(saw_zero_frame.load());
     CHECK(wrapper.get_firmware_date() == "2026-12-31");
     wrapper.disconnect();
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp:258 starting
+// `seeded` true, and :266 making the std::exchange(seeded, false) test read true, so a frame with firmware 0 and no
+// scan seed is not counted as seen.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a lone frame with firmware zero is old firmware",
+          "[wandererastro][filterwheel][unit][fake]") {
+    // One frame inside the 1 s Connect: the next is due at 2.1 s.
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A0A3A\n", std::chrono::seconds(2),
+                                               std::chrono::milliseconds(100));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper;
+    CHECK(alpaca_error_message([&] { wrapper.connect(wheel_config(wheel.slave_path(), 1)); },
+                               alpacacore::AlpacaError::NotConnected) ==
+          "Wanderer filter wheel firmware 0 is too old (minimum 20260124); update it with the vendor's "
+          "WandererEmpire application");
+}
+
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp:261 making the seed
+// function return true for a stale scan frame, so the previous session's last frame lands as this Connect's status.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a stale scan frame does not revive the last session's status",
+          "[wandererastro][filterwheel][unit][fake][autodetect]") {
+    alpacacore::test::FakeSerialStreamer live(kSfw50Frame, std::chrono::milliseconds(20));
+    alpacacore::test::FakeSerialStreamer silent(kSfw50Frame, std::chrono::milliseconds(300), std::chrono::seconds(60));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(wheel_config(live.slave_path())) == "WSFW508");
+    wrapper.disconnect();
+
+    auto config = wheel_config(silent.slave_path(), 1);
+    config.scan_frame = wanderer::FilterWheelStatus{};
+    config.scan_frame_at = std::chrono::steady_clock::now() - std::chrono::seconds(10);  // past the 3.5 s bound
+    CHECK(alpaca_error_message([&] { wrapper.connect(config); }, alpacacore::AlpacaError::NotConnected) ==
+          "No Wanderer filter wheel status detected on " + silent.slave_path());
 }
 
 // Falsified by: wandererastro_stream_session.cpp handshake() returning Ready on a landed seed without asking ready(),
