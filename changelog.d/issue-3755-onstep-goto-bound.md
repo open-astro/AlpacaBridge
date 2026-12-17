@@ -1,0 +1,3 @@
+### Fixed
+
+- **OnStep: the GOTO bound follows the mount's base slew rate**, issue #3755. The driver stopped any GOTO still running 120 s after its `:MS#`, so a slow mount (OnStepX's default base slew rate is 1 deg/s) failed long GOTOs and meridian flips with "The GOTO did not end within 120 s". The bound is now 1080 s divided by the base slew rate read at connect (`:GX93#` and `:GXE4#`, the same read as the park and home bound), never under 120 s and never over 20 minutes: 1080 s at 1 deg/s, 720 s at 1.5 deg/s. A mount whose rate does not read keeps 120 s. The failure text names the bound the GOTO took.
