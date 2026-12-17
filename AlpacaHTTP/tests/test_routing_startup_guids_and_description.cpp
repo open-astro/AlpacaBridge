@@ -33,9 +33,7 @@ void run_startup_guids_and_description() {
         EXPECT(RotatorSyncOffsetStore::save(configured, 12.5));
         EXPECT(RotatorSyncOffsetStore::save(removed, 7.0));
         EXPECT(RotatorSyncOffsetStore::save("WANDERERASTRO_ROTATOR_3", 3.0));
-        {
-            alpacahttp::Router started;
-        }
+        { alpacahttp::Router started; }
         EXPECT(RotatorSyncOffsetStore::load(configured) == 12.5);
         EXPECT(RotatorSyncOffsetStore::load(removed) == 0.0);
         EXPECT(RotatorSyncOffsetStore::load("WANDERERASTRO_ROTATOR_3") == 3.0);  // not a GUID key: never pruned
@@ -57,9 +55,7 @@ void run_startup_guids_and_description() {
         auto& calls = alpacahttp::test_catalog::power_on_calls();
         const auto start = [&] {
             calls.clear();
-            {
-                alpacahttp::Router started(alpacahttp::test_catalog::add_schema_and_factory);
-            }
+            { alpacahttp::Router started(alpacahttp::test_catalog::add_schema_and_factory); }
             registry.unregister_device(alpacacore::DeviceType::Focuser, 9482);
             return calls;
         };
@@ -95,9 +91,7 @@ void run_startup_guids_and_description() {
         using alpacacore::util::PowerPortStateStore;
         EXPECT(PowerPortStateStore::save(configured, 0, 100.0));
         EXPECT(PowerPortStateStore::save(removed, 1, 40.0));
-        {
-            alpacahttp::Router started;
-        }
+        { alpacahttp::Router started; }
         EXPECT(PowerPortStateStore::load(configured).size() == 1);
         EXPECT(PowerPortStateStore::load(removed).empty());
     }
@@ -130,9 +124,7 @@ void run_startup_guids_and_description() {
         unregister();
         // The first start stored both GUIDs, so a second start asks nobody.
         alpacahttp::test_catalog::adopted_device_numbers().clear();
-        {
-            alpacahttp::Router again(alpacahttp::test_catalog::add_schema_and_factory);
-        }
+        { alpacahttp::Router again(alpacahttp::test_catalog::add_schema_and_factory); }
         EXPECT(alpacahttp::test_catalog::adopted_device_numbers().empty());
         unregister();
     }
@@ -149,9 +141,7 @@ void run_startup_guids_and_description() {
         }
         std::filesystem::permissions("config", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
         alpacahttp::test_catalog::adopted_device_numbers().clear();
-        {
-            alpacahttp::Router read_only(alpacahttp::test_catalog::add_schema_and_factory);
-        }
+        { alpacahttp::Router read_only(alpacahttp::test_catalog::add_schema_and_factory); }
         std::filesystem::permissions("config", std::filesystem::perms::owner_all);
         EXPECT(alpacahttp::test_catalog::adopted_device_numbers().empty());
         alpacacore::management::DeviceRegistry::instance().unregister_device(alpacacore::DeviceType::Focuser, 9482);

@@ -43,9 +43,7 @@ void run_host_time_zone() {
         const std::string etc_dir = etc ? etc : "";
         const std::string zoneinfo = etc_dir + "/zoneinfo";
         fs::create_directories(zoneinfo + "/Pacific");
-        {
-            std::ofstream(zoneinfo + "/Pacific/Auckland") << "TZif";
-        }
+        { std::ofstream(zoneinfo + "/Pacific/Auckland") << "TZif"; }
 
         // Nothing configured: "".
         EXPECT(host_time_zone(nullptr, etc_dir) == "");
@@ -60,9 +58,7 @@ void run_host_time_zone() {
         EXPECT(host_time_zone(":/usr/share/zoneinfo/right/Pacific/Auckland", etc_dir) == "Pacific/Auckland");
 
         // /etc/timezone, trimmed.
-        {
-            std::ofstream(etc_dir + "/timezone") << "America/Denver\n";
-        }
+        { std::ofstream(etc_dir + "/timezone") << "America/Denver\n"; }
         EXPECT(host_time_zone(nullptr, etc_dir) == "America/Denver");
         // A set-but-unusable TZ governs localtime_r() and must not be
         // contradicted by the file: "" rather than "America/Denver".
@@ -70,9 +66,7 @@ void run_host_time_zone() {
         EXPECT(host_time_zone("", etc_dir) == "");
 
         // A junk /etc/timezone and no symlink: "".
-        {
-            std::ofstream(etc_dir + "/timezone") << "not a zone\n";
-        }
+        { std::ofstream(etc_dir + "/timezone") << "not a zone\n"; }
         EXPECT(host_time_zone(nullptr, etc_dir) == "");
         fs::create_symlink(zoneinfo + "/Pacific/Auckland", etc_dir + "/localtime");
         EXPECT(host_time_zone(nullptr, etc_dir) == "Pacific/Auckland");
@@ -83,9 +77,7 @@ void run_host_time_zone() {
         // The symlink outranks /etc/timezone when the two disagree: glibc's
         // tzset() reads /etc/localtime and never /etc/timezone, so the link
         // is the zone localtime_r() (and the log lines) actually use.
-        {
-            std::ofstream(etc_dir + "/timezone") << "Europe/London\n";
-        }
+        { std::ofstream(etc_dir + "/timezone") << "Europe/London\n"; }
         EXPECT(host_time_zone(nullptr, etc_dir) == "Etc/UTC");
         // The symlink answering with a name this resolver cannot express
         // (timedatectl set-timezone UTC -> zoneinfo/UTC, no '/') is NOT the
@@ -105,13 +97,9 @@ void run_host_time_zone() {
         EXPECT(host_time_zone(nullptr, etc_dir) == "Europe/Berlin");
         // A regular-file /etc/localtime (no symlink) falls back to the file.
         fs::remove(etc_dir + "/localtime");
-        {
-            std::ofstream(etc_dir + "/localtime") << "TZif";
-        }
+        { std::ofstream(etc_dir + "/localtime") << "TZif"; }
         EXPECT(host_time_zone(nullptr, etc_dir) == "Europe/London");
-        {
-            std::ofstream(etc_dir + "/timezone") << "not a zone\n";
-        }
+        { std::ofstream(etc_dir + "/timezone") << "not a zone\n"; }
         EXPECT(host_time_zone(nullptr, etc_dir) == "");
 
         fs::remove_all(etc_dir);
