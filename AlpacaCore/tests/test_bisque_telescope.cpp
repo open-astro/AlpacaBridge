@@ -6925,13 +6925,58 @@ TEST_CASE("Bisque MoveAxis - a verified stop ends the jog and its cap", "[bisque
     rig.move(0, 0.5);
     by_abort ? rig.abort() : rig.stop(0);
     CHECK_FALSE(rig.driver->get_slewing());
-    require_alpaca_error([&] { rig.driver->pulse_guide(0, 100); }, alpacacore::AlpacaError::InvalidOperation);
     rig.advance_caps(std::chrono::seconds(0));
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
     rig.advance_caps(std::chrono::seconds(61));
     CHECK(rig.mount.move_stops.load() == 1);
     CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// ConformU guides right after a MoveAxis stop. Slewing reads false by then, so the pulse is accepted, and it goes out
+// once the stop is verified: its DirectGuide would hold the socket the check reads on.
+TEST_CASE("Bisque MoveAxis - a PulseGuide right after a stop goes out once the stop is verified",
+          "[bisque][telescope][goto-safety][moveaxis][pulseguide]") {
+    const bool by_abort = GENERATE(true, false);
+    CAPTURE(by_abort);
+    ClockedBisque rig;
+    rig.move(0, 0.5);
+    by_abort ? rig.abort() : rig.stop(0);
+    auto waits = rig.clock.wait_count();
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(0, 100));
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // the pulse waits for the check
+    CHECK(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.mount.guide_commands.load() == 0);
+    rig.advance_caps(std::chrono::seconds(0));
+    CHECK(wait_real([&] { return !rig.driver->get_is_pulse_guiding(); }, std::chrono::seconds(5)));
+    CHECK(rig.mount.guide_commands.load() == 1);
+    CHECK(rig.mount.move_stops.load() == 1);
+}
+
+TEST_CASE("Bisque MoveAxis - a PulseGuide waiting for a stop check sends nothing when the stop fails or is aborted",
+          "[bisque][telescope][goto-safety][moveaxis][pulseguide]") {
+    const bool aborted = GENERATE(true, false);
+    CAPTURE(aborted);
+    ClockedBisque rig;
+    rig.move(0, 0.5);
+    rig.mount.drift_ra_step_hours = 0.01;
+    rig.stop(0);
+    const auto waits = rig.clock.wait_count();
+    REQUIRE_NOTHROW(rig.driver->pulse_guide(2, 100));
+    REQUIRE(rig.clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));
+    if (aborted) {
+        rig.mount.drift_ra_step_hours = 0.0;
+        rig.abort();
+        CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    }
+    rig.advance_caps(std::chrono::seconds(0));
+    if (!aborted) {
+        std::string message;
+        CHECK(wait_real([&] { return error_code_of([&] { (void)rig.driver->get_is_pulse_guiding(); }, &message) != 0; },
+                        std::chrono::seconds(5)));
+        CHECK(contains(message, "MoveAxis is moving"));
+    }
+    CHECK(rig.mount.guide_commands.load() == 0);
 }
 
 // Clients stop both axes in a row: the second stop takes over the check the first one owes.

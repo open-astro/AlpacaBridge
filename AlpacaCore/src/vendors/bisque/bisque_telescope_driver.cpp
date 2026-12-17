@@ -916,19 +916,14 @@ public:
         if (duration == 0) {
             return;
         }
-        // #2263: a slew or a home owns both axes. A Park was refused above (InvalidWhileParked). The slews, parks and
-        // homes run in TheSkyX, not in a body here, so the refusal reads their own state, not slew_running().
-        if (slewing_cached_ || homing_locked()) {
-            throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
-                                  AlpacaError::InvalidOperation);
-        }
-        // #2966: AbortSlew and MoveAxis(axis, 0) clear Slewing before the stop check verifies the stop. A DirectGuide
-        // would hold the socket the check reads on, and a re-sent stop would cut the pulse.
-        if (abort_verify_owed_) {
+        // #2966: AbortSlew clears Slewing before the stop check verifies the stop. A DirectGuide would hold the socket
+        // the check reads on, and a re-sent stop would cut the pulse. The check of a MoveAxis stop (#3701) does not
+        // refuse the pulse: clients guide right after that stop, so the body waits for the check (below).
+        if (abort_verify_owed_ && (abort_verify_owed_->slew || abort_verify_owed_->relink)) {
             throw AlpacaException("PulseGuide is not allowed until the stop check has verified the stop",
                                   AlpacaError::InvalidOperation);
         }
-        motion_owner_.check_pulse_axis(direction < 2 ? 1 : 0);  // North/South move Dec, East/West RA
+        check_pulse_motion_locked(direction);
         if (pulse_guiding_ && pulse_guide_error_.empty()) {
             throw AlpacaException("TheSkyX DirectGuide is already guiding; wait for IsPulseGuiding=false",
                                   AlpacaError::InvalidOperation);
@@ -972,13 +967,10 @@ public:
         try {
             run_motion_start_hook();
             pulse_guide_op_.start(
-                [this, request, ra_arcsec, dec_arcsec, guide_timeout_ms](util::OperationContext& ctx) {
-                    {
-                        std::lock_guard<std::mutex> lock(mutex_);
-                        if (pulse_body_retired_locked(ctx, request)) return;
-                    }
+                [this, request, direction, ra_arcsec, dec_arcsec, guide_timeout_ms](util::OperationContext& ctx) {
                     std::string error;
                     try {
+                        if (!wait_for_stop_check_before_pulse(ctx, request, direction)) return;
                         BisqueProtocolWrapper::instance().guide(ra_arcsec, dec_arcsec, guide_timeout_ms);
                     } catch (const std::exception& e) {
                         error = std::string("PulseGuide failed: ") + e.what();
@@ -1011,6 +1003,35 @@ public:
                 pulse_guiding_ = false;
             }
             throw;
+        }
+    }
+
+    // #2263: a slew or a home owns both axes. The gate refuses a Park (InvalidWhileParked). The slews, parks and homes
+    // run in TheSkyX, not in a body here, so the refusal reads their own state, not slew_running(). Under mutex_.
+    void check_pulse_motion_locked(int direction) const {
+        if (slewing_cached_ || homing_locked()) {
+            throw AlpacaException("PulseGuide is not allowed while a slew, park or home is running",
+                                  AlpacaError::InvalidOperation);
+        }
+        motion_owner_.check_pulse_axis(direction < 2 ? 1 : 0);  // North/South move Dec, East/West RA
+    }
+
+    // The start of a guide body: waits for the check of a MoveAxis stop (#3701) to end, then checks again what may
+    // have changed meanwhile, as a stop that did not verify puts the jog back. False when the guide is retired.
+    bool wait_for_stop_check_before_pulse(util::OperationContext& ctx, uint64_t request, int direction) {
+        for (bool waited = false;; waited = true) {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (pulse_body_retired_locked(ctx, request)) return false;
+                if (!abort_verify_owed_) {
+                    if (waited) {
+                        util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
+                        check_pulse_motion_locked(direction);
+                    }
+                    return true;
+                }
+            }
+            static_cast<void>(ctx.wait_for(util::kStopVerifyPollInterval));  // a stop shows as retired above
         }
     }
 
