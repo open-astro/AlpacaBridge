@@ -143,5 +143,6 @@ TEST_CASE(
     "Sky-Watcher - seeded commands keep the reported motion consistent "
     "with the mount",
     "[skywatcher][telescope][unit][skywatcher-sequence]") {
-    alpacacore::test::run_mount_sequences({121u, 2097u, 2459u}, [] { return std::make_unique<SkyWatcherSequence>(); });
+    alpacacore::test::run_mount_sequences({121u, 2097u, 2459u, 68065950u},
+                                          [] { return std::make_unique<SkyWatcherSequence>(); });
 }

@@ -53,6 +53,6 @@ WireMount make_mount(FakeTaskClock& clock) {
 
 TEST_CASE("Bisque - seeded commands keep the reported motion consistent with the mount",
           "[bisque][telescope][unit][bisque-sequence]") {
-    alpacacore::test::run_mount_sequences({10u, 2097u, 2459u},
+    alpacacore::test::run_mount_sequences({10u, 2097u, 2459u, 68065951u},
                                           [] { return std::make_unique<WireSequence>(make_mount); });
 }

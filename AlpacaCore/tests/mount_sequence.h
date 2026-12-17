@@ -59,7 +59,8 @@ public:
     using State = FakeMountMotionModel::State;
     enum class Step { GoTo, Jog, Pulse, Park, Unpark, Abort, IgnoreStop, Reconnect };
     enum class Fault { Lost, Late, Cut, Repeated, Drop };
-    static constexpr std::chrono::seconds kBound{5};  // real time, for a rendezvous
+    // Real time, for a rendezvous. A silent Sky-Watcher board takes 7 s to fail every stop.
+    static constexpr std::chrono::seconds kBound{20};
 
     MountSequence() = default;
     MountSequence(const MountSequence&) = delete;
@@ -85,7 +86,9 @@ public:
         if (steps) REQUIRE(*steps != '\0');
         std::istringstream input(steps ? steps : "");
         std::string history;
-        for (std::size_t i = 0; i < 18; ++i) {
+        // Go on past 18 steps while a fault is left: the last steps may all be pulses, which take none. A replay ends
+        // with its steps.
+        for (std::size_t i = 0; steps || i < 18 || injected < std::size(faults); ++i) {
             const auto before = state();
             std::string line;
             if (steps && !std::getline(input, line)) return;
@@ -186,10 +189,6 @@ public:
                 }
             }
         }
-        if (steps)
-            REQUIRE(input.peek() == std::char_traits<char>::eof());
-        else
-            REQUIRE(injected == std::size(faults));
     }
 
 protected:
@@ -288,6 +287,8 @@ private:
         return {};  // Catch2 does not mark FAIL as noreturn.
     }
 
+protected:
+    // The last stop was missed, and Slewing raises it. abort() clears it when the mount landed by itself.
     bool failed_stop_ = false;
 };
 
@@ -497,7 +498,15 @@ protected:
         call([this] { driver().abort_slew(); });
         if (ignored) {
             REQUIRE(slewing(state()));
-            REQUIRE(until([this] { return error_code_of([this] { (void)driver().get_slewing(); }) != 0; }));
+            const auto raised = [this] { return error_code_of([this] { (void)driver().get_slewing(); }) != 0; };
+            REQUIRE(until([&] { return raised() || !slewing(state()); }));
+            if (!raised()) {
+                // The GOTO landed by itself before the last round. The check finds the mount at rest, or fails on the
+                // reads it took before that.
+                step_clock(std::chrono::milliseconds(util::kStopVerifyBudget));
+                failed_stop_ = raised();
+                if (!failed_stop_) miss_stops(false);
+            }
         } else {
             REQUIRE(until([this] { return !moving(state()) && !driver().get_slewing(); }));
         }
