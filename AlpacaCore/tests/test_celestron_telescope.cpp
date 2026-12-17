@@ -4811,6 +4811,6 @@ TEST_CASE("Celestron Link - an echo check that cannot be written fails its comma
 }
 
 TEST_CASE("Celestron Link - an echo check with no time left is a timeout", "[celestron][telescope][unit][fake]") {
-    alpacacore::test::check_spent_echo_time_is_a_timeout<CelestronLateReplyRig>(GENERATE(false, true),
-                                                                                "Timeout waiting for Celestron response");
+    alpacacore::test::check_spent_echo_time_is_a_timeout<CelestronLateReplyRig>(
+        GENERATE(false, true), "Timeout waiting for Celestron response");
 }
