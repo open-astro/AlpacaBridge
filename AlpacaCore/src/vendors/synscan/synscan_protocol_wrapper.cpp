@@ -389,9 +389,9 @@ public:
     }
 
     // After a reply timeout the owed reply may still come, and replies carry no command name (#3710). One echo settles
-    // it: the hand controller answers in order, so whatever comes before this echo's byte is stale. The byte changes
-    // each time, as an earlier echo may be owed too, and is not one a position, status or mode reply ends with. A
-    // silent hand controller throws the timeout of the command that asked, and the next command tries again.
+    // it: what comes before this echo's byte is stale. The byte changes each time, as an earlier echo may be owed too.
+    // No hex position, status or mode reply ends with it; a late binary reply (location, motor position) rarely can.
+    // A silent hand controller throws the timeout of the command that asked, and the next command tries again.
     void resync_locked(int timeout_ms) {
         echo_byte_ = echo_byte_ == 'z' ? 'g' : static_cast<char>(echo_byte_ + 1);
         if (!write_data(std::string{'K', echo_byte_})) {
