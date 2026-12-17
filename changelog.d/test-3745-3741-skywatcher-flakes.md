@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **Sky-Watcher: the reverse MoveAxis mid-ramp cache case no longer fails now and then** (SkyWatcher tests, issue #3745): "SkyWatcher limits - a reverse MoveAxis after a stop does not seed from a mid-ramp cache" moved the axis past the floor only after the stop had completed, so a status poll between the two refilled the position cache with the old position and the guard stopped the reverse move (13 of 100 runs under load). The coast now lands while the stop still ramps, the status poll is paused from the coast to the reverse MoveAxis, and the waits step the fake clock. The case still fails when the stop's cache invalidation is removed.

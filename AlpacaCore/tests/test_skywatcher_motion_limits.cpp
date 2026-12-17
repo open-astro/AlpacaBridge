@@ -1427,7 +1427,7 @@ TEST_CASE("SkyWatcher limits - a MoveAxis Dec stop does not restore the Dec rate
 }
 
 // A position getter fills the cache while an axis still ramps down after
-// MoveAxis(axis, 0); the mount coasts past the floor and the stop completes
+// MoveAxis(axis, 0); the mount coasts past the floor, then the stop completes
 // inside the cache lifetime. The next MoveAxis from rest must seed its guard
 // baseline from the board, not from that pre-coast cache: a reverse move that
 // drives back inside would otherwise read the outside first sample as a
@@ -1448,17 +1448,24 @@ TEST_CASE("SkyWatcher limits - a reverse MoveAxis after a stop does not seed fro
     REQUIRE(driver->get_slewing());
     REQUIRE(std::abs(driver->get_altitude() - kGuardAltitudeDeg) < 0.5);  // fills the cache mid-ramp
 
+    // The status poll fills the position cache mid-ramp, then samples nothing until the reverse MoveAxis, so only
+    // the stop's own invalidation keeps the seed off that cache. The coast lands while the stop still ramps, as on
+    // a real mount: a jump after the stop let a poll between the two refill the cache before the coast (#3745).
+    step_status_poll(clock, mount);
+    REQUIRE(driver->get_slewing());
+    sw::set_status_poll_paused_for_testing(*driver, true);
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg + 10.0);  // coasts about 4 deg past the floor
     mount.set_stop_ramp_ms(0);
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(3)));
-    mount.jump_axis_degrees(2, kGuardDecAxisDeg + 10.0);  // coasted about 4 deg past the floor
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(3)));
 
     driver->move_axis(1, kMaxMoveAxisRate / 10.0);  // back inside
+    sw::set_status_poll_paused_for_testing(*driver, false);
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(2000)));
-    follow_wall_clock(clock, std::chrono::milliseconds(1000));  // four 250 ms polls
+    step_pump_for(clock, mount, std::chrono::milliseconds(1000));  // four 250 ms polls
     CHECK(mount.axis_running(2));
     CHECK(driver->get_slewing());
-    pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
-    REQUIRE(pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
+    step_pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
+    REQUIRE(step_pump_until(clock, mount, [&] { return !driver->get_slewing(); }, std::chrono::seconds(6)));
     driver->set_connected(false);
 }
 
