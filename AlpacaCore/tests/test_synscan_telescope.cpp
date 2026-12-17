@@ -2484,6 +2484,16 @@ TEST_CASE("SynScan Link - a hand controller that stays silent fails each command
                                                                          "Timeout waiting for SynScan response");
 }
 
+TEST_CASE("SynScan Link - an echo check that cannot be written fails its command and keeps the link",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_unsent_echo_keeps_the_link<SynScanLateReplyRig>("Failed to send command to mount");
+}
+
+TEST_CASE("SynScan Link - an echo check with no time left is a timeout", "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_spent_echo_time_is_a_timeout<SynScanLateReplyRig>(GENERATE(false, true),
+                                                                              "Timeout waiting for SynScan response");
+}
+
 // #3709: the motion a link loss ended is stopped by the next Connect even when the driver's own body, or the command
 // that met the loss, had dropped the motion state by then. Fourteen virtual seconds pass before the reconnect: every
 // body has ended and the 8 s start window is over.

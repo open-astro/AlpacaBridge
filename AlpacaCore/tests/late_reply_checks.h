@@ -16,6 +16,8 @@
 // the same way for both and over both transports. Replies carry no command name, so a stale one answers the next
 // command unless the wrapper drops it.
 
+#include <termios.h>
+
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -34,10 +36,10 @@ namespace alpacacore::test {
 template <typename Wrapper, typename Info, typename Type>
 class LateReplyRig {
 public:
-    explicit LateReplyRig(bool serial) {
+    explicit LateReplyRig(bool serial, int timeout_ms = 150) {
         const auto responder = [this](const std::string& chunk) { return answer(chunk); };
         Info info;
-        info.response_timeout_ms = 150;
+        info.response_timeout_ms = timeout_ms;
         if (serial) {
             pty_ = std::make_unique<PtyResponder>(responder);
             info.type = Type::Serial;
@@ -51,7 +53,10 @@ public:
         }
         REQUIRE(wrapper().connect(info));
     }
-    ~LateReplyRig() { wrapper().disconnect(); }
+    ~LateReplyRig() {
+        if (pty_) block_writes(false);
+        wrapper().disconnect();
+    }
     LateReplyRig(const LateReplyRig&) = delete;
     LateReplyRig& operator=(const LateReplyRig&) = delete;
 
@@ -72,10 +77,17 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         silent_ = silent;
     }
+    /// Serial only: the line takes no more bytes, so a write times out with the link still there.
+    void block_writes(bool blocked) { (void)::tcflow(pty_->keepalive_fd(), blocked ? TCOOFF : TCOON); }
     /// The first byte of each command received since the last call.
     std::string take_commands() {
         std::lock_guard<std::mutex> lock(mutex_);
         return std::exchange(commands_, {});
+    }
+
+    std::string commands() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return commands_;
     }
 
 private:
@@ -179,6 +191,35 @@ void check_silence_fails_as_before(bool serial, const std::string& timeout_text)
     CHECK(rig.wrapper().get_tracking_mode() == 2);
     CHECK_FALSE(rig.wrapper().is_goto_in_progress());
     CHECK(rig.take_commands() == "KtL");
+}
+
+/// An echo that cannot be written fails the command that needed it and keeps the link; the next command echoes again.
+template <typename Rig>
+void check_unsent_echo_keeps_the_link(const std::string& write_text) {
+    Rig rig(/*serial=*/true);
+    rig.answer_late('e');
+    CHECK_THROWS(rig.wrapper().get_ra_dec_raw(true));
+    rig.block_writes(true);
+    std::string message;
+    CHECK(error_code_of([&] { (void)rig.wrapper().get_tracking_mode(); }, &message) == AlpacaError::DriverException);
+    CHECK(message == write_text);
+    CHECK(rig.wrapper().is_connected());
+    rig.block_writes(false);
+    CHECK(rig.wrapper().get_tracking_mode() == 2);
+    CHECK(rig.take_commands() == "eKt");
+}
+
+/// An echo whose time is already up (under 1 ms left) fails the command with the timeout, and the command is not sent.
+template <typename Rig>
+void check_spent_echo_time_is_a_timeout(bool serial, const std::string& timeout_text) {
+    Rig rig(serial, /*timeout_ms=*/1);
+    rig.set_silent(true);
+    CHECK_THROWS(rig.wrapper().get_tracking_mode());
+    std::string message;
+    CHECK(error_code_of([&] { (void)rig.wrapper().get_tracking_mode(); }, &message) == AlpacaError::DriverException);
+    CHECK(message == timeout_text);
+    CHECK(wait_until([&] { return rig.commands().size() >= 2; }, std::chrono::seconds(2)));
+    CHECK(rig.take_commands() == "tK");
 }
 
 }  // namespace alpacacore::test

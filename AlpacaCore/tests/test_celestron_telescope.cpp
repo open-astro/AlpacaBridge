@@ -4803,3 +4803,14 @@ TEST_CASE("Celestron Link - a hand controller that stays silent fails each comma
     alpacacore::test::check_silence_fails_as_before<CelestronLateReplyRig>(GENERATE(false, true),
                                                                            "Timeout waiting for Celestron response");
 }
+
+TEST_CASE("Celestron Link - an echo check that cannot be written fails its command and keeps the link",
+          "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_unsent_echo_keeps_the_link<CelestronLateReplyRig>(
+        "Failed to send command to Celestron mount");
+}
+
+TEST_CASE("Celestron Link - an echo check with no time left is a timeout", "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_spent_echo_time_is_a_timeout<CelestronLateReplyRig>(GENERATE(false, true),
+                                                                                "Timeout waiting for Celestron response");
+}
