@@ -691,7 +691,9 @@ AutoHomeRun run_autohome(double ra_deg, double dec_deg, int below_reads, int ski
     AutoHomeRun run;
     std::mutex m;
     Rig rig;
-    call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
+    // Called directly: from rest Tracking=true never waits on the clock, and a stepping call could step it once
+    // after RA starts, so every RA goto target lands two counts high (#3741). The clock stands still until FindHome.
+    rig.driver->set_tracking(true);
     rig.mount.set_home_index_degrees(1, ra_deg);
     rig.mount.set_home_index_degrees(2, dec_deg);
     if (start_ra != 0.0 || start_dec != 0.0) {
