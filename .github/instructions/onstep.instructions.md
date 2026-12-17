@@ -1153,12 +1153,13 @@ command channel. Nothing scans the network; the host is typed in.
   The TeSeek HM-17 (OnStepX 10.23a) answers `1`.
 - **The mount fake** (#2692, fake ConformU row of #2078): `FakeOnStepMount` (`AlpacaCore/tests/fake_onstep_mount.h`) answers the mount commands of this driver from `FakeMountMotionModel` behind a `FakeMountServer`, in its own header beside `onstep_controller_model.h` (`OnStepXController`, which keeps the focuser, rotator and auxiliary-feature commands and the other OnStep rows). A GOTO (`:MS#`) takes its travel time and is refused with the firmware's digit (1 below the horizon limit, 4 parked, 5 a GOTO running, 8 an axis moving), `:CM#` re-labels the position, `:Te#`/`:ST0#` follow the sky or let RA drift east, `:SXTR#`/`:SXTD#` move the position at the offset (arcseconds per sidereal second), a MoveAxis (`:RA#`/`:RE#` and `:Mn#`...) ends at the 10 s guide time limit unless it is re-sent, `:Mg#` pulses run at 0.5x sidereal, `:hP#`, `:hC#` and `:hR#` reach their positions or refuse with the firmware's `:GE#` code (a park of a parked mount 9, a home or `:CM#` of one 18), `:hQ#` is refused while parked or moving, and `:St#`/`:Sg#`/`:SL#`/`:SC#` keep the site and clock. It has no pier flip (`:GX96#` and `:GX94#` answer the unknown-command `0#`, so `CanSetPierSide` is false), no braking after a stop, and no limit-driven general error. A full Linux arm64 ConformU 4.6.0-rc.1 run passed both parked MoveAxis checks and reported zero errors, warnings and issues. AbortSlew exceeded its 1.000 s STANDARD timing target over TCP (1.003 s, #3062). Host: `conformu_telescope_factories.h`, row `onstep / telescope / fake_mount_server.h` of `scripts/conformu_fake_runs.tsv` (pending). Tests: `test_onstep_fake_motion_mode.cpp`.
 - **ConformU-validated on real hardware**: the TeSeek HM-17 (OnStepX 10.23a) on Linux arm64,
-  bare mount, ConformU 4.5.3 (build 56334), 2026-10-25: 0 errors, 0 warnings, 0 issues, all members
-  within their timing targets (`AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64.txt`; its
-  earlier 4.5.2-rc.1 run was clean too).
+  bare mount, ConformU 4.6.0-rc.1 (build 56430), on the 7.0 code, 2026-12-17 (#3450), over USB and
+  over Wi-Fi: 0 errors, 0 warnings, 0 issues, all members within their timing targets
+  (`AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-usb.txt` and `Linux-arm64-wifi.txt`). The
+  earlier USB runs (ConformU 4.5.3, 2026-10-25, and 4.6.0-rc.1, 2026-11-07) were clean too; their
+  reports are in git history before the #3450 refresh.
   Older ConformU 4.5.0 runs had slow first FAST reads (see the notes above; one came from
   `get_side_of_pier()`'s live position round trip, since fixed), which is why they are documented.
-  The HM-17 report is the OnStep ConformU validation.
-  See `AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64.txt`
-  and `SUPPORTED-DRIVERS.md`.
+  The HM-17 reports are the OnStep telescope ConformU validation.
+  See `AlpacaCore/conformu/OnStep/TeSeek HM-17/` and `SUPPORTED-DRIVERS.md`.
 - **`findhomeissensorsearch` action**: false (`goto_stored_home`); optional OnStepX home sensors are a build option the driver cannot read. Rule in [ascom-contract](ascom-contract.instructions.md#telescope-findhomeissensorsearch-action-every-telescope-driver).
