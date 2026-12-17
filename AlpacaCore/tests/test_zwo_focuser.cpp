@@ -1110,9 +1110,9 @@ TEST_CASE("ZWO EAF Focuser Driver - Firmware answers while a status read is in f
 }
 
 // The configureddevices listing reads Firmware through DeviceRegistry's driver and AlpacaDriver::get_device_firmware()
-// only (router.cpp emits the key when the hook has a value; test_routing.cpp pins that), so the registered ZWO focuser
-// supplies the listed value with no router change.
-// Falsified by: zwo_focuser_driver.cpp not overriding get_device_firmware() (the registry's driver reports nullopt).
+// only (router.cpp emits the key when the hook has a value; test_routing_configureddevices_and_static_files.cpp pins
+// that), so the registered ZWO focuser supplies the listed value with no router change. Falsified by:
+// zwo_focuser_driver.cpp not overriding get_device_firmware() (the registry's driver reports nullopt).
 TEST_CASE("ZWO EAF Focuser Driver - The registered driver supplies the listing's Firmware value",
           "[zwo][focuser][unit][fake-sdk]") {
     FakeEAFSDK sdk;
