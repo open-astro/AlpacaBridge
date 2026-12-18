@@ -1543,6 +1543,12 @@ jobs:
         # groups and the udev rules build_and_run.sh also sets up, through scripts/host_setup.sh (#1698).
         run: ./scripts/test_host_setup.sh
 
+      - name: ShellCheck - build_deb.sh self-test (--sanitize refused under GitHub Actions)
+        if: ${{ !cancelled() }}
+        # build_deb.sh over shims (the build tools record their call, build nothing): --sanitize
+        # stops before any build step under GITHUB_ACTIONS, so a sanitized .deb is never published (#3430).
+        run: ./scripts/test_build_deb.sh
+
       - name: JavaScript - Syntax-check web UI JavaScript
         if: ${{ !cancelled() }}
         # The web UI is hand-written static JS served as-is (no bundler/build
