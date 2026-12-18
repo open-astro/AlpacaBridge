@@ -539,9 +539,9 @@ TEST_CASE("Sky-Watcher telescope - a failed FindHome whose stops both fail names
     rig.mount.reject_instant_stop(2, 1);
     REQUIRE_NOTHROW(rig.driver->find_home());
     std::string message;
-    REQUIRE(alpacacore::test::skywatcher_clock::step_until(
+    REQUIRE(alpacacore::test::step_until(
         rig.clock, [&] { return alpacacore::test::error_code_of([&] { rig.driver->get_slewing(); }, &message) != 0; },
-        std::chrono::seconds(10)));
+        {.limit = std::chrono::seconds(10)}));
     INFO(message);
     CHECK(message.find("stopping after failure failed: axis 1: ") != std::string::npos);
     CHECK(message.find("; axis 2: ") != std::string::npos);
@@ -620,8 +620,8 @@ TEST_CASE("Sky-Watcher telescope - a synchronous goto from home leaves AtHome fa
     rig.mount.set_home_index_degrees(1, 2.0);
     rig.mount.set_home_index_degrees(2, 2.0);
     rig.driver->find_home();
-    REQUIRE(alpacacore::test::skywatcher_clock::step_until(
-        rig.clock, [&] { return rig.driver->get_at_home(); }, std::chrono::seconds(400)));
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return rig.driver->get_at_home(); },
+                                         {.limit = std::chrono::seconds(400)}));
     call_stepping(rig.clock, [&] { rig.driver->set_tracking(true); });
     const double ra = std::fmod(rig.driver->get_sidereal_time() - 1.0 + 24.0, 24.0);
     std::atomic<bool> landed{false};
@@ -630,8 +630,9 @@ TEST_CASE("Sky-Watcher telescope - a synchronous goto from home leaves AtHome fa
         code = alpacacore::test::worker_code_of([&] { rig.driver->slew_to_coordinates(ra, 35.0); });
         landed = true;
     });
-    const bool done = alpacacore::test::skywatcher_clock::step_until(
-        rig.clock, [&] { return landed.load(); }, std::chrono::seconds(120));
+    alpacacore::test::wait_for_caller(rig.clock, slewing.get_id(), [&] { return landed.load(); });
+    const bool done =
+        alpacacore::test::step_until(rig.clock, [&] { return landed.load(); }, {.limit = std::chrono::seconds(120)});
     alpacacore::test::join_or_abort(slewing, [&] { return landed.load(); }, rig.clock, 250ms);
     REQUIRE(done);
     REQUIRE(code == 0);
@@ -717,8 +718,8 @@ AutoHomeRun run_autohome(double ra_deg, double dec_deg, int below_reads, int ski
         rig.mount.answer_next('q', "=000000", below_reads, skip);
     }
     rig.driver->find_home();
-    REQUIRE(alpacacore::test::skywatcher_clock::step_until(
-        rig.clock, [&] { return rig.driver->get_at_home(); }, std::chrono::seconds(400)));
+    REQUIRE(alpacacore::test::step_until(rig.clock, [&] { return rig.driver->get_at_home(); },
+                                         {.limit = std::chrono::seconds(400)}));
     run.stream = rig.mount.motion_log();
     run.indexer_resets = rig.mount.frames_seen('W') - resets;
     run.tracking = rig.driver->get_tracking();

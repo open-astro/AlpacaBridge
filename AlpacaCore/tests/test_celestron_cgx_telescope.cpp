@@ -5088,20 +5088,12 @@ TEST_CASE(
 
 namespace {
 
-// Steps the fake clock by `step` each time a task waits on it (the state poll is held, so only the motion bodies do)
-// until `done` holds, for at most 20 s of real time. A 1 s step runs the home loop's 200 ms poll once per step; a
-// stop's 20 ms verification polls need 20 ms steps to stay inside their budget.
-bool step_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& done,
-                std::chrono::milliseconds step = std::chrono::seconds(1)) {
+// step_until() for a motion body. A 1 s step runs the home loop's 200 ms poll once per step; a stop's 20 ms
+// verification polls need 20 ms steps to stay inside their budget.
+bool step_body_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& done,
+                     std::chrono::milliseconds step = std::chrono::seconds(1)) {
     using namespace std::chrono_literals;
-    const auto deadline = std::chrono::steady_clock::now() + 20s;
-    while (!done()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        if (!clock.wait_for_waiters(1, 1ms)) continue;
-        clock.advance(step);
-        if (!clock.wait_for_woken_settled(2s)) return false;
-    }
-    return true;
+    return alpacacore::test::step_until(clock, done, {.step = step, .limit = 10min, .rendezvous = 20s});
 }
 
 // The stored motion failure Slewing raises, or empty while it reads a value.
@@ -5152,13 +5144,13 @@ TEST_CASE("Celestron CGX USB Telescope Driver - FindHome stops and re-homes once
 
     const auto start = clock.now();
     driver->find_home();
-    REQUIRE(step_until(clock, [&] { return mount.count_command(0x10, 0x0b) == 2 || motion_ended(*driver); }));
+    REQUIRE(step_body_until(clock, [&] { return mount.count_command(0x10, 0x0b) == 2 || motion_ended(*driver); }));
     INFO("Slewing failure: " << slewing_failure(*driver));
     REQUIRE(mount.count_command(0x10, 0x0b) == 2);
     const auto rehomed_after = clock.now() - start;
     CHECK(rehomed_after >= 60s);
     CHECK(rehomed_after <= 61s);
-    REQUIRE(step_until(clock, [&] { return motion_ended(*driver); }));
+    REQUIRE(step_body_until(clock, [&] { return motion_ended(*driver); }));
     CHECK(slewing_failure(*driver).empty());
     CHECK(driver->get_at_home());
     CHECK(mount.stops_before_home_starts(0x10) == std::vector<int>{0, 1});
@@ -5182,10 +5174,10 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a home that ends inside the boun
 
     const auto start = clock.now();
     driver->find_home();
-    REQUIRE(step_until(clock, [&] { return clock.now() - start >= 59s; }));
+    REQUIRE(step_body_until(clock, [&] { return clock.now() - start >= 59s; }));
     mount.complete_axis_home(0x10);
     mount.complete_axis_home(0x11);
-    REQUIRE(step_until(clock, [&] { return motion_ended(*driver); }));
+    REQUIRE(step_body_until(clock, [&] { return motion_ended(*driver); }));
     CHECK(slewing_failure(*driver).empty());
     CHECK(driver->get_at_home());
     for (const auto axis : {0x10, 0x11}) {
@@ -5210,7 +5202,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a home whose second search also 
 
     const auto start = clock.now();
     driver->find_home();
-    REQUIRE(step_until(clock, [&] { return !slewing_failure(*driver).empty(); }));
+    REQUIRE(step_body_until(clock, [&] { return !slewing_failure(*driver).empty(); }));
     const auto failed_after = clock.now() - start;
     CHECK(slewing_failure(*driver).find("Celestron CGX home timed out") != std::string::npos);
     CHECK(failed_after >= 120s);
@@ -5259,15 +5251,15 @@ TEST_CASE("Celestron CGX USB Telescope Driver - AbortSlew during a re-home sends
         });
     }
     if (before_rehome) {
-        REQUIRE(step_until(clock, [&] { return mount.count_command(0x10, 0x24) == 1 || motion_ended(*driver); }));
+        REQUIRE(step_body_until(clock, [&] { return mount.count_command(0x10, 0x24) == 1 || motion_ended(*driver); }));
         REQUIRE(mount.count_command(0x10, 0x24) == 1);
         REQUIRE(mount.count_command(0x10, 0x0b) == 1);
     } else {
-        REQUIRE(step_until(clock, [&] { return mount.count_command(0x10, 0x0b) == 2 || motion_ended(*driver); }));
+        REQUIRE(step_body_until(clock, [&] { return mount.count_command(0x10, 0x0b) == 2 || motion_ended(*driver); }));
         REQUIRE(mount.count_command(0x10, 0x0b) == 2);
     }
     REQUIRE(clock.now() - start < 120s);  // the bound's stop, not the 180 s deadline's
-    if (confirming) REQUIRE(step_until(clock, [&] { return abort_accepted.load(); }, 20ms));
+    if (confirming) REQUIRE(step_body_until(clock, [&] { return abort_accepted.load(); }, 20ms));
     const int home_sends = mount.count_command(0x10, 0x0b);
     // Async with the clock driven: an AbortSlew that met a body stopping the mount would wait for that stop.
     auto abort = std::async(std::launch::async, [&] {
@@ -5278,7 +5270,13 @@ TEST_CASE("Celestron CGX USB Telescope Driver - AbortSlew during a re-home sends
     // waits only for motion_start_mutex_, which the body holds for one exchange and never across a clock wait, so
     // wait for it to return instead of a fixed real-time grace (#2466).
     REQUIRE(abort.wait_for(10s) == std::future_status::ready);
-    REQUIRE(step_until(
+    if (confirming) {
+        // The home body sent this AbortSlew itself and now sleeps on the clock, and the stop's body waits off the clock
+        // for it to return: wake it by hand, since the clock is not quiet until then.
+        REQUIRE(clock.wait_for_waiters(1, 10s));
+        clock.advance(20ms);
+    }
+    REQUIRE(step_body_until(
         clock, [&] { return abort.wait_for(0ms) == std::future_status::ready && stop_done(*driver); }, 20ms));
     CHECK_NOTHROW(abort.get());
     clock.set_before_sleep(nullptr);
@@ -5319,11 +5317,11 @@ TEST_CASE(
 
     driver->find_home();
     if (before_rehome) {
-        REQUIRE(step_until(clock, [&] { return mount.count_command(0x10, 0x24) == 1 || motion_ended(*driver); }));
+        REQUIRE(step_body_until(clock, [&] { return mount.count_command(0x10, 0x24) == 1 || motion_ended(*driver); }));
         REQUIRE(mount.count_command(0x10, 0x24) == 1);
         REQUIRE(mount.count_command(0x10, 0x0b) == 1);
     } else {
-        REQUIRE(step_until(clock, [&] { return mount.count_command(0x10, 0x0b) == 2 || motion_ended(*driver); }));
+        REQUIRE(step_body_until(clock, [&] { return mount.count_command(0x10, 0x0b) == 2 || motion_ended(*driver); }));
         REQUIRE(mount.count_command(0x10, 0x0b) == 2);
     }
     const int ra_homes = mount.count_command(0x10, 0x0b);
@@ -5344,7 +5342,7 @@ TEST_CASE(
                                             : mount.count_command(0x11, 0x0b) >= 2;
         },
         20s));
-    REQUIRE(step_until(clock, [&] { return newer.wait_for(0ms) == std::future_status::ready; }, 20ms));
+    REQUIRE(step_body_until(clock, [&] { return newer.wait_for(0ms) == std::future_status::ready; }, 20ms));
     CHECK_NOTHROW(newer.get());
 
     if (next == Next::Disconnect) {
@@ -5353,7 +5351,7 @@ TEST_CASE(
         CHECK(mount.count_command(0x11, 0x0b) == 1);
         return;
     }
-    REQUIRE(step_until(clock, [&] { return motion_ended(*driver); }));
+    REQUIRE(step_body_until(clock, [&] { return motion_ended(*driver); }));
     for (int second = 0; second < 200; ++second) clock.advance(1s);
     // The newer command sent its own home on each axis; the superseded body sent no stop and no home after it.
     CHECK(slewing_failure(*driver).empty());
@@ -5379,7 +5377,7 @@ TEST_CASE(
     alpacacore::test::CgxClockCleanup cleanup{driver, clock};
     driver->set_connected(true);
     driver->find_home();
-    REQUIRE(step_until(clock, [&] { return motion_ended(*driver); }));
+    REQUIRE(step_body_until(clock, [&] { return motion_ended(*driver); }));
     REQUIRE(driver->get_at_home());
     driver->set_tracking(true);
 
@@ -5387,13 +5385,13 @@ TEST_CASE(
     const auto start = clock.now();
     driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() + 6.0, 24.0), 30.0);
     REQUIRE(mount.count_command(0x10, 0x0b) == 2);  // the pier-side change routes through home
-    REQUIRE(step_until(clock, [&] { return mount.count_command(0x10, 0x0b) == 3 || motion_ended(*driver); }));
+    REQUIRE(step_body_until(clock, [&] { return mount.count_command(0x10, 0x0b) == 3 || motion_ended(*driver); }));
     INFO("Slewing failure: " << slewing_failure(*driver));
     REQUIRE(mount.count_command(0x10, 0x0b) == 3);
     const auto rehomed_after = clock.now() - start;
     CHECK(rehomed_after >= 60s);
     CHECK(rehomed_after <= 61s);
-    REQUIRE(step_until(clock, [&] { return motion_ended(*driver); }));
+    REQUIRE(step_body_until(clock, [&] { return motion_ended(*driver); }));
     CHECK(slewing_failure(*driver).empty());
     CHECK(driver->get_tracking());
     CHECK(mount.count_command(0x10, 0x02) == 1);
@@ -5433,19 +5431,15 @@ constexpr std::uint32_t kCrawlHomeRate = 12640;
 constexpr double kCountsPerDegree = 16777216.0 / 360.0;
 constexpr const char* kTravelGuardText = "Celestron CGX home travel guard";
 
-// step_until(), with the fake mount's motion advanced by the same step just before each clock step.
+// step_body_until(), with the fake mount's motion advanced by the same step just before each clock step.
 bool step_motion_until(alpacacore::test::FakeTaskClock& clock, alpacacore::test::FakeCelestronCgxMount& mount,
                        const std::function<bool()>& done) {
     using namespace std::chrono_literals;
-    const auto deadline = std::chrono::steady_clock::now() + 20s;
-    while (!done()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        if (!clock.wait_for_waiters(1, 1ms)) continue;
-        mount.advance_motion(1s);
-        clock.advance(1s);
-        if (!clock.wait_for_woken_settled(2s)) return false;
-    }
-    return true;
+    return alpacacore::test::step_until(
+        clock, done, {.step = 1s, .limit = 10min, .rendezvous = 20s, .advance = [&](std::chrono::nanoseconds) {
+                          mount.advance_motion(1s);
+                          clock.advance(1s);
+                      }});
 }
 
 // How far `axis` went from `start` in the + direction, one way round, in degrees.
@@ -5476,7 +5470,7 @@ TEST_CASE(
     driver->set_connected(true);
     if (route == 2) {
         driver->find_home();
-        REQUIRE(step_until(clock, [&] { return motion_ended(*driver); }));
+        REQUIRE(step_body_until(clock, [&] { return motion_ended(*driver); }));
         REQUIRE(driver->get_at_home());
         driver->set_tracking(true);
     } else {

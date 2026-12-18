@@ -81,18 +81,10 @@ struct HomeRig {
         alpacacore::test::set_cgx_connected(*driver, clock, true);
     }
 
-    // Waits up to `real` for `done`, advancing the clock `step` whenever the driver waits on it.
+    // step_until(), where each step waits up to `real` for the driver to wait on the clock again.
     bool drive(const std::function<bool()>& done, std::chrono::milliseconds step = 20ms,
                std::chrono::seconds real = 5s) {
-        const auto deadline = std::chrono::steady_clock::now() + real;
-        while (!done()) {
-            if (std::chrono::steady_clock::now() >= deadline) return false;
-            if (clock.wait_for_waiters(1, 1ms)) {
-                clock.advance(step);
-                if (!clock.wait_for_woken_settled(2s)) return false;
-            }
-        }
-        return true;
+        return alpacacore::test::step_until(clock, done, {.step = step, .limit = 10min, .rendezvous = real});
     }
     // Runs a command that may wait on the clock; true when it threw an AlpacaException.
     bool call(const std::function<void()>& command) {

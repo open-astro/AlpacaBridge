@@ -75,28 +75,11 @@ constexpr auto kQuickRendezvous = std::chrono::milliseconds(50);
 // case is waiting for.
 constexpr std::size_t kPollerWaiter = 1;
 
-// Moves the shared fake clock forward in steps, once a driver thread is parked
-// on it, until pred() holds; false when `budget` of virtual time passes first.
-// A slew task's polls and the mount's motion both run on that clock, so nothing
-// here sleeps for real time. A task that ends instead of parking again (a slew
-// body that stored its failure) leaves only the poll parked: the wait for it
-// then also ends once pred() holds, not at the rendezvous bound (#3274).
+// step_until() in kClockStep steps; false when `budget` of virtual time passes first. A slew task's polls and the
+// mount's motion both run on that clock, so nothing here sleeps for real time.
 bool run_clock_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred,
                      std::chrono::milliseconds budget) {
-    const auto task_parked = [&] { return clock.waiter_count() >= kPollerWaiter + 1; };
-    for (std::chrono::milliseconds done{0}; done < budget; done += kClockStep) {
-        if (pred()) {
-            return true;
-        }
-        if (!clock.wait_for_waiters(kPollerWaiter + 1, kQuickRendezvous)) {
-            static_cast<void>(alpacacore::test::wait_until([&] { return task_parked() || pred(); }, kRendezvous));
-        }
-        if (task_parked()) {
-            clock.advance(kClockStep);
-            clock.wait_for_woken_settled(kRendezvous);
-        }
-    }
-    return pred();
+    return alpacacore::test::step_until(clock, pred, {.step = kClockStep, .limit = budget, .rendezvous = kRendezvous});
 }
 
 // Threw only for the driver-specific DriverException (0x500) the #575 contract
@@ -273,6 +256,7 @@ TEST_CASE("SkyWatcher sync slew - a goto deadline stop the board ignores raises 
         }
         done.store(true);
     });
+    alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); });
     const bool dispatched =
         run_clock_until(clock, [&] { return mount.frames_seen('J') >= 2; }, std::chrono::milliseconds(10000));
     // Dec stalls, running in goto mode without moving, and the board ignores every ":L" on it.
@@ -557,7 +541,7 @@ enum class MidBodyMoveAxis : std::uint8_t { NoOp, Jog };
 
 void move_axis_on_clock(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver, int axis,
                         double rate) {
-    auto call = std::async(std::launch::async, [&] { driver.move_axis(axis, rate); });
+    auto call = alpacacore::test::async_on_clock(clock, [&] { driver.move_axis(axis, rate); });
     REQUIRE(run_clock_until(
         clock, [&] { return call.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; },
         std::chrono::milliseconds(10000)));
@@ -951,9 +935,8 @@ TEST_CASE("SkyWatcher async - a refused cap start sends no stop once a newer sto
     });
     // On the clock: the stop's wire exchanges and its check body wait on the task clock.
     std::string message;
-    auto call = std::async(std::launch::async, [&] {
-        return alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }, &message);
-    });
+    auto call = alpacacore::test::async_on_clock(
+        clock, [&] { return alpacacore::test::error_code_of([&] { driver->move_axis(1, 1.0); }, &message); });
     REQUIRE(run_clock_until(
         clock, [&] { return call.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; },
         std::chrono::milliseconds(10000)));

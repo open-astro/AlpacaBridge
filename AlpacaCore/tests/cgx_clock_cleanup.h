@@ -21,9 +21,11 @@
 #include <future>
 #include <memory>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 #include "catch2_compat.h"
+#include "driver_rig.h"
 #include "fake_task_clock.h"
 
 namespace alpacacore::test {
@@ -32,16 +34,22 @@ namespace alpacacore::test {
 // no poll exchange reaches the fake and no poll waiter sits on a FakeTaskClock. A case that counts wire requests or
 // clock waiters, or that drives a clock through drain_cgx_clock_task, holds it; such a case reads a new frame only
 // through vendor::celestron::poll_state_now_for_testing(). Set before Connect.
-inline void hold_cgx_state_poll(TelescopeDriver& driver) {
-    vendor::celestron::set_state_poll_spawn_for_testing(driver,
-                                                        [](std::function<void()>) { return std::thread([] {}); });
+inline void hold_cgx_state_poll(TelescopeDriver& driver, FakeTaskClock* clock) {
+    vendor::celestron::set_state_poll_spawn_for_testing(driver, [clock](std::function<void()>) {
+        return clock != nullptr ? clock->spawn_without_body() : std::thread([] {});
+    });
 }
 
 // create_celestron_cgx_telescope() with the state poll held.
 template <typename... Args>
 std::unique_ptr<TelescopeDriver> create_cgx_telescope_poll_held(Args&&... args) {
+    FakeTaskClock* clock = nullptr;  // null for a driver on the real clock
+    const auto pick = [&clock](auto& arg) {
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(arg)>, FakeTaskClock>) clock = &arg;
+    };
+    (pick(args), ...);
     auto driver = vendor::celestron::create_celestron_cgx_telescope(std::forward<Args>(args)...);
-    hold_cgx_state_poll(*driver);
+    hold_cgx_state_poll(*driver, clock);
     return driver;
 }
 
@@ -66,20 +74,14 @@ void drain_cgx_clock_task(std::future<T>& task, FakeTaskClock& clock) {
     }
 }
 
-// Steps a CGX motion body through its clock waits until `done()` holds: each time a waiter is registered, `advance`
-// moves every clock the case models (the fake clock last, which wakes the body) by `step`. False when the body stops
-// settling (5 s: a lost TCP reply's timeouts run in real time, 1 s each) or 20 s of real time pass.
+// step_until() for a CGX motion body, where `advance` moves every clock the case models (the fake clock last, which
+// wakes the body) by `step`. 5 s: a lost TCP reply's timeouts run in real time, 1 s each.
 inline bool step_cgx_motion(FakeTaskClock& clock, const std::function<void(std::chrono::milliseconds)>& advance,
                             const std::function<bool()>& done, std::chrono::milliseconds step) {
     using namespace std::chrono_literals;
-    const auto watchdog = std::chrono::steady_clock::now() + 20s;
-    while (!done()) {
-        if (std::chrono::steady_clock::now() >= watchdog) return false;
-        if (!clock.wait_for_waiters(1, 1ms)) continue;
-        advance(step);
-        if (!clock.wait_for_woken_settled(5s)) return false;
-    }
-    return true;
+    return step_until(
+        clock, done,
+        {.step = step, .limit = 10min, .rendezvous = 5s, .advance = [&](std::chrono::nanoseconds) { advance(step); }});
 }
 
 inline void set_cgx_connected(TelescopeDriver& driver, FakeTaskClock& clock, bool connected) {

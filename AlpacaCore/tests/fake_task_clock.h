@@ -119,13 +119,29 @@ public:
     /// first blocks on something other than this clock keeps wait_for_woken_settled() false until its bound.
     void set_track_task_starts(bool on) { track_task_starts_.store(on); }
 
-    void task_started(std::thread::id thread) override {
-        if (!track_task_starts_.load()) return;
+    /// For a spawn seam that drops the body it is given (a held state poll): the thread runs nothing, and
+    /// wait_for_quiescent() does not wait for it to reach this clock.
+    std::thread spawn_without_body() {
         std::lock_guard<std::mutex> guard(mutex_);
+        std::thread thread([] {});
+        bodyless_.insert(thread.get_id());
+        return thread;
+    }
+
+    void task_started(std::thread::id thread) override {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (bodyless_.erase(thread) != 0) return;
+        {
+            std::lock_guard<std::mutex> tracked(tracker_->mutex);
+            tracker_->started.insert(thread);
+        }
+        if (!track_task_starts_.load()) return;
         note_woken(thread);
     }
 
     void task_returned() override {
+        // A body that never waited here is hooked now, so wait_for_quiescent() sees its thread until that exits.
+        hook_exit();
         // Untracked, a woken body settles only at its next wait or thread exit: a test's spawn hook may run more on
         // the thread after the body.
         if (!track_task_starts_.load()) return;
@@ -200,7 +216,8 @@ public:
             std::lock_guard<std::mutex> guard(mutex_);
             deadline = saturating_deadline(timeout);
             id = next_id_++;
-            waiters_.emplace(id, Entry{deadline, lock.mutex(), &cv, std::this_thread::get_id(), note_registered(id)});
+            waiters_.emplace(
+                id, Entry{deadline, lock.mutex(), &cv, std::this_thread::get_id(), note_registered(id), &pred});
             ++wait_count_;
             count_cv_.notify_all();
         }
@@ -259,7 +276,8 @@ public:
         }
         const auto deadline = saturating_deadline(duration);
         const auto id = next_id_++;
-        waiters_.emplace(id, Entry{deadline, nullptr, nullptr, std::this_thread::get_id(), note_registered(id)});
+        waiters_.emplace(id,
+                         Entry{deadline, nullptr, nullptr, std::this_thread::get_id(), note_registered(id), nullptr});
         ++wait_count_;
         count_cv_.notify_all();
         sleep_cv_.wait(guard, [this, deadline] { return now_ >= deadline; });
@@ -336,6 +354,13 @@ public:
         return tracker_->cv.wait_for(guard, real_timeout, [this] { return tracker_->woken.empty(); });
     }
 
+    /// The same for one thread: the others may stay woken, such as one that is blocked off this clock on purpose.
+    bool wait_for_thread_settled(std::thread::id thread, std::chrono::milliseconds real_timeout) {
+        std::unique_lock<std::mutex> guard(tracker_->mutex);
+        return tracker_->cv.wait_for(guard, real_timeout,
+                                     [this, thread] { return tracker_->woken.count(thread) == 0; });
+    }
+
     /// The cleanup after a stepping loop failed its rendezvous: advance()s by `step`, each time waiting up to 100 ms
     /// for the woken threads to settle, until `done()` holds or `real_timeout` of real time passes; returns done().
     /// It steps without a rendezvous, so a thread that reaches this clock late still wakes and the test can join it
@@ -397,6 +422,59 @@ public:
                            [snapshot](const auto& waiter) { return waiter.second.first_wait >= snapshot; });
     }
 
+    /// Blocks the test thread until the clock is quiet, or until `real_timeout` of real time passes; returns whether
+    /// it is. Quiet: every live thread that has waited on this clock, the caller excepted, has a wait registered now,
+    /// and at least one such thread exists; no util::AsyncOperation body is still before its first wait; none that
+    /// advance() woke is between two waits; and no registered wait has its predicate already true (a notify reached it
+    /// and it has not run yet). So a stepping loop needs no count of the driver's threads (open-astro#3777). It cannot
+    /// see a thread the test itself started until that thread first waits here. A known thread that blocks off this
+    /// clock keeps it false until the bound.
+    bool wait_for_quiescent(std::chrono::milliseconds real_timeout) {
+        const auto self = std::this_thread::get_id();
+        const auto quiet = [this, self] {
+            std::lock_guard<std::mutex> guard(mutex_);
+            std::lock_guard<std::mutex> tracked(tracker_->mutex);
+            if (!tracker_->woken.empty() || !tracker_->started.empty()) return false;
+            bool any = false;
+            for (const auto& known : tracker_->first_waits) {
+                if (known.first == self) continue;
+                const bool parked = std::any_of(waiters_.begin(), waiters_.end(), [&known](const auto& waiter) {
+                    return waiter.second.thread == known.first;
+                });
+                if (!parked) return false;
+                any = true;
+            }
+            return any;
+        };
+        // A notified waiter stays registered until it runs, so its predicate is read here, under its own mutex as
+        // advance() visits it: the entry, and the predicate with it, is removed only under that mutex.
+        const auto leaving = [this] {
+            std::vector<std::pair<std::uint64_t, Entry>> waits;
+            {
+                std::lock_guard<std::mutex> guard(mutex_);
+                for (const auto& waiter : waiters_) {
+                    if (waiter.second.mutex != nullptr) waits.emplace_back(waiter);
+                }
+            }
+            return std::any_of(waits.begin(), waits.end(), [this](const auto& waiter) {
+                std::lock_guard<std::mutex> waiter_lock(*waiter.second.mutex);
+                {
+                    std::lock_guard<std::mutex> guard(mutex_);
+                    if (waiters_.count(waiter.first) == 0) return true;  // it left since the copy
+                }
+                return (*waiter.second.pred)();
+            });
+        };
+        // Polled: a thread's exit and a registration are signalled on two different condition variables.
+        const auto deadline = std::chrono::steady_clock::now() + real_timeout;
+        // quiet() again after leaving(): a wait that ended before its visit may have left its thread off the clock.
+        while (!quiet() || leaving() || !quiet()) {
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    }
+
     /// The number of waiters (wait_for and sleep_for) registered now.
     std::size_t waiter_count() const {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -414,10 +492,11 @@ public:
 private:
     struct Entry {
         clock::time_point deadline;
-        std::mutex* mutex;            // the caller's mutex; null for a sleep_for waiter
-        std::condition_variable* cv;  // the caller's cv; null for a sleep_for waiter
-        std::thread::id thread;       // the thread that registered it
-        std::uint64_t first_wait;     // first wait ID for this thread on this clock
+        std::mutex* mutex;                  // the caller's mutex; null for a sleep_for waiter
+        std::condition_variable* cv;        // the caller's cv; null for a sleep_for waiter
+        std::thread::id thread;             // the thread that registered it
+        std::uint64_t first_wait;           // first wait ID for this thread on this clock
+        const std::function<bool()>* pred;  // the caller's predicate; null for a sleep_for waiter
     };
 
     // The threads advance() woke that have not yet registered their next
@@ -428,6 +507,7 @@ private:
         std::condition_variable cv;
         std::set<std::thread::id> woken;
         std::map<std::thread::id, std::uint64_t> first_waits;
+        std::set<std::thread::id> started;  // AsyncOperation bodies that have not waited on this clock yet
     };
 
     // Erases the thread from every live tracker it waited on when it exits.
@@ -443,6 +523,7 @@ private:
                     std::lock_guard<std::mutex> guard(tracker->mutex);
                     tracker->woken.erase(thread);
                     tracker->first_waits.erase(thread);
+                    tracker->started.erase(thread);
                     tracker->cv.notify_all();
                 }
             }
@@ -452,6 +533,18 @@ private:
     // Caller holds mutex_. The calling thread has registered a wait: it is
     // no longer between waits, and its exit is hooked.
     std::uint64_t note_registered(std::uint64_t id) {
+        hook_exit();
+        const auto self = std::this_thread::get_id();
+        std::lock_guard<std::mutex> guard(tracker_->mutex);
+        tracker_->started.erase(self);
+        if (tracker_->woken.erase(self) != 0) {
+            tracker_->cv.notify_all();
+        }
+        return tracker_->first_waits.try_emplace(self, id).first->second;
+    }
+
+    // Makes the calling thread's exit erase it from this clock's tracker.
+    void hook_exit() {
         thread_local ExitHook hook;
         std::erase_if(hook.trackers, [](const auto& weak) { return weak.expired(); });
         bool hooked = false;
@@ -461,11 +554,6 @@ private:
         if (!hooked) {
             hook.trackers.push_back(tracker_);
         }
-        std::lock_guard<std::mutex> guard(tracker_->mutex);
-        if (tracker_->woken.erase(std::this_thread::get_id()) != 0) {
-            tracker_->cv.notify_all();
-        }
-        return tracker_->first_waits.try_emplace(hook.thread, id).first->second;
     }
 
     // Caller holds mutex_.
@@ -507,6 +595,7 @@ private:
     std::uint64_t next_id_ = 0;
     std::map<std::uint64_t, Entry> waiters_;
     std::shared_ptr<WokenTracker> tracker_ = std::make_shared<WokenTracker>();
+    std::set<std::thread::id> bodyless_;  // spawn_without_body() threads whose task_started() is still to come
     std::shared_ptr<const BeforeBlock> before_block_;            // guarded by mutex_
     std::shared_ptr<const std::function<void()>> before_sleep_;  // guarded by mutex_
     std::shared_ptr<const AfterWake> after_wake_;                // guarded by mutex_

@@ -158,14 +158,10 @@ struct Rig {
         }
         return -1;
     }
-    // Steps virtual time until @p done, at most @p limit, letting every woken waiter finish its step.
+    // step_until() for this rig's clock.
     bool advance_until(const std::function<bool()>& done, std::chrono::nanoseconds step,
                        std::chrono::nanoseconds limit) {
-        for (std::chrono::nanoseconds spent{0}; !done() && spent < limit; spent += step) {
-            clock.advance(step);
-            if (!clock.wait_for_woken_settled(kReal)) return false;
-        }
-        return done();
+        return alpacacore::test::step_until(clock, done, {.step = step, .limit = limit, .rendezvous = kReal});
     }
 };
 

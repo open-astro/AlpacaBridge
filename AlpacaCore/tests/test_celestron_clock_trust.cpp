@@ -246,16 +246,10 @@ struct ClockRig {
         clock.advance(by);
         REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
     }
-    // Steps the task clock a quarter second at a time, once a body is parked on it, until `pred` holds.
-    template <typename Pred>
-    bool advance_until(Pred pred) {
-        for (int step = 0; step < 400; ++step) {
-            if (pred()) return true;
-            (void)clock.wait_for_waiters(1, std::chrono::milliseconds(100));
-            clock.advance(std::chrono::milliseconds(250));
-            (void)clock.wait_for_woken_settled(std::chrono::seconds(5));
-        }
-        return pred();
+    // step_until() for this rig's clock.
+    bool advance_until(const std::function<bool()>& pred) {
+        return alpacacore::test::step_until(
+            clock, pred, {.limit = std::chrono::seconds(100), .rendezvous = std::chrono::seconds(5)});
     }
 };
 

@@ -243,31 +243,9 @@ bool advance_through(FakeTaskClock& clock, std::chrono::milliseconds total,
     return true;
 }
 
-// Moves virtual time forward in steps until pred() holds; false when `budget`
-// of virtual time passes first, or when a step finds no driver thread parked
-// on the clock and pred() has not turned true meanwhile (the RED reason).
+// step_until() in kClockStep steps; false when `budget` of virtual time passes first.
 bool run_clock_until(FakeTaskClock& clock, const std::function<bool()>& pred, std::chrono::milliseconds budget) {
-    for (std::chrono::milliseconds done{0}; done < budget; done += kClockStep) {
-        // Rendezvous: a parked waiter, or the predicate turning true while
-        // the thread the last step woke is still reacting in real time.
-        const auto give_up = std::chrono::steady_clock::now() + kRendezvous;
-        while (!clock.wait_for_waiters(kPollerWaiter + 1, std::chrono::milliseconds(20))) {
-            if (pred()) {
-                return true;
-            }
-            if (std::chrono::steady_clock::now() >= give_up) {
-                return pred();
-            }
-        }
-        if (pred()) {
-            return true;
-        }
-        if (!step_clock(clock, kClockStep)) {
-            return pred();
-        }
-    }
-    // The last step's waiter may still be reacting.
-    return wait_until(pred, 200ms);
+    return alpacacore::test::step_until(clock, pred, {.step = kClockStep, .limit = budget, .rendezvous = kRendezvous});
 }
 
 // Moves virtual time forward by `total` for a case with no driver thread
@@ -1147,6 +1125,7 @@ TEST_CASE("SkyWatcher async - MoveAxis(RA, rate) during a back-to-back Dec pulse
         }
         second_returned = true;
     });
+    alpacacore::test::wait_for_caller(clock, second.get_id(), [&] { return second_returned.load(); });
     const bool first_exited =
         run_clock_until(clock, [&] { return second_returned.load(); }, std::chrono::milliseconds(5000));
     second.join();
@@ -1560,7 +1539,7 @@ TEST_CASE(
     REQUIRE(run_clock_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(5000)));
     CHECK(mount.axis_running(2));  // the client's last rate is the one running
 
-    auto stop = std::async(std::launch::async, [&] { driver->set_declination_rate(0.0); });  // Dec free now
+    auto stop = alpacacore::test::async_on_clock(clock, [&] { driver->set_declination_rate(0.0); });  // Dec free now
     REQUIRE(run_clock_until(
         clock, [&] { return stop.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; },
         std::chrono::milliseconds(5000)));
@@ -6724,6 +6703,9 @@ public:
         if (!done_.load() && unblock_) unblock_();
         thread_.join();
     }
+    void wait_on(FakeTaskClock& clock) {
+        alpacacore::test::wait_for_caller(clock, thread_.get_id(), [this] { return done_.load(); });
+    }
 
 private:
     std::function<void()> unblock_;
@@ -7080,6 +7062,7 @@ TEST_CASE("SkyWatcher async - a synchronous slew whose tracking restore throws a
             }
             returned = true;
         });
+        alpacacore::test::wait_for_caller(rig.clock, slewer.get_id(), [&] { return returned.load(); });
         const bool done = run_clock_until(rig.clock, [&] { return returned.load(); }, std::chrono::milliseconds(20000));
         if (!done) rig.driver->abort_slew();
         slewer.join();
@@ -7256,6 +7239,7 @@ TEST_CASE("SkyWatcher async - a synchronous slew aborted in its landing settle c
                           driver->abort_slew();
                           for (int i = 0; i < 40; ++i) clock.advance(std::chrono::seconds(1));
                       });
+    slewer.wait_on(clock);
     REQUIRE(run_clock_until(clock, [&] { return mount.axis_in_goto(1); }, std::chrono::milliseconds(5000)));
     REQUIRE(run_clock_until(
         clock, [&] { return !mount.axis_in_goto(1) && !mount.axis_in_goto(2); }, std::chrono::milliseconds(60000)));
@@ -7288,6 +7272,7 @@ TEST_CASE("SkyWatcher async - a synchronous slew aborted during a refining re-go
                           driver->abort_slew();
                           for (int i = 0; i < 40; ++i) clock.advance(std::chrono::seconds(1));
                       });
+    slewer.wait_on(clock);
     // The first goto writes both targets; the re-goto writes at least one more.
     REQUIRE(
         run_clock_until(clock, [&] { return mount.frames_seen('S') > targets + 2; }, std::chrono::milliseconds(60000)));
@@ -9755,15 +9740,18 @@ TEST_CASE(
     auto first_done = std::make_shared<std::promise<void>>();
     auto first_finished = first_done->get_future();
     auto spawned = std::make_shared<std::atomic<int>>(0);
+    auto first_id = std::make_shared<std::atomic<std::thread::id>>();
     auto held = gate.spawn();
-    sw::set_pulse_spawn_for_testing(*driver, 2, [first_done, spawned, held](std::function<void()> body) {
+    sw::set_pulse_spawn_for_testing(*driver, 2, [first_done, first_id, spawned, held](std::function<void()> body) {
         if (spawned->fetch_add(1) > 0) {
             return held(std::move(body));
         }
-        return std::thread([body = std::move(body), first_done] {
+        std::thread thread([body = std::move(body), first_done] {
             body();
             first_done->set_value();
         });
+        first_id->store(thread.get_id());
+        return thread;
     });
 
     driver->pulse_guide(0, 2000);
@@ -9780,10 +9768,11 @@ TEST_CASE(
     });
     const bool returned = wait_until([&] { return done.load(); }, 2s);
     const bool first_still_waiting = first_finished.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready;
-    // Past the ramp: the first body wakes in its stop-wait and returns.
-    const bool first_returned = run_clock_until(
+    // Past the ramp: the first body wakes in its stop-wait and returns. Named, since the gate holds the second body off
+    // the clock.
+    const bool first_returned = alpacacore::test::step_until(
         clock, [&] { return first_finished.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; },
-        std::chrono::milliseconds(5000));
+        {.step = kClockStep, .limit = 5s, .rendezvous = kRendezvous, .on_thread = first_id->load()});
     CHECK(returned);
     CHECK(first_still_waiting);
     CHECK(first_returned);
@@ -10537,7 +10526,7 @@ TEST_CASE("SkyWatcher async - after a jog, a pulse on the axis the GOTO still dr
     driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0), 10.0);
     REQUIRE(run_clock_until(
         clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
-    auto jog = std::async(std::launch::async, [&] { driver->move_axis(0, 1.0); });
+    auto jog = alpacacore::test::async_on_clock(clock, [&] { driver->move_axis(0, 1.0); });
     REQUIRE(run_clock_until(
         clock, [&] { return jog.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
         std::chrono::milliseconds(5000)));
@@ -10596,8 +10585,8 @@ TEST_CASE("SkyWatcher async - the cap of a jog that took RA from a goto also sto
     REQUIRE(run_clock_until(
         clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
     int stops = mount.stop_count(2);
-    auto jog = std::async(std::launch::async,
-                          [&] { return alpacacore::test::error_code_of([&] { driver->move_axis(0, 1.0); }); });
+    auto jog = alpacacore::test::async_on_clock(
+        clock, [&] { return alpacacore::test::error_code_of([&] { driver->move_axis(0, 1.0); }); });
     REQUIRE(run_clock_until(
         clock, [&] { return jog.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
         std::chrono::milliseconds(5000)));
@@ -10633,7 +10622,7 @@ TEST_CASE("SkyWatcher async - after a jog, a pulse is accepted once the goto on 
     driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0), 10.0);
     REQUIRE(run_clock_until(
         clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
-    auto jog = std::async(std::launch::async, [&] { driver->move_axis(0, 1.0); });
+    auto jog = alpacacore::test::async_on_clock(clock, [&] { driver->move_axis(0, 1.0); });
     REQUIRE(run_clock_until(
         clock, [&] { return jog.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
         std::chrono::milliseconds(5000)));
@@ -10667,7 +10656,7 @@ TEST_CASE("SkyWatcher async - after a jog takes RA from FindHome, a pulse on Dec
     driver->find_home();
     REQUIRE(run_clock_until(
         clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
-    auto jog = std::async(std::launch::async, [&] { driver->move_axis(0, 1.0); });
+    auto jog = alpacacore::test::async_on_clock(clock, [&] { driver->move_axis(0, 1.0); });
     REQUIRE(run_clock_until(
         clock, [&] { return jog.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
         std::chrono::milliseconds(5000)));

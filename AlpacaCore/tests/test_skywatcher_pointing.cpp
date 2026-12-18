@@ -236,8 +236,8 @@ void check_landing(const LandedFrame& f, double latitude, double target_ra, doub
 // ── Fake-clock helpers (open-astro#715) ─────────────────────────────────────
 //
 // The goto-jump pumping lives in skywatcher_fake_clock.h (open-astro#1221).
+using alpacacore::test::step_until;
 using alpacacore::test::skywatcher_clock::pump_until;
-using alpacacore::test::skywatcher_clock::step_until;
 
 LandedFrame read_landing(alpacacore::TelescopeDriver& driver, FakeSkyWatcherBoard& mount) {
     LandedFrame f{};
@@ -252,7 +252,7 @@ LandedFrame read_landing(alpacacore::TelescopeDriver& driver, FakeSkyWatcherBoar
 
 // A driver on the wall clock: virtual time follows wall time outside the goto
 // jumps, so the hold for the sky ends when the host LST reaches the target.
-// Kept by the cases whose subject is that timing (step_until() in
+// Kept by the cases whose subject is that timing (the end of
 // skywatcher_fake_clock.h says why).
 LandedFrame land_on_fake_clock(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver,
                                FakeSkyWatcherBoard& mount, double ra_hours, double dec) {
@@ -272,7 +272,7 @@ LandedFrame land_stepped(alpacacore::test::FakeTaskClock& clock, alpacacore::Tel
                          FakeSkyWatcherBoard& mount, double ra_hours, double dec) {
     driver.slew_to_coordinates_async(ra_hours, dec);
     REQUIRE(driver.get_slewing());
-    REQUIRE(step_until(clock, [&] { return !driver.get_slewing(); }, std::chrono::seconds(300)));
+    REQUIRE(step_until(clock, [&] { return !driver.get_slewing(); }, {.limit = std::chrono::seconds(300)}));
     return read_landing(driver, mount);
 }
 
@@ -648,7 +648,7 @@ TEST_CASE("SkyWatcher pointing - an East guide pulse with Tracking off runs the 
     const double a1_before = mount.physical_degrees(1);
     driver->pulse_guide(2, 1500);  // East, 1.5 s, no tracking to fold it into
     REQUIRE(driver->get_is_pulse_guiding());
-    REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(8)));
+    REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, {.limit = std::chrono::seconds(8)}));
     const double moved = mount.physical_degrees(1) - a1_before;
 
     INFO("south, Tracking off, East pulse: axis 1 moved " << moved << " deg");
@@ -683,7 +683,7 @@ TEST_CASE("SkyWatcher pointing - a southern East guide pulse stays on the in-pla
 
     driver->pulse_guide(2, 1200);  // East, at the 0.5x default guide rate
     REQUIRE(driver->get_is_pulse_guiding());
-    REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(8)));
+    REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, {.limit = std::chrono::seconds(8)}));
 
     INFO("south, tracking, East pulse: RA stops " << stops_before << " -> " << mount.stop_count(1));
     CHECK(mount.stop_count(1) == stops_before);
@@ -867,8 +867,8 @@ TEST_CASE("SkyWatcher pointing - AutoHome resets the remembered branch to the po
     // driver is on the fake's clock, so it runs in virtual time (#3274).
     driver->set_tracking(false);
     driver->find_home();
-    REQUIRE(step_until(clock, [&] { return driver->get_at_home(); }, std::chrono::seconds(300)));
-    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::seconds(300)));
+    REQUIRE(step_until(clock, [&] { return driver->get_at_home(); }, {.limit = std::chrono::seconds(300)}));
+    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, {.limit = std::chrono::seconds(300)}));
 
     INFO("after AutoHome a2=" << mount.physical_degrees(2) << " reported RA " << driver->get_right_ascension());
     REQUIRE(std::abs(driver->get_declination() - 90.0) < 0.2);
@@ -896,8 +896,8 @@ TEST_CASE("SkyWatcher pointing - the no-indexer FindHome lands on the positive b
     REQUIRE(f.a2 < -1.0);
 
     driver->find_home();
-    REQUIRE(step_until(clock, [&] { return driver->get_at_home(); }, std::chrono::seconds(300)));
-    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::seconds(300)));
+    REQUIRE(step_until(clock, [&] { return driver->get_at_home(); }, {.limit = std::chrono::seconds(300)}));
+    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, {.limit = std::chrono::seconds(300)}));
     INFO("after FindHome a2=" << mount.physical_degrees(2) << " reported RA " << driver->get_right_ascension());
     CHECK(driver->get_side_of_pier() == 0);
     CHECK(std::abs(wrap_ha(driver->get_right_ascension() - (driver->get_sidereal_time() - 6.0))) < 0.05);
@@ -923,8 +923,8 @@ TEST_CASE("SkyWatcher pointing - FindHome on a k = -1 board reports the side its
     REQUIRE(f.a2 < -1.0);
 
     driver->find_home();
-    REQUIRE(step_until(clock, [&] { return driver->get_at_home(); }, std::chrono::seconds(300)));
-    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::seconds(300)));
+    REQUIRE(step_until(clock, [&] { return driver->get_at_home(); }, {.limit = std::chrono::seconds(300)}));
+    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, {.limit = std::chrono::seconds(300)}));
     const double ra = driver->get_right_ascension();
     const double dec = driver->get_declination();
     INFO("after FindHome a2=" << mount.physical_degrees(2) << " reported RA " << ra << " dec " << dec);
@@ -1036,8 +1036,8 @@ TEST_CASE("SkyWatcher pointing - the default Park lands on the positive branch (
     REQUIRE(f.side_of_pier == 1);
 
     driver->park();
-    REQUIRE(step_until(clock, [&] { return driver->get_at_park(); }, std::chrono::seconds(300)));
-    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::seconds(300)));
+    REQUIRE(step_until(clock, [&] { return driver->get_at_park(); }, {.limit = std::chrono::seconds(300)}));
+    REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }, {.limit = std::chrono::seconds(300)}));
     INFO("parked a2=" << mount.physical_degrees(2));
     CHECK(driver->get_side_of_pier() == 0);
 
@@ -1236,7 +1236,7 @@ void jog_on_fake_clock(alpacacore::test::FakeTaskClock& clock, FakeSkyWatcherMou
 
 void stop_jog_on_fake_clock(alpacacore::test::FakeTaskClock& clock, alpacacore::TelescopeDriver& driver, int axis) {
     driver.move_axis(axis, 0.0);
-    REQUIRE(step_until(clock, [&] { return !driver.get_slewing(); }, std::chrono::seconds(10)));
+    REQUIRE(step_until(clock, [&] { return !driver.get_slewing(); }, {.limit = std::chrono::seconds(10)}));
 }
 
 }  // namespace
