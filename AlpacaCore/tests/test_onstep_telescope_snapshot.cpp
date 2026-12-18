@@ -3885,7 +3885,8 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
 // OnStepX turns tracking on for the first GOTO after a boot or a home reset (Goto.cpp, firstGoto), but an Alt/Az slew
 // is sent with Tracking off (ITelescopeV4), so the mount would track away from the Alt/Az it was sent to. A slew that
 // started untracked and ended tracked gets :ST0#, once; one that ended untracked gets none; a client Tracking write
-// during it owns the state and leaves its landing unjudged; and a tracked equatorial slew keeps the #1230 restore.
+// during it that changes the tracking owns the state and leaves its landing unjudged, and one that changes nothing
+// keeps the far-miss check; and a tracked equatorial slew keeps the #1230 restore.
 // Falsified by: dispatch_goto_locked() not setting untrack_after_slew_ (a, e, f: no :ST0#);
 // finish_slew_tracking_locked() sending :ST0# without the end frame showing tracking (b), or without clearing the flag
 // (a: a second :ST0# on the next tick), or writing tracking off through after the mount refused the :ST0# (g);
@@ -3893,7 +3894,8 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
 // (c: a far miss :Q#) or not clearing goto_seen_slewing_ (c: SiteLatitude refused after the GOTO);
 // finish_slew_tracking_locked() sending :ST0# for a tracked slew, or not sending :Te# (d); the synchronous wait not
 // calling finish_slew_tracking_from_frame_locked() (e); abort_slew()'s restore block not running for
-// untrack_after_slew_ (f).
+// untrack_after_slew_ (f); set_tracking() resetting goto_target_ for a write that changes nothing (h: no far miss,
+// i: no far miss).
 TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stopped",
           "[onstep][telescope][snapshot][goto-safety]") {
     Rig rig;
@@ -3993,6 +3995,34 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
         CHECK(rig.mount->count(":Q#") == 0);
         elapse(rig, seconds(1));
         CHECK(rig.mount->count(":ST0#") == 1);  // given up, not retried
+        CHECK(rig.driver->get_tracking());
+    }
+    SECTION("a tracked equatorial GOTO whose Tracking write changes nothing keeps its far-miss check") {
+        show(rig, "NpEW180#");  // tracking
+        rig.driver->slew_to_coordinates_async(12.0, 45.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        rig.mount->clear_log();
+        rig.driver->set_tracking(true);  // already tracking: nothing changes
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);  // 7.5 degrees from the target
+        show(rig, "NpEW180#");
+        CHECK(rig.mount->count(":Q#") >= 1);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
+    }
+    SECTION("an Alt/Az GOTO the firmware tracked whose Tracking write changes nothing: far miss, no :ST0#") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");  // OnStepX turned tracking on with the GOTO
+        rig.mount->clear_log();
+        rig.driver->set_tracking(true);  // the frame shows tracking: nothing changes, and the client owns the state
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);
+        show(rig, "NpEW180#");
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":Q#") >= 1);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
+        CHECK(rig.mount->count(":ST0#") == 0);
         CHECK(rig.driver->get_tracking());
     }
 }

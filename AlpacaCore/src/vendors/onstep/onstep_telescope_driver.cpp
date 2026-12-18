@@ -1419,6 +1419,8 @@ public:
         if (tracking) {
             check_not_parked_locked("Tracking");
         }
+        // Read before the write: whether it changes the tracking decides what becomes of a GOTO's landing check below.
+        const bool changes = frame_status_locked().is_tracking != tracking;
         // The reply is read, not drained: OnStep 4.x refuses :ST while slewing
         // (#1379); the internal tracking restores stay blind.
         // OnStepX starts tracking with :Te#, which keeps the selected rate; :ST would set it back to sidereal.
@@ -1438,12 +1440,15 @@ public:
         // override it when the slew ends (#1230), nor the stop an untracked one owes.
         tracking_before_slew_ = false;
         untrack_after_slew_ = false;
-        // A GOTO running now holds its target's hour angle while untracked and its RA while tracked, so after this
-        // write its end lies between the two: its landing is not judged, and its GOTO bound still runs.
+        // A GOTO running now holds its target's hour angle while untracked and its RA while tracked. A write that
+        // changes the tracking leaves its end between the two, so its landing is not judged (its GOTO bound still
+        // runs). A write that changes nothing leaves what the GOTO holds as it was: its landing is still judged.
         // Clearing goto_seen_slewing_ too: judge_landing_locked() returns early without a target, so it would stay
         // set after the mount stops; goto_running_ still covers a GOTO that runs.
-        goto_target_.reset();
-        goto_seen_slewing_ = false;
+        if (changes) {
+            goto_target_.reset();
+            goto_seen_slewing_ = false;
+        }
     }
 
     double get_focal_length() const override {
@@ -5010,8 +5015,8 @@ private:
     // watched_goto_landed_locked() does; otherwise a slew longer than about 40 s reads as a far miss. A frame that
     // shows tracking keeps the RA: OnStepX turns tracking on for the first GOTO after a boot or a home reset
     // (Goto.cpp, firstGoto), and that GOTO lands on its RA; the driver stops that tracking afterwards
-    // (finish_slew_tracking_locked()), so this frame is judged first. A Tracking write during the GOTO leaves it
-    // unjudged (set_tracking()).
+    // (finish_slew_tracking_locked()), so this frame is judged first. A Tracking write that changes the tracking
+    // during the GOTO leaves it unjudged; one that changes nothing keeps the check (set_tracking()).
     // TODO(#2406): check on a rig that :GU# shows no GOTO only once both axes have stopped.
     void judge_landing_locked(const PolledFrame& frame) const {
         if (!goto_target_ || !goto_seen_slewing_ || frame.status.is_slewing || !frame.equatorial_known) {
