@@ -832,7 +832,8 @@ TEST_CASE("Gemini PDH Switch Driver - A fault that stands past the staleness bou
     CHECK(driver->get_device_state().empty());
     CHECK_FALSE(driver->get_device_firmware().has_value());
     CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::milliseconds(1000)));
-    // The fault text the bound ended is the loss reason.
+    // The loss reason is the shared wording, with the fault text the bound ended in it (#3776).
+    CHECK(driver->get_link_fault().rfind("Gemini PDH gave no good status reply for 30 s (", 0) == 0);
     CHECK(driver->get_link_fault().find("no status frame after a >G# poll (3 consecutive failures)") !=
           std::string::npos);
     driver->set_connected(false);

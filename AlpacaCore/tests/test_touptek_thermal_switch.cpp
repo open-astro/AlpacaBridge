@@ -343,7 +343,7 @@ TEST_CASE("ToupTek Thermal Switch Driver - a status fault standing for the stale
     require_alpaca_error([&] { (void)driver->get_switch_value(0); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
-    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(fake.call_count("close_camera") == closes + 1);  // the camera may still be attached
     require_alpaca_error([&] { driver->set_switch_value(0, 1.0); }, AlpacaError::NotConnected);
     clock.advance(std::chrono::seconds(5));
@@ -509,7 +509,7 @@ TEST_CASE("ToupTek Thermal Switch Driver - a stale fault met after a relink in t
     REQUIRE(relinked);
     CHECK(driver->get_connected());
     // The new session's own fault stands, but no loss reason: the refused loss left the link alone.
-    CHECK(driver->get_link_fault().find("did not answer") == std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply") == std::string::npos);
     CHECK(fake.call_count("close_camera") == closes);  // the new session's open stays
     CHECK_FALSE(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*driver).has_value());
     alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, nullptr);

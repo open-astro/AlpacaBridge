@@ -16,6 +16,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/thermal_camera_choice.h>
 #include <alpacacore/util/ttl_status_cache.h>
@@ -549,24 +550,17 @@ private:
     // the device call, so a Connect or Disconnect since then makes mark_lost() refuse. Returns whether it lost the
     // link.
     bool lose_link_locked(util::LostLinkLatch::Word captured, const std::string& reason) const {
-        if (!link_.mark_lost(captured, reason, clock_.now())) {
-            return false;
-        }
-        ALPACA_LOG_WARN("PlayerOne", "Player One thermal switch lost: " + reason);
-        int close_id = -1;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            close_id = std::exchange(camera_id_, -1);
-            elements_.clear();
-        }
-        if (close_id >= 0) {
-            try {
-                sdk_.close_camera(close_id);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("PlayerOne", std::string("Thermal switch close at a lost link failed: ") + e.what());
+        return util::latch_lost_link(link_, captured, reason, "PlayerOne", clock_.now(), [this] {
+            int close_id = -1;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                close_id = std::exchange(camera_id_, -1);
+                elements_.clear();
             }
-        }
-        return true;
+            if (close_id >= 0) {
+                sdk_.close_camera(close_id);
+            }
+        });
     }
 
     // Decision 0009 rule 2(b), issue #3253 (the ZWO EFW shape): a status fault that has stood for
@@ -576,15 +570,9 @@ private:
     // flight) and no other driver lock. @p captured is the link word the read loaded before its refill, so a Connect
     // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
     void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
-        if (!status_cache_.fault_stale()) {
-            return;
+        if (const auto fault = status_cache_.stale_fault()) {
+            (void)lose_link_locked(captured, util::stale_fault_reason("Player One thermal switch", *fault));
         }
-        const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
-        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step. The
-        // camera may still be attached (a failed read, not a removal), so the helper closes it: best effort, the loss
-        // stands whatever the close does.
-        (void)lose_link_locked(captured, "Player One thermal switch did not answer for " + seconds + " s (" +
-                                             status_cache_.fault() + "); Connect again when it answers");
     }
 
     // ID validation runs before the connection check (ASCOM: out-of-range ID

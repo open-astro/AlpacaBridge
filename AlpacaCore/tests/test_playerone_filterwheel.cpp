@@ -485,7 +485,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Position fault standing for the
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
-    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(fake.call_count("close_wheel") == closes + 1);  // the wheel may still be attached
     require_alpaca_error([&] { driver->set_position(1); }, AlpacaError::NotConnected);
     clock.advance(5s);

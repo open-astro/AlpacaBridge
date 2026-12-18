@@ -877,7 +877,8 @@ TEST_CASE("iOptron iFR - a unit that stops answering faults, then loses the link
     }
     CHECK_FALSE(focuser->get_connected());
     CHECK_FALSE(rotator->get_connected());
-    CHECK(focuser->get_link_fault() == "iFR focuser status fault stood for 30 s with no good reply: " + fault);
+    CHECK(focuser->get_link_fault() ==
+          "iOptron iFR focuser gave no good status reply for 30 s (" + fault + "); Connect again when it answers");
     CHECK(focuser->get_link_fault() == rotator->get_link_fault());  // rule 5: the one kept text
 
     // Rule 4: only Connect relinks, with a fresh handshake, once the unit answers again.

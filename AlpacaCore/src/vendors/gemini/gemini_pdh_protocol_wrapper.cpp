@@ -16,6 +16,7 @@
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_scan.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/vendor/gemini/gemini_pdh_protocol_wrapper.h>
 #include <errno.h>
 #include <termios.h>
@@ -837,7 +838,7 @@ private:
     }
 
     // True when this call ended the link: the latched fault has stood for the
-    // staleness bound. The loss reason is the fault text.
+    // staleness bound. The loss reason is util::stale_fault_reason()'s text, with the fault in it.
     bool lose_link_if_fault_stale() {
         const auto now = clock_.now();
         std::string reason;
@@ -846,7 +847,7 @@ private:
             if (!health_.fault_stale(now)) {
                 return false;
             }
-            reason = health_.fault();
+            reason = util::stale_fault_reason("Gemini PDH", health_.fault());
         }
         std::lock_guard<std::mutex> lock(io_mutex_);
         if (connected_) {

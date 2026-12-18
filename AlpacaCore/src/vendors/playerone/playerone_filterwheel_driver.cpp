@@ -17,6 +17,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/vendor/playerone/playerone_filterwheel_driver.h>
@@ -308,12 +309,9 @@ private:
     // flight) and no other driver lock. @p captured is the link word the read loaded before its refill, so a Connect
     // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
     void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
-        if (!status_cache_.fault_stale()) {
-            return;
+        if (const auto fault = status_cache_.stale_fault()) {
+            (void)lose_link_locked(captured, util::stale_fault_reason("Player One PW", *fault));
         }
-        const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
-        (void)lose_link_locked(captured, "Player One PW did not answer for " + seconds + " s (" +
-                                             status_cache_.fault() + "); Connect again when it answers");
     }
 
     // The loss reason for removal evidence (decision 0009 rule 5): what showed it and what to do.
@@ -328,26 +326,19 @@ private:
     // session is never dropped on the old one's fault. Returns whether it lost the link.
     bool lose_link_locked(util::LostLinkLatch::Word captured, const std::string& reason) const {
         // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!link_.mark_lost(captured, reason, clock_.now())) {
-            return false;
-        }
-        ALPACA_LOG_WARN("PlayerOne", "Player One PW lost: " + reason);
-        int handle = -1;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            handle = std::exchange(handle_, -1);
-        }
-        // Close it now, best effort: the loss stands whatever the close does. The wheel may still be attached (a
-        // stale fault, not a removal); on a removed wheel the SDK's close only drains and closes its file (it sends no
-        // command, so it cannot reach the reopen that crashes, #3644).
-        if (handle >= 0) {
-            try {
-                sdk_.close_wheel(handle);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN("PlayerOne", std::string("PW close at a lost link failed: ") + e.what());
+        // Then the close, best effort: the wheel may still be attached (a stale fault, not a removal); on a removed
+        // wheel the SDK's close only drains and closes its file (it sends no command, so it cannot reach the reopen
+        // that crashes, #3644).
+        return util::latch_lost_link(link_, captured, reason, "PlayerOne", clock_.now(), [this] {
+            int handle = -1;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                handle = std::exchange(handle_, -1);
             }
-        }
-        return true;
+            if (handle >= 0) {
+                sdk_.close_wheel(handle);
+            }
+        });
     }
 
     // Caller holds io_mutex_ (the enumeration is a device call). Publishes nothing: seed_slot_data
