@@ -128,7 +128,7 @@ TEST_CASE("ZWO Dew Heater Switch Driver - a staleness loss of a camera with no s
     auto driver = zwo::create_zwo_dew_heater_switch(0, 3, sdk, clock);
     driver->set_connected(true);
     lose_heater_to_staleness(*driver, sdk, clock);
-    CHECK(driver->get_link_fault().rfind("ZWO dew heater on ZWO ASI2600MC Pro: the heater", 0) == 0);
+    CHECK(driver->get_link_fault().rfind("ZWO dew heater on ZWO ASI2600MC Pro gave no good", 0) == 0);
 }
 
 TEST_CASE("ZWO Dew Heater Switch Driver - an id binding reconnects to its id; an index binding forgets its camera",

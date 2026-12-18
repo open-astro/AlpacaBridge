@@ -707,7 +707,7 @@ TEST_CASE("ToupTek AAF Focuser Driver - a stale fault met after a relink in the 
     REQUIRE(relinked);
     CHECK(driver->get_connected());
     // The new session's own fault stands, but no loss reason: the refused loss left the link alone.
-    CHECK(driver->get_link_fault().find("did not answer") == std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply") == std::string::npos);
     CHECK(fake.call_count("close_focuser") == closes);  // the new session's focuser stays open
     CHECK_FALSE(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*driver).has_value());
     alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, nullptr);

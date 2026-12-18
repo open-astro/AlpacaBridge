@@ -885,7 +885,7 @@ TEST_CASE("ZWO dew heater - a heater fault standing past the staleness bound los
     require_alpaca_error([&] { (void)rig.heater->get_switch_value(0); }, NotConnected);
     CHECK_FALSE(rig.heater->get_connected());
     CHECK(rig.heater->get_device_state().empty());
-    CHECK(rig.heater->get_link_fault().find("did not answer") != std::string::npos);
+    CHECK(rig.heater->get_link_fault().find("gave no good status reply") != std::string::npos);
     CHECK(consume_link_lost_at_for_testing(*rig.heater) == lost_at);  // stamped on the task clock (rule 3)
     // Only the switch's open is dropped: the camera still holds the camera and reads it.
     CHECK(rig.sdk.holders(rig.sdk.camera.camera_id) == 1);

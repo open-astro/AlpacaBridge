@@ -509,7 +509,7 @@ TEST_CASE("ToupTek Thermal Switch Driver - a stale fault met after a relink in t
     REQUIRE(relinked);
     CHECK(driver->get_connected());
     // The new session's own fault stands, but no loss reason: the refused loss left the link alone.
-    CHECK(driver->get_link_fault().find("did not answer") == std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply") == std::string::npos);
     CHECK(fake.call_count("close_camera") == closes);  // the new session's open stays
     CHECK_FALSE(alpacacore::vendor::touptek::consume_link_lost_at_for_testing(*driver).has_value());
     alpacacore::vendor::touptek::set_read_gap_hook_for_testing(*driver, nullptr);

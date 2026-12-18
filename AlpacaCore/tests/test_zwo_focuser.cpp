@@ -919,7 +919,19 @@ TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound lo
     CHECK(eaf.driver->get_connected());  // nothing loses it until a read fails
     CHECK(eaf.sdk.close_calls == 0);
 
+    // The last position is its own INFO line (#3776): record it beside the captured warnings. Declared before the
+    // capture, so both outlive the sink that uses them.
+    std::string last_position_line;
+    alpacacore::logging::LogSink warn_sink;
     WarnCapture capture;
+    warn_sink = alpacacore::logging::get_log_sink();
+    alpacacore::logging::set_log_sink([&](alpacacore::logging::LogLevel level, std::string_view component,
+                                          std::string_view message) {
+        if (level == alpacacore::logging::LogLevel::Info && message.find("last position") != std::string_view::npos) {
+            last_position_line = std::string(message);
+        }
+        warn_sink(level, component, message);
+    });
     const auto lost_at = eaf.clock.now();
     require_alpaca_error([&] { (void)eaf.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(eaf.driver->get_connected());
@@ -930,7 +942,7 @@ TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound lo
     CHECK(reason.find("consecutive failures") != std::string::npos);
     REQUIRE(capture.messages.size() == 1);
     CHECK(capture.messages[0].find("EAF-SN-1") != std::string::npos);
-    CHECK(capture.messages[0].find("500") != std::string::npos);  // last position
+    CHECK(last_position_line.find("EAF-SN-1 last position 500") != std::string::npos);
 
     require_alpaca_error([&] { (void)eaf.driver->get_is_moving(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { eaf.driver->move(100); }, alpacacore::AlpacaError::NotConnected);
@@ -1340,7 +1352,7 @@ TEST_CASE("ZWO EAF Focuser Driver - a close that fails at a staleness loss still
     require_alpaca_error([&] { (void)eaf.driver->get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(eaf.driver->get_connected());
     CHECK(eaf.sdk.close_calls == 1);
-    CHECK(logged(capture, "EAF close at a lost link failed"));
+    CHECK(logged(capture, "Close at a lost link failed"));
 }
 
 TEST_CASE("ZWO EAF Focuser Driver - a Connect scan skips a unit that will not open", "[zwo][focuser][unit][fake-sdk]") {
