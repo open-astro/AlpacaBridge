@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <chrono>
 #include <exception>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -59,9 +60,11 @@ inline std::string stale_fault_reason(std::string_view unit, std::string fault,
 /// 5), logs the reason once as a WARN, then runs @p close: best effort, the loss stands whatever the close does.
 /// True when this call lost the link; false, with nothing logged or closed, when a Connect, a Disconnect or an
 /// earlier loss got there first.
-template <typename Close>
-bool latch_lost_link(LostLinkLatch& link, LostLinkLatch::Word captured, const std::string& reason,
-                     const std::string& log_component, LostLinkLatch::time_point now, Close&& close) {
+/// @p close is a std::function, not a template: clang's thread-safety check would otherwise look inside it and ask
+/// this header to hold the caller's I/O lock by name.
+inline bool latch_lost_link(LostLinkLatch& link, LostLinkLatch::Word captured, const std::string& reason,
+                            const std::string& log_component, LostLinkLatch::time_point now,
+                            const std::function<void()>& close) {
     if (!link.mark_lost(captured, reason, now)) {
         return false;
     }
@@ -75,13 +78,12 @@ bool latch_lost_link(LostLinkLatch& link, LostLinkLatch::Word captured, const st
 }
 
 /// latch_lost_link() when @p cache holds a stale fault, with the reason built from it; false otherwise.
-template <typename Status, typename Close>
+template <typename Status>
 bool lose_link_if_fault_stale(const TtlStatusCache<Status>& cache, LostLinkLatch& link, LostLinkLatch::Word captured,
                               std::string_view unit, const std::string& log_component, LostLinkLatch::time_point now,
-                              Close&& close) {
+                              const std::function<void()>& close) {
     const std::optional<std::string> fault = cache.stale_fault();
-    return fault && latch_lost_link(link, captured, stale_fault_reason(unit, *fault), log_component, now,
-                                    std::forward<Close>(close));
+    return fault && latch_lost_link(link, captured, stale_fault_reason(unit, *fault), log_component, now, close);
 }
 
 }  // namespace alpacacore::util
