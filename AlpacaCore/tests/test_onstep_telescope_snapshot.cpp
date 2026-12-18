@@ -3898,6 +3898,8 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
 // untrack_after_slew_ (f); set_tracking() resetting goto_target_ for a write that changes nothing (h: no far miss,
 // i: no far miss); note_motion_end_locked() clearing untrack_after_slew_ for a stop code (j: no :ST0#);
 // stop_goto_locked() clearing untrack_after_slew_ (k: no :ST0# after the far miss; l: none on the next tick).
+// set_tracking() reading whether the write changes the tracking before the exchange instead of after it (m: the frame a
+// poll published during the exchange is missed, and the far miss is not judged).
 TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stopped",
           "[onstep][telescope][snapshot][goto-safety]") {
     Rig rig;
@@ -4026,6 +4028,42 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
         CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
         CHECK(rig.mount->count(":ST0#") == 0);
         CHECK(rig.driver->get_tracking());
+    }
+    SECTION("a poll frame published during the Tracking exchange decides whether the write changes anything") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "npEW180#");             // running, tracking off
+        rig.mount->set_status("pEW180#");  // OnStepX turned tracking on with the GOTO
+        std::atomic<bool> sampled{false};
+        std::atomic<bool> published{false};
+        std::atomic<bool> release{false};
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+            sampled = true;
+            for (int i = 0; i < 500 && !release.load(); ++i) std::this_thread::sleep_for(milliseconds(10));
+        });
+        // The tick sampled tracking on and holds its publish until the :Te# exchange is under way.
+        std::thread tick([&] {
+            REQUIRE(rig.tick());
+            published = true;
+        });
+        for (int i = 0; i < 500 && !sampled.load(); ++i) std::this_thread::sleep_for(milliseconds(10));
+        REQUIRE(sampled.load());
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) != 0) return;
+            release = true;  // the tick publishes its frame (tracking on) while mutex_ is dropped for this exchange
+            for (int i = 0; i < 500 && !published.load(); ++i) std::this_thread::sleep_for(milliseconds(10));
+        });
+        rig.driver->set_tracking(true);  // the frame says on by now: this write changes nothing
+        tick.join();
+        rig.mount->set_on_command(nullptr);
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+        REQUIRE(published.load());
+        rig.mount->clear_log();
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);  // 7.5 degrees from the target
+        show(rig, "NpEW180#");
+        CHECK(rig.mount->count(":Q#") >= 1);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
     }
     SECTION("an Alt/Az GOTO the firmware tracked that ends with a stop code gets :ST0# once") {
         rig.driver->slew_to_alt_az_async(40.0, 0.0);

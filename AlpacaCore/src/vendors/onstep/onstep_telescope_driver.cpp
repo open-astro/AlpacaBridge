@@ -1419,14 +1419,18 @@ public:
         if (tracking) {
             check_not_parked_locked("Tracking");
         }
-        // Read before the write: whether it changes the tracking decides what becomes of a GOTO's landing check below.
-        const bool changes = frame_status_locked().is_tracking != tracking;
         // The reply is read, not drained: OnStep 4.x refuses :ST while slewing
         // (#1379); the internal tracking restores stay blind.
         // OnStepX starts tracking with :Te#, which keeps the selected rate; :ST would set it back to sidereal.
         // The reply, then :GE# for its code, with no sibling device's exchange between them (#2223).
         const auto sequence = wire().hold_sequence();
-        if (!wire().set_tracking_checked(tracking, onstepx_)) {
+        const bool took = wire().set_tracking_checked(tracking, onstepx_);
+        // Whether the write changes the tracking decides what becomes of a GOTO's landing check below. It is read here,
+        // after the exchange and before refusal_code_locked() can re-read :GU#: the exchange drops mutex_, and a poll
+        // whose :GU# ran before this call took the operation lock publishes its frame meanwhile (decision 0016
+        // rule 6). With the operation lock held, the frame now holds the newest sample from before the write.
+        const bool changes = frame_status_locked().is_tracking != tracking;
+        if (!took) {
             // With no :GE# code, refusal_code_locked() has just re-read :GU#: a
             // mount that now tracks as asked took it (#1379 review).
             if (const auto code = refusal_code_locked("Tracking");
