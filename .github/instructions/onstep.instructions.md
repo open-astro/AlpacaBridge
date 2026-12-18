@@ -156,8 +156,8 @@ standalone `OnStepProtocolWrapper` and calls `connect()`/`disconnect()` on it, a
   (`Focuser.cpp` `setTcfEnable()`, af1d26bf), so a probe-less focuser would accept `TempComp=true` and read false.
   The name is `OnStep Focuser` (decision 0024: no model string), the description names the focuser number.
   Auto-detect is the telescope's scan with the same `mountIndex`, at connect; a port a connected OnStep device
-  holds keeps its place without a probe, so the focuser lands on the telescope's link. Fake evidence only: no
-  OnStepX focuser on a rig; the ConformU Focuser check is tracked in the OnStep test plan, #2126. Tests:
+  holds keeps its place without a probe, so the focuser lands on the telescope's link. Rig evidence: a
+  DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.27m, `PINMAP CNC3`), one focuser; ConformU passed over USB and Wi-Fi, reports in `AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32 Focuser/`. Tests:
   `test_onstep_focuser.cpp` (`[shared-link]`), the `[onstep][focuser][stress]` cases in
   `test_onstep_concurrency_stress.cpp` (over `onstep_controller.h`, whose controller model is `onstep_controller_model.h`, also the fake ConformU host of the focuser, #2078), the contract sweep entry `onstep_focuser`.
 
@@ -194,9 +194,10 @@ poll and loss rules, `onstep_rotator_driver.cpp`), and is OnStepX only. Commands
 - **`Sync`** reads `:rG#` live, sets the offset (Position - MechanicalPosition) and saves it through
   `util::RotatorSyncOffsetStore` under the stored UniqueID; a save that fails throws `DriverException` and keeps the old
   offset. `Halt` sends `:rQ#` and writes not-moving through, a lost link refusing it only.
-- Fake evidence only: no OnStepX rotator on a rig, and `:rG#` reads whole arcminutes, so ConformU's position checks,
-  which use `StepSize` as their tolerance, may need a rotator whose step is at least one arcminute. The ConformU Rotator
-  check is tracked in the OnStep test plan, #2126. Tests: `test_onstep_rotator.cpp`, the `[onstep][rotator][stress]`
+- Rig evidence: a DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.27m, `PINMAP CNC3`), one rotator; ConformU passed
+  over USB and Wi-Fi, reports in `AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32 Rotator/`. `:rG#` reads whole
+  arcminutes while `StepSize` there is 0.00312 degrees (finer than one arcminute), and ConformU's position checks still
+  passed on both links (ConformU's targets are whole degrees). Tests: `test_onstep_rotator.cpp`, the `[onstep][rotator][stress]`
   cases in `test_onstep_concurrency_stress.cpp`, the contract sweep entry `onstep_rotator`.
 
 #### Switch (#2222)
@@ -227,8 +228,9 @@ from `Constants.h`, at `af1d26bf`.
   0-7 id check, since the slots are read at connect.
 - **Descriptions** carry only what the connect read: "OnStepX auxiliary feature <n>: <purpose>". Power telemetry
   (volts, amps, fault flags), dew heater zero and span and the intervalometer settings are out of scope (#2214).
-- Fake evidence only: no OnStepX with auxiliary features on a rig; the ConformU Switch check is tracked in the OnStep
-  test plan, #2126. Tests: `test_onstep_switch.cpp`, the `[onstep][switch][stress]` cases in
+- Rig evidence: a DIY OnStepX controller (ESP32 on a CNC Shield V3, OnStepX 10.27m, `PINMAP CNC3`) with two auxiliary
+  features (an on/off switch and a PWM output); ConformU passed over USB and Wi-Fi, reports in
+  `AlpacaCore/conformu/OnStep/DIY OnStepX CNC3 ESP32 Switch/`. Tests: `test_onstep_switch.cpp`, the `[onstep][switch][stress]` cases in
   `test_onstep_concurrency_stress.cpp`, the contract sweep entry `onstep_switch`.
 
 #### OnStep 4.x and OnStepX
