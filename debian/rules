@@ -23,6 +23,20 @@ ALTAIR_LIB_DIR     := $(CURDIR)/AlpacaCore/external/Altair/altaircamsdk/linux/ar
 PLAYERONE_LIB_DIR  := $(CURDIR)/AlpacaCore/external/PlayerOne/PlayerOne_Camera_SDK_Linux/lib/arm64
 PLAYERONE_PW_LIB_DIR := $(CURDIR)/AlpacaCore/external/PlayerOne/PlayerOne_FilterWheel_SDK_Linux/lib/arm64
 
+# scripts/build_deb.sh --sanitize (issue #3430) sets ALPACABRIDGE_SANITIZE: ASan
+# and UBSan on our own code only (the bundled libgphoto2 and the vendor SDKs stay
+# uninstrumented). The flags go in the Release flags, which follow CMAKE_C_FLAGS
+# and reach the link, so -O1 replaces Release's -O3; NDEBUG stays, as shipped.
+# GCC 14 at -O1 with ASan warns maybe-uninitialized inside libstdc++'s <regex>
+# (zwo_mount_protocol_wrapper.cpp), a false positive, so it is not an error here.
+SANITIZE_CMAKE_FLAGS :=
+ifneq ($(ALPACABRIDGE_SANITIZE),)
+  SANITIZE_FLAGS := -O1 -g -DNDEBUG -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -Wno-error=maybe-uninitialized
+  SANITIZE_CMAKE_FLAGS := "-DCMAKE_C_FLAGS_RELEASE=$(SANITIZE_FLAGS)" \
+    "-DCMAKE_CXX_FLAGS_RELEASE=$(SANITIZE_FLAGS)"
+endif
+
 # Cross-compilation flags (no-op when building natively)
 CMAKE_CROSS_FLAGS :=
 ifneq ($(DEB_BUILD_ARCH),$(DEB_HOST_ARCH))
@@ -52,7 +66,7 @@ override_dh_auto_configure: bundled-gphoto
 	  -DCMAKE_SKIP_BUILD_RPATH=ON \
 	  -DALPACAHTTP_BUILD_TESTS=OFF \
 	  -DALPACACORE_BUILD_TESTS=OFF \
-	  $(CMAKE_CROSS_FLAGS)
+	  $(CMAKE_CROSS_FLAGS) $(SANITIZE_CMAKE_FLAGS)
 
 .PHONY: bundled-gphoto
 bundled-gphoto:
@@ -208,6 +222,11 @@ override_dh_auto_install:
 	# Symlink web UI into the working directory for the server's CWD-relative
 	# lookup (it also falls back to /usr/share/alpacabridge/web directly).
 	ln -sf /usr/share/alpacabridge/web $(STAGING)/var/lib/alpacabridge/web
+ifneq ($(ALPACABRIDGE_SANITIZE),)
+	# --- Sanitizer report paths, in the sanitized package only (issue #3430) ---
+	install -D -m 644 $(CURDIR)/debian/alpacabridge-asan.conf \
+	  $(STAGING)/usr/lib/systemd/system/alpacabridge.service.d/asan.conf
+endif
 
 override_dh_auto_clean:
 	rm -rf $(BUILD_DIR)
