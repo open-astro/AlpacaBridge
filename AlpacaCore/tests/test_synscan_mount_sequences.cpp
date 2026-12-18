@@ -82,5 +82,6 @@ TEST_CASE(
 }
 
 TEST_CASE("SynScan - shared motion scenarios", "[synscan][telescope][unit][mount-scenarios]") {
-    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); }, {});
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); },
+                                          {.skips = {}, .relink_stop_fails_connect = true});
 }

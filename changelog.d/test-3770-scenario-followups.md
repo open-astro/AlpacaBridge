@@ -1,0 +1,3 @@
+### Fixed (tests)
+
+- **Shared motion scenarios: three gaps from the #3770 review closed**, issue #3555. The PulseGuide-during-a-GOTO scenario now requires the mount to be still slewing before it sends the pulse, so a GOTO that lands within the poll can no longer make it pass on a pulse at rest. The ignored-relink-stop scenario accepts a failed Connect only from a mount that declares that answer in its scenario table (`ScenarioTable::relink_stop_fails_connect`, set for SynScan, whose Connect checks the stop before it returns); every other mount must connect and raise the failed stop on Slewing. It also stops missing stops on scope exit. The ZWO AM rig's `call()` now steps its fake clock while a driver call runs, as the other mounts' rigs do.
