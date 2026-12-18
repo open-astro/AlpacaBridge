@@ -756,9 +756,10 @@ command channel. Nothing scans the network; the host is typed in.
     hour angle on both firmwares (OnStepX `Goto.cpp` moves the target only while tracking; OnStep 4.x likewise), so when its end status still
     shows no tracking its target RA is advanced by the sidereal time since the command before the comparison: a slow
     Alt/Az slew that sits at the requested Alt/Az lands. One whose end status shows tracking held its RA (#3756: OnStepX
-    turns tracking on for the first GOTO after a boot or a home reset, `firstGoto`), so it is judged against the RA, and the driver then sends `:ST0#`. A client's `Tracking` write during a
-    GOTO leaves its landing unjudged for a far miss (its target would hold the hour angle and then the RA); its
-    bound still runs and no `:ST0#` follows. A flip
+    turns tracking on for the first GOTO after a boot or a home reset, `firstGoto`), so it is judged against the RA, and the driver then sends `:ST0#`. A client's `Tracking` write that
+    changes the tracking during a GOTO leaves its landing unjudged for a far miss (its target would hold the hour angle
+    and then the RA); a write that changes nothing keeps the check. The bound still runs, and no `:ST0#` follows either
+    write. A flip
     is judged against the position it slews back to and, when the frame reports a side, the requested pier side; the
     side alone is not enough, since OnStepX derives it from axis2 and a flip stopped part-way can already show it. 1 degree is generous on purpose (the driver had no
     landing tolerance; other drivers here use 3 to 600 arcseconds, and it is 4 minutes of a stopped mount's RA drift),
