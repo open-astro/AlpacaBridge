@@ -7799,10 +7799,11 @@ TEST_CASE("iOptron motionsafety reports no raw motion filter while raw motion co
 
 // ── Issues #2766 and #2770: the mount's own altitude limit (:GAL#) ──────────────────────────────────────────────
 //
-// The driver reads :GAL# and :GMT# once at connect and never writes them. A limit at or below -30 degrees (builds
-// before 5.0.0-beta.1 wrote -89 on a refused GOTO) refuses GOTOs (equatorial and Alt/Az) unless the device's "Accept a
-// low altitude limit" setting is on; an unread limit is "not verified" and refuses them too. The firmware's limit does
-// not apply to arrow motion, so a MoveAxis whose altitude falls below it is stopped with the verified per-axis stop.
+// The driver reads :GAL# and :GMT# at connect (and :GAL# again for a command that finds it unread, #3774) and never
+// writes them. A limit at or below -30 degrees (builds before 5.0.0-beta.1 wrote -89 on a refused GOTO) refuses GOTOs
+// (equatorial and Alt/Az) unless the device's "Accept a low altitude limit" setting is on; an unread limit is "not
+// verified" and refuses them too. The firmware's limit does not apply to arrow motion, so a MoveAxis whose altitude
+// falls below it is stopped with the verified per-axis stop.
 
 namespace {
 
@@ -8297,6 +8298,136 @@ TEST_CASE("iOptron altitude limit - SlewToAltAz is refused for a -89 degree or a
         driver->abort_slew();
         driver->set_connected(false);
     }
+}
+
+// Issue #3774: a :GAL# the connect could not read is read again by the command that needs it, once per command, so one
+// bad reply at connect does not block every GOTO and MoveAxis for the session.
+namespace {
+
+struct UnreadLimitCommand {
+    std::string name;
+    std::function<void(alpacacore::TelescopeDriver&)> run;
+    std::string sent;           // what the mount receives when the command runs
+    bool tracking_off = false;  // an Alt/Az slew needs Tracking off, an equatorial one needs it on
+};
+
+const std::vector<UnreadLimitCommand>& unread_limit_commands() {
+    static const std::vector<UnreadLimitCommand> commands{
+        {"MoveAxis", [](auto& d) { d.move_axis(0, d.get_axis_rate_range(0).second); }, ":mw#"},
+        {"SlewToCoordinatesAsync", [](auto& d) { d.slew_to_coordinates_async(5.5, 20.0); }, ":MS1#"},
+        {"SlewToCoordinates", [](auto& d) { d.slew_to_coordinates(5.5, 20.0); }, ":MS1#"},
+        {"SlewToAltAzAsync", [](auto& d) { d.slew_to_alt_az_async(45.0, 180.0); }, ":MS1#", true},
+        {"SlewToAltAz", [](auto& d) { d.slew_to_alt_az(45.0, 180.0); }, ":MS1#", true},
+    };
+    return commands;
+}
+
+// A connected driver whose connect could not read the limit.
+std::unique_ptr<alpacacore::TelescopeDriver> unread_limit_driver(FakeIoptronMount& mount, FakeTaskClock& clock,
+                                                                 bool tracking_off) {
+    mount.set_altitude_limit_reply("0#");
+    mount.set_position(2.0, 10.0);
+    auto driver = hold_driver(mount, clock);
+    if (tracking_off) {
+        driver->set_tracking(false);
+        mount.set_system_status(0);
+    }
+    REQUIRE(mount.count(":GAL#") == 1);
+    return driver;
+}
+
+}  // namespace
+
+TEST_CASE("iOptron altitude limit - a limit the connect could not read is read again by the command that needs it",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    const auto& command = GENERATE(from_range(unread_limit_commands()));
+    INFO(command.name);
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = unread_limit_driver(mount, clock, command.tracking_off);
+    mount.set_altitude_limit_reply("-20#");  // the mount answers again
+
+    CHECK(sync_slew_code(clock, [&] { command.run(*driver); }) == 0);
+    CHECK(wait_until([&] { return mount.count(command.sent) == 1; }));
+    CHECK(mount.count(":GAL#") == 2);
+    CHECK_FALSE(contains(driver->get_description(), "warning"));
+
+    driver->abort_slew();
+    driver->move_axis(1, 0.0);  // a stop needs no limit
+    CHECK(sync_slew_code(clock, [&] { driver->move_axis(1, driver->get_axis_rate_range(1).second); }) == 0);
+    CHECK(mount.count(":GAL#") == 2);  // kept for the session
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron altitude limit - a limit that still cannot be read refuses each command after one read",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    const auto& command = GENERATE(from_range(unread_limit_commands()));
+    INFO(command.name);
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = unread_limit_driver(mount, clock, command.tracking_off);
+
+    for (std::size_t reads = 2; reads <= 3; ++reads) {
+        std::string message;
+        CHECK(alpacacore::test::error_code_of([&] { command.run(*driver); }, &message) ==
+              static_cast<int>(alpacacore::AlpacaError::DriverException));
+        CHECK(contains(message, "check the mount's connection (Wi-Fi or cable) and try again"));
+        CHECK_FALSE(contains(message, "at connect"));
+        CHECK(static_cast<std::size_t>(mount.count(":GAL#")) == reads);
+    }
+    CHECK(mount.count(command.sent) == 0);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron altitude limit - a low limit found by a command's own read refuses the GOTO",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    auto driver = unread_limit_driver(mount, clock, /*tracking_off=*/false);
+    mount.set_altitude_limit_reply("-89#");
+
+    require_alpaca_error([&] { driver->slew_to_coordinates_async(5.5, 20.0); }, AlpacaError::InvalidOperation);
+    CHECK(mount.count(":GAL#") == 2);
+    CHECK(mount.count(":MS1#") == 0);
+    CHECK(contains(driver->get_description(), "the mount's altitude limit is -89"));
+
+    io::set_accept_low_altitude_limit(*driver, true);
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(wait_for_goto_dispatch(mount));
+    CHECK(mount.count(":GAL#") == 2);
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+TEST_CASE("iOptron Link - a hangup on a command's altitude limit read loses the link",
+          "[ioptron][telescope][unit][fake][link-lost][goto-safety]") {
+    const bool move_axis = GENERATE(true, false);
+    INFO((move_axis ? "MoveAxis" : "SlewToCoordinatesAsync"));
+    FakeTaskClock clock;
+    PtyIoptronMount mount;
+    mount.model().set_altitude_limit_reply("0#");  // the connect read fails
+    auto driver = link_driver(serial_endpoint(mount.slave_path()), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    mount.unplug_on(on_command(":GAL#"));
+    require_alpaca_error(
+        [&] {
+            if (move_axis) {
+                driver->move_axis(0, driver->get_axis_rate_range(0).second);
+            } else {
+                driver->slew_to_coordinates_async(5.5, 20.0);
+            }
+        },
+        AlpacaError::NotConnected);
+    REQUIRE(mount.unplugged());
+    CHECK(mount.model().count(":MS1#") == 0);
+    CHECK(mount.model().count(":mw#") == 0);
 }
 
 TEST_CASE("iOptron altitude limit - a -30 degree :GAL# limit refuses a GOTO and -29 lets it run",
