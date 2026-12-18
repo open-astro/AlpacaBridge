@@ -514,7 +514,7 @@ TEST_CASE("TaskClock fake - wait_for_woken_settled waits until each woken thread
     }
 
     SECTION("a woken body that returns on a clock not tracking task starts is settled only at its thread's exit") {
-        // AsyncOperation::run() still has bookkeeping to do after task_returned(): #3772's iOptron relink flake.
+        // A test's spawn hook may run more on the thread after the body, as the iOptron relink case does (#3772).
         std::promise<void> returned;
         std::thread task([&] {
             wait_once();
