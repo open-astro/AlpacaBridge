@@ -240,6 +240,14 @@ than one that drops a frame.
 - A wheel driver that joins the test adds a rig and the `TEST_CASE` pair; it does not edit or copy a case body.
 - The ZWO upper slot bound (`set_position`) is not proven by the out-of-range case: the SDK fake also refuses the slot. The QHY transit rig only calls `slow_moves()`, so its transit case is the same evidence as the moving case.
 
+### Mount motion scenarios: one case set over every mount (#3555)
+
+`AlpacaCore/tests/mount_scenarios.h` holds fixed motion scenarios, each one a past mount bug: a PulseGuide during a GOTO, a Park that ends a MoveAxis, the stop a Connect owes after a lost link, AbortSlew and Tracking, AbortSlew while parked or during a Park. Every mount with a seeded sequence test (ZWO AM, OnStep, iOptron, Bisque, SynScan, Celestron NexStar, Sky-Watcher) runs all of them from its `*_mount_sequences.cpp`, in a `<Mount> - shared motion scenarios` case tagged `[mount-scenarios]`, on the same `MountSequence` it uses for the seeds. A scenario is a replay of sequence steps (the `MOUNT_SEQUENCE_STEPS` text), with checks of its own where the step checks do not reach.
+
+- **When a mount ordering or timing bug is fixed, its regression case is added as a scenario**, citing the issue, in the same PR, so every mount runs it, not only the one that had the bug. The driver's own case stays in its vendor file.
+- A mount that cannot run a scenario lists it in the skip list of its case with the reason, and the case prints it as a warning; a scenario never passes on a mount by doing nothing. A scenario that fails on a mount names the open issue in its skip reason, and the fix removes the skip.
+- A step a scenario needs and `MountSequence` lacks is added there as a virtual for every mount, never built in a second fake layer.
+
 ### Test CMake Integration
 
 When adding a test file for a new vendor device:
