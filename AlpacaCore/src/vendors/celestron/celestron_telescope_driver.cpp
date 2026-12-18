@@ -315,8 +315,9 @@ public:
         std::unique_lock<std::mutex> ilock(initiator_mutex_, std::defer_lock);
         // Decision 0009 point 4: a lost link is relinked only by the client's Connected=true, which tears the dead
         // session down (slew bodies included) and connects afresh.
-        const bool relink = connected && connected_.load() && link_lost();
-        if (connected_.load() && link_lost()) {
+        const bool over_lost_link = connected_.load() && link_lost();
+        const bool relink = connected && over_lost_link;
+        if (over_lost_link) {
             // #2409 (#2396 AB-9): a motion this driver started may still run on the mount; the reconnect stops it
             // before anything else (connect_session()). Recorded before the teardown clears the motion state, on a
             // Connect or a Disconnect over the lost link (#3738). A Disconnect over a live link records nothing: the

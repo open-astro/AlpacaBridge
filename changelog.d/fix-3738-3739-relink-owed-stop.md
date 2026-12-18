@@ -5,4 +5,4 @@
 
 ### Added (tests)
 
-- **Lost link cases for the NexStar and SynScan reconnect stop**, AlpacaCore, issues #3738 and #3739. New cases disconnect over a lost link during a GoTo, a Park and a MoveAxis, lose the link during an RA and a Dec pulse guide, fail the stop of a Park, an AbortSlew, an Unpark and a GoTo that did not start, timed out or was refused, and check that a silence which ends before the link is declared lost leaves no stop owed.
+- **Lost link cases for the NexStar and SynScan reconnect stop**, AlpacaCore, issues #3738 and #3739. New cases disconnect over a lost link during a GoTo, a Park and a MoveAxis, lose the link during an RA and a Dec pulse guide, fail the stop of a Park, an AbortSlew, an Unpark and a GoTo that did not start, timed out or was refused, and check that a silence which ends before the link is declared lost, a verified AbortSlew or a new session leaves no stop owed, while an AbortSlew with nothing moving does not clear it.

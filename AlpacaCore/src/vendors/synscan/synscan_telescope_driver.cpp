@@ -2361,6 +2361,7 @@ public:
                     [this] {
                         abort_verify_claim_.reset();
                         last_slew_error_ = "AbortSlew stop failed: the stop check did not start";
+                        note_stop_unverified_locked();
                     });
             } else {
                 publish_abort_stopped_locked();
@@ -2385,7 +2386,6 @@ public:
         slew_hold_.clear();
         position_override_until_ = util::TaskClock::clock::time_point::min();
         set_manual_motion_locked({});
-        motion_stop_unverified_ = false;  // an AbortSlew that sent its stops
     }
 
     // The slew-slot body of an AbortSlew that stopped a motion (#3202): verifies the stop as abort_slew() did inline
@@ -2442,6 +2442,7 @@ public:
         // The axes count as still from here, and a slow verify may have outlasted the settle the stops began.
         hold_tracking_reads_locked();
         publish_abort_stopped_locked();
+        motion_stop_unverified_ = false;  // a verified stop; an AbortSlew with nothing moving proves nothing (#3739)
     }
 
     void slew_to_alt_az(double altitude, double azimuth) override {
