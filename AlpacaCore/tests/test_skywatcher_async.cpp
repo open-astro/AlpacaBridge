@@ -7302,6 +7302,7 @@ TEST_CASE("SkyWatcher async - an AbortSlew in the landing hold ends the slew the
                 rig.driver->abort_slew();
                 for (int i = 0; i < 40; ++i) rig.clock.advance(std::chrono::seconds(1));
             });
+        slewer->wait_on(rig.clock);  // the clock knows the caller from its first wait (#3782)
     } else {
         rig.driver->slew_to_coordinates_async(ra, dec);
     }
@@ -7408,19 +7409,21 @@ struct SettleRig {
     ~SettleRig() { driver->set_connected(false); }
 
     double ra_at_hour_angle(double hours) const { return std::fmod(driver->get_sidereal_time() - hours + 24.0, 24.0); }
+    // step_until() in kClockStep steps, each moving UTCDate with the clock; false when `budget` of virtual time passes
+    // first. A count of parked waiters stepped ahead of a body that had not run yet (#3782): the settle sleep and the
+    // status poll are parked throughout, so the "MoveAxis stop (Dec)" body of the jog's end could start after the
+    // budget.
     bool run_until(const std::function<bool()>& pred, std::chrono::milliseconds budget) {
-        for (std::chrono::milliseconds done{0}; done < budget; done += kClockStep) {
-            const auto give_up = std::chrono::steady_clock::now() + kRendezvous;
-            while (!clock.wait_for_waiters(kPollerWaiter + 1, std::chrono::milliseconds(20))) {
-                if (pred()) return true;
-                if (std::chrono::steady_clock::now() >= give_up) return pred();
-            }
-            if (pred()) return true;
-            if (!step_clock(clock, kClockStep)) return pred();
-            utc += kClockStep;
-            driver->set_utc_date(utc);
-        }
-        return pred();
+        return alpacacore::test::step_until(
+            clock, pred,
+            {.step = kClockStep,
+             .limit = budget,
+             .rendezvous = kRendezvous,
+             .advance = [this](std::chrono::nanoseconds step) {
+                 utc += std::chrono::duration_cast<std::chrono::system_clock::duration>(step);
+                 driver->set_utc_date(utc);
+                 clock.advance(step);  // last: it wakes the bodies
+             }});
     }
     // The goto has landed and tracking runs again.
     bool run_until_tracking_restarts() {
@@ -7449,6 +7452,7 @@ TEST_CASE("SkyWatcher async - the slew settle time runs once, after tracking has
                 rig.driver->abort_slew();
                 for (int i = 0; i < 40; ++i) rig.clock.advance(std::chrono::seconds(1));
             });
+        slewer->wait_on(rig.clock);  // the clock knows the caller from its first wait (#3782)
     } else {
         rig.driver->slew_to_coordinates_async(ra, 40.0);
     }
@@ -7554,6 +7558,7 @@ TEST_CASE("SkyWatcher async - AbortSlew in the settle time of a synchronous slew
             rig.driver->abort_slew();
             for (int i = 0; i < 40; ++i) rig.clock.advance(std::chrono::seconds(1));
         });
+    slewer->wait_on(rig.clock);  // the clock knows the caller from its first wait (#3782)
     REQUIRE(rig.run_until_tracking_restarts());
     const auto settle_from = rig.clock.now() + 2s;  // past the rate check
     REQUIRE(rig.run_until([&] { return rig.clock.now() >= settle_from; }, 5s));
