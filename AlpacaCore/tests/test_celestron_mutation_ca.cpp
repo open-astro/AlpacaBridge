@@ -174,6 +174,11 @@ struct BlockingSlew {
           }) {
         rig.motion.state->id = worker.get_id();
     }
+    // The clock does not know this thread before its first wait, so step_until() would run its whole limit out while
+    // the slew is still on its first exchanges (#3712).
+    void await_parked() {
+        REQUIRE(alpacacore::test::wait_for_caller(rig.clock, worker.get_id(), [&] { return done.load(); }));
+    }
     void join() {
         alpacacore::test::join_or_abort(worker, [&] { return done.load(); }, rig.clock, 250ms);
     }
@@ -905,6 +910,7 @@ TEST_CASE("Celestron telescope - AbortSlew during a blocking slew's settle time 
     REQUIRE_NOTHROW(rig.driver->set_slew_settle_time(5));
     BlockingSlew slew(rig);
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
+    slew.await_parked();
     const bool landed = step_until(rig, [&] { return !slew.done.load() && slewing_text(*rig.driver) == "false"; }, 40);
     bool verifying = false;
     if (landed) {
@@ -1057,6 +1063,7 @@ TEST_CASE("Celestron telescope - AbortSlew during a blocking slew's landing wait
     rig.connect();
     BlockingSlew slew(rig);
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
+    slew.await_parked();
     const auto goto_sent = rig.clock.now();
     rig.handset->unsettled.store(true);               // the landing never settles
     (void)step_until(rig, [] { return false; }, 16);  // past the GOTO's 1.5 s: in the landing wait
@@ -1082,6 +1089,7 @@ TEST_CASE("Celestron telescope - a blocking slew whose status reads fail reports
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*rig.driver, true);
     BlockingSlew slew(rig);
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
+    slew.await_parked();
     rig.handset->malformed_slew_status.store(1);
     rig.handset->reject_stop.store(true);
     (void)step_until(rig, [&] { return slew.done.load(); }, 200);
@@ -1198,7 +1206,7 @@ TEST_CASE("Celestron telescope - FindHome, Park and a blocking slew each clear a
         rig.connect();
         store_failed_slew(rig);
         BlockingSlew slew(rig);
-        alpacacore::test::wait_for_caller(rig.clock, slew.worker.get_id(), [&] { return slew.done.load(); });
+        slew.await_parked();
         (void)step_until(rig, [&] { return slew.done.load(); }, 200);
         if (!slew.done.load()) rig.driver->set_connected(false);
         slew.join();
@@ -1395,6 +1403,7 @@ TEST_CASE("Celestron telescope - SlewToTarget goes to the target's declination",
     REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(1.8, 45.5));  // sets the target
     BlockingSlew slew(rig, true);
     REQUIRE(wait_until([&] { return rig.handset->goto_requests.load() == 1; }, 5s));
+    slew.await_parked();
     (void)step_until(rig, [&] { return slew.done.load(); }, 200);
     if (!slew.done.load()) rig.driver->set_connected(false);
     slew.join();
