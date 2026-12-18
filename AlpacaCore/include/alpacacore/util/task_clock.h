@@ -57,6 +57,12 @@ public:
     /// Plain, uncancellable sleep.
     virtual void sleep_for(std::chrono::nanoseconds duration) = 0;
 
+    /// util::AsyncOperation started a body on `thread`, which has not run yet. A test clock can hold its time until
+    /// the body first waits on it or returns (task_returned()); the real clock ignores both.
+    virtual void task_started(std::thread::id /*thread*/) {}
+    /// The body that runs on the calling thread has returned.
+    virtual void task_returned() {}
+
 protected:
     // Protected and non-virtual (testing.instructions.md, "Prefer the QHY form for a new
     // seam"): nothing owns a clock through the interface, so `delete` through

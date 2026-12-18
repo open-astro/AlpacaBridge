@@ -32,6 +32,7 @@
 namespace {
 
 using namespace std::chrono_literals;
+using alpacacore::test::call_stepping;
 using alpacacore::test::connect_and_park;
 using alpacacore::test::FakeMountMotionModel;
 using alpacacore::test::FakeTaskClock;
@@ -192,6 +193,8 @@ protected:
         mount_.ignore_stops(on ? std::numeric_limits<int>::max() : 0);
         mount_.set_ignore_axis_stops(on);
     }
+
+    void call(const std::function<void()>& fn) override { call_stepping(clock_, fn); }
 
     bool until(const std::function<bool()>& done, std::chrono::seconds limit = 15s) override {
         for (auto spent = 0ms; !done(); spent += 250ms) {

@@ -419,6 +419,10 @@ struct MountTraits {
 /// link.
 class SteppedSequence : public MountSequence {
 protected:
+    // A step waits for a body the driver just started, not only the ones it woke: a mount-time budget must not run
+    // out while a stop check is still on its first exchanges (the scenario 5 flake under load).
+    SteppedSequence() { clock_.set_track_task_starts(true); }
+
     virtual double lst_hours() = 0;
     /// Loses the link for good, or until the next Connect. The driver finds out
     /// by itself.

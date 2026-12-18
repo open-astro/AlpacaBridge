@@ -113,6 +113,25 @@ public:
     /// takes the due waiters' mutexes, so it must not hold a mutex a due waiter waits with (decision 0005).
     void set_sleeps_advance(bool on) { sleeps_advance_.store(on); }
 
+    /// Off by default. On, a body util::AsyncOperation starts counts as woken until it first waits on this clock or
+    /// returns, so wait_for_woken_settled() also waits for it: an advance() cannot run ahead of a body that is still
+    /// on its first exchanges, whose deadlines would then start late (the shared mount scenarios, #3555). A body that
+    /// first blocks on something other than this clock keeps wait_for_woken_settled() false until its bound.
+    void set_track_task_starts(bool on) { track_task_starts_.store(on); }
+
+    void task_started(std::thread::id thread) override {
+        if (!track_task_starts_.load()) return;
+        std::lock_guard<std::mutex> guard(mutex_);
+        note_woken(thread);
+    }
+
+    void task_returned() override {
+        // Untracked, a woken body settles only at its next wait or thread exit: run() has work after the return.
+        if (!track_task_starts_.load()) return;
+        std::lock_guard<std::mutex> guard(tracker_->mutex);
+        if (tracker_->woken.erase(std::this_thread::get_id()) != 0) tracker_->cv.notify_all();
+    }
+
     /// The virtual time. Each call is counted (now_calls()) under the same
     /// lock that reads the time, so a call counted after an advance() has
     /// returned saw the advanced time.
@@ -491,6 +510,7 @@ private:
     std::shared_ptr<const std::function<void()>> before_sleep_;  // guarded by mutex_
     std::shared_ptr<const AfterWake> after_wake_;                // guarded by mutex_
     std::atomic<bool> sleeps_advance_{false};
+    std::atomic<bool> track_task_starts_{false};
 };
 
 // Run a hook on the test thread after sampling time. A hook can remove itself or call the driver

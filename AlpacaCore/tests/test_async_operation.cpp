@@ -905,6 +905,37 @@ TEST_CASE("AsyncOperation - a start() waiting at the stale bound is refused by c
     CHECK_FALSE(p[4]->entered);
 }
 
+TEST_CASE("AsyncOperation - a body on a tracking fake clock counts as woken until its first wait",
+          "[util][async_operation][unit]") {
+    using namespace std::chrono_literals;
+    FakeTaskClock clock;
+    clock.set_track_task_starts(true);
+    OperationGeneration generation;
+    AsyncOperation op("test", generation, clock);
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    // A body that is busy (real time) before its first wait, as a stop check on its first exchanges.
+    op.start([released](OperationContext& ctx) {
+        released.wait();
+        (void)ctx.wait_for(1s);
+    });
+    REQUIRE_FALSE(clock.wait_for_woken_settled(50ms));
+    release.set_value();
+    REQUIRE(clock.wait_for_woken_settled(20s));
+    REQUIRE(clock.waiter_count() == 1);
+    clock.advance(1s);
+    REQUIRE(clock.wait_for_woken_settled(20s));
+
+    // A body that returns without a wait is settled once it returns.
+    std::promise<void> release_quick;
+    auto quick = release_quick.get_future().share();
+    op.start([quick](OperationContext&) { quick.wait(); });
+    REQUIRE_FALSE(clock.wait_for_woken_settled(50ms));
+    release_quick.set_value();
+    REQUIRE(clock.wait_for_woken_settled(20s));
+    op.cancel_all_and_join();
+}
+
 // Case 8: check, spawn and assign under one mutex (rule 1), with every public
 // member racing. On the real clock, so this is the one case that sleeps.
 //

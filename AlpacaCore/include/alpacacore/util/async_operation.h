@@ -219,6 +219,7 @@ public:
             next = std::make_unique<OperationContext::Body>();
             OperationContext::Body* raw = next.get();
             next->thread = spawn_([this, raw, fn = std::move(body)]() mutable { run(*raw, fn); });
+            clock_.task_started(next->thread.get_id());  // before the body can run: it waits for mutex_ first
         } catch (const std::system_error& e) {
             throw AlpacaException(name_ + ": could not start a background thread: " + e.what(),
                                   AlpacaError::DriverException);
@@ -418,6 +419,7 @@ private:
         }
         // Rule 10: the body's captures are destroyed outside the slot mutex.
         fn = nullptr;
+        clock_.task_returned();
 
         bool stale_failure = false;
         {
