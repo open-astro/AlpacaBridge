@@ -2509,6 +2509,7 @@ void check_relink_stops(HandsetRig& rig, int stops_before) {
 
 // A GOTO or Park that never ends, run past its 8 s start window.
 void start_endless(HandsetRig& rig, const std::function<void()>& start) {
+    rig.clock.set_track_task_starts(true);  // no step runs ahead of a body on its first exchanges
     rig.handset.goto_never_ends.store(true);
     start();
     REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }));
@@ -2523,6 +2524,7 @@ void start_endless(HandsetRig& rig, const std::function<void()>& start) {
 TEST_CASE("SynScan Telescope Driver - a relink stops the motion whose own body ended over the lost link",
           "[synscan][telescope][unit]") {
     HandsetRig rig;
+    rig.clock.set_track_task_starts(true);  // no step runs ahead of a body on its first exchanges
     auto& d = *rig.driver;
     d.set_tracking(true);  // a mode the driver knows, so the relink restores it
     SECTION("a SlewToCoordinatesAsync that was waiting") { rig.drop_link_during_goto(); }
@@ -2668,6 +2670,7 @@ bool is_stop(const std::string& c) { return !c.empty() && (c[0] == 'M' || c[0] =
 // The other stops after a motion fault (#3739): each fails to send, so it is never verified. The poll is paused, so
 // no answer clears the record before the loss; a superseded or ended body is stepped out after the fault is gone.
 void fail_stop_by_send_fault(HandsetRig& rig, const std::string& site) {
+    rig.clock.set_track_task_starts(true);  // no step runs ahead of a body on its first exchanges
     auto& d = *rig.driver;
     SynScanLogLines log;
     if (site == "Unpark") {

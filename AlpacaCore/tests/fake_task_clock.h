@@ -142,7 +142,8 @@ public:
     void task_returned() override {
         // A body that never waited here is hooked now, so wait_for_quiescent() sees its thread until that exits.
         hook_exit();
-        // Untracked, a woken body settles only at its next wait or thread exit: run() has work after the return.
+        // Untracked, a woken body settles only at its next wait or thread exit: a test's spawn hook may run more on
+        // the thread after the body.
         if (!track_task_starts_.load()) return;
         std::lock_guard<std::mutex> guard(tracker_->mutex);
         if (tracker_->woken.erase(std::this_thread::get_id()) != 0) tracker_->cv.notify_all();

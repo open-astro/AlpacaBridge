@@ -179,7 +179,8 @@ public:
         // Rule 2: join every stale body that has already returned. Joining
         // under the lock is safe: a body publishes `returned` as the last
         // thing its thread does under the lock, and after that the thread
-        // only releases the lock and exits.
+        // only releases the lock, calls clock_.task_returned(), which must
+        // not take this lock, and exits.
         reap_returned_locked();
 
         // Rule 3: at most kMaxStaleBodies replaced bodies still running. If
@@ -405,6 +406,11 @@ private:
 
     // The thread function.
     void run(OperationContext::Body& b, std::function<void(OperationContext&)>& fn) {
+        // Destroyed last, after `returned` is set: a test clock must not settle a body that still reads as running.
+        struct TellClock {
+            TaskClock& clock;
+            ~TellClock() { clock.task_returned(); }
+        } const tell_clock{clock_};
         // Wait for start() to finish its bookkeeping (see start()).
         { std::lock_guard<std::mutex> started(mutex_); }
         std::optional<std::string> failure;
@@ -419,7 +425,6 @@ private:
         }
         // Rule 10: the body's captures are destroyed outside the slot mutex.
         fn = nullptr;
-        clock_.task_returned();
 
         bool stale_failure = false;
         {
