@@ -81,7 +81,16 @@ private:
     static std::vector<Entry> all() {
         return {
             {Scenario::PulseDuringGoTo, "PulseGuide during a GOTO is refused (#2504, #2459)",
-             [](MountSequence& m) { m.run(0, "GoTo\nPulseGuide direction=0\nAbortSlew"); }},
+             [](MountSequence& m) {
+                 // The steps one by one: a GOTO that landed within the poll would make the pulse one at rest.
+                 m.connect();
+                 m.go_to(m.state());
+                 m.poll();
+                 REQUIRE(MountSequence::slewing(m.state()));
+                 const auto code = error_code_of([&] { m.driver().pulse_guide(0, 500); });
+                 REQUIRE(code == AlpacaError::InvalidOperation);
+                 m.abort(false);
+             }},
             {Scenario::ParkEndsJog, "Park ends a MoveAxis, and a PulseGuide after Unpark is accepted (#3700)",
              [](MountSequence& m) { m.run(0, "MoveAxis axis=1\nPark\nUnpark\nPulseGuide direction=0"); }},
             {Scenario::RelinkStopsGoTo, "A Connect after a link lost during a GOTO stops the mount (#3709)",
@@ -100,6 +109,10 @@ private:
              [](MountSequence& m) {
                  m.run(0, "MoveAxis axis=0");
                  m.drop_link();
+                 struct MissedStops {
+                     MountSequence& m;
+                     ~MissedStops() { m.miss_stops(false); }
+                 } missed{m};
                  m.miss_stops(true);
                  const int code = error_code_of([&] { m.call([&] { m.driver().set_connected(true); }); });
                  if (code != 0) {
@@ -114,7 +127,6 @@ private:
                      REQUIRE(message.find(util::kStopNotVerifiedText) != std::string::npos);
                  }
                  REQUIRE(MountSequence::moving(m.state()));
-                 m.miss_stops(false);
              }},
             {Scenario::AbortKeepsTracking, "AbortSlew of a GOTO leaves Tracking on (#3749, #2000)",
              [](MountSequence& m) {
