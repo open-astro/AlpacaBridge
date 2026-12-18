@@ -381,6 +381,11 @@ public:
         if (rotator_target_) finish_rotator_locked();
     }
 
+    // ConformU reads the cover's motion again after half the open time it measured, and it sees an end only on the
+    // driver's next poll. The travel must outlast half of travel plus one 2 s poll period (kDefaultPollPeriod), so it
+    // must be longer than the period; 2 s raced it (#3787).
+    static constexpr std::chrono::seconds kTimedCoverTravel{5};
+
     // ConformU observes each part moving before it settles. Unit tests retain manual completion.
     void set_cover_completion_clock(util::TaskClock& clock) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -720,7 +725,7 @@ private:
         } else if (member == "slaved") {
             replies_[{"slaved", ""}] = {lower(field(params, "Slaved")), 0, {}};
         } else if (member == "opencover" || member == "closecover") {
-            cover_completion_.start(std::chrono::seconds(2));
+            cover_completion_.start(kTimedCoverTravel);
             cover_target_ = member == "opencover" ? 3 : 1;  // Open, Closed
             replies_[{"coverstate", ""}] = {"2", 0, {}};    // Moving
             replies_[{"covermoving", ""}] = {"true", 0, {}};

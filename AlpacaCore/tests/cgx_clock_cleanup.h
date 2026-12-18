@@ -13,6 +13,7 @@
 #pragma once
 
 #include <alpacacore/telescope_driver.h>
+#include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/celestron/celestron_cgx_telescope_driver.h>
 
 #include <chrono>
@@ -20,6 +21,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -82,6 +84,16 @@ inline bool step_cgx_motion(FakeTaskClock& clock, const std::function<void(std::
     return step_until(
         clock, done,
         {.step = step, .limit = 10min, .rendezvous = 5s, .advance = [&](std::chrono::nanoseconds) { advance(step); }});
+}
+
+// True once a CGX motion ended: Slewing reads false or raises the motion's own error. The link fault a lost reply
+// latches raises too, but only until the body's stop gets its first ACK (#1950), so it is not the end (#3787).
+inline bool cgx_motion_ended(const TelescopeDriver& driver) {
+    try {
+        return !driver.get_slewing();
+    } catch (const AlpacaException& error) {
+        return std::string_view(error.what()).find("communications compromised") == std::string_view::npos;
+    }
 }
 
 inline void set_cgx_connected(TelescopeDriver& driver, FakeTaskClock& clock, bool connected) {
