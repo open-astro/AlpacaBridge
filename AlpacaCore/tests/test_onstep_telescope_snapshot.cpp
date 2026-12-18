@@ -108,6 +108,7 @@ struct SnapshotMount {
     std::atomic<bool> garble_site{false};
     std::atomic<int> ra_seconds{0};            // :GRa# answers 12:00:<ra_seconds>
     std::atomic<bool> refuse_park{false};      // :hP# answers 0 and :GE# 22, "mount still in motion"
+    std::atomic<bool> refuse_unpark{false};    // :hR# answers 0; set ge_code for the :GE# code
     std::atomic<bool> refuse_tracking_stop{false};  // :ST0# answers 0: the mount refuses to stop tracking
     std::atomic<bool> garble_position{false};  // :GRa# answers something that does not parse
     std::atomic<bool> garble_altaz{false};     // :GA# answers something that does not parse
@@ -308,6 +309,7 @@ struct SnapshotMount {
             return "";  // no reply (Mount.command.cpp, af1d26bf)
         }
         if (chunk.rfind(":hP", 0) == 0 && refuse_park.load()) return "0";
+        if (chunk.rfind(":hR", 0) == 0 && refuse_unpark.load()) return "0";
         if (chunk == ":ST0#" && refuse_tracking_stop.load()) return "0";
         if (chunk.rfind(":CM", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
@@ -3992,6 +3994,41 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
         elapse(rig, seconds(1));
         CHECK(rig.mount->count(":ST0#") == 1);  // given up, not retried
         CHECK(rig.driver->get_tracking());
+    }
+}
+
+// OnStepX's :hR# restores the park with tracking on (Park.cpp restore(true) -> mount.tracking(true), 296-300), so an
+// accepted Unpark reads Tracking true at once; the poll's next frame is not waited for. "Not parked" (:GE# 11) unparks
+// nothing, and OnStep 4.x has no source here to check, so both keep the frame's Tracking until the next poll.
+// Falsified by: unpark() not writing is_tracking through (a); writing it for code 11 (b) or for OnStep 4.x (c).
+TEST_CASE("OnStep Unpark - Tracking reads true at once on OnStepX", "[onstep][telescope][snapshot]") {
+    Rig rig;
+    SECTION("OnStepX accepts :hR#") {
+        connect_rates(rig);
+        show(rig, "nNPEW180#");  // parked, tracking off
+        REQUIRE_FALSE(rig.driver->get_tracking());
+        rig.driver->unpark();
+        CHECK(rig.mount->count(":hR#") == 1);
+        CHECK(rig.driver->get_tracking());
+        CHECK_FALSE(rig.driver->get_at_park());
+    }
+    SECTION("OnStepX answers 'not parked' (code 11): Tracking keeps the frame's value") {
+        connect_rates(rig);
+        show(rig, "nNpEW180#");  // not parked, tracking off
+        rig.mount->refuse_unpark = true;
+        rig.mount->ge_code = "11#";
+        CHECK_NOTHROW(rig.driver->unpark());
+        CHECK(rig.mount->count(":hR#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+        CHECK_FALSE(rig.driver->get_at_park());
+    }
+    SECTION("OnStep 4.x accepts :hR#: Tracking keeps the frame's value") {
+        connect_rates(rig, "4.24s");
+        show(rig, "nNPEW180#");
+        rig.driver->unpark();
+        CHECK(rig.mount->count(":hR#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+        CHECK_FALSE(rig.driver->get_at_park());
     }
 }
 

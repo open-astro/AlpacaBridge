@@ -2142,7 +2142,11 @@ public:
         // parked" (11) is ASCOM's no-op, not a refusal.
         // The reply, then :GE# for its code, with no sibling device's exchange between them (#2223).
         const auto sequence = wire().hold_sequence();
-        if (!wire().unpark()) {
+        // OnStepX's :hR# restores the park with tracking on (Park.cpp restore(true) -> mount.tracking(true), 296-300),
+        // so an accepted one is written through as tracking too. A refusal, code 11 and OnStep 4.x write only the
+        // park: nothing here shows what those leave, and the next poll reads it.
+        const bool accepted = wire().unpark();
+        if (!accepted) {
             // 11 (not parked) is ASCOM's no-op; with no :GE# code, the :GU# that
             // refusal_code_locked() has just re-read decides (#1379 review).
             if (const auto code = refusal_code_locked("Unpark");
@@ -2150,7 +2154,11 @@ public:
                 throw mount_refused("Unpark", *code);
             }
         }
-        write_status_locked([](MountStatus& status) { status.is_parked = false; });  // decision 0010 write-through
+        const bool tracking_on = accepted && onstepx_;
+        write_status_locked([tracking_on](MountStatus& status) {  // decision 0010 write-through
+            status.is_parked = false;
+            if (tracking_on) status.is_tracking = true;
+        });
     }
 
     bool get_can_move_axis(int axis) const override {
