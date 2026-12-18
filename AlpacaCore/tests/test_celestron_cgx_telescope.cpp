@@ -3738,13 +3738,7 @@ struct LatencyArrivalRig {
         clock.advance(elapsed);
     }
 
-    bool slew_ended() const {
-        try {
-            return !driver->get_slewing();
-        } catch (const alpacacore::AlpacaException&) {
-            return true;  // a failed slew ends too; the case reads the failure
-        }
-    }
+    bool slew_ended() const { return alpacacore::test::cgx_motion_ended(*driver); }
 
     // Starts a slew to `hour_angle`, lets the FAST leg take 1.2 s more (it lands ~18" behind the sky, so a correction
     // follows), then steps the body 20 ms at a time until it ends.

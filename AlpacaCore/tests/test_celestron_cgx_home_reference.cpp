@@ -119,13 +119,7 @@ struct HomeRig {
         mount.complete_axis_slew(kDec);
         REQUIRE(drive([&] { return idle(); }));
     }
-    bool idle() const {
-        try {
-            return !driver->get_slewing();
-        } catch (const alpacacore::AlpacaException&) {
-            return true;  // a failed motion raises through Slewing once it ended
-        }
-    }
+    bool idle() const { return alpacacore::test::cgx_motion_ended(*driver); }
     double ra_at_hour_angle(double hour_angle) const {
         return std::fmod(driver->get_sidereal_time() - hour_angle + 48.0, 24.0);
     }

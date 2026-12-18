@@ -1817,6 +1817,9 @@ void start_held_goto(Rig& rig) {
 // Steps the poll loop through @p total in steps of at most 4 s, so every step keeps the telemetry fresh (a longer
 // silence than util::kLinkStalenessBound loses the link).
 void run_polls(Rig& rig, std::chrono::nanoseconds total, std::chrono::nanoseconds step = std::chrono::seconds(4)) {
+    // A step also waits for a body the driver just started (a bound's stop check), so its rounds do not run out before
+    // its first read (#3783, #3787). Not in Rig: a case that holds a reply steps past a body blocked off the clock.
+    rig.clock.set_track_task_starts(true);
     for (auto left = total; left > std::chrono::nanoseconds::zero(); left -= step) rig.tick(std::min(step, left));
 }
 
