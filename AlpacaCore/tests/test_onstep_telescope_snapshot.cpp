@@ -108,6 +108,7 @@ struct SnapshotMount {
     std::atomic<bool> garble_site{false};
     std::atomic<int> ra_seconds{0};            // :GRa# answers 12:00:<ra_seconds>
     std::atomic<bool> refuse_park{false};      // :hP# answers 0 and :GE# 22, "mount still in motion"
+    std::atomic<bool> refuse_tracking_stop{false};  // :ST0# answers 0: the mount refuses to stop tracking
     std::atomic<bool> garble_position{false};  // :GRa# answers something that does not parse
     std::atomic<bool> garble_altaz{false};     // :GA# answers something that does not parse
     std::atomic<bool> block_status{false};     // :GU# holds its reply until this is cleared
@@ -307,6 +308,7 @@ struct SnapshotMount {
             return "";  // no reply (Mount.command.cpp, af1d26bf)
         }
         if (chunk.rfind(":hP", 0) == 0 && refuse_park.load()) return "0";
+        if (chunk == ":ST0#" && refuse_tracking_stop.load()) return "0";
         if (chunk.rfind(":CM", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
             if (!std::isnan(target_ra) && !std::isnan(target_dec)) {
@@ -3884,11 +3886,12 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
 // during it owns the state and leaves its landing unjudged; and a tracked equatorial slew keeps the #1230 restore.
 // Falsified by: dispatch_goto_locked() not setting untrack_after_slew_ (a, e, f: no :ST0#);
 // finish_slew_tracking_locked() sending :ST0# without the end frame showing tracking (b), or without clearing the flag
-// (a: a second :ST0# on the next tick); set_tracking() not clearing untrack_after_slew_ (c: a :ST0# after the client's
-// write) or not resetting goto_target_ (c: a far miss :Q#) or not clearing goto_seen_slewing_ (c: SiteLatitude refused
-// after the GOTO); finish_slew_tracking_locked() sending :ST0# for a tracked slew, or not sending :Te# (d); the
-// synchronous wait not calling finish_slew_tracking_from_frame_locked() (e); abort_slew()'s restore block not running
-// for untrack_after_slew_ (f).
+// (a: a second :ST0# on the next tick), or writing tracking off through after the mount refused the :ST0# (g);
+// set_tracking() not clearing untrack_after_slew_ (c: a :ST0# after the client's write) or not resetting goto_target_
+// (c: a far miss :Q#) or not clearing goto_seen_slewing_ (c: SiteLatitude refused after the GOTO);
+// finish_slew_tracking_locked() sending :ST0# for a tracked slew, or not sending :Te# (d); the synchronous wait not
+// calling finish_slew_tracking_from_frame_locked() (e); abort_slew()'s restore block not running for
+// untrack_after_slew_ (f).
 TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stopped",
           "[onstep][telescope][snapshot][goto-safety]") {
     Rig rig;
@@ -3974,6 +3977,21 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
         rig.driver->abort_slew();
         CHECK(rig.mount->count(":ST0#") == 1);
         CHECK_FALSE(rig.driver->get_tracking());
+    }
+    SECTION("an Alt/Az slew whose :ST0# the mount refuses keeps reading tracking, and is not resent") {
+        rig.mount->refuse_tracking_stop = true;
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra, dec);
+        show(rig, "NpEW180#");  // ended on its RA, tracking; the :ST0# then answers 0
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK(rig.driver->get_tracking());  // a refused stop writes nothing through: the frame's tracking stands
+        CHECK(rig.mount->count(":Q#") == 0);
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 1);  // given up, not retried
+        CHECK(rig.driver->get_tracking());
     }
 }
 
