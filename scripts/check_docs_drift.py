@@ -300,9 +300,10 @@ Checks:
      fake_task_clock.h defines a function that takes a predicate and loops
      over the fake clock's advance() until it holds (issue #3777): 20-odd
      copies each had their own rule for when a step is safe. step_until is
-     the one rule. skywatcher_fake_clock.h's wall-clock pumps are exempt by
-     name: they follow host time, which step_until does not. A helper that
-     runs a call until it returns, or that wraps step_until, is not a copy.
+     the one rule. skywatcher_fake_clock.h's wall-clock pumps and
+     test_qhy_camera.cpp's pump_until are exempt by name: they are paced by
+     real time, which step_until is not. A helper that runs a call until it
+     returns, or that wraps step_until, is not a copy.
 """
 
 import glob
@@ -3688,16 +3689,18 @@ def check_predicate_wait_single_home(root=ROOT):
 # --- check 33: one predicate stepper for the fake clock, in driver_rig.h (issue #3777) ----
 
 CLOCK_STEPPER_HOMES = ("AlpacaCore/tests/driver_rig.h", "AlpacaCore/tests/fake_task_clock.h")
-# Steppers that follow the host's wall clock, which step_until does not: (file, function).
+# Steppers paced by real time, which step_until is not: (file, function).
 CLOCK_STEPPER_WALL_CLOCK = {
     ("AlpacaCore/tests/skywatcher_fake_clock.h", "pump_until"),
     ("AlpacaCore/tests/skywatcher_fake_clock.h", "follow_until"),
     ("AlpacaCore/tests/skywatcher_fake_clock.h", "follow_wall_clock"),
+    # Paced in real time: its cases hold a worker in an SDK call, off the clock, while time moves.
+    ("AlpacaCore/tests/test_qhy_camera.cpp", "pump_until"),
 }
 # A function or member definition at any indent, up to its opening brace.
 _CLOCK_STEPPER_RE = re.compile(
     r"^[ \t]*(?:template\s*<(?P<tparams>[^<>]*)>\s*)?(?:(?:static|inline|\[\[nodiscard\]\])\s+)*"
-    r"(?:bool|auto|void)\s+(?P<name>\w+)\s*\((?P<params>(?:[^()]|\([^()]*\))*)\)\s*(?:const\s*)?\{", re.MULTILINE)
+    r"(?:bool|auto|void|(?:std::chrono::)?(?:nano|micro|milli)?seconds)\s+(?P<name>\w+)\s*\((?P<params>(?:[^()]|\([^()]*\))*)\)\s*(?:const\s*)?\{", re.MULTILINE)
 
 
 def _clock_stepper_findings(files, homes=CLOCK_STEPPER_HOMES, wall_clock=CLOCK_STEPPER_WALL_CLOCK):
@@ -5418,6 +5421,8 @@ def self_test():
     f = _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_x.cpp": cs_free})
     check("clock stepper: a free copy is reported by file and line",
           len(f) == 1 and f[0].startswith("AlpacaCore/tests/test_x.cpp:2:") and "step_until()" in f[0])
+    f = _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_x.cpp": cs_free.replace("bool step", "milliseconds step")})
+    check("clock stepper: a copy that returns the time it spent is reported", len(f) == 1 and "step_until()" in f[0])
     cs_member = ("struct Rig {\n    template <typename Pred>\n    bool land(Pred pred) {\n"
                  "        return wait_until([&] { clock.advance(1s); return pred(); });\n    }\n};\n")
     f = _clock_stepper_findings({**cs_ok, "AlpacaCore/tests/test_y.cpp": cs_member})
