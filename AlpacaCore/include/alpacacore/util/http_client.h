@@ -141,8 +141,9 @@ protected:
 std::shared_ptr<HttpClient> make_curl_http_client(std::string user_agent);
 
 // Test seam (#2896): the next request of a make_curl_http_client() client fails as if libcurl ran out of memory
-// building its handle (Handle) or its Accept header (Headers). One-shot: it clears itself when it fires.
-enum class CurlAllocFault : std::uint8_t { None, Handle, Headers };
+// building its handle (Handle) or its request headers (Headers), or as if copying a reply header ran out of memory
+// (ReplyHeader, issue #3761). One-shot: it clears itself when it fires.
+enum class CurlAllocFault : std::uint8_t { None, Handle, Headers, ReplyHeader };
 void set_curl_alloc_fault_for_testing(CurlAllocFault fault);
 
 }  // namespace alpacacore::util

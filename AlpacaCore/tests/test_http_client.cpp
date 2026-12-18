@@ -321,6 +321,9 @@ TEST_CASE("HttpClient - a handle or header that cannot be allocated is a DriverE
     CHECK(driver_error_of([&] {
               (void)client()->get_with(server.url(), kTimeout, alpacacore::util::HttpGetOptions{"text/plain"});
           }).find("Unable to build the HTTP request headers") != std::string::npos);
+    // open-astro#3761: a reply header that cannot be copied ends the call; no exception leaves the C callback.
+    alpacacore::util::set_curl_alloc_fault_for_testing(CurlAllocFault::ReplyHeader);
+    (void)driver_error_of([&] { (void)client()->get(server.url(), kTimeout); });
     CHECK(client()->get(server.url(), kTimeout).body == "{}");  // one-shot: the next request is unaffected
 }
 

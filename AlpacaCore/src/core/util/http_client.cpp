@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <exception>
 #include <mutex>
+#include <new>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -106,6 +107,7 @@ std::size_t read_header(char* line, std::size_t size, std::size_t nmemb, void* u
     const std::size_t length = size * nmemb;
     // No exception may leave this C callback.
     try {
+        if (take_alloc_fault(CurlAllocFault::ReplyHeader)) throw std::bad_alloc();
         if (length >= 5 && std::string_view(line, 5) == "HTTP/") {
             sink->etag->clear();
             sink->last_modified->clear();
