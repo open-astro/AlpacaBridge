@@ -70,7 +70,7 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 | `:GX90#` | pulse-guide rate as a multiple of sidereal (`GuideRate`, both firmwares, #2214) | `n.nn#` | `#`-terminated; a positive decimal, else `GuideRate` keeps its informational value |
 | `:hP#` | park | `0`/`1` | bare digit; then `:GE#` for the reason |
 | `:hC#` | find home | none | blind; then `:GE#` for the reason |
-| `:hR#` | unpark | `0`/`1` | bare digit; `0` throws with the `:GE#` reason, except `11` (not parked), ASCOM's no-op; on OnStepX an accepted one turns tracking on (`Park.cpp` `restore(true)`, 296-300), so `Tracking` reads true at once |
+| `:hR#` | unpark | `0`/`1` | bare digit; `0` throws with the `:GE#` reason, except `11` (not parked), ASCOM's no-op; on OnStepX an unpark the mount took (`1`, or `0` with `:GE#` `00` or `25`) turns tracking on (`Park.cpp` `restore(true)`, 296-300), so `Tracking` reads true at once |
 | `:hQ#` | set park position | `0`/`1` | bare digit; `0` throws with the `:GE#` reason |
 | `:F<n>T#` | focuser n (1-6) status: the connect's check, and every focuser poll (#2223) | `M` moving or `S` stopped, then the goto-rate digit, `#` | read without waiting for the `#`: a controller without focuser n answers the unknown-command `0`, a bare digit; anything but `M`/`S` and a digit fails Connect with "OnStepX reports no focuser n" |
 | `:F<n>g#` | focuser position in raw steps (poll) | `n#` (`%ld`, less the TCF offset) | `#`-terminated; `Position` is it less `:F<n>i#` |
@@ -831,7 +831,7 @@ command channel. Nothing scans the network; the host is typed in.
   success. They now read it: a bare `0` from `:ST`/`:hQ#`/`:hR#` throws `InvalidOperation`
   ("<member> refused by the mount (<reason>)") with the `:GE#` reason, unless `:GE#` then says `00`
   or `25`, which is taken as accepted, as for `:hP#`. With no `:GE#` code (firmware without `:GE#`), the `:GU#` the driver has just re-read decides: an `Unpark` whose mount reads not parked, or a `Tracking` write the mount now shows, is taken; `SetPark` stays a refusal ("no reason given"), since no `:GU#` letter shows the park position; `Unpark` on a mount that is not parked (`11`)
-  stays ASCOM's no-op. An accepted `Unpark` on OnStepX also writes `Tracking` true through (`:hR#` restores the park with tracking on, `Park.cpp` `restore(true)`, 296-300); code `11`, a refusal and OnStep 4.x write only the park, and the next poll reads the tracking. A `:CM#` `E<n>` throws with the `:MS#` digit's reason, and a sync while a
+  stays ASCOM's no-op. An `Unpark` the mount took on OnStepX (a `1`, or a `0` with `:GE#` `00` or `25`) also writes `Tracking` true through (`:hR#` restores the park with tracking on, `Park.cpp` `restore(true)`, 296-300); code `11`, a `0` with no `:GE#` code (its `:GU#` re-read already holds the tracking) and OnStep 4.x write only the park, and the next poll reads the tracking. A `:CM#` `E<n>` throws with the `:MS#` digit's reason, and a sync while a
   GOTO runs is refused before anything is sent, as the slews are (OnStepX refuses it with reply
   `5`). `SyncToTarget` reports under its own name. The driver's own tracking restores after a
   slew stay blind, so AbortSlew's timing is unchanged.

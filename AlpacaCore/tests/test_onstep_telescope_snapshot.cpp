@@ -4084,9 +4084,11 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
 }
 
 // OnStepX's :hR# restores the park with tracking on (Park.cpp restore(true) -> mount.tracking(true), 296-300), so an
-// accepted Unpark reads Tracking true at once; the poll's next frame is not waited for. "Not parked" (:GE# 11) unparks
-// nothing, and OnStep 4.x has no source here to check, so both keep the frame's Tracking until the next poll.
-// Falsified by: unpark() not writing is_tracking through (a); writing it for code 11 (b) or for OnStep 4.x (c).
+// Unpark the mount took (a `1`, or a `0` with :GE# 00 or 25) reads Tracking true at once; the poll's next frame is not
+// waited for. "Not parked" (:GE# 11) unparks nothing, and OnStep 4.x has no source here to check, so both keep the
+// frame's Tracking until the next poll.
+// Falsified by: unpark() not writing is_tracking through (a); not writing it for a `0` reply with :GE# code 00 or 25
+// (taken as accepted: the second section); writing it for code 11 (b) or for OnStep 4.x (c).
 TEST_CASE("OnStep Unpark - Tracking reads true at once on OnStepX", "[onstep][telescope][snapshot]") {
     Rig rig;
     SECTION("OnStepX accepts :hR#") {
@@ -4094,6 +4096,17 @@ TEST_CASE("OnStep Unpark - Tracking reads true at once on OnStepX", "[onstep][te
         show(rig, "nNPEW180#");  // parked, tracking off
         REQUIRE_FALSE(rig.driver->get_tracking());
         rig.driver->unpark();
+        CHECK(rig.mount->count(":hR#") == 1);
+        CHECK(rig.driver->get_tracking());
+        CHECK_FALSE(rig.driver->get_at_park());
+    }
+    SECTION("OnStepX answers 0 and :GE# says 00 or 25 (taken as accepted): Tracking reads true") {
+        const char* const ge = GENERATE("00#", "25#");
+        connect_rates(rig);
+        show(rig, "nNPEW180#");  // parked, tracking off
+        rig.mount->refuse_unpark = true;
+        rig.mount->ge_code = ge;
+        REQUIRE_NOTHROW(rig.driver->unpark());
         CHECK(rig.mount->count(":hR#") == 1);
         CHECK(rig.driver->get_tracking());
         CHECK_FALSE(rig.driver->get_at_park());
