@@ -1897,13 +1897,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 461,
+    "at": 359,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (!code.empty()) {",
     "classification": "equivalent",
     "reason": "try_known_address()'s only caller, the gateway probe (:592), keeps a result only when model_code is non-empty; a failed probe returns {host, port, \"\"} instead of {\"\", 0, \"\"} and both are dropped.",
     "identity": [
-      3,
+      1,
       10,
       0,
       22,
@@ -5972,6 +5972,186 @@
       0,
       32,
       "((void)(count_), (void)(1), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 116,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!alive || !protocol_.link_verdict_alive()) {",
+    "classification": "skipped-gap",
+    "reason": "Differs only when another thread latches the loss between link_alive() and this read under mutex_; there is no seam between them.",
+    "identity": [
+      1,
+      24,
+      0,
+      54,
+      "((void)(protocol_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 597,
+    "mutator": "cxx_assign_const",
+    "line": "moving_ = false;",
+    "classification": "equivalent",
+    "reason": "fail_move_locked() keeps the fault, and every reader throws it before it reads moving_; the next move sets moving_ and a reconnect clears it.",
+    "identity": [
+      3,
+      17,
+      0,
+      18,
+      "= 1;"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_focuser_driver.cpp",
+    "at": 310,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (connected_.load() && protocol_.link_loss_latched()) link_lost_at_.note(clock_.now());",
+    "classification": "skipped-gap",
+    "reason": "link_alive() has just returned false, so the latch is set; differs only when a Disconnect and a Connect finish between that call and the lock, and there is no seam between them.",
+    "identity": [
+      1,
+      34,
+      0,
+      63,
+      "((void)(protocol_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 246,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (link_.lost() && !link_lost_.load()) lose_unplugged_link();",
+    "classification": "equivalent",
+    "reason": "lose_unplugged_link() checks link_.lost() again under the lock, so an extra call on a live port returns and changes nothing.",
+    "identity": [
+      1,
+      13,
+      0,
+      25,
+      "((void)(link_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 246,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (link_.lost() && !link_lost_.load()) lose_unplugged_link();",
+    "classification": "equivalent",
+    "reason": "lose_unplugged_link() checks link_lost_ again under the lock, so an extra call on a released port returns and changes nothing.",
+    "identity": [
+      1,
+      30,
+      0,
+      47,
+      "((void)(link_lost_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 261,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "return link_.lost() ? link_.fault() : std::string();",
+    "classification": "equivalent",
+    "reason": "fault() is empty while the link is not lost, which is what the other branch returns.",
+    "identity": [
+      1,
+      16,
+      0,
+      28,
+      "((void)(link_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 388,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!connected_ || !link_.lost() || link_lost_.load()) return;",
+    "classification": "skipped-gap",
+    "reason": "The caller has just read link_.lost() as true; differs only when a Disconnect and a Connect finish between that read and the try-lock, and there is no seam between them.",
+    "identity": [
+      1,
+      33,
+      0,
+      45,
+      "((void)(link_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
+    "at": 388,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!connected_ || !link_.lost() || link_lost_.load()) return;",
+    "classification": "equivalent",
+    "reason": "link_lost_ is set and connected_ is cleared in one hold of this lock, so the connected_ check returns first.",
+    "identity": [
+      1,
+      49,
+      0,
+      66,
+      "((void)(link_lost_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
+    "at": 3729,
+    "mutator": "cxx_remove_void_call",
+    "line": "clear_jogs_locked();",
+    "classification": "equivalent",
+    "reason": "A bounded motion starts only after every jog is ended, and a later MoveAxis takes the motion over, so no jog is left for this stop to clear.",
+    "identity": [
+      4,
+      9,
+      0,
+      28,
+      ""
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
+    "at": 3731,
+    "mutator": "cxx_remove_void_call",
+    "line": "tracking_state_before_move_.reset();",
+    "classification": "equivalent",
+    "reason": "A bounded motion starts only after every jog is ended, which drops the saved tracking state, and a later MoveAxis takes the motion over, so there is none left to drop.",
+    "identity": [
+      7,
+      9,
+      0,
+      44,
+      "(void)(tracking_state_before_move_)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 373,
+    "mutator": "cxx_remove_void_call",
+    "line": "~LossStamp() { driver.stamp_lost_link(); }",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails 'iOptron iEFW - a lost link is stamped once on the task clock and the next Connect clears it'.",
+    "identity": [
+      1,
+      24,
+      0,
+      48,
+      "(void)(driver)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
+    "at": 625,
+    "mutator": "cxx_remove_void_call",
+    "line": "dynamic_cast<IefwFilterWheelDriver&>(driver).set_move_check_hook_for_testing(std::move(hook));",
+    "classification": "misreport",
+    "reason": "The same edit by hand fails 'iOptron iEFW Filter Wheel Driver - a Disconnect between a move's two connection checks is NotConnected' (the hook never runs).",
+    "identity": [
+      1,
+      5,
+      0,
+      98,
+      "((void)(dynamic_cast<IefwFilterWheelDriver&>(driver)), (void)(std::move(hook)))"
     ]
   }
 ]

@@ -249,7 +249,8 @@ Several drivers run in shards because one job cannot hold them (#3166, #3259, #3
 #### The weekly job
 
 `.github/workflows/mutation-weekly.yml` ("Mutation testing (weekly)") runs every Saturday at 03:17 UTC,
-and on demand from the Actions tab (`workflow_dispatch`). It has one or more matrix rows per driver on an arm64 runner. Each row installs clang 18 and
+and on demand from the Actions tab (`workflow_dispatch`). At most 20 rows run at once (`max-parallel`), which leaves
+arm64 runners for pull requests and the merge queue (#3716), so a full run takes about a day. It has one or more matrix rows per driver on an arm64 runner. Each row installs clang 18 and
 Mull 0.39.1 (`mull-18`) from the Mull project's Cloudsmith
 repository, builds the row's test executable with only that driver enabled and the Mull plugin in the
 compiler, runs `mull-runner-18` over the whole binary and uploads the report as the `mull-report-<vendor>` artifact (kept

@@ -292,11 +292,13 @@ TEST_CASE("iOptron mount serial scan keeps answering USB and ACM mounts with mat
     alpacacore::test::PtyIoptronMount first("0036");
     alpacacore::test::PtyIoptronMount eleventh("0012");
     alpacacore::test::PtyIoptronMount acm("0045");
+    alpacacore::test::PtyIoptronMount other_vendor;
     alpacacore::test::PtyIoptronMount missing_descriptor;
     tree.add_linked_port("ttyUSB0", first.slave_path(), "067b", "Prolific Technology Inc.", "USB-Serial Controller");
     tree.add_linked_port("ttyUSB10", eleventh.slave_path(), "067b", "Prolific Technology Inc.",
                          "USB-Serial Controller");
     tree.add_linked_port("ttyACM0", acm.slave_path(), "0403", "FTDI", "FT232R USB UART");
+    tree.add_linked_port("ttyUSB3", other_vendor.slave_path(), "1a86", "", "USB2.0-Ser!");  // a CH340: not a mount's
     std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB5");
     tree.add_port("ttyUSB7", "067b", "Prolific Technology Inc.", "USB-Serial Controller");  // a plain file: no mount
 
@@ -310,6 +312,7 @@ TEST_CASE("iOptron mount serial scan keeps answering USB and ACM mounts with mat
     CHECK(ports[1].model_code == "0012");
     CHECK(ports[2].port_path == std::filesystem::canonical(acm.slave_path()).string());
     CHECK(ports[2].model_code == "0045");
+    CHECK(other_vendor.model().commands().empty());  // never probed, though it would answer as a mount
     CHECK(missing_descriptor.model().commands().empty());
 }
 

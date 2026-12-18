@@ -72,6 +72,9 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      # 149 rows with no cap held up to 76 arm64 runners and the merge queue timed out (#3716). A full run is over
+      # 400 runner-hours, so 20 at once ends it in about a day, before the Monday scheduled workflows.
+      max-parallel: 20
       matrix:
         include:
           - vendor: weewx

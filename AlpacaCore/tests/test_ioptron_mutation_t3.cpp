@@ -872,6 +872,67 @@ TEST_CASE("iOptron telescope - a jog from above the limit clears the floor mark"
     driver->set_connected(false);
 }
 
+// Issue #2770: the floor's baseline belongs to one jog. The tube moved between two jogs (a GOTO, the handset), so the
+// old jog's last altitude would read as a fall and stop the jog that brings the tube back up.
+// Falsified by: ioptron_telescope_driver.cpp:1557 move_axis_under_lock() keeping jog_floor_ for a new jog (the raising
+// jog is stopped at the altitude limit)
+TEST_CASE("iOptron telescope - a new jog does not take the last jog's altitude as its baseline",
+          "[ioptron][telescope][unit][fake][goto-safety][mutation]") {
+    FakeIoptronMount mount("0036", 0.0);
+    REQUIRE(mount.ok());
+    mount.set_altitude_limit_reply("+10#");
+    at_north_pole(mount, 15.0);
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    age_past_connect_grace(clock);
+    MotionBoundThread cap;
+    cap.attach(*driver);
+    const double rate = driver->get_axis_rate_range(1).second;
+    jog(*driver, clock, cap, 1, rate);
+    poll_ticks(clock, 4);  // the floor has seen altitude 15
+    driver->move_axis(1, 0.0);
+    const int stops = mount.count(":qD#");
+    mount.set_position(6.0, 6.0);  // the tube now stands below the limit
+    poll_ticks(clock, 4);
+
+    jog(*driver, clock, cap, 1, rate);
+    poll_ticks(clock, 4);
+    mount.set_position(6.0, 7.0);
+    poll_ticks(clock, 4);
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    CHECK(slewing_failure(*driver).empty());
+    CHECK(mount.count(":qD#") == stops);
+    CHECK(driver->get_slewing());
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+// AbortSlew ends a MoveAxis, so the axis takes a PulseGuide again.
+// Falsified by: ioptron_telescope_driver.cpp:3992 clear_jogs_locked() without motion_owner_.set_jogging(0, false), and
+// :3993 without set_jogging(1, false) (the pulse is refused: "not allowed on an axis MoveAxis is moving")
+TEST_CASE("iOptron telescope - an aborted MoveAxis does not refuse the next PulseGuide on its axis",
+          "[ioptron][telescope][unit][fake][mutation]") {
+    for (const int axis : {0, 1}) {
+        CAPTURE(axis);
+        FakeIoptronMount mount("0036", 0.0);
+        REQUIRE(mount.ok());
+        at_north_pole(mount, 45.0);
+        FakeTaskClock clock;
+        auto driver = hold_driver(mount, clock);
+        age_past_connect_grace(clock);
+        MotionBoundThread cap;
+        cap.attach(*driver);
+        const int direction = axis == 0 ? 2 : 0;  // guideEast, guideNorth
+        jog(*driver, clock, cap, axis, driver->get_axis_rate_range(axis).second);
+        require_alpaca_error([&] { driver->pulse_guide(direction, 50); }, AlpacaError::InvalidOperation);
+
+        driver->abort_slew();
+        poll_ticks(clock, 4);
+        CHECK_NOTHROW(driver->pulse_guide(direction, 50));
+        driver->set_connected(false);
+    }
+}
+
 // Dec 35 at latitude +90 is exactly altitude 35.0 whatever the hour angle, so the restart sits on the 35 degree limit.
 // Falsified by: ioptron_telescope_driver.cpp:4207 'altitude >= limit' as '>': a restart exactly at the limit is then
 // refused.

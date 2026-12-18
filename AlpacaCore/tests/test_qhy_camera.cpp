@@ -6291,6 +6291,16 @@ TEST_CASE("QHY Camera Driver - a bare pull on an idle cooled camera is found by 
     // Connected reads false before the telemetry thread closes the dead handle, so wait for the close.
     REQUIRE(wait_until([&] { return fake.call_count("close_camera") > 0; }, std::chrono::seconds(5)));
     CHECK(fake.ref_count("fake-qhy-0") == 0);
+    // The poll ended with the link: nothing asks the closed handle again before a Connect.
+    const int asked = fake.call_count("is_control_available");
+    for (int poll = 0; poll < 3; ++poll) {
+        clock.advance(seconds(1));
+        REQUIRE(clock.wait_for_woken_settled(std::chrono::milliseconds(2000)));
+    }
+    CHECK(fake.call_count("is_control_available") == asked);
+    fake.set_pulled(false);
+    CHECK(disconnect_stepping(clock, *driver) < seconds(2));
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
     fake.set_pulled(false);
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
@@ -7071,4 +7081,26 @@ TEST_CASE("QHY Camera Driver - the telemetry poll asks the list on the first thr
         CHECK(disconnect_stepping(clock, *driver) < seconds(2));
         fake.before_call = nullptr;  // no worker is left inside the fake
     }
+}
+
+// Falsified by: qhy_camera_driver.cpp:2395 start_telemetry_thread() starting list_checks_left below
+// kUnsupportedListChecks (a camera that never had CURTEMP is asked about twice, not three times)
+TEST_CASE("QHY Camera Driver - a camera without CURTEMP from the start is looked up three times (#3591)",
+          "[qhy][camera][unit][link][issue3591][taskclock]") {
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    fake.controls_available.erase(alpacacore::vendor::qhy::control::CURTEMP);
+    fake.params.erase(alpacacore::vendor::qhy::control::CURTEMP);
+    FakeTaskClock clock;
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, clock);
+    TeardownGuard teardown{clock, driver};
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));  // the first poll is done
+    for (int poll = 0; poll < 5; ++poll) {
+        clock.advance(seconds(1));
+        REQUIRE(clock.wait_for_woken_settled(std::chrono::milliseconds(2000)));
+    }
+    CHECK(driver->get_connected());
+    CHECK(fake.call_count("is_camera_listed") == 3);
+    CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }

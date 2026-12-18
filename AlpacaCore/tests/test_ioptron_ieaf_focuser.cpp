@@ -1449,4 +1449,7 @@ TEST_CASE("iOptron iEAF - Halt during teardown cannot stamp the old loss",
     clock.refill.release();
     CHECK(read.get() == kNotConnected);
     disconnect.get();
+    // The wrapper keeps its loss verdict after the Disconnect; a firmware read then must not stamp it as a new loss.
+    CHECK_FALSE(driver->get_device_firmware().has_value());
+    CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
 }
