@@ -17,8 +17,9 @@
 // which answers each request from its method, URL and form body. Thread-safe, because a
 // driver calls it from its connect thread and its poll thread. It never blocks unless a test sets a delay, so a
 // driver that joins its threads always gets them back (decision 0015 rule 5). The fake does not apply the libcurl
-// bounds: those are tested against a loopback server in test_http_client.cpp; a get_with() call's Accept header and
-// body cap are recorded in its Request for a test to read.
+// bounds: those are tested against a loopback server in test_http_client.cpp; a get_with() or head() call's Accept
+// header, body cap and conditional headers are recorded in its Request for a test to read. A call whose HttpAbort is
+// set throws util::HttpAborted, before or after the scripted delay, as the libcurl client does.
 
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/util/error_handling.h>
@@ -43,30 +44,37 @@ namespace alpacacore::test {
 class FakeHttpClient final : public util::HttpClient {
 public:
     struct Request {
-        std::string method;  // "GET" or "PUT"
+        std::string method;  // "GET", "HEAD" or "PUT"
         std::string url;
         std::string form_body;
         std::chrono::milliseconds timeout{0};
-        // A get_with() call's options; get() and put_form() record the defaults.
+        // A get_with() or head() call's options; get() and put_form() record the defaults.
         std::string accept;
         std::size_t max_body_bytes = util::kHttpMaxResponseBytes;
+        std::string if_none_match;
+        std::string if_modified_since;
     };
 
     FakeHttpClient() = default;
     explicit FakeHttpClient(std::function<std::string()> body_source) : body_source_(std::move(body_source)) {}
 
     util::HttpResponse get(const std::string& url, std::chrono::milliseconds timeout) override {
-        return answer({"GET", url, {}, timeout, {}, util::kHttpMaxResponseBytes});
+        return answer({"GET", url, {}, timeout, {}, util::kHttpMaxResponseBytes, {}, {}}, nullptr);
     }
 
     util::HttpResponse get_with(const std::string& url, std::chrono::milliseconds timeout,
                                 const util::HttpGetOptions& options) override {
-        return answer({"GET", url, {}, timeout, options.accept, options.max_body_bytes});
+        return answer(with_options("GET", url, timeout, options), options.abort);
+    }
+
+    util::HttpResponse head(const std::string& url, std::chrono::milliseconds timeout,
+                            const util::HttpGetOptions& options) override {
+        return answer(with_options("HEAD", url, timeout, options), options.abort);
     }
 
     util::HttpResponse put_form(const std::string& url, const std::string& form_body,
                                 std::chrono::milliseconds timeout) override {
-        return answer({"PUT", url, form_body, timeout, {}, util::kHttpMaxResponseBytes});
+        return answer({"PUT", url, form_body, timeout, {}, util::kHttpMaxResponseBytes, {}, {}}, nullptr);
     }
 
     // A non-owning handle for a factory that takes a shared_ptr: the fake must outlive every user.
@@ -115,7 +123,24 @@ public:
     }
 
 private:
-    util::HttpResponse answer(Request request) {
+    static Request with_options(std::string method, const std::string& url, std::chrono::milliseconds timeout,
+                                const util::HttpGetOptions& options) {
+        Request request;
+        request.method = std::move(method);
+        request.url = url;
+        request.timeout = timeout;
+        request.accept = options.accept;
+        request.max_body_bytes = options.max_body_bytes;
+        request.if_none_match = options.if_none_match;
+        request.if_modified_since = options.if_modified_since;
+        return request;
+    }
+
+    static void throw_if_aborted(const util::HttpAbort* abort) {
+        if (abort != nullptr && abort->aborted()) throw util::HttpAborted("scripted HTTP request aborted");
+    }
+
+    util::HttpResponse answer(Request request, const util::HttpAbort* abort) {
         calls_.fetch_add(1);
         InFlight guard(in_flight_, max_in_flight_);
         std::function<std::string()> source;
@@ -127,10 +152,12 @@ private:
             source = body_source_;
             responder = responder_;
         }
+        throw_if_aborted(abort);
         const auto delay = delay_ms_.load();
         if (delay > 0) {
             alpacacore::test::connect_hold(std::chrono::milliseconds(delay));  // connect_hold_gate.h
         }
+        throw_if_aborted(abort);
         int pending = failures_.load();
         while (pending > 0) {
             if (failures_.compare_exchange_weak(pending, pending - 1)) {

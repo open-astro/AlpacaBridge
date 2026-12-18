@@ -38,6 +38,10 @@ public:
                                             const alpacacore::util::HttpGetOptions&) override {
         return reply;
     }
+    alpacacore::util::HttpResponse head(const std::string&, std::chrono::milliseconds,
+                                        const alpacacore::util::HttpGetOptions&) override {
+        return reply;
+    }
     alpacacore::util::HttpResponse put_form(const std::string&, const std::string&,
                                             std::chrono::milliseconds) override {
         return reply;
