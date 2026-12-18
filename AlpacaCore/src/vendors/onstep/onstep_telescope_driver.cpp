@@ -2151,7 +2151,7 @@ public:
         // parked" (11) is ASCOM's no-op, not a refusal.
         // The reply, then :GE# for its code, with no sibling device's exchange between them (#2223).
         const auto sequence = wire().hold_sequence();
-        // OnStepX's :hR# restores the park with tracking on (Park.cpp restore(true) -> mount.tracking(true), 296-300),
+        // OnStepX's :hR# restores the park with tracking on (Park.cpp Park::restore(true) -> mount.tracking(true)),
         // so an unpark the mount took is written through as tracking too: a `1` reply, or a `0` whose :GE# code is
         // none (00 or 25), which is taken as accepted. Code 11 (nothing was unparked), a `0` with no :GE# code whose
         // :GU# re-read shows the mount unparked (that frame holds the tracking), and OnStep 4.x write only the park:

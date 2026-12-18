@@ -4121,7 +4121,7 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
     }
 }
 
-// OnStepX's :hR# restores the park with tracking on (Park.cpp restore(true) -> mount.tracking(true), 296-300), so an
+// OnStepX's :hR# restores the park with tracking on (Park.cpp Park::restore(true) -> mount.tracking(true)), so an
 // Unpark the mount took (a `1`, or a `0` with :GE# 00 or 25) reads Tracking true at once; the poll's next frame is not
 // waited for. "Not parked" (:GE# 11) unparks nothing, and OnStep 4.x has no source here to check, so both keep the
 // frame's Tracking until the next poll.
