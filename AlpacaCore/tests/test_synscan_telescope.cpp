@@ -2665,6 +2665,29 @@ void fail_stops_by_silence(HandsetRig& rig, bool park) {
     }
 }
 
+// Polls the handset twice, a poll period apart: what the stop check needs to tell that the mount is stopped.
+void poll_twice(HandsetRig& rig, const std::function<void()>& between = {}) {
+    ss::poll_status_now_for_testing(*rig.driver);
+    if (between) between();
+    rig.clock.advance(std::chrono::seconds(1));
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    ss::poll_status_now_for_testing(*rig.driver);
+}
+
+// Cuts the link and reconnects: the Connect sends the stops first exactly when one is owed.
+void check_stop_owed_after_loss(HandsetRig& rig, bool owed) {
+    auto& d = *rig.driver;
+    rig.server->reset_connections();
+    ss::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    const int stops = rig.handset.command_count('M');
+    const auto from = rig.handset.command_snapshot().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    CHECK((rig.handset.command_count('M') > stops) == owed);
+    if (owed) check_stops_lead(rig, from);
+}
+
 bool is_stop(const std::string& c) { return !c.empty() && (c[0] == 'M' || c[0] == 'P'); }
 
 // The other stops after a motion fault (#3739): each fails to send, so it is never verified. The poll is paused, so
@@ -2765,8 +2788,8 @@ TEST_CASE("SynScan Link - a stop after a motion fault that was never confirmed i
     check_stops_lead(rig, from);
 }
 
-// #3739: the handset answered again before the staleness bound, so the failed stops alone owe nothing: a later loss
-// with nothing moving sends no stop.
+// #3739, #3769: the handset answered again before the staleness bound and its polls read the mount stopped, so the
+// failed stops alone owe nothing: a later loss with nothing moving sends no stop.
 TEST_CASE("SynScan Link - a silence that ends before the staleness bound leaves no stop owed",
           "[synscan][telescope][unit][link-lost][goto-safety]") {
     HandsetRig rig;
@@ -2776,15 +2799,69 @@ TEST_CASE("SynScan Link - a silence that ends before the staleness bound leaves 
     INFO((park ? "Park" : "AbortSlew"));
     fail_stops_by_silence(rig, park);
     rig.handset.silent.store(false);
-    ss::poll_status_now_for_testing(d);  // the handset answers again
+    rig.handset.goto_seen.store(false);  // the stops did end the GOTO; only the replies were lost
+    poll_twice(rig);                     // the handset answers again
     REQUIRE(d.get_connected());
-    rig.server->reset_connections();
-    ss::poll_status_now_for_testing(d);
-    REQUIRE_FALSE(d.get_connected());
-    const int stops = rig.handset.command_count('M');
-    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    check_stop_owed_after_loss(rig, false);
+}
+
+// #3769: the stop check failed while the handset kept answering and reporting motion. Polls that still show motion, or
+// that cannot tell yet, leave the stop owed: an answer alone does not prove that the mount stopped.
+TEST_CASE("SynScan Link - answered polls that do not show the mount stopped leave the stop owed",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    const bool abort = GENERATE(true, false);
+    const std::string polls = GENERATE(as<std::string>{}, "a GOTO in progress", "a changing position", "one reading");
+    INFO((abort ? "AbortSlew" : "a GOTO past its deadline") << ", " << polls);
+    {
+        SynScanLogLines log;
+        start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+        ss::set_status_poll_paused_for_testing(d, true);
+        rig.handset.ignore_cancels.store(100);
+        if (abort) alpacacore::test::call_stepping(rig.clock, [&] { d.abort_slew(); });
+        step_until(
+            rig,
+            [&] {
+                return log.count(abort ? "AbortSlew: the stop was not verified" : "stop after slew timeout failed") > 0;
+            },
+            std::chrono::milliseconds(abort ? 250 : 1000));
+        rig.handset.ignore_cancels.store(0);
+    }
+    if (polls != "a GOTO in progress") rig.handset.goto_seen.store(false);  // L reads 0, as during a MoveAxis
+    if (polls == "one reading") {
+        ss::poll_status_now_for_testing(d);
+    } else {
+        poll_twice(rig, [&] {
+            if (polls == "a changing position") rig.handset.set_position("22AB0500,20000500#");
+        });
+    }
     REQUIRE(d.get_connected());
-    CHECK(rig.handset.command_count('M') == stops);
+    check_stop_owed_after_loss(rig, true);
+}
+
+// #3769: a poll that sampled the mount before a stop failed says nothing about that stop. Its position must not count
+// as the first of the two that show the mount stopped.
+TEST_CASE("SynScan Link - a poll in flight when a stop fails does not count towards clearing it",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    ss::set_status_poll_paused_for_testing(d, true);
+    ss::set_status_poll_after_sample_hook_for_testing(d, [&] {
+        const SendFault fault(is_stop);
+        CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
+    });
+    const bool another = GENERATE(false, true);
+    INFO((another ? "a second poll after the failure" : "one poll after the failure"));
+    poll_twice(rig, [&] { ss::set_status_poll_after_sample_hook_for_testing(d, {}); });
+    if (another) {
+        rig.clock.advance(std::chrono::seconds(1));
+        REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        ss::poll_status_now_for_testing(d);
+    }
+    check_stop_owed_after_loss(rig, !another);
 }
 
 // #3739: what ends the stop owed after a motion fault. The fault is an AbortSlew of an idle mount whose stop failed to

@@ -1283,8 +1283,9 @@ TEST_CASE("SkyWatcher serial - an operation that hits a dead link fails NotConne
 }
 
 // #3673: a loss latched while an exchange holds the link leaves its close pending (see "closed by the next caller"
-// above). With no client exchange to come, the driver's status poll finishes it on its exit. The poll stays paused
-// until the loss is latched, so it cannot be the caller that latches it and closes at once.
+// above). With no client exchange to come, the driver's status poll finishes it on its exit. The poll is paused before
+// the Connect that starts it, so no cycle that passed the pause check can latch the loss or close the link early
+// (#3768).
 TEST_CASE("SkyWatcher serial - a loss seen while an exchange holds the link is closed by the status poll",
           "[skywatcher][serial][linkhealth]") {
     FakeSkyWatcherSerialBoard board;
@@ -1300,9 +1301,9 @@ TEST_CASE("SkyWatcher serial - a loss seen while an exchange holds the link is c
     auto info = serial_info(board.slave_path());
     info.response_timeout_ms = 100;
     auto driver = sw::create_skywatcher_telescope(0, info, -37.0, 175.0, 50.0, std::move(owned), {}, clock);
+    sw::set_status_poll_paused_for_testing(*driver, true);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
-    sw::set_status_poll_paused_for_testing(*driver, true);
     board.set_muted(true);
     for (int i = 0; i < 3; ++i) {
         CHECK(alpacacore::test::error_code_of([&] { (void)proto->inquire_position(1); }) != 0);
