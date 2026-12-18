@@ -905,13 +905,6 @@ TEST_CASE("AsyncOperation - a start() waiting at the stale bound is refused by c
     CHECK_FALSE(p[4]->entered);
 }
 
-// Case 8: check, spawn and assign under one mutex (rule 1), with every public
-// member racing. On the real clock, so this is the one case that sleeps.
-//
-// Tagged [stress-guard], not [stress]: this file is in the unconditional
-// TEST_SOURCES, and scripts/check_stress_registration.py rejects [stress]
-// outside a *_concurrency_stress.cpp file (#396). The sanitizers-tsan job runs
-// "[stress-guard]" under ThreadSanitizer.
 TEST_CASE("AsyncOperation - a body on a tracking fake clock counts as woken until its first wait",
           "[util][async_operation][unit]") {
     using namespace std::chrono_literals;
@@ -943,6 +936,13 @@ TEST_CASE("AsyncOperation - a body on a tracking fake clock counts as woken unti
     op.cancel_all_and_join();
 }
 
+// Case 8: check, spawn and assign under one mutex (rule 1), with every public
+// member racing. On the real clock, so this is the one case that sleeps.
+//
+// Tagged [stress-guard], not [stress]: this file is in the unconditional
+// TEST_SOURCES, and scripts/check_stress_registration.py rejects [stress]
+// outside a *_concurrency_stress.cpp file (#396). The sanitizers-tsan job runs
+// "[stress-guard]" under ThreadSanitizer.
 TEST_CASE("AsyncOperation - double-start storm", "[async_operation][stress-guard]") {
     OperationGeneration generation;
     std::atomic<long long> starts{0};
