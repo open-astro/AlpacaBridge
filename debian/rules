@@ -29,10 +29,13 @@ PLAYERONE_PW_LIB_DIR := $(CURDIR)/AlpacaCore/external/PlayerOne/PlayerOne_Filter
 # and reach the link, so -O1 replaces Release's -O3; NDEBUG stays, as shipped.
 # GCC 14 at -O1 with ASan warns maybe-uninitialized inside libstdc++'s <regex>
 # (zwo_mount_protocol_wrapper.cpp), a false positive, so it is not an error here.
+# -fsanitize-recover=address makes ASan findings recoverable: without it GCC calls
+# the fatal report entry points and the drop-in's halt_on_error=0 has no effect, so
+# the first finding would end the service. UBSan recovers by default.
 SANITIZE_CMAKE_FLAGS :=
 ifneq ($(ALPACABRIDGE_SANITIZE),)
-  SANITIZE_FLAGS := -O1 -g -DNDEBUG -fsanitize=address,undefined -fno-omit-frame-pointer \
-    -Wno-error=maybe-uninitialized
+  SANITIZE_FLAGS := -O1 -g -DNDEBUG -fsanitize=address,undefined -fsanitize-recover=address \
+    -fno-omit-frame-pointer -Wno-error=maybe-uninitialized
   SANITIZE_CMAKE_FLAGS := "-DCMAKE_C_FLAGS_RELEASE=$(SANITIZE_FLAGS)" \
     "-DCMAKE_CXX_FLAGS_RELEASE=$(SANITIZE_FLAGS)"
 endif
