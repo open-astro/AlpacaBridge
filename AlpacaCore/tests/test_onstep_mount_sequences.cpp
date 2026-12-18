@@ -16,6 +16,7 @@
 
 #include "catch2_compat.h"
 #include "fake_onstep_mount.h"
+#include "mount_scenarios.h"
 #include "mount_sequence.h"
 
 namespace {
@@ -55,4 +56,8 @@ TEST_CASE("OnStep - seeded commands keep the reported motion consistent with the
           "[onstep][telescope][unit][onstep-sequence]") {
     alpacacore::test::run_mount_sequences({10u, 2097u, 2459u},
                                           [] { return std::make_unique<WireSequence>(make_mount); });
+}
+
+TEST_CASE("OnStep - shared motion scenarios", "[onstep][telescope][unit][mount-scenarios]") {
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); }, {});
 }

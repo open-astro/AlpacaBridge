@@ -16,6 +16,7 @@
 
 #include "catch2_compat.h"
 #include "fake_ioptron_mount.h"
+#include "mount_scenarios.h"
 #include "mount_sequence.h"
 
 namespace {
@@ -56,4 +57,8 @@ TEST_CASE("iOptron - seeded commands keep the reported motion consistent with th
           "[ioptron][telescope][unit][ioptron-sequence]") {
     alpacacore::test::run_mount_sequences({3547u, 2097u, 2459u},
                                           [] { return std::make_unique<WireSequence>(make_mount); });
+}
+
+TEST_CASE("iOptron - shared motion scenarios", "[ioptron][telescope][unit][mount-scenarios]") {
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); }, {});
 }

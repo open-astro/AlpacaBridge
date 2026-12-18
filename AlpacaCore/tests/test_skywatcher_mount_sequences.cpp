@@ -25,6 +25,7 @@
 
 #include "catch2_compat.h"
 #include "fake_skywatcher_mount.h"
+#include "mount_scenarios.h"
 #include "mount_sequence.h"
 
 namespace {
@@ -145,4 +146,8 @@ TEST_CASE(
     "[skywatcher][telescope][unit][skywatcher-sequence]") {
     alpacacore::test::run_mount_sequences({121u, 2097u, 2459u, 68065950u},
                                           [] { return std::make_unique<SkyWatcherSequence>(); });
+}
+
+TEST_CASE("Sky-Watcher - shared motion scenarios", "[skywatcher][telescope][unit][mount-scenarios]") {
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<SkyWatcherSequence>(); }, {});
 }

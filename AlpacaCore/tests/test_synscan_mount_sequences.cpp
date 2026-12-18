@@ -18,6 +18,7 @@
 
 #include "catch2_compat.h"
 #include "fake_synscan_handset.h"
+#include "mount_scenarios.h"
 #include "mount_sequence.h"
 
 namespace {
@@ -78,4 +79,8 @@ TEST_CASE(
     "[synscan][telescope][unit][synscan-sequence]") {
     alpacacore::test::run_mount_sequences({104u, 2097u, 2459u},
                                           [] { return std::make_unique<WireSequence>(make_mount); });
+}
+
+TEST_CASE("SynScan - shared motion scenarios", "[synscan][telescope][unit][mount-scenarios]") {
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); }, {});
 }

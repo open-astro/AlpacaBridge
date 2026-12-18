@@ -1,0 +1,149 @@
+// AlpacaCore
+// Copyright (c) 2025-2026 Joey Troy and contributors
+//
+// This file is part of AlpacaCore.
+//
+// AlpacaCore is licensed under the GNU Affero General Public License,
+// version 3 or (at your option) any later version (AGPL-3.0-or-later),
+// with an additional permission allowing combination with proprietary
+// device-vendor SDKs. See the LICENSE file in this repository for the full
+// license text and the vendor-SDK linking exception, or the license online at:
+// https://www.gnu.org/licenses/agpl-3.0.html
+
+#pragma once
+
+// The fixed motion scenarios every mount with a sequence test runs (#3555). Each one is a mount ordering or timing
+// bug that was fixed on one driver and could sit in a sibling. A scenario drives the mount's own MountSequence, so it
+// gets the same fake, link faults and per-step checks as the seeded sequences. A mount that cannot run one names it
+// in its skip list with the reason, and the case prints it.
+
+#include <alpacacore/util/motion_guards.h>
+
+#include <algorithm>
+#include <chrono>
+#include <functional>
+#include <initializer_list>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "catch2_compat.h"
+#include "driver_rig.h"
+#include "mount_sequence.h"
+
+namespace alpacacore::test {
+
+enum class Scenario {
+    PulseDuringGoTo,
+    ParkEndsJog,
+    RelinkStopsGoTo,
+    DisconnectKeepsOwedStop,
+    IgnoredRelinkStopRaises,
+    AbortKeepsTracking,
+    AbortWhileParked,
+    AbortDuringPark,
+};
+
+/// A scenario a mount does not run, and why.
+struct ScenarioSkip {
+    Scenario scenario;
+    const char* reason;
+};
+
+class MountScenarios {
+public:
+    using Make = std::function<std::unique_ptr<MountSequence>()>;
+
+    /// Runs every scenario on a new mount from `make`, each in its own section, except those `skips` names.
+    static void run(const Make& make, std::initializer_list<ScenarioSkip> skips) {
+        for (const auto& [scenario, name, body] : all()) {
+            DYNAMIC_SECTION(name) {
+                const auto skip = std::find_if(skips.begin(), skips.end(),
+                                               [&](const ScenarioSkip& s) { return s.scenario == scenario; });
+                if (skip != skips.end()) {
+                    WARN("Skipped: " << name << ": " << skip->reason);
+                } else {
+                    body(*make());
+                }
+            }
+        }
+    }
+
+private:
+    struct Entry {
+        Scenario scenario;
+        const char* name;
+        std::function<void(MountSequence&)> body;
+    };
+
+    static bool stopped(MountSequence& m) { return !MountSequence::moving(m.state()) && !m.driver().get_slewing(); }
+
+    static std::vector<Entry> all() {
+        return {
+            {Scenario::PulseDuringGoTo, "PulseGuide during a GOTO is refused (#2504, #2459)",
+             [](MountSequence& m) { m.run(0, "GoTo\nPulseGuide direction=0\nAbortSlew"); }},
+            {Scenario::ParkEndsJog, "Park ends a MoveAxis, and a PulseGuide after Unpark is accepted (#3700)",
+             [](MountSequence& m) { m.run(0, "MoveAxis axis=1\nPark\nUnpark\nPulseGuide direction=0"); }},
+            {Scenario::RelinkStopsGoTo, "A Connect after a link lost during a GOTO stops the mount (#3709)",
+             [](MountSequence& m) { m.run(0, "GoTo fault=drop"); }},
+            {Scenario::DisconnectKeepsOwedStop,
+             "A Disconnect over a lost link keeps the stop the next Connect owes (#3738, #3739)",
+             [](MountSequence& m) {
+                 m.run(0, "MoveAxis axis=0");
+                 m.drop_link();
+                 m.call([&] { m.driver().set_connected(false); });
+                 m.connect();
+                 REQUIRE(m.until([&] { return stopped(m); }));
+             }},
+            {Scenario::IgnoredRelinkStopRaises,
+             "A Connect whose stop the mount ignores raises the failed stop (#3293, #3348)",
+             [](MountSequence& m) {
+                 m.run(0, "MoveAxis axis=0");
+                 m.drop_link();
+                 m.miss_stops(true);
+                 const int code = error_code_of([&] { m.call([&] { m.driver().set_connected(true); }); });
+                 if (code != 0) {
+                     // A Connect that fails on its stop is the other answer #3348 allows.
+                     REQUIRE_FALSE(m.driver().get_connected());
+                 } else {
+                     std::string message;
+                     REQUIRE(m.until([&] {
+                         return error_code_of([&] { (void)m.driver().get_slewing(); }, &message) ==
+                                AlpacaError::DriverException;
+                     }));
+                     REQUIRE(message.find(util::kStopNotVerifiedText) != std::string::npos);
+                 }
+                 REQUIRE(MountSequence::moving(m.state()));
+                 m.miss_stops(false);
+             }},
+            {Scenario::AbortKeepsTracking, "AbortSlew of a GOTO leaves Tracking on (#3749, #2000)",
+             [](MountSequence& m) {
+                 m.run(0, "GoTo\nAbortSlew");
+                 REQUIRE(m.driver().get_tracking());
+                 REQUIRE(m.state().tracking);
+             }},
+            {Scenario::AbortWhileParked, "AbortSlew while parked is refused (#2806)",
+             [](MountSequence& m) {
+                 m.run(0, "Park");
+                 require_alpaca_error([&] { m.call([&] { m.driver().abort_slew(); }); },
+                                      AlpacaError::InvalidWhileParked);
+                 REQUIRE(m.driver().get_at_park());
+                 REQUIRE(m.state().parked);
+             }},
+            {Scenario::AbortDuringPark, "AbortSlew during Park leaves the mount at rest and unparked (#2604)",
+             [](MountSequence& m) {
+                 // Away from the park position first: a fake can read parked from where its axes are.
+                 m.run(0, "GoTo");
+                 REQUIRE(m.until([&] { return stopped(m); }, std::chrono::minutes(1)));
+                 m.start_park();
+                 REQUIRE(MountSequence::slewing(m.state()));
+                 m.abort(false);
+                 REQUIRE(stopped(m));
+                 REQUIRE_FALSE(m.driver().get_at_park());
+                 REQUIRE_FALSE(m.state().parked);
+             }},
+        };
+    }
+};
+
+}  // namespace alpacacore::test

@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <semaphore>
 #include <thread>
@@ -25,6 +26,7 @@
 #include "driver_rig.h"
 #include "fake_task_clock.h"
 #include "fake_zwo_mount.h"
+#include "mount_scenarios.h"
 #include "mount_sequence.h"
 
 namespace {
@@ -90,11 +92,15 @@ protected:
         REQUIRE(wait_until([&] { return model().pulse_active(); }, kBound));
     }
 
-    void park() override {
+    void start_park() override {
         driver_->park();
         // #2097: this AM5 ignores the blind park command while tracking.
         REQUIRE_FALSE(model().tracking());
         REQUIRE(wait_until([&] { return model().slewing() || model().parked(); }, kBound));
+    }
+
+    void park() override {
+        start_park();
         if (model().slewing()) REQUIRE(driver_->get_slewing());
         // At 6 degrees/s the trip from the test targets to the pole takes less than seven seconds.
         for (int n = 0; n < 4; ++n) {
@@ -135,12 +141,7 @@ protected:
 
     void inject(Fault fault) override {
         if (fault == Fault::Drop) {
-            REQUIRE(mount_.drop_link());
-            clock_.advance(250ms);  // The poll exits on loss, so tick() cannot wait for another waiter.
-            REQUIRE(clock_.wait_for_woken_settled(kBound));
-            REQUIRE_FALSE(driver_->get_connected());
-            REQUIRE_FALSE(driver_->get_link_fault().empty());
-            require_alpaca_error([&] { (void)driver_->get_slewing(); }, error::NotConnected);
+            drop_link();
             // A reconnect during motion starts both the poll and the stop verifier.
             const int stops = mount_.count(":Q");
             REQUIRE(connect_and_park(*driver_, clock_, kBound));
@@ -178,6 +179,28 @@ protected:
         REQUIRE(driver_->get_link_fault().empty());
     }
 
+    void drop_link() override {
+        REQUIRE(mount_.drop_link());
+        clock_.advance(250ms);  // The poll exits on loss, so tick() cannot wait for another waiter.
+        REQUIRE(clock_.wait_for_woken_settled(kBound));
+        REQUIRE_FALSE(driver_->get_connected());
+        REQUIRE_FALSE(driver_->get_link_fault().empty());
+        require_alpaca_error([&] { (void)driver_->get_slewing(); }, error::NotConnected);
+    }
+
+    void miss_stops(bool on) override {
+        mount_.ignore_stops(on ? std::numeric_limits<int>::max() : 0);
+        mount_.set_ignore_axis_stops(on);
+    }
+
+    bool until(const std::function<bool()>& done, std::chrono::seconds limit = 15s) override {
+        for (auto spent = 0ms; !done(); spent += 250ms) {
+            if (spent >= limit) return false;
+            tick(clock_, 250ms, kBound);
+        }
+        return true;
+    }
+
     void check_budget() override { REQUIRE(clock_.now().time_since_epoch() <= 3min); }
 
 private:
@@ -196,4 +219,8 @@ private:
 TEST_CASE("ZWO AM - seeded commands keep the reported motion consistent with the mount",
           "[zwo][telescope][unit][zwo-sequence]") {
     alpacacore::test::run_mount_sequences({3547u, 2097u, 2459u}, [] { return std::make_unique<ZwoSequence>(); });
+}
+
+TEST_CASE("ZWO AM - shared motion scenarios", "[zwo][telescope][unit][mount-scenarios]") {
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<ZwoSequence>(); }, {});
 }
