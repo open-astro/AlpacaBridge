@@ -134,6 +134,15 @@ public:
         return health_.fault_stale(now, bound);
     }
 
+    /// The latched fault text once it is stale (fault_stale()), else nothing: the check and the text in one step under
+    /// `fault_mutex_`, so a refill that finishes between two separate reads cannot pair a stale verdict with the text
+    /// of another fault, or with none (#3776).
+    std::optional<std::string> stale_fault(std::chrono::nanoseconds bound = kLinkStalenessBound) const {
+        const auto now = clock_->now();
+        std::lock_guard<std::mutex> lock(fault_mutex_);
+        return health_.fault_stale(now, bound) ? std::optional<std::string>(fault_) : std::nullopt;
+    }
+
     /// After a write that changes device state: the next read goes to the device.
     /// Writes do not check the latch here: an SDK-backed driver's own call fails if
     /// the device is gone.

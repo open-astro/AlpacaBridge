@@ -762,7 +762,7 @@ struct FaultedIefw {
     }
 };
 
-const std::string kStaleReasonStart = "iEFW Position fault stood for 30 s with no good reply: ";
+const std::string kStaleReasonStart = "iOptron iEFW gave no good status reply for 30 s (";
 
 }  // namespace
 

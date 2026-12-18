@@ -543,7 +543,7 @@ TEST_CASE("ToupTek AAF Focuser Driver - a status fault standing for the stalenes
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
-    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(fake.call_count("close_focuser") == closes + 1);  // the focuser may still be attached
     require_alpaca_error([&] { driver->move(100); }, AlpacaError::NotConnected);
     clock.advance(std::chrono::seconds(5));

@@ -116,7 +116,7 @@ TEST_CASE("ZWO Dew Heater Switch Driver - a staleness loss names the camera, its
     driver->set_connected(true);
     lose_heater_to_staleness(*driver, sdk, clock);
     CHECK(driver->get_link_fault().rfind(
-              "ZWO dew heater on ZWO ASI2600MC Pro AB? C?: the heater did not answer for 30 s", 0) == 0);
+              "ZWO dew heater on ZWO ASI2600MC Pro AB? C? gave no good status reply for 30 s", 0) == 0);
 }
 
 TEST_CASE("ZWO Dew Heater Switch Driver - a staleness loss of a camera with no serial names the camera only",

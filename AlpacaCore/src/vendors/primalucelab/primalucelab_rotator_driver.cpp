@@ -17,6 +17,7 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/vendor/primalucelab/primalucelab_focuser_driver.h>
@@ -363,8 +364,7 @@ private:
     void lose_link_if_fault_stale(PrimaLuceLink& link) const {
         const std::string fault = status_cache_.fault();
         if (link.lose_link_if([this] { return status_cache_.fault_stale(); },
-                              "ARCO status fault stood for " + std::to_string(util::kLinkStalenessBound.count()) +
-                                  " s with no good reply: " + fault)) {
+                              util::stale_fault_reason(kCacheLabel, fault))) {
             throw AlpacaException("PrimaLuceLab link lost; Connect again once the focuser is back",
                                   AlpacaError::NotConnected);
         }

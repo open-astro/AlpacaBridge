@@ -926,7 +926,7 @@ TEST_CASE("ZWO EAF Focuser Driver - A fault standing past the staleness bound lo
     CHECK(eaf.driver->get_device_state().empty());
     CHECK(eaf.sdk.close_calls == 1);  // the unit is still attached: the driver closed its open
     const std::string reason = eaf.driver->get_link_fault();
-    CHECK(reason.rfind("ZWO EAF EAF-SN-1 did not answer for 30 s", 0) == 0);
+    CHECK(reason.rfind("ZWO EAF EAF-SN-1 gave no good status reply for 30 s", 0) == 0);
     CHECK(reason.find("consecutive failures") != std::string::npos);
     REQUIRE(capture.messages.size() == 1);
     CHECK(capture.messages[0].find("EAF-SN-1") != std::string::npos);

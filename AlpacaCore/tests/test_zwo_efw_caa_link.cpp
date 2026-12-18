@@ -209,7 +209,7 @@ TEST_CASE("ZWO EFW link - a Position fault standing past the staleness bound los
     const auto lost_at = rig.clock.now();
     require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);
     CHECK_FALSE(rig.driver->get_connected());
-    CHECK(rig.driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(rig.driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // rule 3, once
     CHECK(rig.sdk.holders(5) == 0);  // the wheel may still be attached: the driver closed its open
     CHECK(rig.sdk.open_calls == 1);  // nothing reopened it (rule 4)
@@ -325,7 +325,7 @@ TEST_CASE("ZWO CAA link - a status fault standing past the staleness bound loses
     const auto lost_at = rig.clock.now();
     require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);
     CHECK_FALSE(rig.driver->get_connected());
-    CHECK(rig.driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(rig.driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(alpacacore::vendor::zwo::consume_link_lost_at_for_testing(*rig.driver) == lost_at);  // rule 3, once
     CHECK(rig.sdk.holders(7) == 0);
     CHECK(rig.sdk.open_calls == 1);
@@ -590,7 +590,7 @@ TEST_CASE("ZWO EFW link - a close that fails at a staleness loss still loses the
     require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.sdk.close_calls == 1);
-    CHECK(logged(log, "EFW close at a lost link failed"));
+    CHECK(logged(log, "Close at a lost link failed"));
 }
 
 TEST_CASE("ZWO EFW link - a Connect scan skips a wheel that will not open", "[zwo][filterwheel][unit][link]") {
@@ -749,7 +749,7 @@ TEST_CASE("ZWO CAA link - a close that fails at a staleness loss still loses the
     require_alpaca_error([&] { (void)rig.driver->get_position(); }, NotConnected);
     CHECK_FALSE(rig.driver->get_connected());
     CHECK(rig.sdk.close_calls == 1);
-    CHECK(logged(log, "CAA close at a lost link failed"));
+    CHECK(logged(log, "Close at a lost link failed"));
 }
 
 TEST_CASE("ZWO CAA link - a Connect scan skips a rotator that will not open", "[zwo][rotator][unit][link]") {
