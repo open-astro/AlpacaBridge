@@ -179,7 +179,8 @@ public:
         // Rule 2: join every stale body that has already returned. Joining
         // under the lock is safe: a body publishes `returned` as the last
         // thing its thread does under the lock, and after that the thread
-        // only releases the lock and exits.
+        // only releases the lock, calls clock_.task_returned(), which must
+        // not take this lock, and exits.
         reap_returned_locked();
 
         // Rule 3: at most kMaxStaleBodies replaced bodies still running. If

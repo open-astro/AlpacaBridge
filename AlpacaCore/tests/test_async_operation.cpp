@@ -945,12 +945,13 @@ TEST_CASE("AsyncOperation - a tracking fake clock settles a body only after the 
     OperationGeneration generation;
     AsyncOperation op("test", generation, clock);
     std::promise<void> fail_old, logging, release_log;
+    std::atomic<bool> logged_once{false};
     auto fail = fail_old.get_future().share();
     auto released = release_log.get_future().share();
     // A replaced body that throws logs it before it is marked returned: the sink holds it there.
     const auto previous_sink = alpacacore::logging::get_log_sink();
     alpacacore::logging::set_log_sink([&](alpacacore::logging::LogLevel, std::string_view, std::string_view) {
-        logging.set_value();
+        if (!logged_once.exchange(true)) logging.set_value();
         released.wait();
     });
     op.start([fail](OperationContext&) {
@@ -958,6 +959,7 @@ TEST_CASE("AsyncOperation - a tracking fake clock settles a body only after the 
         throw std::runtime_error("stale");
     });
     op.start([](OperationContext& ctx) { (void)ctx.wait_for(1s); });
+    const bool parked = clock.wait_for_waiters(1, 20s);  // from here only the old body can hold the clock
     fail_old.set_value();
     const bool logged = logging.get_future().wait_for(20s) == std::future_status::ready;
     const bool settled_early = clock.wait_for_woken_settled(50ms);
@@ -965,6 +967,7 @@ TEST_CASE("AsyncOperation - a tracking fake clock settles a body only after the 
     const bool settled = clock.wait_for_woken_settled(20s);
     op.cancel_all_and_join();
     alpacacore::logging::set_log_sink(previous_sink);
+    REQUIRE(parked);
     REQUIRE(logged);
     CHECK_FALSE(settled_early);
     CHECK(settled);
