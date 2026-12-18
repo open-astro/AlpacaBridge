@@ -1,0 +1,90 @@
+SDK 60.31488.20260519 cycles=16 gap_ms=0 writeback=1 settle=0
+cycle  1: target 4 LANDED in  3513 ms | home1 2924 ms [-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos 4
+cycle  2: target 5 HUNG   in 15051 ms | home1 403 ms [-1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle  3: target 3 HUNG   in 15052 ms | home1 504 ms [0 -1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle  4: target 6 HUNG   in 15052 ms | home1 403 ms [-1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle  5: target 4 LANDED in  3513 ms | home1 504 ms [0 -1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos 4
+cycle  6: target 5 HUNG   in 15053 ms | home1 403 ms [-1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle  7: target 3 HUNG   in 15052 ms | home1 504 ms [-1 -1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  8: target 6 HUNG   in 15053 ms | home1 403 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  9: target 4 LANDED in  3513 ms | home1 504 ms [-1 -1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos 4
+cycle 10: target 5 HUNG   in 15052 ms | home1 403 ms [-1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle 11: target 3 HUNG   in 15051 ms | home1 504 ms [-1 -1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle 12: target 6 HUNG   in 15052 ms | home1 403 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle 13: target 4 LANDED in  3512 ms | home1 504 ms [0 -1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos 4
+cycle 14: target 5 HUNG   in 15053 ms | home1 403 ms [-1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle 15: target 3 HUNG   in 15043 ms | home1 504 ms [0 -1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle 16: target 6 HUNG   in 15045 ms | home1 503 ms [-1 -1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+RESULT: 4 of 16 landed
+SDK 60.31488.20260519 cycles=16 gap_ms=0 writeback=0 settle=0
+cycle  1: target 4 LANDED in  3513 ms | home1 403 ms [-1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos 4
+cycle  2: target 5 HUNG   in 15050 ms | home1 403 ms [-1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle  3: target 3 HUNG   in 15052 ms | home1 504 ms [-1 -1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  4: target 6 HUNG   in 15052 ms | home1 403 ms [-1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle  5: target 4 LANDED in  3512 ms | home1 605 ms [-1 0 -1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos 4
+cycle  6: target 5 HUNG   in 15053 ms | home1 404 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  7: target 3 HUNG   in 15052 ms | home1 504 ms [-1 -1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle  8: target 6 HUNG   in 15053 ms | home1 404 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  9: target 4 LANDED in  3513 ms | home1 403 ms [-1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos 4
+cycle 10: target 5 HUNG   in 15055 ms | home1 404 ms [-1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle 11: target 3 HUNG   in 15053 ms | home1 504 ms [-1 -1 0 0 0 ] | home2 303 ms [0 0 0 ] | end pos -1
+cycle 12: target 6 HUNG   in 15045 ms | home1 404 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle 13: target 4 LANDED in  3511 ms | home1 403 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos 4
+cycle 14: target 5 HUNG   in 15045 ms | home1 403 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle 15: target 3 HUNG   in 15043 ms | home1 403 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle 16: target 6 HUNG   in 15051 ms | home1 504 ms [0 -1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+RESULT: 4 of 16 landed
+SDK 60.31488.20260519 cycles=16 gap_ms=0 writeback=1 settle=1
+cycle  1: target 4 LANDED in  3512 ms | home1 504 ms [-1 -1 0 0 0 ] | home2 -1 ms [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ] | end pos 4
+cycle  2: target 5 HUNG   in 15051 ms | home1 403 ms [-1 0 0 0 ] | home2 807 ms [0 0 0 -1 -1 0 0 0 ] | end pos -1
+cycle  3: target 3 LANDED in  2760 ms | home1 706 ms [0 0 0 -1 0 0 0 ] | home2 706 ms [0 0 0 -1 0 0 0 ] | end pos 3
+cycle  4: target 6 HUNG   in 15052 ms | home1 403 ms [-1 0 0 0 ] | home2 807 ms [0 0 0 0 -1 0 0 0 ] | end pos -1
+cycle  5: target 4 LANDED in  3513 ms | home1 706 ms [0 0 0 -1 0 0 0 ] | home2 1715 ms [0 0 0 0 0 0 0 0 0 0 0 0 0 -1 0 0 0 ] | end pos 4
+cycle  6: target 5 HUNG   in 15052 ms | home1 403 ms [-1 0 0 0 ] | home2 706 ms [0 0 0 -1 0 0 0 ] | end pos -1
+cycle  7: target 3 LANDED in  2509 ms | home1 1713 ms [0 0 0 0 0 0 0 0 0 0 0 0 0 -1 0 0 0 ] | home2 -1 ms [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ] | end pos 3
+cycle  8: target 6 HUNG   in 15053 ms | home1 2118 ms [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 -1 0 0 0 ] | home2 807 ms [0 0 0 -1 -1 0 0 0 ] | end pos -1
+cycle  9: target 4 LANDED in  3513 ms | home1 706 ms [0 0 -1 -1 0 0 0 ] | home2 -1 ms [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ] | end pos 4
+cycle 10: target 5 HUNG   in 15053 ms | home1 403 ms [-1 0 0 0 ] | home2 706 ms [0 0 0 -1 0 0 0 ] | end pos -1
+cycle 11: target 3 LANDED in  2509 ms | home1 1008 ms [0 0 0 0 0 0 -1 0 0 0 ] | home2 -1 ms [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ] | end pos 3
+cycle 12: target 6 HUNG   in 15051 ms | home1 403 ms [-1 0 0 0 ] | home2 706 ms [0 0 0 -1 0 0 0 ] | end pos -1
+cycle 13: target 4 LANDED in  3511 ms | home1 1813 ms [0 0 0 0 0 0 0 0 0 0 0 0 0 -1 -1 0 0 0 ] | home2 705 ms [0 0 0 -1 0 0 0 ] | end pos 4
+cycle 14: target 5 HUNG   in 15052 ms | home1 403 ms [-1 0 0 0 ] | home2 706 ms [0 0 0 -1 0 0 0 ] | end pos -1
+cycle 15: target 3 LANDED in  2509 ms | home1 1009 ms [0 0 0 0 0 0 -1 0 0 0 ] | home2 -1 ms [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ] | end pos 3
+cycle 16: target 6 HUNG   in 15053 ms | home1 1109 ms [0 0 0 0 0 0 0 -1 0 0 0 ] | home2 1815 ms [0 0 0 0 0 0 0 0 0 0 0 0 0 -1 -1 0 0 0 ] | end pos -1
+RESULT: 8 of 16 landed
+SDK 60.31488.20260519 cycles=16 gap_ms=1000 writeback=1 settle=0
+cycle  1: target 4 LANDED in  3511 ms | home1 604 ms [0 0 -1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos 4
+cycle  2: target 5 HUNG   in 15042 ms | home1 403 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  3: target 3 LANDED in  2507 ms | home1 302 ms [0 0 0 ] | home2 302 ms [0 0 0 ] | end pos 3
+cycle  4: target 6 HUNG   in 15042 ms | home1 302 ms [0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  5: target 4 HUNG   in 15042 ms | home1 302 ms [0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  6: target 5 LANDED in  4263 ms | home1 403 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos 5
+cycle  7: target 3 LANDED in  2757 ms | home1 403 ms [-1 0 0 0 ] | home2 604 ms [-1 0 -1 0 0 0 ] | end pos 3
+cycle  8: target 6 HUNG   in 15044 ms | home1 403 ms [-1 0 0 0 ] | home2 503 ms [0 -1 0 0 0 ] | end pos -1
+cycle  9: target 4 LANDED in  3511 ms | home1 302 ms [0 0 0 ] | home2 302 ms [0 0 0 ] | end pos 4
+cycle 10: target 5 HUNG   in 15045 ms | home1 403 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle 11: target 3 LANDED in  2508 ms | home1 302 ms [0 0 0 ] | home2 302 ms [0 0 0 ] | end pos 3
+cycle 12: target 6 HUNG   in 15046 ms | home1 302 ms [0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle 13: target 4 HUNG   in 15044 ms | home1 302 ms [0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+cycle 14: target 5 LANDED in  4263 ms | home1 403 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos 5
+cycle 15: target 3 LANDED in  2758 ms | home1 403 ms [-1 0 0 0 ] | home2 403 ms [-1 0 0 0 ] | end pos 3
+cycle 16: target 6 HUNG   in 15043 ms | home1 403 ms [-1 0 0 0 ] | home2 302 ms [0 0 0 ] | end pos -1
+RESULT: 8 of 16 landed
+SDK 60.31488.20260519 cycles=16 gap_ms=1000 writeback=1 settle=0
+cycle  1: target 4 HUNG   in 15044 ms | home1 0 ms [] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  2: target 5 HUNG   in 15044 ms | home1 0 ms [] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  3: target 3 HUNG   in 15043 ms | home1 0 ms [] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  4: target 6 HUNG   in 15044 ms | home1 0 ms [] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  5: target 4 HUNG   in 15044 ms | home1 0 ms [] | home2 302 ms [0 0 0 ] | end pos -1
+cycle  6: target 5 LANDED in  4263 ms | home1 0 ms [] | home2 302 ms [0 0 0 ] | end pos 5
+cycle  7: target 3 LANDED in  2760 ms | home1 0 ms [] | home2 2017 ms [-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | end pos 3
+cycle  8: target 6 LANDED in  5269 ms | home1 0 ms [] | home2 3730 ms [-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | end pos 6
+cycle  9: target 4 LANDED in  3512 ms | home1 0 ms [] | home2 1109 ms [-1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | end pos 4
+cycle 10: target 5 LANDED in  4265 ms | home1 0 ms [] | home2 2824 ms [-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | end pos 5
+cycle 11: target 3 LANDED in  2509 ms | home1 0 ms [] | home2 2017 ms [-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | end pos 3
+cycle 12: target 6 LANDED in  5269 ms | home1 0 ms [] | home2 3730 ms [-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | end pos 6
+cycle 13: target 4 LANDED in  3513 ms | home1 0 ms [] | home2 1210 ms [-1 -1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | end pos 4
+cycle 14: target 5 LANDED in  4265 ms | home1 0 ms [] | home2 2823 ms [-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | end pos 5
+cycle 15: target 3 LANDED in  2509 ms | home1 0 ms [] | home2 2016 ms [-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | end pos 3
+cycle 16: target 6 LANDED in  5266 ms | home1 0 ms [] | home2 3730 ms [-1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 -1 0 0 0 ] | end pos 6
+RESULT: 11 of 16 landed
