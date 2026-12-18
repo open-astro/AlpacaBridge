@@ -552,6 +552,7 @@ TEST_CASE("PrimaLuceLab - a unit that stops answering faults, then loses the lin
     require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(focuser->get_connected());
     CHECK_FALSE(rotator->get_connected());
+    CHECK(focuser->get_link_fault().rfind("PrimaLuceLab focuser gave no good status reply for 30 s (", 0) == 0);
     CHECK(focuser->get_link_fault() == rotator->get_link_fault());
 
     fake.set_silent(false);

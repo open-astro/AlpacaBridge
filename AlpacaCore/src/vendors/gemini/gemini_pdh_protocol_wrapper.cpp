@@ -838,7 +838,7 @@ private:
     }
 
     // True when this call ended the link: the latched fault has stood for the
-    // staleness bound. The loss reason is the fault text.
+    // staleness bound. The loss reason is util::stale_fault_reason()'s text, with the fault in it.
     bool lose_link_if_fault_stale() {
         const auto now = clock_.now();
         std::string reason;
