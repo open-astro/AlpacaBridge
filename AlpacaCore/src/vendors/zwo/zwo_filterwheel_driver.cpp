@@ -427,7 +427,8 @@ private:
         // Decision 0009 rules 3 and 5: the shared step latches the reason and the task-clock stamp with the loss. The
         // unit may still be attached (a generic error, not a removal), so its open is closed: best effort.
         (void)util::lose_link_if_fault_stale(
-            status_cache_, link_, captured, unit_label_locked(), "ZWO", clock_.now(), [this] {
+            status_cache_, link_, captured, unit_label_locked(), "ZWO", clock_.now(),
+            [this]() EFW_TSA(requires_capability(io_mutex_)) {
                 ALPACA_LOG_INFO("ZWO", unit_label_locked() + " last position " + std::to_string(last_position_));
                 release_open_locked();
             });
