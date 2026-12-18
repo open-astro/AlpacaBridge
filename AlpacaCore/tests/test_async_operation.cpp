@@ -912,6 +912,37 @@ TEST_CASE("AsyncOperation - a start() waiting at the stale bound is refused by c
 // TEST_SOURCES, and scripts/check_stress_registration.py rejects [stress]
 // outside a *_concurrency_stress.cpp file (#396). The sanitizers-tsan job runs
 // "[stress-guard]" under ThreadSanitizer.
+TEST_CASE("AsyncOperation - a body on a tracking fake clock counts as woken until its first wait",
+          "[util][async_operation][unit]") {
+    using namespace std::chrono_literals;
+    FakeTaskClock clock;
+    clock.set_track_task_starts(true);
+    OperationGeneration generation;
+    AsyncOperation op("test", generation, clock);
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    // A body that is busy (real time) before its first wait, as a stop check on its first exchanges.
+    op.start([released](OperationContext& ctx) {
+        released.wait();
+        (void)ctx.wait_for(1s);
+    });
+    REQUIRE_FALSE(clock.wait_for_woken_settled(50ms));
+    release.set_value();
+    REQUIRE(clock.wait_for_woken_settled(20s));
+    REQUIRE(clock.waiter_count() == 1);
+    clock.advance(1s);
+    REQUIRE(clock.wait_for_woken_settled(20s));
+
+    // A body that returns without a wait is settled once it returns.
+    std::promise<void> release_quick;
+    auto quick = release_quick.get_future().share();
+    op.start([quick](OperationContext&) { quick.wait(); });
+    REQUIRE_FALSE(clock.wait_for_woken_settled(50ms));
+    release_quick.set_value();
+    REQUIRE(clock.wait_for_woken_settled(20s));
+    op.cancel_all_and_join();
+}
+
 TEST_CASE("AsyncOperation - double-start storm", "[async_operation][stress-guard]") {
     OperationGeneration generation;
     std::atomic<long long> starts{0};
