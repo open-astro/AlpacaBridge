@@ -2865,10 +2865,16 @@ private:
     }
 
     // A stop after a motion fault that was not verified: the driver drops the motion state, but the mount may still
-    // be moving (#3739). It counts for the link-loss record until the handset answers the poll again. mutex_ held.
+    // be moving (#3739). It counts for the link-loss record until the polls show the mount stopped. mutex_ held.
     void note_stop_unverified_locked() {
         motion_stop_unverified_ = true;
         ++motion_stop_unverified_epoch_;
+        motion_stop_check_ = util::StopVerifier(clock_.now());
+    }
+
+    static util::MountPosition decode_mount_position(const std::pair<uint32_t, uint32_t>& raw, bool precise) {
+        const int bits = precise ? 24 : 16;
+        return {decode_ra_hours(raw.first, bits), decode_angle(raw.second, bits)};
     }
 
     // Records the stop the next Connect owes `moving` (decision 0009, #2412). Called after every exchange, because a
@@ -3364,7 +3370,6 @@ private:
     };
     StopReads read_stop_state() const {
         const bool precise = use_precise_commands_;  // fixed at construction
-        const int bits = precise ? 24 : 16;
         auto& protocol = SynScanProtocolWrapper::instance();
         StopReads reads;
         try {
@@ -3373,8 +3378,7 @@ private:
                 return reads;  // a disconnect: no second exchange
             }
             const auto raw = protocol.get_ra_dec_raw(precise);
-            reads.position =
-                util::PositionReading{{decode_ra_hours(raw.first, bits), decode_angle(raw.second, bits)}, clock_.now()};
+            reads.position = util::PositionReading{decode_mount_position(raw, precise), clock_.now()};
         } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): an unknown read verifies nothing
         }
         return reads;
@@ -4178,6 +4182,19 @@ private:
         return raw;
     }
 
+    // A poll's readings against the stop still owed (#3769): the stop check's own test, so an answer alone, or one that
+    // shows motion, clears nothing. `epoch` is the one the poll began with: a sample from before the stop was noted
+    // proves nothing. The position is the handset's own, without the poll's RA correction, as read_stop_state() reads
+    // it. mutex_ held.
+    void clear_stop_unverified_if_stopped_locked(std::uint64_t epoch, const RawSample& raw, bool precise) {
+        if (!motion_stop_unverified_ || motion_stop_unverified_epoch_ != epoch) return;
+        const util::MotionStatusReading status{raw.slewing, raw.read_at};
+        const util::PositionReading position{decode_mount_position(raw.equatorial, precise), raw.read_at};
+        if (motion_stop_check_.feed(clock_.now(), status, position) == util::StopStep::Verified) {
+            motion_stop_unverified_ = false;
+        }
+    }
+
     // The frame a sample makes, over the previous one (a slow field the sample lacks keeps its value). Caller holds
     // mutex_: the RA correction reads the readback tick.
     PolledFrame decode_sample_locked(const RawSample& raw, bool precise, const PolledFrame& previous) const {
@@ -4504,8 +4521,7 @@ private:
         }
         run_after_sample_hook();
         std::lock_guard<std::mutex> lock(mutex_);  // the RA correction reads the readback tick
-        // The handset answered: an unverified stop from before this sample owes nothing more (#3739).
-        if (motion_stop_unverified_epoch_ == stop_unverified_epoch) motion_stop_unverified_ = false;
+        clear_stop_unverified_if_stopped_locked(stop_unverified_epoch, raw, precise);
         const auto previous = polled_.read();
         return decode_sample_locked(raw, precise, previous ? previous->value : PolledFrame{});
     }
@@ -5579,12 +5595,13 @@ private:
     // that fails while a GOTO reaps it sets the flag after the Tracking gate, and it stays set across the GOTO because
     // that T never landed.
     mutable bool ra_stop_unconfirmed_ = false;
-    // #3739: a stop after a motion fault was not verified (note_stop_unverified_locked()) and no poll has been
-    // answered since, so a link lost now owes the stop (relink_motion_locked()). A poll answered after the failure,
-    // a verified AbortSlew or the session reset clears it; the epoch keeps a poll whose exchange came before a failure
-    // from clearing it. Under mutex_.
+    // #3739: a stop after a motion fault was not verified (note_stop_unverified_locked()) and no poll has shown the
+    // mount stopped since, so a link lost now owes the stop (relink_motion_locked()). Polls after the failure that pass
+    // the stop check's test (#3769), a verified AbortSlew or the session reset clear it; the epoch keeps a poll whose
+    // exchange came before a failure from counting. Under mutex_.
     bool motion_stop_unverified_ = false;
     std::uint64_t motion_stop_unverified_epoch_ = 0;
+    util::StopVerifier motion_stop_check_{util::MotionTime{}};  // what the polls since the failure have shown
     // open-astro#346 (the shape #304 fixed on the Sky-Watcher driver): ASCOM
     // treats the two target properties as independent, so each must throw
     // ValueNotSet until that property itself has been written. One shared flag
