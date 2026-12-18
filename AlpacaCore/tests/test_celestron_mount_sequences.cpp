@@ -17,6 +17,7 @@
 
 #include "catch2_compat.h"
 #include "fake_celestron_handset.h"
+#include "mount_scenarios.h"
 #include "mount_sequence.h"
 
 namespace {
@@ -67,4 +68,8 @@ TEST_CASE(
     "[celestron][telescope][unit][celestron-sequence]") {
     alpacacore::test::run_mount_sequences({10u, 2097u, 2459u},
                                           [] { return std::make_unique<WireSequence>(make_mount); });
+}
+
+TEST_CASE("Celestron NexStar - shared motion scenarios", "[celestron][telescope][unit][mount-scenarios]") {
+    alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); }, {});
 }

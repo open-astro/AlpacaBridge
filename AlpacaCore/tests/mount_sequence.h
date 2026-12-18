@@ -70,7 +70,8 @@ public:
     static bool slewing(const State& s) { return s.slewing || s.axis_moving[0] || s.axis_moving[1]; }
     static bool moving(const State& s) { return slewing(s) || s.pulse_active; }
 
-    void run(unsigned seed) {
+    /// `steps`, one per line, replays those commands in place of the seed's draws.
+    void run(unsigned seed, const char* steps = std::getenv("MOUNT_SEQUENCE_STEPS")) {
         INFO("MOUNT_SEQUENCE_SEED=" << seed);
         std::mt19937 random(seed);
         // Draw faults separately so scheduling them consumes no command draws.
@@ -82,7 +83,6 @@ public:
         auto next_fault = fault_step();
         connect();
 
-        const char* steps = std::getenv("MOUNT_SEQUENCE_STEPS");
         if (steps) REQUIRE(*steps != '\0');
         std::istringstream input(steps ? steps : "");
         std::string history;
@@ -192,6 +192,8 @@ public:
     }
 
 protected:
+    friend class MountScenarios;  // mount_scenarios.h drives the steps below in a fixed order
+
     virtual TelescopeDriver& driver() = 0;
     virtual State state() = 0;
     virtual double jog_rate() const { return 1.0; }  // degrees per second, one AxisRates accepts
@@ -210,10 +212,20 @@ protected:
     virtual void jog(int axis) = 0;
     virtual void pulse_guide(int direction) = 0;
     virtual void park() = 0;
+    /// Sends Park and returns once the mount is on its way, before it lands.
+    virtual void start_park() = 0;
     virtual void unpark() = 0;
     /// With `ignored` the mount misses every stop until the next abort(false), and the driver gives up verifying.
     virtual void abort(bool ignored) = 0;
     virtual void reconnect() = 0;
+    /// Loses the link and returns once the driver reads it lost. Nothing connects again.
+    virtual void drop_link() = 0;
+    /// The mount misses every stop while on; the driver still reads an acknowledgement.
+    virtual void miss_stops(bool on) = 0;
+    /// Runs a driver call that may wait on the mount's clock.
+    virtual void call(const std::function<void()>& fn) { fn(); }
+    /// Lets the mount run until `done` holds, for at most `limit` of the mount's time.
+    virtual bool until(const std::function<bool()>& done, std::chrono::seconds limit = std::chrono::seconds(15)) = 0;
     /// Lets the mount move and the driver's poll read it.
     virtual void poll() = 0;
     /// Breaks the link once and shows the driver recovers.
@@ -408,9 +420,6 @@ struct MountTraits {
 class SteppedSequence : public MountSequence {
 protected:
     virtual double lst_hours() = 0;
-    /// The mount misses every stop until this is called with false; the driver
-    /// still reads an acknowledgement.
-    virtual void miss_stops(bool on) = 0;
     /// Loses the link for good, or until the next Connect. The driver finds out
     /// by itself.
     virtual void lose_link() = 0;
@@ -458,12 +467,16 @@ protected:
         REQUIRE(wait_until([this] { return state().pulse_active; }, kBound));
     }
 
-    void park() override {
+    void start_park() override {
         call([this] { driver().park(); });
         REQUIRE(until([this] {
             const auto now = state();
             return now.slewing || now.parked;
         }));
+    }
+
+    void park() override {
+        start_park();
         // The driver may never read idle while the mount is still on its way.
         REQUIRE(until(
             [this] {
@@ -511,10 +524,7 @@ protected:
 
     void inject(Fault fault) override {
         if (fault == Fault::Drop) {
-            lose_link();
-            REQUIRE(until([this] { return !driver().get_connected(); }));
-            REQUIRE_FALSE(driver().get_link_fault().empty());
-            require_alpaca_error([this] { (void)driver().get_slewing(); }, AlpacaError::NotConnected);
+            drop_link();
             connect();
             // A reconnect after a loss stops whatever it finds moving.
             REQUIRE(until([this] { return !moving(state()) && !driver().get_slewing(); }));
@@ -530,9 +540,16 @@ protected:
         if (!moving(now)) REQUIRE(std::abs(driver().get_declination() - now.dec_degrees) < 2.0 / 3600);
     }
 
+    void drop_link() override {
+        lose_link();
+        REQUIRE(until([this] { return !driver().get_connected(); }));
+        REQUIRE_FALSE(driver().get_link_fault().empty());
+        require_alpaca_error([this] { (void)driver().get_slewing(); }, AlpacaError::NotConnected);
+    }
+
     void check_budget() override { REQUIRE(clock_.now().time_since_epoch() <= std::chrono::minutes(30)); }
 
-    void call(const std::function<void()>& fn) { call_stepping(clock_, fn); }
+    void call(const std::function<void()>& fn) override { call_stepping(clock_, fn); }
 
     void step_clock(std::chrono::milliseconds d) {
         constexpr std::chrono::milliseconds kStep{250};
@@ -542,7 +559,7 @@ protected:
         }
     }
 
-    bool until(const std::function<bool()>& done, std::chrono::seconds limit = std::chrono::seconds(15)) {
+    bool until(const std::function<bool()>& done, std::chrono::seconds limit = std::chrono::seconds(15)) override {
         const auto end = clock_.now() + limit;
         while (!done()) {
             if (clock_.now() >= end) return false;

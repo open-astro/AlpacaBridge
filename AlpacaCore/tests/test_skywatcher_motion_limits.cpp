@@ -1444,7 +1444,7 @@ TEST_CASE("SkyWatcher limits - a reverse MoveAxis after a stop does not seed fro
     mount.set_stop_ramp_ms(800);
     driver->move_axis(1, -kMaxMoveAxisRate / 10.0);
     REQUIRE(follow_until(clock, [&] { return mount.axis_running(2); }, std::chrono::milliseconds(2000)));
-    pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
+    step_pumped(clock, mount, [&] { driver->move_axis(1, 0.0); });
     REQUIRE(driver->get_slewing());
     REQUIRE(std::abs(driver->get_altitude() - kGuardAltitudeDeg) < 0.5);  // fills the cache mid-ramp
 
