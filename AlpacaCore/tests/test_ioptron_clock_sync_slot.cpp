@@ -150,8 +150,9 @@ constexpr std::chrono::milliseconds kRc51Step{24507000};
 
 // A thread for each MoveAxis cap slot that never runs the cap body: the move keeps its axis flag, and no cap waiter
 // joins the task clock.
-void idle_move_axis_cap(alpacacore::TelescopeDriver& driver) {
-    ioptron::set_move_axis_cap_spawn_for_testing(driver, [](std::function<void()>) { return std::thread([] {}); });
+void idle_move_axis_cap(alpacacore::TelescopeDriver& driver, alpacacore::test::FakeTaskClock& clock) {
+    ioptron::set_move_axis_cap_spawn_for_testing(
+        driver, [&clock](std::function<void()>) { return clock.spawn_without_body(); });
 }
 
 // A mount connected on an untrusted host clock: the connect's body has sent its site commands and no clock command.
@@ -199,7 +200,7 @@ struct UntrustedConnect {
         ioptron::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
-        idle_move_axis_cap(*driver);
+        idle_move_axis_cap(*driver, clock);
     }
     // Sends the event and lets the re-sync body past its start delay.
     void host_clock_changed(alpacacore::util::HostClockEvent event) {
@@ -1070,7 +1071,7 @@ TEST_CASE("iOptron Telescope Driver - a re-sync after a failed connect pass wait
     CHECK(mount.count(":SUT") == 0);
 
     // The MoveAxis cap (#2396 AB-9, #2651) would stop the axis long before the 15 min motion bound; it never runs here.
-    idle_move_axis_cap(*driver);
+    idle_move_axis_cap(*driver, clock);
     driver->move_axis(0, driver->get_axis_rate_range(0).first);
     driver->on_host_clock_changed(kStepped);
     REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));

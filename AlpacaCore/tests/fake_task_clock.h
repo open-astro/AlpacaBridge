@@ -429,6 +429,10 @@ public:
     /// and it has not run yet). So a stepping loop needs no count of the driver's threads (open-astro#3777). It cannot
     /// see a thread the test itself started until that thread first waits here. A known thread that blocks off this
     /// clock keeps it false until the bound.
+    ///
+    /// Each registered wait's predicate runs here, on the test thread, under that waiter's own mutex (a driver's
+    /// mutex): a predicate must have no side effects and take no other lock. A waiter's mutex that another thread
+    /// keeps is not waited for: the clock counts as not quiet, and the call still ends at `real_timeout` (#3784).
     bool wait_for_quiescent(std::chrono::milliseconds real_timeout) {
         const auto self = std::this_thread::get_id();
         const auto quiet = [this, self] {
@@ -457,7 +461,9 @@ public:
                 }
             }
             return std::any_of(waits.begin(), waits.end(), [this](const auto& waiter) {
-                std::lock_guard<std::mutex> waiter_lock(*waiter.second.mutex);
+                // Not lock(): a driver that keeps its mutex would hang the test past `real_timeout`.
+                const std::unique_lock<std::mutex> waiter_lock(*waiter.second.mutex, std::try_to_lock);
+                if (!waiter_lock.owns_lock()) return true;
                 {
                     std::lock_guard<std::mutex> guard(mutex_);
                     if (waiters_.count(waiter.first) == 0) return true;  // it left since the copy

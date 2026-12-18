@@ -252,3 +252,64 @@ TEST_CASE("async_on_clock - returns only once the call waits on the clock, howev
     CHECK(step_until(clock, [&] { return call.wait_for(0s) == std::future_status::ready; }, {.limit = 2s}));
     CHECK_FALSE(call.get());
 }
+
+// #3784: the waiter's mutex is a driver's mutex, and a driver that keeps it must not hang the test.
+TEST_CASE("FakeTaskClock - wait_for_quiescent ends at its bound while another thread keeps a waiter's mutex",
+          "[util][task-clock][driver_rig]") {
+    FakeTaskClock clock;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::atomic<bool> stop{false};
+    std::thread body([&] {
+        std::unique_lock<std::mutex> lock(mutex);
+        (void)clock.wait_for(lock, cv, 1s, [&] { return stop.load(); });
+    });
+    REQUIRE(clock.wait_for_quiescent(2000ms));
+
+    alpacacore::test::Latch keep;
+    std::promise<void> locked;
+    std::thread holder([&] {
+        const std::lock_guard<std::mutex> lock(mutex);
+        locked.set_value();
+        keep.block();
+    });
+    locked.get_future().wait();
+    auto quiet = std::async(std::launch::async, [&] { return clock.wait_for_quiescent(50ms); });
+    const bool ended = quiet.wait_for(5s) == std::future_status::ready;
+    keep.release();
+    holder.join();
+    CHECK(ended);
+    CHECK_FALSE(quiet.get());  // a mutex it could not take is not quiet
+
+    CHECK(clock.wait_for_quiescent(2000ms));  // released: quiet again
+    stop = true;
+    cv.notify_all();
+    body.join();
+}
+
+// #3784: stepping on would run virtual time ahead of a caller that has not reached the clock.
+TEST_CASE("wait_for_caller - reports a caller that neither parks on the clock nor returns",
+          "[util][task-clock][driver_rig]") {
+    FakeTaskClock clock;
+    alpacacore::test::Latch held;
+    std::atomic<bool> returned{false};
+    std::thread caller([&] {
+        held.block();  // off the clock: a device exchange in real time
+        clock.sleep_for(1s);
+        returned = true;
+    });
+    CHECK_FALSE(alpacacore::test::wait_for_caller(clock, caller.get_id(), [&] { return returned.load(); }, 50ms));
+    held.release();
+    CHECK(alpacacore::test::wait_for_caller(clock, caller.get_id(), [&] { return returned.load(); }));
+    CHECK(step_until(clock, [&] { return returned.load(); }, {.limit = 2s}));
+    caller.join();
+}
+
+TEST_CASE("async_on_clock - a call that never reaches the clock fails the case",
+          "[util][task-clock][driver_rig][!shouldfail]") {
+    FakeTaskClock clock;
+    alpacacore::test::Latch held;
+    auto call = alpacacore::test::async_on_clock(clock, [&] { held.block(); }, 50ms);  // fails here
+    held.release();
+    call.get();
+}

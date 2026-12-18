@@ -294,7 +294,7 @@ TEST_CASE("Sky-Watcher telescope - a new operation clears a stored slew failure"
             code = alpacacore::test::worker_code_of([&] { r.driver->slew_to_coordinates(ra, dec); });
             done = true;
         });
-        alpacacore::test::wait_for_caller(r.clock, caller.get_id(), [&] { return done.load(); });
+        CHECK(alpacacore::test::wait_for_caller(r.clock, caller.get_id(), [&] { return done.load(); }));
         const bool returned = r.settle([&] { return done.load(); }, 60s);
         alpacacore::test::join_or_abort(caller, [&] { return done.load(); }, r.clock, 250ms);
         REQUIRE(returned);
@@ -761,7 +761,7 @@ TEST_CASE("Sky-Watcher telescope - a Sync ends a pulse in flight", "[skywatcher]
         code = alpacacore::test::worker_code_of([&] { r.driver->sync_to_coordinates(ra, dec); });
         done = true;
     });
-    alpacacore::test::wait_for_caller(r.clock, caller.get_id(), [&] { return done.load(); });
+    CHECK(alpacacore::test::wait_for_caller(r.clock, caller.get_id(), [&] { return done.load(); }));
     const bool returned = r.settle([&] { return done.load(); }, 60s);
     alpacacore::test::join_or_abort(caller, [&] { return done.load(); }, r.clock, 250ms);
     REQUIRE(returned);

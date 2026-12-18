@@ -358,23 +358,29 @@ inline bool step_until(FakeTaskClock& clock, const std::function<bool()>& done, 
 
 // Waits until `caller`, a thread the test started, is parked on `clock` or `returned()` holds. The clock does not know
 // such a thread before its first wait there, so step_until() could otherwise spend its whole limit before a loaded host
-// runs the thread at all. Not for a call that first blocks off the clock: that costs the 10 s bound.
-inline bool wait_for_caller(FakeTaskClock& clock, std::thread::id caller, const std::function<bool()>& returned) {
+// runs the thread at all. Not for a call that first blocks off the clock: that costs `bound`. False when the caller
+// neither parked nor returned within `bound`: check it, since stepping on would run time ahead of the caller (#3784).
+[[nodiscard]] inline bool wait_for_caller(FakeTaskClock& clock, std::thread::id caller,
+                                          const std::function<bool()>& returned,
+                                          std::chrono::milliseconds bound = std::chrono::seconds(10)) {
     return wait_until([&] { return returned() || clock.wait_for_waiter_thread(caller, std::chrono::milliseconds(0)); },
-                      std::chrono::seconds(10));
+                      bound);
 }
 
-// std::async() for a blocking driver call that step_until() then steps to its end: returns after wait_for_caller().
+// std::async() for a blocking driver call that step_until() then steps to its end: returns after wait_for_caller(),
+// and fails the case when the call did not reach the clock within `bound`.
 template <typename Fn>
-auto async_on_clock(FakeTaskClock& clock, Fn fn) {
+auto async_on_clock(FakeTaskClock& clock, Fn fn, std::chrono::milliseconds bound = std::chrono::seconds(10)) {
     auto id = std::make_shared<std::promise<std::thread::id>>();
     auto started = id->get_future();
     auto call = std::async(std::launch::async, [id, fn = std::move(fn)]() mutable {
         id->set_value(std::this_thread::get_id());
         return fn();
     });
-    static_cast<void>(wait_for_caller(
-        clock, started.get(), [&] { return call.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+    const bool on_clock = wait_for_caller(
+        clock, started.get(), [&] { return call.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
+        bound);
+    if (!on_clock) FAIL_CHECK("async_on_clock: the call neither waited on the clock nor returned");
     return call;
 }
 

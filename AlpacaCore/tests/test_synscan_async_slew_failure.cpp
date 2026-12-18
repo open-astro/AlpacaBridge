@@ -6611,13 +6611,11 @@ struct BlockingSlewRig {
             clock.wait_for_woken_settled(2s);
         }
     }
-    // Steps the clock, only while the slew sleeps on it, until `pred` holds (or 60 s of real time pass).
+    // step_until() on the slew's thread; also ends when the slew returns.
     bool run_until(const std::function<bool()>& pred) {
-        const auto deadline = Clock::now() + 60s;
-        while (!pred() && Clock::now() < deadline) {
-            if (done.load()) break;
-            step();
-        }
+        (void)alpacacore::test::step_until(
+            clock, [&] { return pred() || done.load(); },
+            {.step = 200ms, .limit = 10min, .rendezvous = 5s, .on_thread = slewer_id.load()});
         return pred();
     }
     bool run_until_done() {

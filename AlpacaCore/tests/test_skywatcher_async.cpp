@@ -1125,7 +1125,7 @@ TEST_CASE("SkyWatcher async - MoveAxis(RA, rate) during a back-to-back Dec pulse
         }
         second_returned = true;
     });
-    alpacacore::test::wait_for_caller(clock, second.get_id(), [&] { return second_returned.load(); });
+    CHECK(alpacacore::test::wait_for_caller(clock, second.get_id(), [&] { return second_returned.load(); }));
     const bool first_exited =
         run_clock_until(clock, [&] { return second_returned.load(); }, std::chrono::milliseconds(5000));
     second.join();
@@ -6704,7 +6704,7 @@ public:
         thread_.join();
     }
     void wait_on(FakeTaskClock& clock) {
-        alpacacore::test::wait_for_caller(clock, thread_.get_id(), [this] { return done_.load(); });
+        CHECK(alpacacore::test::wait_for_caller(clock, thread_.get_id(), [this] { return done_.load(); }));
     }
 
 private:
@@ -7062,7 +7062,7 @@ TEST_CASE("SkyWatcher async - a synchronous slew whose tracking restore throws a
             }
             returned = true;
         });
-        alpacacore::test::wait_for_caller(rig.clock, slewer.get_id(), [&] { return returned.load(); });
+        CHECK(alpacacore::test::wait_for_caller(rig.clock, slewer.get_id(), [&] { return returned.load(); }));
         const bool done = run_clock_until(rig.clock, [&] { return returned.load(); }, std::chrono::milliseconds(20000));
         if (!done) rig.driver->abort_slew();
         slewer.join();
