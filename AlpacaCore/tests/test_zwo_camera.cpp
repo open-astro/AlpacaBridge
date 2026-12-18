@@ -505,6 +505,10 @@ struct LossPublicationGate {
         released = true;
         cv.notify_all();
     }
+    bool pause_timed_out() {
+        std::lock_guard lock(mutex);
+        return timed_out;
+    }
 };
 
 void check_loss_publication_after_transition(bool reconnect) {
@@ -567,7 +571,7 @@ void check_loss_publication_after_transition(bool reconnect) {
     lifecycle.join();
     REQUIRE(completed);
     transition_done.get();
-    CHECK_FALSE(gate->timed_out);
+    CHECK_FALSE(gate->pause_timed_out());
     CHECK(camera->get_connected() == reconnect);
     CHECK(camera->get_link_fault().empty());
     camera->set_connected(false);  // also audit the ordinary Disconnect branch after a successful reconnect
@@ -926,7 +930,7 @@ TEST_CASE("ZWO Camera Driver - a removal reported after the loss does not move t
     clock.advance(std::chrono::seconds(5));
     gate.release();  // the held read now meets the removal: a second report of the same loss
     REQUIRE(alpacacore::test::zwo_eventually([&] { return clock.waiter_count() == 0; }));
-    CHECK_FALSE(gate.timed_out);
+    CHECK_FALSE(gate.pause_timed_out());
 
     camera->set_connected(false);
     sdk.replug({{23, kSerial}});
