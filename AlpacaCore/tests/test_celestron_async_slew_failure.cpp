@@ -100,23 +100,11 @@ std::unique_ptr<alpacacore::TelescopeDriver> make_driver(int port, alpacacore::u
         alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, clock);
 }
 
-// Steps the fake clock one `step` at a time, once a driver task is parked on
-// it, until `pred` holds or `real_limit` of real time passes. The bound is real
-// time, not a step count: another thread's waiter satisfies the rendezvous
-// while the task under test is still on the socket, so a step budget can run
-// out in milliseconds. Each step waits for the woken task to settle, so no
-// step lands between two of its waits.
+// step_until() with room for a handset reply that times out in real time.
 bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred,
-                   std::chrono::milliseconds step = std::chrono::milliseconds(250),
-                   std::chrono::seconds real_limit = std::chrono::seconds(60)) {
-    const auto deadline = Clock::now() + real_limit;
-    while (Clock::now() < deadline) {
-        if (pred()) return true;
-        clock.wait_for_waiters(1, std::chrono::milliseconds(100));
-        clock.advance(step);
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    return pred();
+                   std::chrono::milliseconds step = std::chrono::milliseconds(250)) {
+    return alpacacore::test::step_until(
+        clock, pred, {.step = step, .limit = std::chrono::minutes(10), .rendezvous = std::chrono::seconds(5)});
 }
 
 // Runs fn and returns what it threw, or nullopt, so a test's own std::thread body fails its case after join() instead
@@ -152,19 +140,11 @@ void run_virtual(alpacacore::test::FakeTaskClock& clock, Fn&& fn, const std::fun
     const bool began = wait_until([&] { return started() || done.load(); }, 5s);
     // Only the blocking caller can ask for its next time step. A paused status poll still owns a clock waiter;
     // advancing for it while the caller is exchanging position samples can exhaust the 120 s landing deadline.
-    const auto deadline = Clock::now() + 60s;
-    while (began && !done.load() && Clock::now() < deadline) {
-        if (clock.wait_for_waiter_thread(caller.get_id(), 100ms)) {
-            clock.advance(250ms);
-            clock.wait_for_woken_settled(2s);
-        }
-    }
-    const bool finished = done.load();
-    while (!done.load()) {
-        clock.advance(std::chrono::hours(1));  // release a hung caller (it may park again) so the thread can join
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    caller.join();
+    const bool finished =
+        began && alpacacore::test::step_until(clock, [&] { return done.load(); },
+                                              {.limit = 10min, .rendezvous = 60s, .on_thread = caller.get_id()});
+    // Releases a hung caller (it may park again) so the thread can join.
+    alpacacore::test::join_or_abort(caller, [&] { return done.load(); }, clock, std::chrono::hours(1));
     REQUIRE(began);
     REQUIRE(finished);
     if (error) std::rethrow_exception(error);
@@ -3237,13 +3217,10 @@ TEST_CASE("Celestron async - a slew deadline stop the mount ignores raises the n
     REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }));
     CHECK(clock.now() - started <= std::chrono::seconds(125));  // the 120 s deadline, not a longer one
     std::string message;
-    CHECK(advance_until(
-        clock,
-        [&] {
-            return read_slewing(*driver, &message) == SlewingRead::Threw &&
-                   message == alpacacore::util::kStopNotVerifiedText;
-        },
-        std::chrono::milliseconds(250), std::chrono::seconds(10)));
+    CHECK(advance_until(clock, [&] {
+        return read_slewing(*driver, &message) == SlewingRead::Threw &&
+               message == alpacacore::util::kStopNotVerifiedText;
+    }));
     CHECK(message == alpacacore::util::kStopNotVerifiedText);
     CHECK(st->cancel_goto_count.load() == 3);  // the guard's three stops, no endless retry
     st->ignore_cancels.store(0);
@@ -3270,13 +3247,10 @@ TEST_CASE("Celestron sync slew - a 120 s deadline stop the mount ignores raises 
     }
     CHECK(thrown.find("Slew timed out") != std::string::npos);
     std::string message;
-    CHECK(advance_until(
-        clock,
-        [&] {
-            return read_slewing(*driver, &message) == SlewingRead::Threw &&
-                   message == alpacacore::util::kStopNotVerifiedText;
-        },
-        std::chrono::milliseconds(250), std::chrono::seconds(10)));
+    CHECK(advance_until(clock, [&] {
+        return read_slewing(*driver, &message) == SlewingRead::Threw &&
+               message == alpacacore::util::kStopNotVerifiedText;
+    }));
     CHECK(message == alpacacore::util::kStopNotVerifiedText);
     CHECK(st->cancel_goto_count.load() == 3);  // the guard's three stops, no endless retry
     st->ignore_cancels.store(0);
@@ -3297,13 +3271,10 @@ TEST_CASE("Celestron async - a mount that never comes to rest gets a verified st
     REQUIRE(wait_until([&] { return st->goto_count.load() > 0; }, 5s));
     st->unsettled.store(true);  // the position drifts through every cancel
     std::string message;
-    CHECK(advance_until(
-        clock,
-        [&] {
-            return read_slewing(*driver, &message) == SlewingRead::Threw &&
-                   message == alpacacore::util::kStopNotVerifiedText;
-        },
-        std::chrono::milliseconds(250), std::chrono::seconds(10)));
+    CHECK(advance_until(clock, [&] {
+        return read_slewing(*driver, &message) == SlewingRead::Threw &&
+               message == alpacacore::util::kStopNotVerifiedText;
+    }));
     CHECK(message == alpacacore::util::kStopNotVerifiedText);
     CHECK(st->cancel_goto_count.load() == 3);  // the guard's three stops, no endless retry
     st->unsettled.store(false);
@@ -3329,13 +3300,10 @@ TEST_CASE("Celestron sync slew - a mount that never comes to rest gets a verifie
     }
     CHECK(thrown.find("did not come to rest") != std::string::npos);
     std::string message;
-    CHECK(advance_until(
-        clock,
-        [&] {
-            return read_slewing(*driver, &message) == SlewingRead::Threw &&
-                   message == alpacacore::util::kStopNotVerifiedText;
-        },
-        std::chrono::milliseconds(250), std::chrono::seconds(10)));
+    CHECK(advance_until(clock, [&] {
+        return read_slewing(*driver, &message) == SlewingRead::Threw &&
+               message == alpacacore::util::kStopNotVerifiedText;
+    }));
     CHECK(message == alpacacore::util::kStopNotVerifiedText);
     CHECK(st->cancel_goto_count.load() == 3);  // the guard's three stops, no endless retry
     st->unsettled.store(false);

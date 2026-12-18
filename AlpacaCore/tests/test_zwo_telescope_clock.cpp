@@ -111,11 +111,10 @@ struct Rig {
         for (int i = 0; i < 2000 && !mount.wait_for_count(":GU", base + 1, 1ms); ++i) advance(50ms);
         REQUIRE(mount.count(":GU") > base);
     }
-    // Steps virtual time until @p done, at most @p limit.
+    // step_until() for this rig's clock.
     void advance_until(const std::function<bool()>& done, std::chrono::nanoseconds step,
                        std::chrono::nanoseconds limit) {
-        const auto start = clock.now();
-        while (!done() && clock.now() - start < limit) advance(step);
+        (void)alpacacore::test::step_until(clock, done, {.step = step, .limit = limit, .rendezvous = kReal});
     }
     // A caller blocked in a clock wait, besides @p others clock waiters (the poll loop; during a pulse also the
     // pulse worker).

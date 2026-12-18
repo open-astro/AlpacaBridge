@@ -48,8 +48,8 @@ using alpacacore::test::FakeSkyWatcherMount;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::MotionWorker;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::step_until;
 using alpacacore::test::wait_until;
-using alpacacore::test::skywatcher_clock::step_until;
 using namespace std::chrono_literals;
 
 sw::ConnectionInfo endpoint(const FakeSkyWatcherMount& mount) {
@@ -80,7 +80,7 @@ struct Rig {
         }
     }
     bool settle(const std::function<bool()>& pred, std::chrono::seconds limit = 120s) {
-        return step_until(clock, pred, limit);
+        return step_until(clock, pred, {.limit = limit});
     }
     FakeTaskClock clock;
     FakeSkyWatcherMount mount;
@@ -173,23 +173,10 @@ TEST_CASE("Sky-Watcher telescope - Park returns to the off-home position SetPark
 
 namespace {
 
-// Steps virtual time 10 ms at a time, once the pulse worker parks, until pred() holds or
-// `limit` of virtual time has passed. Fine steps keep a rate-applied check's two position reads the window apart
-// that it waits for: step_until()'s 250 ms steps overshoot a short window and read as a different rate.
-bool fine_step_until(Rig& r, const MotionWorker& pulse, const std::function<bool()>& pred,
-                     std::chrono::milliseconds limit) {
-    const auto end = r.clock.now() + limit;
-    const auto bound = std::chrono::steady_clock::now() + 20s;
-    while (r.clock.now() < end && std::chrono::steady_clock::now() < bound) {
-        if (pred()) return true;
-        if (!r.clock.wait_for_waiter_thread(pulse.state->id.load(), 50ms)) {
-            if (pulse.state->exited.load()) return pred();
-            continue;
-        }
-        r.clock.advance(10ms);
-        static_cast<void>(r.clock.wait_for_woken_settled(2s));
-    }
-    return pred();
+// step_until() in 10 ms steps, which keep a rate-applied check's two position reads the window apart that it waits
+// for: 250 ms steps overshoot a short window and read as a different rate.
+bool fine_step_until(Rig& r, const std::function<bool()>& pred, std::chrono::milliseconds limit) {
+    return alpacacore::test::step_until(r.clock, pred, {.step = 10ms, .limit = limit, .rendezvous = 20s});
 }
 
 // Motion frames the board saw that start with `prefix` (":I1": RA step-period writes).
@@ -307,6 +294,7 @@ TEST_CASE("Sky-Watcher telescope - a new operation clears a stored slew failure"
             code = alpacacore::test::worker_code_of([&] { r.driver->slew_to_coordinates(ra, dec); });
             done = true;
         });
+        alpacacore::test::wait_for_caller(r.clock, caller.get_id(), [&] { return done.load(); });
         const bool returned = r.settle([&] { return done.load(); }, 60s);
         alpacacore::test::join_or_abort(caller, [&] { return done.load(); }, r.clock, 250ms);
         REQUIRE(returned);
@@ -529,7 +517,7 @@ TEST_CASE("Sky-Watcher telescope - the live pulse rate is checked from 1.5 s and
     r.mount.stall_live_rate_writes(1, 1);  // the pulse's :I is stored, not applied ...
     r.mount.ignore_start_relatches(1, 1);  // ... and its re-latch is swallowed
     const auto pulse = pulse_and_park(r, 2, duration);
-    REQUIRE(fine_step_until(r, pulse, [&] { return !r.driver->get_is_pulse_guiding(); }, 5000ms));
+    REQUIRE(fine_step_until(r, [&] { return !r.driver->get_is_pulse_guiding(); }, 5000ms));
     // 1.5 s and over: the check resends the stalled rate once; shorter pulses rely on the kick alone.
     CHECK(frames_with(r, ":I1") == writes + (duration >= 1500 ? 3 : 2));
     if (duration >= 1500) {
@@ -551,7 +539,7 @@ TEST_CASE("Sky-Watcher telescope - the restored drive rate is checked after a 1.
     REQUIRE(frames_with(r, ":I1") == writes + 1);  // the pulse rate went out before the body parked
     r.mount.stall_live_rate_writes(1, 1);          // the restore's :I is stored, not applied ...
     r.mount.ignore_start_relatches(1, 1);          // ... and its re-latch is swallowed
-    REQUIRE(fine_step_until(r, pulse, [&] { return !r.driver->get_is_pulse_guiding(); }, 5000ms));
+    REQUIRE(fine_step_until(r, [&] { return !r.driver->get_is_pulse_guiding(); }, 5000ms));
     CHECK(frames_with(r, ":I1") == writes + 3);  // the pulse rate, the drive rate, and the drive rate resent
 }
 
@@ -704,7 +692,7 @@ TEST_CASE("Sky-Watcher telescope - an East pulse of 1.5 s that took is checked a
     start_tracking(r);
     const int writes = frames_with(r, ":I1");
     const auto pulse = pulse_and_park(r, 2, 1500);
-    REQUIRE(fine_step_until(r, pulse, [&] { return !r.driver->get_is_pulse_guiding(); }, 5000ms));
+    REQUIRE(fine_step_until(r, [&] { return !r.driver->get_is_pulse_guiding(); }, 5000ms));
     CHECK(frames_with(r, ":I1") == writes + 2);  // the pulse rate and the drive rate, no resend
 }
 
@@ -773,6 +761,7 @@ TEST_CASE("Sky-Watcher telescope - a Sync ends a pulse in flight", "[skywatcher]
         code = alpacacore::test::worker_code_of([&] { r.driver->sync_to_coordinates(ra, dec); });
         done = true;
     });
+    alpacacore::test::wait_for_caller(r.clock, caller.get_id(), [&] { return done.load(); });
     const bool returned = r.settle([&] { return done.load(); }, 60s);
     alpacacore::test::join_or_abort(caller, [&] { return done.load(); }, r.clock, 250ms);
     REQUIRE(returned);

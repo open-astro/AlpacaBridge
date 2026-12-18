@@ -509,23 +509,9 @@ double lst_hours_at_0() {
 }
 double no_flip_ra_hours() { return std::fmod(lst_hours_at_0() - 1.0 + 24.0, 24.0); }
 
-// Step either the poll alone or the motion body under test. The poll stays parked even while paused,
-// so its presence on the clock does not tell us if the body has finished a wire exchange.
-enum class WaitFor { Poll, Motion };
-bool step_until(Rig& rig, const std::function<bool()>& pred, int steps = 200, WaitFor task = WaitFor::Poll) {
-    const auto deadline = std::chrono::steady_clock::now() + 20s;
-    for (int i = 0; i < steps; ++i) {
-        if (pred()) return true;
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        if (task == WaitFor::Motion) {
-            if (!rig.clock.wait_for_waiter_thread(rig.motion.state->id.load(), 100ms)) continue;
-        } else {
-            rig.clock.wait_for_waiters(1, 500ms);
-        }
-        rig.clock.advance(std::chrono::milliseconds(250));
-        rig.clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    return pred();
+// step_until() with the limit as a count of 250 ms steps.
+bool step_until(Rig& rig, const std::function<bool()>& pred, int steps = 200) {
+    return alpacacore::test::step_until(rig.clock, pred, {.limit = 250ms * steps, .rendezvous = 20s});
 }
 
 // Slewing as a value, or the message of what it raised.
@@ -555,7 +541,7 @@ double goto_bias_arcsec(FakeCelestronHandset& handset, double target) {
 // An async slew that lands, stepped on the clock.
 void slew_and_land(Rig& rig, double ra, double dec) {
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(ra, dec));
-    REQUIRE(step_until(rig, [&] { return slewing_text(*rig.driver) == "false"; }, 200, WaitFor::Motion));
+    REQUIRE(step_until(rig, [&] { return slewing_text(*rig.driver) == "false"; }, 200));
 }
 
 // An RA/Dec position reply whose fields move on every read: `ra` and `dec` say which field moves.
@@ -603,7 +589,7 @@ std::string cap_outcome(Rig& rig, int axis) {
         const std::string text = slewing_text(*rig.driver);
         return text != "true" && text != "false";
     };
-    REQUIRE(step_until(rig, settled, 400, WaitFor::Motion));
+    REQUIRE(step_until(rig, settled, 400));
     return slewing_text(*rig.driver);
 }
 
@@ -829,7 +815,7 @@ TEST_CASE("Celestron telescope - with no hand controller an async slew lands", "
     rig.build();
     rig.connect();
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
-    CHECK(step_until(rig, [&] { return slewing_text(*rig.driver) == "false"; }, 200, WaitFor::Motion));
+    CHECK(step_until(rig, [&] { return slewing_text(*rig.driver) == "false"; }, 200));
 }
 
 TEST_CASE("Celestron telescope - a failed pier read skips the tracking read of the tick",
@@ -919,14 +905,13 @@ TEST_CASE("Celestron telescope - AbortSlew during a blocking slew's settle time 
     REQUIRE_NOTHROW(rig.driver->set_slew_settle_time(5));
     BlockingSlew slew(rig);
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
-    const bool landed =
-        step_until(rig, [&] { return !slew.done.load() && slewing_text(*rig.driver) == "false"; }, 40, WaitFor::Motion);
+    const bool landed = step_until(rig, [&] { return !slew.done.load() && slewing_text(*rig.driver) == "false"; }, 40);
     bool verifying = false;
     if (landed) {
         rig.driver->abort_slew();
         verifying = rig.driver->get_slewing();
     }
-    (void)step_until(rig, [&] { return slew.done.load(); }, 200, WaitFor::Motion);
+    (void)step_until(rig, [&] { return slew.done.load(); }, 200);
     if (!slew.done.load()) rig.driver->set_connected(false);
     slew.join();
     REQUIRE(landed);
@@ -953,7 +938,7 @@ TEST_CASE("Celestron telescope - an abandoned Park body leaves a newer Park runn
     rig.handset->goto_never_ends.store(false);
     REQUIRE_NOTHROW(rig.driver->park());  // the second Park
     latch.release();                      // the first Park's body finds itself superseded and abandons
-    CHECK(step_until(rig, [&] { return rig.driver->get_at_park(); }, 200, WaitFor::Motion));
+    CHECK(step_until(rig, [&] { return rig.driver->get_at_park(); }, 200));
 }
 
 TEST_CASE("Celestron telescope - a Park waits out the slew settle time before AtPark",
@@ -966,7 +951,7 @@ TEST_CASE("Celestron telescope - a Park waits out the slew settle time before At
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() > 0; }, 5s));
     (void)step_until(rig, [] { return false; }, 24);  // 6 s: the GOTO has ended, the settle time has not
     CHECK_FALSE(rig.driver->get_at_park());
-    CHECK(step_until(rig, [&] { return rig.driver->get_at_park(); }, 200, WaitFor::Motion));
+    CHECK(step_until(rig, [&] { return rig.driver->get_at_park(); }, 200));
 }
 
 TEST_CASE("Celestron telescope - two failed slew status reads after a connect do not fail a Park",
@@ -981,7 +966,7 @@ TEST_CASE("Celestron telescope - two failed slew status reads after a connect do
     });
     alpacacore::vendor::celestron::set_status_poll_paused_for_testing(*rig.driver, true);
     REQUIRE_NOTHROW(rig.driver->park());
-    CHECK(step_until(rig, [&] { return rig.driver->get_at_park(); }, 200, WaitFor::Motion));
+    CHECK(step_until(rig, [&] { return rig.driver->get_at_park(); }, 200));
     CHECK(slewing_text(*rig.driver) == "false");
 }
 
@@ -1020,7 +1005,7 @@ TEST_CASE("Celestron telescope - an AbortSlew stop check reads the GOTO flag, or
         REQUIRE(wait_until([&] { return rig.handset->goto_count.load() >= 1; }, 5s));
         if (answer) rig.set_answer(answer);
         REQUIRE_NOTHROW(rig.driver->abort_slew());
-        (void)step_until(rig, [&] { return slewing_text(*rig.driver) != "true"; }, 200, WaitFor::Motion);
+        (void)step_until(rig, [&] { return slewing_text(*rig.driver) != "true"; }, 200);
         return slewing_text(*rig.driver);
     };
     CHECK(outcome(true, nullptr, 0) == "false");  // the cancel ends the GOTO: verified
@@ -1073,13 +1058,13 @@ TEST_CASE("Celestron telescope - AbortSlew during a blocking slew's landing wait
     BlockingSlew slew(rig);
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
     const auto goto_sent = rig.clock.now();
-    rig.handset->unsettled.store(true);                                // the landing never settles
-    (void)step_until(rig, [] { return false; }, 16, WaitFor::Motion);  // past the GOTO's 1.5 s: in the landing wait
-    REQUIRE(rig.clock.now() - goto_sent > 1500ms);                     // a short walk would abort the GOTO instead
+    rig.handset->unsettled.store(true);               // the landing never settles
+    (void)step_until(rig, [] { return false; }, 16);  // past the GOTO's 1.5 s: in the landing wait
+    REQUIRE(rig.clock.now() - goto_sent > 1500ms);    // a short walk would abort the GOTO instead
     REQUIRE_FALSE(slew.done.load());
     REQUIRE_NOTHROW(rig.driver->abort_slew());
-    const bool ended = step_until(rig, [&] { return slew.done.load(); }, 8, WaitFor::Motion);
-    (void)step_until(rig, [&] { return slew.done.load(); }, 600, WaitFor::Motion);
+    const bool ended = step_until(rig, [&] { return slew.done.load(); }, 8);
+    (void)step_until(rig, [&] { return slew.done.load(); }, 600);
     if (!slew.done.load()) rig.driver->set_connected(false);
     slew.join();
     CHECK(ended);
@@ -1099,7 +1084,7 @@ TEST_CASE("Celestron telescope - a blocking slew whose status reads fail reports
     REQUIRE(wait_until([&] { return rig.handset->goto_count.load() == 1; }, 5s));
     rig.handset->malformed_slew_status.store(1);
     rig.handset->reject_stop.store(true);
-    (void)step_until(rig, [&] { return slew.done.load(); }, 200, WaitFor::Motion);
+    (void)step_until(rig, [&] { return slew.done.load(); }, 200);
     const bool ended = slew.done.load();  // by itself, not through the disconnect below
     if (!ended) rig.driver->set_connected(false);
     slew.join();
@@ -1213,7 +1198,8 @@ TEST_CASE("Celestron telescope - FindHome, Park and a blocking slew each clear a
         rig.connect();
         store_failed_slew(rig);
         BlockingSlew slew(rig);
-        (void)step_until(rig, [&] { return slew.done.load(); }, 200, WaitFor::Motion);
+        alpacacore::test::wait_for_caller(rig.clock, slew.worker.get_id(), [&] { return slew.done.load(); });
+        (void)step_until(rig, [&] { return slew.done.load(); }, 200);
         if (!slew.done.load()) rig.driver->set_connected(false);
         slew.join();
         CHECK(slewing_text(*rig.driver) == "false");
@@ -1397,7 +1383,7 @@ TEST_CASE("Celestron telescope - two failed completion reads after a good one do
         if (n == 1 || n == 2) return std::string("01#");  // malformed, after one good read
         return std::nullopt;
     });
-    CHECK(step_until(rig, [&] { return slewing_text(*rig.driver) == "false"; }, 200, WaitFor::Motion));
+    CHECK(step_until(rig, [&] { return slewing_text(*rig.driver) == "false"; }, 200));
 }
 
 TEST_CASE("Celestron telescope - SlewToTarget goes to the target's declination", "[celestron][telescope][mutation]") {
@@ -1409,7 +1395,7 @@ TEST_CASE("Celestron telescope - SlewToTarget goes to the target's declination",
     REQUIRE_NOTHROW(rig.driver->sync_to_coordinates(1.8, 45.5));  // sets the target
     BlockingSlew slew(rig, true);
     REQUIRE(wait_until([&] { return rig.handset->goto_requests.load() == 1; }, 5s));
-    (void)step_until(rig, [&] { return slew.done.load(); }, 200, WaitFor::Motion);
+    (void)step_until(rig, [&] { return slew.done.load(); }, 200);
     if (!slew.done.load()) rig.driver->set_connected(false);
     slew.join();
     const std::string text = rig.handset->goto_text();
@@ -1515,7 +1501,7 @@ TEST_CASE("Celestron telescope - a failed final position read after a slew leave
         [&](const alpacacore::vendor::celestron::SlewBodyStopReason&) { rig.handset->reject_positions.store(true); },
         alpacacore::vendor::celestron::SlewBodyStep::TrackingRestored);
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
-    REQUIRE(step_until(rig, [&] { return slewing_text(*rig.driver) == "false"; }, 200, WaitFor::Motion));
+    REQUIRE(step_until(rig, [&] { return slewing_text(*rig.driver) == "false"; }, 200));
     CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_right_ascension(); }) ==
           alpacacore::AlpacaError::DriverException);
     CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_altitude(); }) ==
@@ -1531,7 +1517,7 @@ TEST_CASE("Celestron telescope - a far-miss landing names how far it ended from 
     rig.build();
     rig.connect();
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(5.5, 20.0));
-    REQUIRE(step_until(rig, [&] { return slewing_text(*rig.driver) != "true"; }, 200, WaitFor::Motion));
+    REQUIRE(step_until(rig, [&] { return slewing_text(*rig.driver) != "true"; }, 200));
     const std::string text = slewing_text(*rig.driver);
     const auto at = text.find("Slew ended ");
     REQUIRE(at != std::string::npos);
@@ -1573,7 +1559,7 @@ TEST_CASE("Celestron telescope - a cross-pier GOTO whose final read fails is not
         [&](const alpacacore::vendor::celestron::SlewBodyStopReason&) { rig.handset->reject_positions.store(true); },
         alpacacore::vendor::celestron::SlewBodyStep::TrackingRestored);
     REQUIRE_NOTHROW(rig.driver->slew_to_coordinates_async(std::fmod(lst_hours_at_0() + 3.0, 24.0), 40.0));
-    REQUIRE(step_until(rig, [&] { return slewing_text(*rig.driver) != "true"; }, 200, WaitFor::Motion));
+    REQUIRE(step_until(rig, [&] { return slewing_text(*rig.driver) != "true"; }, 200));
     CHECK(slewing_text(*rig.driver).find("without a verified landing pier side") != std::string::npos);
 }
 

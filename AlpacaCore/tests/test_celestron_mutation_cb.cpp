@@ -1248,14 +1248,7 @@ struct ArrivalRig : CbRig {
     }
     // Steps the completion polls until `done`; the body may meet a landed axis before its first wait.
     bool step_until(const std::function<bool()>& done, std::chrono::milliseconds step = 200ms) {
-        return wait_until([&] {
-            if (done()) return true;
-            if (clock.wait_for_waiters(1, 1ms)) {
-                clock.advance(step);
-                static_cast<void>(clock.wait_for_woken_settled(2s));
-            }
-            return false;
-        });
+        return alpacacore::test::step_until(clock, done, {.step = step, .limit = 10min, .rendezvous = 20s});
     }
 };
 

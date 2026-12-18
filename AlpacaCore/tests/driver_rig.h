@@ -38,6 +38,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -303,6 +304,79 @@ private:
     bool ended_ = false;
     std::thread thread_;  // last: it starts once the members it reads exist
 };
+
+struct StepOptions {
+    std::chrono::nanoseconds step = std::chrono::milliseconds(250);
+    std::chrono::nanoseconds limit = std::chrono::seconds(60);       // of virtual time
+    std::chrono::milliseconds rendezvous = std::chrono::seconds(2);  // of real time, for each step's waits
+    std::optional<std::thread::id> on_thread = std::nullopt;         // step while this thread is parked
+    // Moves every clock the case models by a step, this one last (it wakes the bodies); null moves only this one.
+    std::function<void(std::chrono::nanoseconds)> advance = nullptr;
+};
+
+// The one way a case steps virtual time until something observable holds (open-astro#3777). Each step waits for the
+// clock to be quiet (FakeTaskClock::wait_for_quiescent()), moves it, and waits for what that woke to park again, so a
+// case names no count of the driver's parked threads. `on_thread` replaces the quiet rule with "this thread is
+// parked": for a thread the test itself started, which the clock does not know before its first wait, or to step one
+// body while another thread stays off the clock on purpose. A case that pins an interleaving uses the clock's own
+// rendezvous calls instead.
+//
+// Returns done(): true as soon as it holds; false after `limit`, or when the clock does not go quiet within
+// `rendezvous` and done() has not turned true meanwhile (nothing waits on the clock, or a thread is blocked off it).
+inline bool step_until(FakeTaskClock& clock, const std::function<bool()>& done, const StepOptions& options = {}) {
+    // Waits for `ready`, or for done(): a thread may block off the clock right where done() holds.
+    const auto ready_or_done = [&](const auto& ready) {
+        const auto give_up = std::chrono::steady_clock::now() + options.rendezvous;
+        constexpr std::chrono::milliseconds kSlice{20};
+        while (!ready(kSlice)) {
+            if (done()) return true;
+            if (std::chrono::steady_clock::now() >= give_up) return false;
+        }
+        return true;
+    };
+    const auto parked = [&](std::chrono::milliseconds bound) {
+        return options.on_thread ? clock.wait_for_waiter_thread(*options.on_thread, bound)
+                                 : clock.wait_for_quiescent(bound);
+    };
+    const auto settled = [&](std::chrono::milliseconds bound) {
+        return options.on_thread ? clock.wait_for_thread_settled(*options.on_thread, bound)
+                                 : clock.wait_for_woken_settled(bound);
+    };
+    for (std::chrono::nanoseconds spent{0}; spent < options.limit; spent += options.step) {
+        if (done()) return true;
+        if (!ready_or_done(parked) || done()) return done();
+        if (options.advance) {
+            options.advance(options.step);
+        } else {
+            clock.advance(options.step);
+        }
+        if (!ready_or_done(settled)) return done();
+    }
+    if (!done()) static_cast<void>(ready_or_done(parked));  // what the last step woke may still be on its way to `done`
+    return done();
+}
+
+// Waits until `caller`, a thread the test started, is parked on `clock` or `returned()` holds. The clock does not know
+// such a thread before its first wait there, so step_until() could otherwise spend its whole limit before a loaded host
+// runs the thread at all. Not for a call that first blocks off the clock: that costs the 10 s bound.
+inline bool wait_for_caller(FakeTaskClock& clock, std::thread::id caller, const std::function<bool()>& returned) {
+    return wait_until([&] { return returned() || clock.wait_for_waiter_thread(caller, std::chrono::milliseconds(0)); },
+                      std::chrono::seconds(10));
+}
+
+// std::async() for a blocking driver call that step_until() then steps to its end: returns after wait_for_caller().
+template <typename Fn>
+auto async_on_clock(FakeTaskClock& clock, Fn fn) {
+    auto id = std::make_shared<std::promise<std::thread::id>>();
+    auto started = id->get_future();
+    auto call = std::async(std::launch::async, [id, fn = std::move(fn)]() mutable {
+        id->set_value(std::this_thread::get_id());
+        return fn();
+    });
+    static_cast<void>(wait_for_caller(
+        clock, started.get(), [&] { return call.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+    return call;
+}
 
 // Joins `worker` once `done()` holds, stepping `clock` by `step` for up to `grace` of real time so a late worker
 // still gets its wakes. A worker that has not returned by then is stuck (a deadlock a mutant made, say): the case

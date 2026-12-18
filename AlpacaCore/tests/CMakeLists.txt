@@ -56,6 +56,7 @@ set(TEST_SOURCES
     test_zwo_shared_open_table.cpp
     test_state_snapshot.cpp
     test_task_clock.cpp
+    test_clock_stepper.cpp
     test_ttl_status_cache.cpp
     test_stale_fault_loss.cpp
     test_filterwheel_slots.cpp

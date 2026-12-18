@@ -1164,16 +1164,9 @@ TEST_CASE("SynScan Telescope Driver - a cancelled pulse whose stop fails logs th
     }
 }
 
-// Steps the fake clock until `pred` holds, so a pulse timer parked on it fires without a sleep. Each step waits for
-// the woken task to settle; the 10 s bound is real time (the handset's response timeouts run on it).
+// step_until(), so a pulse timer parked on the clock fires without a sleep.
 bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!pred() && std::chrono::steady_clock::now() < deadline) {
-        clock.wait_for_waiters(1, std::chrono::milliseconds(100));
-        clock.advance(std::chrono::milliseconds(250));
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    return pred();
+    return alpacacore::test::step_until(clock, pred);
 }
 
 // A failed `T` restore after an RA stop leaves the handset in an unknown tracking state (the stop itself ends
@@ -2629,11 +2622,9 @@ void check_stops_lead(HandsetRig& rig, std::size_t from) {
 // Steps the task clock until `done` holds; every woken body parks again or ends between steps.
 void step_until(HandsetRig& rig, const std::function<bool()>& done,
                 std::chrono::milliseconds step = std::chrono::milliseconds(250)) {
-    for (int i = 0; i < 400 && !done(); ++i) {
-        rig.clock.advance(step);
-        REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
-    }
-    REQUIRE(done());
+    // 5 s: a silent handset's stops time out in real time, one after another.
+    REQUIRE(alpacacore::test::step_until(rig.clock, done,
+                                         {.step = step, .limit = step * 400, .rendezvous = std::chrono::seconds(5)}));
 }
 
 // The handset stays silent until the poll's latched fault outlives the staleness bound: the link is lost.

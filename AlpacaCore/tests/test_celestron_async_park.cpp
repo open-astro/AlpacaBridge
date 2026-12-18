@@ -98,21 +98,11 @@ std::unique_ptr<alpacacore::TelescopeDriver> make_driver(int port, alpacacore::u
         alpacacore::vendor::celestron::CelestronAlignmentSetting::Auto, clock);
 }
 
-// Steps the fake clock one `step` at a time, once the driver's task is parked
-// on it, until `pred` holds or `max_steps` steps pass. Each step waits for the
-// woken task to settle, so no step lands between two of its waits.
-// Each step first waits for `waiters` tasks on the clock (the status poll and
-// the task under test): on the poll alone, a task that reaches the clock late
-// finds the steps used up (#1949). Returns pred() when they do not come in 5 s.
-bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred, std::size_t waiters,
+// step_until() with the limit as a step count.
+bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred,
                    std::chrono::milliseconds step = std::chrono::milliseconds(250), int max_steps = 200) {
-    for (int i = 0; i < max_steps; ++i) {
-        if (pred()) return true;
-        if (!clock.wait_for_waiters(waiters, std::chrono::seconds(5))) break;
-        clock.advance(step);
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    return pred();
+    return alpacacore::test::step_until(
+        clock, pred, {.step = step, .limit = step * max_steps, .rendezvous = std::chrono::seconds(5)});
 }
 
 // #2409: after AbortSlew of a moving mount, Slewing holds true while the verified stop runs on the task clock; steps
@@ -128,7 +118,7 @@ bool abort_verified(alpacacore::test::FakeTaskClock& clock, alpacacore::Telescop
                 return true;
             }
         },
-        2, std::chrono::milliseconds(100));
+        std::chrono::milliseconds(100));
 }
 
 }  // namespace
@@ -160,7 +150,7 @@ TEST_CASE("Celestron async - Park returns immediately, AtPark flips when the sle
     REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));
     CHECK(st->goto_count.load() == 1);
 
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
     REQUIRE_FALSE(driver->get_slewing());
     REQUIRE_FALSE(driver->get_tracking());  // park stops tracking
 
@@ -186,10 +176,10 @@ TEST_CASE("Celestron async - a park still slewing at the 300 s slew budget is st
     const auto parked_at = clock.now();
     driver->park();
     REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
-    REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }, 2, 2s));
+    REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }, 2s));
     CHECK(clock.now() - parked_at >= 300s);
     std::string message;
-    REQUIRE(advance_until(clock, [&] { return read_slewing_error(*driver, &message); }, 2, 100ms));
+    REQUIRE(advance_until(clock, [&] { return read_slewing_error(*driver, &message); }, 100ms));
     CHECK(message.find("Park slew timed out after 300s") != std::string::npos);
     CHECK_FALSE(driver->get_at_park());
     driver->set_connected(false);
@@ -207,11 +197,11 @@ TEST_CASE("Celestron async - a park deadline stop the mount ignores raises the n
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     driver->park();
     REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
-    REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }, 2, 2s));
+    REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }, 2s));
     std::string message;
     REQUIRE(advance_until(
         clock,
-        [&] { return read_slewing_error(*driver, &message) && message == alpacacore::util::kStopNotVerifiedText; }, 2,
+        [&] { return read_slewing_error(*driver, &message) && message == alpacacore::util::kStopNotVerifiedText; },
         100ms));
     CHECK(st->cancel_goto_count.load() == 3);  // the guard's three stops, no endless retry
     CHECK_FALSE(driver->get_at_park());
@@ -263,10 +253,10 @@ TEST_CASE("Celestron FindHome - a home still running at the 300 s home-search bo
     }
     const auto homed_at = clock.now();
     REQUIRE_NOTHROW(driver->find_home());
-    REQUIRE(advance_until(clock, [&] { return clock.now() - homed_at >= 298s; }, 1, 2s));
+    REQUIRE(advance_until(clock, [&] { return clock.now() - homed_at >= 298s; }, 2s));
     CHECK(st->cancel_goto_count.load() == 0);
     CHECK(driver->get_slewing());
-    REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }, 1, 250ms));
+    REQUIRE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 0; }, 250ms));
     std::string message;
     REQUIRE(read_slewing_error(*driver, &message));
     CHECK(message.find("FindHome did not end within 300 s; the driver stopped it") != std::string::npos);
@@ -287,7 +277,7 @@ TEST_CASE("Celestron FindHome - a home still running at the 300 s home-search bo
     // from the stop, so a step taken before it parks (on the status poll alone) ends the round early and resends
     // the stop.
     REQUIRE(clock.wait_for_waiters(2, std::chrono::seconds(5)));  // the status poll and the stop check
-    CHECK_FALSE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 1; }, 1, 100ms, 60));
+    CHECK_FALSE(advance_until(clock, [&] { return st->cancel_goto_count.load() > 1; }, 100ms, 60));
     CHECK_THROWS_AS(driver->get_at_home(), alpacacore::AlpacaException);  // AtHome raises the kept failure
     st->hold_home.store(false);
     driver->set_connected(false);
@@ -309,7 +299,7 @@ TEST_CASE("Celestron async - Unpark during a park cancels it", "[celestron][tele
     REQUIRE_FALSE(driver->get_slewing());
     // The cancelled park task must never flip AtPark afterwards.
     // Virtual time well past the GOTO and the start grace.
-    CHECK_FALSE(advance_until(clock, [&] { return driver->get_at_park(); }, 1, std::chrono::milliseconds(250), 12));
+    CHECK_FALSE(advance_until(clock, [&] { return driver->get_at_park(); }, std::chrono::milliseconds(250), 12));
     REQUIRE_FALSE(driver->get_at_park());
 
     // A park in flight gates motion members like a completed park does, so a
@@ -369,7 +359,7 @@ TEST_CASE("Celestron FindHome - refuses during Park without replacing the park t
     }
     CHECK(st->level_start_count.load() == 0);
     CHECK(driver->get_slewing());
-    CHECK(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    CHECK(advance_until(clock, [&] { return driver->get_at_park(); }));
     CHECK(st->goto_count.load() == 1);
     driver->unpark();
     driver->set_connected(false);
@@ -513,7 +503,7 @@ TEST_CASE("Celestron async - Park completion poll failure persists through Slewi
             return read_slewing_error(*driver, &message) &&
                    message.find("Park slew status polling failed") != std::string::npos;
         },
-        2, std::chrono::milliseconds(250), 48));
+        std::chrono::milliseconds(250), 48));
     CHECK(read_slewing_error(*driver));
     // Step the state poll independently. A short Park can have completed its three failed reads before the
     // background poll has reached its own fault threshold (decision 0009 rule 1).
@@ -633,7 +623,7 @@ TEST_CASE("Celestron sync slew - superseded by AbortSlew, Park or MoveAxis throw
         c.supersede(*driver);
         const int t_after_supersede = st->t_count.load();
         // The slewer sleeps on the task clock between polls; step it until it has noticed.
-        const bool finished = advance_until(clock, [&] { return done.load(); }, 2);
+        const bool finished = advance_until(clock, [&] { return done.load(); });
         if (!finished &&
             !clock.drain_until([&] { return done.load(); }, std::chrono::seconds(1), std::chrono::seconds(10))) {
             std::terminate();  // the slewer is stuck off the clock: joining it would hang
@@ -666,7 +656,8 @@ TEST_CASE("Celestron sync slew - uncontended slew returns and runs the tracking 
         }
         done.store(true);
     });
-    const bool finished = advance_until(clock, [&] { return done.load(); }, 2);
+    alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); });
+    const bool finished = advance_until(clock, [&] { return done.load(); });
     if (!finished &&
         !clock.drain_until([&] { return done.load(); }, std::chrono::seconds(1), std::chrono::seconds(10))) {
         std::terminate();  // the slewer is stuck off the clock: joining it would hang
@@ -895,7 +886,7 @@ TEST_CASE("Celestron GOTO - a new target during landing, tracking restore or the
         phase);
     rig.driver->slew_to_coordinates_async(5.5, 20.0);
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 1; }, 5s));
-    REQUIRE(advance_until(rig.clock, [&] { return took_over.load() && rig.bodies_done.load() == 1; }, 2));
+    REQUIRE(advance_until(rig.clock, [&] { return took_over.load() && rig.bodies_done.load() == 1; }));
     REQUIRE(wait_until([&] { return rig.st->goto_count.load() == 2; }, 5s));
     if (phase == cel::SlewBodyStep::BeforeLanding) {
         CHECK(rig.st->position_reads.load() == reads_after_takeover.load());
@@ -919,7 +910,7 @@ TEST_CASE("Celestron NexStar - a landed GOTO preserves a client's intervening Tr
     }
     rig.st->tracking_on = false;  // scripted handset: subsequent t replies now report the T0 it received
     const auto writes = rig.st->t_count.load();
-    REQUIRE(advance_until(rig.clock, [&] { return rig.bodies_done.load() == 1; }, 2));
+    REQUIRE(advance_until(rig.clock, [&] { return rig.bodies_done.load() == 1; }));
     CHECK_FALSE(rig.driver->get_slewing());
     CHECK_FALSE(rig.driver->get_tracking());
     CHECK(rig.st->t_count.load() == writes);
@@ -1451,8 +1442,7 @@ TEST_CASE("Celestron Park - Unpark during the final position reads keeps the mou
     rig.st->e_hold_skip = GENERATE(0, 1);
     rig.st->e_hold_after_tracking_ms = 1500;
     rig.driver->park();
-    std::jthread stepper(
-        [&] { (void)advance_until(rig.clock, [&] { return rig.st->e_hold_entered.load() != 0; }, 2); });
+    std::jthread stepper([&] { (void)advance_until(rig.clock, [&] { return rig.st->e_hold_entered.load() != 0; }); });
     REQUIRE(wait_until([&] { return rig.st->e_hold_entered.load() != 0; }, 10s));
     rig.driver->unpark();
     stepper.join();
@@ -1473,7 +1463,7 @@ TEST_CASE("Celestron case A - refused park GOTO must not report AtPark", "[park]
     st->set_position("32AB0500,20000500#");  // mount now reads 3 h of RA away from it
     st->no_motion.store(true);
     driver->park();
-    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }, 2));
+    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }));
     const bool err = read_slewing_error(*driver);
     bool at_park = false;
     try {
@@ -1502,7 +1492,7 @@ TEST_CASE("Celestron case B - already at park target still parks", "[park][celes
     CHECK(driver->get_slewing());
     // The mount is already at the park position. After the two-second start grace the worker should have
     // checked the encoders and completed, within the eight-second client-facing Slewing window (decision 0022).
-    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }, 2, 250ms, 24));
+    REQUIRE(advance_until(clock, [&] { return alpacacore::test::park_done(*driver); }, 250ms, 24));
     CHECK(st->slew_status_polls.load() > reads);
     bool at_park = false;
     try {
@@ -1675,7 +1665,7 @@ TEST_CASE("Celestron motion owner - PulseGuide is accepted again once the slew, 
     REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
     if (leg == 0) {
         rig.driver->slew_to_coordinates_async(5.5, 20.0);
-        REQUIRE(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }, 2));
+        REQUIRE(advance_until(rig.clock, [&] { return !rig.driver->get_slewing(); }));
     } else if (leg == 1) {
         rig.driver->slew_to_coordinates_async(5.5, 20.0);
         rig.driver->abort_slew();
@@ -1788,7 +1778,7 @@ TEST_CASE("Celestron MoveAxis - a one-axis stop during a blocking slew stops bot
     CHECK(st->cancel_goto_count.load() == cancels + 1);
     CHECK(zero_rate_stops(*st, 0) > ra_stops);
     CHECK(zero_rate_stops(*st, 1) > dec_stops);
-    const bool finished = advance_until(clock, [&] { return done.load(); }, 2);
+    const bool finished = advance_until(clock, [&] { return done.load(); });
     if (!finished &&
         !clock.drain_until([&] { return done.load(); }, std::chrono::seconds(1), std::chrono::seconds(10))) {
         std::terminate();  // the slewer is stuck off the clock: joining it would hang
@@ -1934,7 +1924,7 @@ TEST_CASE(
         done.store(true);
     });
     const auto finish = [&] {
-        const bool finished = advance_until(clock, [&] { return done.load(); }, 2);
+        const bool finished = advance_until(clock, [&] { return done.load(); });
         if (!finished &&
             !clock.drain_until([&] { return done.load(); }, std::chrono::seconds(1), std::chrono::seconds(10))) {
             std::terminate();  // the slewer is stuck off the clock: joining it would hang
@@ -1946,8 +1936,8 @@ TEST_CASE(
         // The GOTO is on the wire and reported moving; then it lands: Slewing reads false while the call is still in
         // its landing read or its settle.
         REQUIRE(wait_until([&] { return st->goto_seen.load(); }, 5s));
-        REQUIRE(advance_until(clock, [&] { return done.load() || driver->get_slewing(); }, 2));
-        REQUIRE(advance_until(clock, [&] { return done.load() || !driver->get_slewing(); }, 2));
+        REQUIRE(advance_until(clock, [&] { return done.load() || driver->get_slewing(); }));
+        REQUIRE(advance_until(clock, [&] { return done.load() || !driver->get_slewing(); }));
         REQUIRE_FALSE(done.load());
         bool refused = false;
         try {
@@ -2017,7 +2007,7 @@ TEST_CASE("Celestron Park without SetPark - a northern GEM parks at the pole at 
 
         INFO("pier side " << pier_side);
         REQUIRE_NOTHROW(driver->park());
-        REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+        REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
         CHECK(st->goto_count.load() == 1);
         check_park_goto(*driver, st->goto_text(), pier_side == 'W' ? 6.0 : -6.0, 90.0);
         driver->set_connected(false);
@@ -2034,7 +2024,7 @@ TEST_CASE("Celestron Park without SetPark - a southern GEM parks at the south po
     driver->set_site_latitude(-30.0);
 
     REQUIRE_NOTHROW(driver->park());
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
     check_park_goto(*driver, st->goto_text(), 6.0, -90.0);
     driver->set_connected(false);
 }
@@ -2057,7 +2047,7 @@ TEST_CASE("Celestron Park without SetPark - an Alt-Az mount parks at Az 0, Alt 0
 
         INFO("latitude " << site.latitude);
         REQUIRE_NOTHROW(driver->park());
-        REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+        REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
         check_park_goto(*driver, st->goto_text(), site.hour_angle, site.dec);
         driver->set_connected(false);
     }
@@ -2078,7 +2068,7 @@ TEST_CASE("Celestron Park without SetPark - the default target follows UTCDate, 
     REQUIRE_NOTHROW(driver->set_utc_date(std::chrono::system_clock::now() + std::chrono::hours(3)));
 
     REQUIRE_NOTHROW(driver->park());
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
     check_park_goto(*driver, st->goto_text(), 12.0, 50.0);
     driver->set_connected(false);
 }
@@ -2093,7 +2083,7 @@ TEST_CASE("Celestron Park without SetPark - a second Park after a slew elsewhere
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     REQUIRE_NOTHROW(driver->park());
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
     driver->unpark();
     st->set_position("10000500,08000500#");  // the mount now reads RA 1.5 h, Dec 11.25
     REQUIRE_NOTHROW(driver->park());
@@ -2114,7 +2104,7 @@ TEST_CASE("Celestron Park after SetPark - Park goes to the SetPark position, not
 
     driver->set_park();  // RA 3 h, Dec 22.5
     REQUIRE_NOTHROW(driver->park());
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
     const auto [ra, dec] = celestron_goto_ra_dec(st->goto_text());
     INFO("Park GOTO: " << st->goto_text());
     CHECK(ra == Catch::Approx(3.0).margin(0.001));
@@ -2146,7 +2136,7 @@ TEST_CASE("Celestron Park without SetPark - an unknown model with no site parks 
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
 
     REQUIRE_NOTHROW(driver->park());
-    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }, 2));
+    REQUIRE(advance_until(clock, [&] { return driver->get_at_park(); }));
     const auto [ra, dec] = celestron_goto_ra_dec(st->goto_text());
     INFO("Park GOTO: " << st->goto_text());
     CHECK(ra == Catch::Approx(3.0).margin(0.001));

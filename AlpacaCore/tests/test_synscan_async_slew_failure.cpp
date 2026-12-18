@@ -80,18 +80,10 @@ alpacacore::vendor::synscan::ConnectionInfo endpoint(int port, int timeout_ms = 
     return info;
 }
 
-// Steps the fake clock one `step` at a time, once a driver task is parked on
-// it, until `pred` holds or `max_steps` steps pass. Each step waits for the
-// woken task to settle, so no step lands between two of its waits.
+// step_until() with the limit as a step count.
 bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred,
                    std::chrono::milliseconds step = std::chrono::milliseconds(250), int max_steps = 200) {
-    for (int i = 0; i < max_steps; ++i) {
-        if (pred()) return true;
-        clock.wait_for_waiters(1, std::chrono::milliseconds(100));
-        clock.advance(step);
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    return pred();
+    return alpacacore::test::step_until(clock, pred, {.step = step, .limit = step * max_steps});
 }
 
 // Starts a 200 ms East (RA) pulse and waits, in real time, until the pulse's stop body is parked on the clock.
@@ -145,18 +137,13 @@ void start_slew_parked(alpacacore::test::FakeTaskClock& clock, alpacacore::Teles
     REQUIRE(clock.wait_for_waiter_thread(body_id.get(), std::chrono::milliseconds(5000)));
 }
 
-// advance_until() for one task the clock must not run ahead of. Each step waits, in real time, until `body` is parked
-// on the clock, and after the step until the threads it woke have settled. advance_until() meets any waiter, and the
-// status poll is always parked, so on a loaded host its 200 steps could all pass before a new body had waited once
-// (#3357: the AbortSlew stop check failed this way in 0.12 s). Stops when `body` is not parked within 20 s.
+// advance_until() for one task: a step waits only for `body` to be parked on the clock, up to 20 s of real time
+// (#3357).
 bool advance_body_until(alpacacore::test::FakeTaskClock& clock, std::thread::id body, const std::function<bool()>& pred,
                         std::chrono::milliseconds step = std::chrono::milliseconds(250), int max_steps = 200) {
-    for (int i = 0; i < max_steps && !pred(); ++i) {
-        if (!clock.wait_for_waiter_thread(body, std::chrono::seconds(20))) break;
-        clock.advance(step);
-        if (!clock.wait_for_woken_settled(std::chrono::seconds(20))) break;
-    }
-    return pred();
+    return alpacacore::test::step_until(
+        clock, pred,
+        {.step = step, .limit = step * max_steps, .rendezvous = std::chrono::seconds(20), .on_thread = body});
 }
 
 // AbortSlew over a moving mount, returning the thread of the stop check it starts on the slew slot (#3202).
@@ -207,11 +194,8 @@ void run_virtual(alpacacore::test::FakeTaskClock& clock, Fn&& fn, const std::fun
     });
     const bool began = !started || wait_until([&] { return started() || done.load(); }, 5s);
     const bool finished = began && advance_until(clock, [&] { return done.load(); });
-    while (!done.load()) {
-        clock.advance(std::chrono::hours(1));  // release a hung caller (it may park again) so the thread can join
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    }
-    caller.join();
+    // Releases a hung caller (it may park again) so the thread can join.
+    alpacacore::test::join_or_abort(caller, [&] { return done.load(); }, clock, std::chrono::hours(1));
     REQUIRE(began);
     REQUIRE(finished);
     if (error) std::rethrow_exception(error);
@@ -5460,17 +5444,7 @@ public:
     // of a body that is still on the socket.
     bool step_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred,
                     std::chrono::milliseconds step = 250ms) const {
-        return wait_until(
-            [&] {
-                if (pred()) return true;
-                if (waiting(clock)) {
-                    clock.advance(step);
-                    // Short: a body that stops at a seam and does not park again would hold a longer settle wait.
-                    clock.wait_for_woken_settled(100ms);
-                }
-                return pred();
-            },
-            20s);
+        return alpacacore::test::step_until(clock, pred, {.step = step, .limit = 10min, .rendezvous = 20s});
     }
 
 private:

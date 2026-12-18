@@ -115,27 +115,11 @@ bool poll_now(alpacacore::TelescopeDriver& driver) {
     return alpacacore::vendor::bisque::poll_status_now_for_testing(driver);
 }
 
-// Steps the fake clock one second at a time, once the driver's wait is parked
-// on it, until `done` holds or `max_steps` steps pass. Each step waits for the
-// woken wait to settle, so no step lands between two of its waits. When no
-// wait registers within 5 real seconds the driver is not sleeping on the
-// clock, so the helper gives up with `done()` instead of advancing a clock
-// nobody waits on (a wait that moved back to real time then fails the case).
-// `min_waiters` is the number of waits parked that are not the code under test's: a jog's cap body parked on the same
-// clock would otherwise let the helper move virtual time on while the code under test is still in real I/O.
+// step_until() in one second steps, with the limit as a step count.
 bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& done, int max_steps = 400,
-                   std::size_t min_waiters = 1, std::chrono::milliseconds step = std::chrono::seconds(1)) {
-    for (int i = 0; i < max_steps; ++i) {
-        bool waiting = false;
-        for (int tries = 0; tries < 50 && !waiting; ++tries) {
-            if (done()) return true;
-            waiting = clock.wait_for_waiters(min_waiters, std::chrono::milliseconds(100));
-        }
-        if (!waiting) return done();
-        clock.advance(step);
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    return done();
+                   std::chrono::milliseconds step = std::chrono::seconds(1)) {
+    return alpacacore::test::step_until(
+        clock, done, {.step = step, .limit = step * max_steps, .rendezvous = std::chrono::seconds(5)});
 }
 
 template <typename T>
@@ -471,7 +455,7 @@ TEST_CASE("Bisque Telescope Driver - State machine", "[bisque][telescope][unit]"
 
     rig.mount.park_polls_needed = 1;
     auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
-    REQUIRE(advance_until(rig.clock, [&] { return ready(parked); }));
+    REQUIRE(advance_until(rig.clock, [&] { return ready(parked) && rig.driver->get_at_park(); }));
     REQUIRE_NOTHROW(parked.get());
     CHECK(rig.mount.park_commands.load() == 1);
     CHECK(rig.driver->get_at_park());
@@ -4125,8 +4109,7 @@ TEST_CASE("Bisque FindHome - a home still running at 299 s is left alone, and th
     CHECK_FALSE(motion_failed(*rig.driver));
     REQUIRE(advance_until(rig.clock, [&] { return rig.mount.abort_commands.load() > 0; }));
     // The verified stop polls every 250 ms: steps that size let it see two still reads within its first round.
-    REQUIRE(
-        advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, 1, std::chrono::milliseconds(250)));
+    REQUIRE(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, std::chrono::milliseconds(250)));
     CHECK(rig.mount.abort_commands.load() == 1);
     CHECK(contains(slewing_failure(*rig.driver), "FindHome timed out after 300 seconds; the driver stopped the mount"));
     CHECK(motion_failed(*rig.driver));  // AtHome raises the kept failure
@@ -4142,7 +4125,7 @@ TEST_CASE("Bisque park - a park that times out at 300 s gets a verified Abort(),
     auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
     CHECK(advance_until(rig.clock, [&] { return ready(parked) && rig.mount.abort_commands.load() > 0; }));
     // The verified stop polls every 250 ms: steps that size let it see two still reads within its first round.
-    CHECK(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, 1, std::chrono::milliseconds(250)));
+    CHECK(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, std::chrono::milliseconds(250)));
     REQUIRE_NOTHROW(parked.get());
     CHECK(rig.mount.abort_commands.load() == 1);
     const auto ledger = rig.mount.ledger();
@@ -4163,8 +4146,7 @@ TEST_CASE("Bisque park - a park still running at 299 s is left alone, and the 30
     const auto reads_before = rig.mount.position_reads.load();
     REQUIRE(advance_until(rig.clock, [&] { return rig.mount.abort_commands.load() > 0; }));
     // The verified stop polls every 250 ms: steps that size let it see two still reads within its first round.
-    REQUIRE(
-        advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, 1, std::chrono::milliseconds(250)));
+    REQUIRE(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, std::chrono::milliseconds(250)));
     CHECK(rig.virtual_elapsed() >= std::chrono::seconds(300));
     CHECK(rig.mount.abort_commands.load() == 1);
     CHECK(rig.mount.position_reads.load() >= reads_before + 2);  // the stop is verified by two still position reads
@@ -5412,7 +5394,7 @@ TEST_CASE("Bisque Telescope Driver - a failed position read after the slew end l
         return reply;
     });
     auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(6.0, 25.0); });
-    REQUIRE(advance_until(rig.clock, [&] { return ready(slewed); }, 400, 1, std::chrono::milliseconds(500)));
+    REQUIRE(advance_until(rig.clock, [&] { return ready(slewed); }, 400, std::chrono::milliseconds(500)));
     REQUIRE_NOTHROW(slewed.get());
     rig.set_edit(nullptr);
     CHECK(failed_reads.load() == 3);
@@ -6487,7 +6469,7 @@ TEST_CASE("Bisque Telescope Driver - a slew is accepted after a Park timed out a
     rig.mount.abort_ends_park = true;
     auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
     CHECK(advance_until(rig.clock, [&] { return ready(parked) && rig.mount.abort_commands.load() > 0; }));
-    CHECK(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, 1, std::chrono::milliseconds(250)));
+    CHECK(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, std::chrono::milliseconds(250)));
     REQUIRE_NOTHROW(parked.get());
     // The body clears parking_ as it exits, a moment after it kept the timeout.
     CHECK(wait_real(
@@ -6529,8 +6511,7 @@ TEST_CASE("Bisque Telescope Driver - PulseGuide is accepted after the 300 s Find
     REQUIRE_NOTHROW(rig.driver->find_home());
     REQUIRE(wait_real([&] { return rig.mount.find_home_commands.load() == 1; }));
     REQUIRE(advance_until(rig.clock, [&] { return rig.mount.abort_commands.load() > 0; }));
-    REQUIRE(
-        advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, 1, std::chrono::milliseconds(250)));
+    REQUIRE(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, std::chrono::milliseconds(250)));
     CHECK_NOTHROW(rig.driver->pulse_guide(0, 100));
 }
 
@@ -6550,7 +6531,7 @@ TEST_CASE("Bisque Telescope Driver - an AbortSlew during the Park timeout stop l
     });
     REQUIRE_NOTHROW(rig.driver->park());
     REQUIRE(advance_until(rig.clock, [&] { return rig.virtual_elapsed() >= std::chrono::seconds(299); }));
-    REQUIRE(advance_until(rig.clock, [&] { return fired.load(); }, 400, 1, std::chrono::milliseconds(250)));
+    REQUIRE(advance_until(rig.clock, [&] { return fired.load(); }, 400, std::chrono::milliseconds(250)));
     alpacacore::vendor::bisque::set_stop_sent_hook_for_testing(*rig.driver, nullptr);
     rig.advance_caps(std::chrono::seconds(0));  // ends the AbortSlew's own stop check
     CHECK_FALSE(wait_real([&] { return !slewing_failure(*rig.driver).empty(); }, std::chrono::milliseconds(300)));

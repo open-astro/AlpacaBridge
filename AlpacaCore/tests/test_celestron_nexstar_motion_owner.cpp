@@ -79,14 +79,8 @@ void step_virtual(alpacacore::test::FakeTaskClock& clock, std::chrono::milliseco
     }
 }
 
-bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred, std::size_t waiters) {
-    for (int i = 0; i < 200; ++i) {
-        if (pred()) return true;
-        if (!clock.wait_for_waiters(waiters, std::chrono::seconds(5))) break;
-        clock.advance(std::chrono::milliseconds(250));
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    return pred();
+bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred) {
+    return alpacacore::test::step_until(clock, pred, {.rendezvous = std::chrono::seconds(5)});
 }
 
 // Rate-0 frames sent to the RA (axis 0) or DEC (axis 1) motor.
@@ -117,7 +111,7 @@ TEST_CASE("Celestron motion owner - PulseGuide is accepted again after a Park co
     std::string running_text;
     CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(2, 100); }, &running_text) ==
           alpacacore::AlpacaError::InvalidWhileParked);  // a Park keeps its older refusal
-    REQUIRE(advance_until(rig.clock, [&] { return alpacacore::test::park_done(*rig.driver); }, 2));
+    REQUIRE(advance_until(rig.clock, [&] { return alpacacore::test::park_done(*rig.driver); }));
     REQUIRE(rig.driver->get_at_park());
     std::string parked_text;
     CHECK(alpacacore::test::error_code_of([&] { rig.driver->pulse_guide(2, 100); }, &parked_text) ==
@@ -126,7 +120,7 @@ TEST_CASE("Celestron motion owner - PulseGuide is accepted again after a Park co
     CHECK(rig.st->guide_command_count(0) == 0);
 
     rig.driver->unpark();
-    REQUIRE(advance_until(rig.clock, [&] { return !rig.driver->get_at_park() && !rig.driver->get_slewing(); }, 1));
+    REQUIRE(advance_until(rig.clock, [&] { return !rig.driver->get_at_park() && !rig.driver->get_slewing(); }));
     rig.driver->set_tracking(true);
     CHECK_NOTHROW(rig.driver->pulse_guide(2, 100));
     CHECK(rig.st->guide_command_count(0) == 1);

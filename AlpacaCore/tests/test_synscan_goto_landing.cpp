@@ -4243,15 +4243,13 @@ struct BlockingLandingRig {
         REQUIRE(alpacacore::test::wait_until([&] { return slewer_id.load() != std::thread::id{}; },
                                              std::chrono::seconds(5)));
     }
-    // Steps the clock, only while the slew sleeps on it, until `pred` holds (or 60 s of real time pass).
+    // step_until() on the slew's thread; also ends when the slew returns.
     bool run_until(const std::function<bool()>& pred) {
-        const auto deadline = Clock::now() + kRealLimit;
-        while (!pred() && !done.load() && Clock::now() < deadline) {
-            if (clock.wait_for_waiter_thread(slewer_id.load(), std::chrono::milliseconds(20))) {
-                clock.advance(kVirtualStep);
-                clock.wait_for_woken_settled(std::chrono::milliseconds(100));
-            }
-        }
+        (void)alpacacore::test::step_until(clock, [&] { return pred() || done.load(); },
+                                           {.step = kVirtualStep,
+                                            .limit = std::chrono::minutes(30),
+                                            .rendezvous = kRealLimit,
+                                            .on_thread = slewer_id.load()});
         return pred();
     }
 };
