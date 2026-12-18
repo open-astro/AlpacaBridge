@@ -3886,7 +3886,8 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
 // is sent with Tracking off (ITelescopeV4), so the mount would track away from the Alt/Az it was sent to. A slew that
 // started untracked and ended tracked gets :ST0#, once; one that ended untracked gets none; a client Tracking write
 // during it that changes the tracking owns the state and leaves its landing unjudged, and one that changes nothing
-// keeps the far-miss check; and a tracked equatorial slew keeps the #1230 restore.
+// keeps the far-miss check; the :ST0# is owed after a stop code and after a far miss too; and a tracked equatorial
+// slew keeps the #1230 restore.
 // Falsified by: dispatch_goto_locked() not setting untrack_after_slew_ (a, e, f: no :ST0#);
 // finish_slew_tracking_locked() sending :ST0# without the end frame showing tracking (b), or without clearing the flag
 // (a: a second :ST0# on the next tick), or writing tracking off through after the mount refused the :ST0# (g);
@@ -3895,7 +3896,8 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
 // finish_slew_tracking_locked() sending :ST0# for a tracked slew, or not sending :Te# (d); the synchronous wait not
 // calling finish_slew_tracking_from_frame_locked() (e); abort_slew()'s restore block not running for
 // untrack_after_slew_ (f); set_tracking() resetting goto_target_ for a write that changes nothing (h: no far miss,
-// i: no far miss).
+// i: no far miss); note_motion_end_locked() clearing untrack_after_slew_ for a stop code (j: no :ST0#);
+// stop_goto_locked() clearing untrack_after_slew_ (k: no :ST0# after the far miss; l: none on the next tick).
 TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stopped",
           "[onstep][telescope][snapshot][goto-safety]") {
     Rig rig;
@@ -4024,6 +4026,60 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
         CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
         CHECK(rig.mount->count(":ST0#") == 0);
         CHECK(rig.driver->get_tracking());
+    }
+    SECTION("an Alt/Az GOTO the firmware tracked that ends with a stop code gets :ST0# once") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra, dec);
+        show(rig, "NpEW187#");  // on its target, with a stop code (the meridian limit), tracking
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 1);
+    }
+    SECTION("an Alt/Az GOTO the firmware tracked that ends far off gets :Q# and :ST0# once") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);  // 7.5 degrees from the target
+        show(rig, "NpEW180#");
+        CHECK(rig.mount->count(":Q#") >= 1);
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 1);
+    }
+    SECTION("a synchronous SlewToAltAz that throws a far miss still gets :ST0# once, on the next tick") {
+        std::atomic<int> reads_after_goto{-1};  // -1: the :MS# has not gone out
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":MS", 0) == 0) {
+                reads_after_goto = 0;
+                double ra = 0.0;
+                double dec = 0.0;
+                {
+                    std::lock_guard<std::mutex> lock(rig.mount->mutex);
+                    ra = rig.mount->target_ra;
+                    dec = rig.mount->target_dec;
+                }
+                rig.mount->set_position(ra + 0.5, dec);  // 7.5 degrees from the target
+            } else if (chunk.rfind(":GU", 0) == 0 && reads_after_goto.load() >= 0) {
+                rig.mount->set_status(reads_after_goto.fetch_add(1) == 0 ? "pEW180#" : "NpEW180#");
+            }
+        });
+        const auto [code, message] =
+            thrown_by([&] { synchronous_call(rig, [&] { rig.driver->slew_to_alt_az(40.0, 0.0); }); });
+        rig.mount->set_on_command(nullptr);
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK(rig.mount->count(":Q#") >= 1);
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 1);
     }
 }
 
