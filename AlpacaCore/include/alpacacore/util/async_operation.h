@@ -405,6 +405,11 @@ private:
 
     // The thread function.
     void run(OperationContext::Body& b, std::function<void(OperationContext&)>& fn) {
+        // Destroyed last, after `returned` is set: a test clock must not settle a body that still reads as running.
+        struct TellClock {
+            TaskClock& clock;
+            ~TellClock() { clock.task_returned(); }
+        } const tell_clock{clock_};
         // Wait for start() to finish its bookkeeping (see start()).
         { std::lock_guard<std::mutex> started(mutex_); }
         std::optional<std::string> failure;
@@ -419,7 +424,6 @@ private:
         }
         // Rule 10: the body's captures are destroyed outside the slot mutex.
         fn = nullptr;
-        clock_.task_returned();
 
         bool stale_failure = false;
         {
