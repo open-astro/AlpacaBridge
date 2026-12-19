@@ -1,4 +1,8 @@
 {
+  "allsky/observingconditions": {
+    "defaults": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "allsky", "connectionType": null, "imageUrl": "", "latitude": 0, "longitude": 0, "clearSkyStars": 200, "roiCenterX": 0.47, "roiCenterY": 0.5, "roiRadius": 0.36, "pollIntervalSeconds": 60, "timeoutSeconds": 60},
+    "filled": {"deviceType": "observingconditions", "deviceNumber": 2, "vendor": "allsky", "connectionType": null, "imageUrl": "  Example  ", "latitude": 27.5, "longitude": 27.5, "clearSkyStars": 27.5, "roiCenterX": 27.5, "roiCenterY": 27.5, "roiRadius": 27.5, "pollIntervalSeconds": 27.5, "timeoutSeconds": 27.5}
+  },
   "altair/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 0},
     "filled": {"deviceType": "camera", "deviceNumber": 2, "vendor": "altair", "connectionType": null, "cameraIndex": 27.5}

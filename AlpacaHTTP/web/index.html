@@ -91,6 +91,7 @@
                         <!-- TODO: re-enable when drivers are ready
                         <option value="bisque">Bisque (Paramount / TheSkyX)</option>
                         -->
+                        <option value="allsky">Allsky camera</option>
                         <option value="altair">Altair</option>
                         <option value="astroasis">Astroasis</option>
                         <option value="celestron">Celestron</option>
@@ -2199,6 +2200,55 @@
                     <div class="form-group">
                         <label for="openweather-timeout">HTTP Timeout (ms):</label>
                         <input type="number" id="openweather-timeout" name="openweatherTimeoutMs" data-config-key="timeoutMs" value="5000" min="1" max="60000" data-config-blank="omit">
+                    </div>
+                </div>
+
+                <!-- Allsky camera cloud cover, ObservingConditions (issue #3761) -->
+                <div id="allsky-config" data-vendor="allsky" data-device-type="observingconditions" class="vendor-config" style="display: none;">
+                    <h3>Allsky camera (cloud cover)</h3>
+                    <p><small>Counts the stars in the allsky camera's latest published image and reports CloudCover from the
+                       stars that moved over 5 minutes. Measured only at night (sun below -6 degrees): in daylight and twilight,
+                       and until two frames 5 minutes apart have arrived, CloudCover has no value.</small></p>
+                    <div class="form-group">
+                        <label for="allsky-image-url">Image URL:</label>
+                        <input type="text" id="allsky-image-url" name="allskyImageUrl" data-config-key="imageUrl" placeholder="https://example.org/allsky/image.jpg" autocomplete="off" data-config-save="raw" data-config-blank="default">
+                        <small>The latest frame the camera publishes as a JPEG (http or https), for the Allsky software its image.jpg.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-clear-sky-stars">Stars on a clear night:</label>
+                        <input type="number" id="allsky-clear-sky-stars" name="allskyClearSkyStars" data-config-key="clearSkyStars" value="200" min="10" max="5000" step="1" data-config-blank="omit">
+                        <small>Cloud cover is 0 % at or above this count of moved stars. Read it from the log on a clear moonless night (see the allsky calibration notes).</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-center-x">Sky circle centre x (fraction of the width):</label>
+                        <input type="number" id="allsky-roi-center-x" name="allskyRoiCenterX" data-config-key="roiCenterX" value="0.47" min="0" max="1" step="0.01" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-center-y">Sky circle centre y (fraction of the height):</label>
+                        <input type="number" id="allsky-roi-center-y" name="allskyRoiCenterY" data-config-key="roiCenterY" value="0.5" min="0" max="1" step="0.01" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-radius">Sky circle radius (fraction of the height):</label>
+                        <input type="number" id="allsky-roi-radius" name="allskyRoiRadius" data-config-key="roiRadius" value="0.36" min="0.05" max="1" step="0.01" data-config-blank="omit">
+                        <small>Only stars inside this circle count: keep the horizon, trees, overlay text and the dome edge outside it.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-latitude">Latitude (degrees, north positive):</label>
+                        <input type="number" id="allsky-latitude" name="allskyLatitude" data-config-key="latitude" value="0" min="-90" max="90" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-longitude">Longitude (degrees, east positive):</label>
+                        <input type="number" id="allsky-longitude" name="allskyLongitude" data-config-key="longitude" value="0" min="-180" max="180" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-poll-interval">Image interval (seconds):</label>
+                        <input type="number" id="allsky-poll-interval" name="allskyPollIntervalSeconds" data-config-key="pollIntervalSeconds" value="60" min="30" max="3600" data-config-blank="omit">
+                        <small>Each poll asks whether there is a new frame: an unchanged one is not downloaded again.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-timeout">Request timeout (seconds):</label>
+                        <input type="number" id="allsky-timeout" name="allskyTimeoutSeconds" data-config-key="timeoutSeconds" value="60" min="5" max="600" data-config-blank="omit">
+                        <small>How long one frame may take. A full frame is several MB: over a slow link raise this to a few minutes and the interval to 300 s or more.</small>
                     </div>
                 </div>
 

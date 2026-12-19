@@ -46,6 +46,7 @@ wandererastro	rotator	fake_wandererastro_rotator.h	run	6	AlpacaCore/conformu/Wan
 bisque	telescope	fake_bisque_mount.h	run	6	AlpacaCore/conformu/Bisque/Fake/Fake-telescope-fake_bisque_mount-Linux-arm64.txt	-
 weewx	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/WeeWX/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
 openweather	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/OpenWeather/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
+allsky	observingconditions	fake_http_client.h	pending	6	-	not run yet: the driver needs a FakeHttpClient responder that serves JPEG frames (a ConformU factory in conformu_observingconditions_factories.h); recorded in a follow-up
 remotealpaca	observingconditions	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-observingconditions-fake_http_client-Linux-arm64.txt	-
 remotealpaca	safetymonitor	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-safetymonitor-fake_http_client-Linux-arm64.txt	-
 remotealpaca	rotator	fake_http_client.h	run	6	AlpacaCore/conformu/Remote Alpaca/Fake/Fake-rotator-fake_http_client-Linux-arm64.txt	-

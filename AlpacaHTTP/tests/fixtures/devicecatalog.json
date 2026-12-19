@@ -1,5 +1,23 @@
 [
   {
+    "vendor": "allsky",
+    "deviceType": "observingconditions",
+    "displayName": "Allsky camera (cloud cover)",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_ALLSKY",
+    "fields": [
+      {"key": "imageUrl", "type": "string", "default": "", "required": true, "secret": false, "role": "Plain"},
+      {"key": "latitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -90.0, "max": 90.0}},
+      {"key": "longitude", "type": "double", "default": 0.0, "required": false, "secret": false, "role": "Plain", "range": {"min": -180.0, "max": 180.0}},
+      {"key": "clearSkyStars", "type": "int", "default": 200, "required": false, "secret": false, "role": "Plain", "range": {"min": 10, "max": 5000}},
+      {"key": "roiCenterX", "type": "double", "default": 0.47, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 1.0}},
+      {"key": "roiCenterY", "type": "double", "default": 0.5, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.0, "max": 1.0}},
+      {"key": "roiRadius", "type": "double", "default": 0.36, "required": false, "secret": false, "role": "Plain", "range": {"min": 0.05, "max": 1.0}},
+      {"key": "pollIntervalSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 30, "max": 3600}},
+      {"key": "timeoutSeconds", "type": "int", "default": 60, "required": false, "secret": false, "role": "Plain", "range": {"min": 5, "max": 600}}
+    ]
+  },
+  {
     "vendor": "altair",
     "deviceType": "camera",
     "displayName": "Altair Camera",

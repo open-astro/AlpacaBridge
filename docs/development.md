@@ -141,6 +141,7 @@ cmake --build AlpacaHTTP/build --parallel
 | `ALPACACORE_ENABLE_GEMINI` | `OFF` | Losmandy Gemini focusers |
 | `ALPACACORE_ENABLE_WEEWX` | `OFF` | WeeWX observing conditions |
 | `ALPACACORE_ENABLE_OPENWEATHER` | `OFF` | OpenWeather observing conditions (the Current Weather API) |
+| `ALPACACORE_ENABLE_ALLSKY` | `OFF` | Allsky camera cloud cover: counts the stars in the image an allsky camera publishes (vendored stb_image decodes the JPEG) |
 | `ALPACACORE_ENABLE_CONDITIONS` | `OFF` | Conditions safety monitor: safety rules over the bridge's own ObservingConditions devices |
 | `ALPACACORE_ENABLE_REMOTEALPACA` | `OFF` | The `remotealpaca` proxied devices over the upstream Alpaca client (decision 0023; needs libcurl): ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome, Camera |
 | `ALPACACORE_ENABLE_ONSTEP` | `OFF` | OnStep mounts |

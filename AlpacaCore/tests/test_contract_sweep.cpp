@@ -35,6 +35,7 @@
 #include <alpacacore/version.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -185,6 +186,12 @@
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 
+#include "fake_http_client.h"
+#endif
+#ifdef ALPACACORE_ENABLE_ALLSKY
+#include <alpacacore/vendor/allsky/allsky_observingconditions_driver.h>
+
+#include "allsky_tiny_jpeg.h"
 #include "fake_http_client.h"
 #endif
 #ifdef ALPACACORE_ENABLE_QHY
@@ -1454,6 +1461,10 @@ struct Tier2Host {
     // The parked case builds it on a FakeTaskClock and steps that clock until AtPark, so a driver timer in the Park
     // body is never waited out in real time (0005 rule 2); empty means the case waits for AtPark in real time.
     std::function<Hosted(alpacacore::util::TaskClock&)> connectable_on_clock = nullptr;
+    // Run on a connected row before the cases that read its measured state, for a driver that has no sensor value
+    // at Connect: it steps the row's fake until the device has measured (the allsky camera needs a frame 5 minutes
+    // older at night). Empty on every row whose Connect fetches its first values.
+    std::function<void(Hosted&)> after_connect = nullptr;
 };
 
 using Clock = std::chrono::steady_clock;
@@ -1468,8 +1479,8 @@ constexpr std::chrono::milliseconds kSerialBoardHold{150};  // Sky-Watcher seria
 constexpr std::chrono::milliseconds kFlatPanelHold{300};    // Gemini flat panel: handshake read timeout is 2 s
 constexpr std::chrono::milliseconds kQhyOpenHold{300};      // QHY: the SDK open_camera call, no reply timeout
 constexpr std::chrono::milliseconds kHold{300};  // generic hold for rows whose reply timeout is >= 1.5 s or has none
-constexpr std::chrono::milliseconds kUdpMountHold{150};  // Sky-Watcher UDP: response_timeout_ms is 250
-constexpr std::chrono::milliseconds kCfw3Hold{200};      // QHY CFW3: reply_timeout_ms is 300 (VRS reply held)
+constexpr std::chrono::milliseconds kUdpMountHold{150};   // Sky-Watcher UDP: response_timeout_ms is 250
+constexpr std::chrono::milliseconds kCfw3Hold{200};       // QHY CFW3: reply_timeout_ms is 300 (VRS reply held)
 constexpr std::chrono::milliseconds kDewHeaterHold{200};  // Celestron dew heater: the AUX exchange timeout is 500 ms
 // Upper bound on how long the connect() call itself may take (it must hand back without waiting for the
 // handshake). A constant of its own, never a hold length: it is not derived from, and must not equal, any hold.
@@ -1529,7 +1540,11 @@ Hosted connected(Hosted hosted) {
     return hosted;
 }
 
-Hosted connected_host(const Tier2Host& h) { return connected(h.connectable(false)); }
+Hosted connected_host(const Tier2Host& h) {
+    Hosted hosted = connected(h.connectable(false));
+    if (h.after_connect) h.after_connect(hosted);
+    return hosted;
+}
 
 // Case 1. Connect returns at once; Connecting reads true, then false; Connected reads true only
 // after. A connect that fails leaves Connected false and keeps the driver's reason.
@@ -3755,6 +3770,62 @@ Tier2Host tier2_host_openweather_observingconditions() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_ALLSKY
+// The camera's server over FakeHttpClient (recipe of test_allsky_observingconditions.cpp): Connect makes one HEAD,
+// whose delay is the hold; the failing leg refuses every connection. Each GET serves a new frame (a starless sky,
+// CloudCover 100). The driver runs on a FakeTaskClock at night: CloudCover has a value only from a frame 5 minutes
+// older on, so after_connect steps the poll 5 minutes and the DeviceState cases read a real member.
+struct AllskyTier2Fake {
+    std::shared_ptr<alpacacore::test::FakeHttpClient> http = std::make_shared<alpacacore::test::FakeHttpClient>();
+    alpacacore::test::FakeTaskClock clock;
+    std::atomic<int> frames{0};
+};
+
+Tier2Host tier2_host_allsky_observingconditions() {
+    Tier2Host h{"allsky_observingconditions",
+                "allsky",
+                "observingconditions",
+                "fake_http_client.h",
+                DeviceType::ObservingConditions,
+                "allsky_observingconditions",
+                {},
+                true,
+                {},
+                ""};
+    auto make = [](bool hold, bool refuse) {
+        auto fake = std::make_shared<AllskyTier2Fake>();
+        fake->http->set_responder([raw = fake.get()](const alpacacore::test::FakeHttpClient::Request& r) {
+            alpacacore::util::HttpResponse reply{200, "", "image/jpeg"};
+            if (r.method == "GET") reply.body = alpacacore::test::allsky_tiny_jpeg_numbered(raw->frames.fetch_add(1));
+            return reply;
+        });
+        if (hold) fake->http->set_delay(kHold);
+        if (refuse) fake->http->refuse_next(1000000);
+        alpacacore::vendor::allsky::AllskyCameraConfig config;
+        config.image_url = "http://allsky.invalid/image.jpg";
+        const auto night = std::chrono::system_clock::time_point(std::chrono::seconds(1795557600));
+        Hosted hosted;
+        hosted.driver = alpacacore::vendor::allsky::create_allsky_observingconditions(
+            0, config, fake->http->client(), fake->clock, [night] { return night; });
+        hosted.fake = fake;
+        return hosted;
+    };
+    h.connectable = [make](bool hold) { return make(hold, false); };
+    h.failing = [make]() { return make(false, true); };
+    h.after_connect = [](Hosted& hosted) {
+        auto& fake = *std::static_pointer_cast<AllskyTier2Fake>(hosted.fake);
+        auto& oc = dynamic_cast<alpacacore::ObservingConditionsDriver&>(*hosted.driver);
+        REQUIRE(fake.clock.wait_for_waiters(1, std::chrono::seconds(10)));  // the first frame is in
+        for (int minute = 0; minute < 5; ++minute) {
+            fake.clock.advance(std::chrono::minutes(1));
+            REQUIRE(fake.clock.wait_for_woken_settled(std::chrono::seconds(10)));
+        }
+        CHECK(oc.get_cloud_cover() == 100.0);
+    };
+    return h;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_GEMINI
 // FakeGeminiFocuser over a pty; its handshake delay is the hold knob that makes Connecting
 // deterministic (recipe of test_gemini_focuser.cpp).
@@ -4687,6 +4758,11 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
 #else
 #define CS2_OPENWEATHER(X)
 #endif
+#ifdef ALPACACORE_ENABLE_ALLSKY
+#define CS2_ALLSKY(X) X(allsky_observingconditions, PRB)
+#else
+#define CS2_ALLSKY(X)
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 #define CS2_DEEPSKYDAD(X) X(deepskydad_covercalibrator, PRB)
 #else
@@ -4751,6 +4827,7 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
     CS2_REMOTEALPACA(X) \
     CS2_WEEWX(X) \
     CS2_OPENWEATHER(X) \
+    CS2_ALLSKY(X) \
     CS2_DEEPSKYDAD(X) \
     CS2_GEMINI(X) \
     CS2_QHY(X) \
@@ -6306,6 +6383,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"conditions", {"AlpacaBridge"}},
         {"onstep", {"OnStep", "On-Step"}},
         {"openweather", {"OpenWeather"}},
+        {"allsky", {"Allsky"}},
         {"playerone", {"Player One"}},
         {"primalucelab", {"PrimaLuceLab"}},
         {"qhy", {"QHY"}},
@@ -6627,6 +6705,9 @@ TEST_CASE("Contract sweep tier 2 - hosts match kFakeConnectableRoster", "[contra
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
     CS2_ENABLED("openweather")
 #endif
+#ifdef ALPACACORE_ENABLE_ALLSKY
+    CS2_ENABLED("allsky")
+#endif
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
     CS2_ENABLED("deepskydad")
 #endif
@@ -6922,6 +7003,9 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 #endif
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
     CS_EXPECT_VENDOR("OPENWEATHER", "openweather");
+#endif
+#ifdef ALPACACORE_ENABLE_ALLSKY
+    CS_EXPECT_VENDOR("ALLSKY", "allsky");
 #endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
     CS_EXPECT_VENDOR("REMOTEALPACA", "remotealpaca");

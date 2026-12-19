@@ -58,6 +58,7 @@ The seed inputs are in `corpus/<name>/` beside them.
 | `fuzz_celestron_frame` | Celestron AUX frames and NexStar handset replies |
 | `fuzz_weewx_reply` | WeeWX JSON feed |
 | `fuzz_openweather_reply` | OpenWeather current-weather replies |
+| `fuzz_allsky_image` | Allsky camera JPEG frames (decode and star count) |
 
 On Linux arm64, use Clang with its libFuzzer and sanitizer runtimes installed.
 Build the targets and replay the checked-in inputs of one from the repository root.

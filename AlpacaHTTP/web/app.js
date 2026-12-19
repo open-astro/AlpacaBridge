@@ -3432,6 +3432,8 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('openweather-config').style.display = 'block';
     } else if (vendor === 'conditions') {
         document.getElementById('conditions-config').style.display = 'block';
+    } else if (vendor === 'allsky') {
+        document.getElementById('allsky-config').style.display = 'block';
     } else if (vendor === 'remotealpaca') {
         document.getElementById('remotealpaca-config').style.display = 'block';
         updateRemoteAlpacaConfigFields();

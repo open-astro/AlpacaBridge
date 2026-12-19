@@ -12,6 +12,7 @@
     {"path": "AlpacaCore/external/ZWO/CAA", "name": "zwo-caa-sdk", "version": "1.6.1", "source": "lib/armv8/libCAA.so.1.6.1", "sha256": "d2184569911c4cecc6fac55d000bb584642613f23b5188f3d1665c8ad1792181", "updates": {"provider": "json", "url": "https://www.zwoastro.com/wp-json/wp/v2/zwo_software?slug=product-sdk", "path": "0.acf.software_downloads", "match": {"software_download_title": "CAA SDK"}, "field": "software_version", "changelog_field": "software_update_log_url"}},
     {"path": "AlpacaCore/external/SVBONY", "name": "svbony-camera-sdk", "version": "1.13.4", "source": "readme.txt, newest changelog entry", "sha256": "4379f3e0b26a9a571f5072f56fca6106d6519627419fe6af11ded80da620340c", "updates": {"provider": "release-page", "url": "https://www.svbony.com/downloads/software-driver", "pattern": "(?i)linux[-_]SVBCameraSDK[-_]v(\\d+\\.\\d+\\.\\d+)"}},
     {"path": "AlpacaCore/external/libgpiod", "name": "libgpiod", "version": "2.3.2", "source": "libgpiod-2.3.2.tar.xz", "updates": {"provider": "release-page", "url": "https://mirrors.edge.kernel.org/pub/software/libs/libgpiod/", "pattern": "libgpiod-(\\d[\\d.]*\\d)\\.tar\\.xz", "changelog": "https://git.kernel.org/pub/scm/libs/libgpiod/libgpiod.git/tree/NEWS"}, "sha256": "dd767bb7f125059d5dbc21bed4abf704ea7c709f2bf43869593e5d4fecabfc25"},
+    {"path": "AlpacaCore/external/stb", "name": "stb-image", "version": "2.34", "source": "stb_image.h", "version_from": {"file": "stb_image.h", "pattern": "stb_image - v(\\d+)\\.(\\d+)"}, "updates": {"provider": "release-page", "url": "https://raw.githubusercontent.com/nothings/stb/master/stb_image.h", "pattern": "stb_image - v(\\d+\\.\\d+)"}, "sha256": "8eb591abc245830631944553c3855a7d25bf28c0bdeb91c812b94424972213ad"},
     {"path": "AlpacaCore/external/libgphoto2", "name": "libgphoto2", "version": "2.5.34", "source": "libgphoto2-2.5.34.tar.xz", "updates": {"provider": "release-page", "url": "https://github.com/gphoto/libgphoto2/tags", "pattern": "releases/tag/v(\\d+\\.\\d+\\.\\d+)\"", "changelog": "https://github.com/gphoto/libgphoto2/blob/master/NEWS"}, "sha256": "14e184af8d0fd0e6b72128f28344fad0ba22c13b27b8a391ca08ea7dade02cf1"}
   ],
   "doc_only": [
@@ -87,6 +88,7 @@
     "touptek": {"tracked": ["toupcam-sdk"]},
     "wandererastro": {"tracked": ["wanderer-cover-v4-protocol", "wanderer-rotator-mini-protocol", "wanderer-box-pro-v3-protocol", "indi-wanderer-rotator-mini", "indi-wandererbox-pro-v3", "indi-wanderer-snowflake"]},
     "weewx": {"no_upstream": "reads a JSON feed (current.json) the user configures in their own WeeWX install; no upstream format is vendored or referenced"},
+    "allsky": {"tracked": ["stb-image"]},
     "openweather": {"no_upstream": "reads OpenWeather's public Current Weather API (data/2.5/weather, units metric); no SDK or upstream source is vendored or referenced"},
     "conditions": {"no_upstream": "applies safety rules to ObservingConditions devices registered on the same bridge, through AlpacaCore's own driver interface; no device, SDK, protocol or upstream source of its own"},
     "zwo": {"tracked": ["zwo-asi-camera-sdk", "zwo-eaf-sdk", "zwo-efw-sdk", "zwo-caa-sdk", "indi-zwo-am5", "libgpiod"]}
