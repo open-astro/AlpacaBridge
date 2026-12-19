@@ -630,7 +630,7 @@ TEST_CASE("Sky-Watcher telescope - a synchronous goto from home leaves AtHome fa
         code = alpacacore::test::worker_code_of([&] { rig.driver->slew_to_coordinates(ra, 35.0); });
         landed = true;
     });
-    alpacacore::test::wait_for_caller(rig.clock, slewing.get_id(), [&] { return landed.load(); });
+    CHECK(alpacacore::test::wait_for_caller(rig.clock, slewing.get_id(), [&] { return landed.load(); }));
     const bool done =
         alpacacore::test::step_until(rig.clock, [&] { return landed.load(); }, {.limit = std::chrono::seconds(120)});
     alpacacore::test::join_or_abort(slewing, [&] { return landed.load(); }, rig.clock, 250ms);

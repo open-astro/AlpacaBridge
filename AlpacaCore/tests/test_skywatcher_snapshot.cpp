@@ -354,7 +354,7 @@ TEST_CASE("SkyWatcher snapshot - asynchronous initiators make no position read",
     // No poll runs after the connect's first one: the clock never moves.
     REQUIRE(clock.wait_for_waiters(1, kRendezvous));
     // The slew bodies never run, so only each initiator's own traffic counts.
-    sw::set_slew_spawn_for_testing(*driver, [](std::function<void()>) { return std::thread([] {}); });
+    sw::set_slew_spawn_for_testing(*driver, [&clock](std::function<void()>) { return clock.spawn_without_body(); });
 
     const auto position_reads = [&](const std::function<void()>& initiator) {
         const int before = mount.frames_seen('j');

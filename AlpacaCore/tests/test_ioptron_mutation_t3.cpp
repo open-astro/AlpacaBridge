@@ -1063,7 +1063,8 @@ struct SyncRig {
         io::set_motion_bound_watchdog_spawn_for_testing(*driver, [](std::function<void()>) -> std::thread {
             throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
         });
-        io::set_move_axis_cap_spawn_for_testing(*driver, [](std::function<void()>) { return std::thread([] {}); });
+        io::set_move_axis_cap_spawn_for_testing(*driver,
+                                                [this](std::function<void()>) { return clock.spawn_without_body(); });
     }
     void set_host(std::chrono::system_clock::time_point utc) {
         host_s.store(std::chrono::duration_cast<std::chrono::seconds>(utc.time_since_epoch()).count());

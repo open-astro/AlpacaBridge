@@ -326,3 +326,25 @@ TEST_CASE("Celestron CGX goto safety - DestinationSideOfPier predicts the side a
         CHECK(lands_as_predicted(rig.ra_at_hour_angle(-1.0), true) == 1);
     }
 }
+
+// #3784: a plain thread in the poll's slot is a body the clock waits for and that never comes, so the held poll must
+// find the fake clock whatever type the case passes it as.
+TEST_CASE("Celestron CGX held state poll - a FakeTaskClock passed as TaskClock& stays quiet",
+          "[celestron][cgx][telescope][task-clock]") {
+    alpacacore::test::FakeCelestronCgxMount mount;
+    alpacacore::test::FakeTaskClock clock;
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+    alpacacore::test::CgxClockCleanup cleanup{driver, clock};
+    REQUIRE(mount.ok());
+    cgx::CelestronCgxConnectionInfo info;
+    info.port_path = mount.slave_path();
+    alpacacore::util::TaskClock& base = clock;
+    const auto now = [] { return std::chrono::system_clock::time_point{std::chrono::seconds(1800000000)}; };
+    driver = alpacacore::test::create_cgx_telescope_poll_held(0, info, base, now);
+    driver->set_connected(true);
+
+    std::thread sleeper([&] { clock.sleep_for(1s); });
+    CHECK(clock.wait_for_quiescent(2s));
+    clock.advance(1s);
+    sleeper.join();
+}

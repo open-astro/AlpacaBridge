@@ -256,7 +256,7 @@ TEST_CASE("SkyWatcher sync slew - a goto deadline stop the board ignores raises 
         }
         done.store(true);
     });
-    alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); });
+    CHECK(alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); }));
     const bool dispatched =
         run_clock_until(clock, [&] { return mount.frames_seen('J') >= 2; }, std::chrono::milliseconds(10000));
     // Dec stalls, running in goto mode without moving, and the board ignores every ":L" on it.

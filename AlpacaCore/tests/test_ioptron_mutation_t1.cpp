@@ -155,8 +155,9 @@ void goto_and_wait_landed(TelescopeDriver& driver, FakeIoptronMount& mount, doub
 }
 
 // A thread for each MoveAxis cap slot that never runs the cap body, so a case may hold a jog on the task clock.
-void idle_move_axis_caps(TelescopeDriver& driver) {
-    io::set_move_axis_cap_spawn_for_testing(driver, [](std::function<void()>) { return std::thread([] {}); });
+void idle_move_axis_caps(TelescopeDriver& driver, FakeTaskClock& clock) {
+    io::set_move_axis_cap_spawn_for_testing(driver,
+                                            [&clock](std::function<void()>) { return clock.spawn_without_body(); });
 }
 
 // The state poll thread of the latest Connect, from the poll's spawn seam: wait_for_waiters() counts every task parked
@@ -303,7 +304,7 @@ TEST_CASE("iOptron telescope - MoveAxis sends the arrow speed of the jog rate an
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     FakeTaskClock clock;
     auto driver = connected_driver(mount, clock);
-    idle_move_axis_caps(*driver);
+    idle_move_axis_caps(*driver, clock);
     const auto rates = driver->get_axis_rate_ranges(0);
     REQUIRE(rates.size() >= 2);
     driver->move_axis(0, rates[1].first);
@@ -319,7 +320,7 @@ TEST_CASE("iOptron telescope - stopping a Dec MoveAxis sends :qD# and ends Slewi
     FakeIoptronMount mount("0025", /*landing_ra_error_arcsec=*/0.0);
     FakeTaskClock clock;
     auto driver = connected_driver(mount, clock);
-    idle_move_axis_caps(*driver);
+    idle_move_axis_caps(*driver, clock);
     driver->move_axis(1, driver->get_axis_rate_range(1).first);
     REQUIRE(driver->get_slewing());
     REQUIRE(mount.count(":qD#") == 0);
@@ -417,7 +418,7 @@ TEST_CASE("iOptron telescope - each MoveAxis session restores the Tracking it fo
     mount.set_system_status(1);
     FakeTaskClock clock;
     auto driver = connected_driver(mount, clock);
-    idle_move_axis_caps(*driver);
+    idle_move_axis_caps(*driver, clock);
     age_past_connect_grace(clock);
     const double rate = driver->get_axis_rate_range(0).first;
 
@@ -444,7 +445,7 @@ TEST_CASE("iOptron telescope - a jog after AbortSlew takes the Tracking state an
     mount.set_system_status(1);
     FakeTaskClock clock;
     auto driver = connected_driver(mount, clock);
-    idle_move_axis_caps(*driver);
+    idle_move_axis_caps(*driver, clock);
     age_past_connect_grace(clock);
     const double rate = driver->get_axis_rate_range(0).first;
 
@@ -470,7 +471,7 @@ TEST_CASE("iOptron telescope - a jog after a failed Tracking restore keeps the s
     mount.set_system_status(1);
     FakeTaskClock clock;
     auto driver = connected_driver(mount, clock);
-    idle_move_axis_caps(*driver);
+    idle_move_axis_caps(*driver, clock);
     age_past_connect_grace(clock);
     const double rate = driver->get_axis_rate_range(0).first;
 
@@ -510,7 +511,7 @@ TEST_CASE("iOptron telescope - a jog after a Connect over a lost link takes the 
     mount.set_system_status(1);
     FakeTaskClock clock;
     auto driver = connected_driver(mount, clock);
-    idle_move_axis_caps(*driver);
+    idle_move_axis_caps(*driver, clock);
     const double rate = driver->get_axis_rate_range(0).first;
 
     driver->move_axis(0, rate);  // tracking on
@@ -618,7 +619,7 @@ TEST_CASE("iOptron telescope - the stop check of a relink stop starts as the Con
     mount.set_system_status(1);
     FakeTaskClock clock;
     auto driver = connected_driver(mount, clock);
-    idle_move_axis_caps(*driver);
+    idle_move_axis_caps(*driver, clock);
     std::atomic<int> checks{0};
     io::set_stop_verify_spawn_for_testing(*driver, [&](std::function<void()> body) {
         ++checks;

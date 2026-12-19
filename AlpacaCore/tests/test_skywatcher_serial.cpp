@@ -1854,22 +1854,15 @@ struct DutyRig {
     DutyRig(const DutyRig&) = delete;
     DutyRig& operator=(const DutyRig&) = delete;
 
-    // One status-poll period of virtual time, then what it woke parks again.
-    void tick() {
-        clock.advance(std::chrono::milliseconds(100));
-        static_cast<void>(clock.wait_for_woken_settled(std::chrono::milliseconds(2000)));
-    }
-    // Ticks until pred() holds; false once `budget` of virtual time has passed.
+    // step_until() in status-poll periods; false once `budget` of virtual time has passed.
     bool tick_until(const std::function<bool()>& pred, std::chrono::milliseconds budget) {
-        for (auto spent = std::chrono::milliseconds(0); spent < budget; spent += std::chrono::milliseconds(100)) {
-            if (pred()) return true;
-            tick();
-        }
-        return pred();
+        return alpacacore::test::step_until(clock, pred, {.step = std::chrono::milliseconds(100), .limit = budget});
     }
     // `d` of virtual time, the stretch the case asserts the driver sent nothing in.
     void tick_for(std::chrono::milliseconds d) {
+        const auto start = clock.now();
         static_cast<void>(tick_until([] { return false; }, d));
+        REQUIRE(clock.now() - start >= d);  // step_until() gives up early when the clock does not go quiet
     }
     void mute(bool on) {
         // Quiet only while nothing can answer: on after the mute, off before the board answers again.

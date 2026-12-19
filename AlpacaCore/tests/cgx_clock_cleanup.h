@@ -46,8 +46,12 @@ inline void hold_cgx_state_poll(TelescopeDriver& driver, FakeTaskClock* clock) {
 template <typename... Args>
 std::unique_ptr<TelescopeDriver> create_cgx_telescope_poll_held(Args&&... args) {
     FakeTaskClock* clock = nullptr;  // null for a driver on the real clock
+    // Also a fake passed as its base: a plain thread in the poll's slot keeps wait_for_quiescent() false (#3784).
     const auto pick = [&clock](auto& arg) {
-        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(arg)>, FakeTaskClock>) clock = &arg;
+        if constexpr (std::is_base_of_v<util::TaskClock, std::remove_cvref_t<decltype(arg)>> &&
+                      !std::is_const_v<std::remove_reference_t<decltype(arg)>>) {
+            if (auto* fake = dynamic_cast<FakeTaskClock*>(&arg)) clock = fake;
+        }
     };
     (pick(args), ...);
     auto driver = vendor::celestron::create_celestron_cgx_telescope(std::forward<Args>(args)...);

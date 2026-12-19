@@ -656,7 +656,7 @@ TEST_CASE("Celestron sync slew - uncontended slew returns and runs the tracking 
         }
         done.store(true);
     });
-    alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); });
+    CHECK(alpacacore::test::wait_for_caller(clock, slewer.get_id(), [&] { return done.load(); }));
     const bool finished = advance_until(clock, [&] { return done.load(); });
     if (!finished &&
         !clock.drain_until([&] { return done.load(); }, std::chrono::seconds(1), std::chrono::seconds(10))) {

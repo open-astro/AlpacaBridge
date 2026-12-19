@@ -57,6 +57,7 @@ using alpacacore::DeviceType;
 
 namespace {
 
+using alpacacore::test::async_on_clock;
 using alpacacore::test::error_code_of;
 using alpacacore::test::require_alpaca_error;
 
@@ -228,7 +229,7 @@ struct ClockedBisque {
 // position read after the slew end is checked again kStillSampleSpacing later, a sleep on the task clock, so the
 // clock has to move for the call to return.
 void slew_to_coordinates_landing(ClockedBisque& rig, double ra, double dec) {
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(ra, dec); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(ra, dec); });
     REQUIRE(advance_until(rig.clock, [&] { return ready(slewed); }));
     REQUIRE_NOTHROW(slewed.get());
 }
@@ -454,7 +455,7 @@ TEST_CASE("Bisque Telescope Driver - State machine", "[bisque][telescope][unit]"
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
 
     rig.mount.park_polls_needed = 1;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     REQUIRE(advance_until(rig.clock, [&] { return ready(parked) && rig.driver->get_at_park(); }));
     REQUIRE_NOTHROW(parked.get());
     CHECK(rig.mount.park_commands.load() == 1);
@@ -1488,7 +1489,7 @@ TEST_CASE("Bisque AtHome - a synchronous slew clears it (#2461)", "[bisque][tele
     ClockedBisque rig;
     home(rig);
     rig.mount.slew_polls_needed = 1;
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
     CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
     REQUIRE_NOTHROW(slewed.get());
     CHECK_FALSE(rig.driver->get_at_home());
@@ -1597,7 +1598,7 @@ TEST_CASE("Bisque AtHome - Park clears it (#2461)", "[bisque][telescope][findhom
     ClockedBisque rig;
     home(rig);
     rig.mount.park_polls_needed = 1;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     CHECK(advance_until(rig.clock, [&] { return ready(parked) && rig.driver->get_at_park(); }));
     REQUIRE_NOTHROW(parked.get());
     CHECK_FALSE(rig.driver->get_at_home());
@@ -1859,7 +1860,7 @@ TEST_CASE("Bisque sync slew - a transient poll failure is tolerated and a persis
     // One failure, then success: one 1 s poll sleep, then the landing gate's 500 ms sleep (#2410), which the
     // helper's 1 s step wakes.
     const auto start = clock.now();
-    auto first = std::async(std::launch::async, [&] { driver->slew_to_coordinates(5.5, 20.0); });
+    auto first = async_on_clock(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); });
     CHECK(advance_until(clock, [&] { return ready(first); }));
     CHECK_NOTHROW(first.get());
     CHECK(polls->load() == 3);  // the failure, the completion, and the one asked with the landing's second read
@@ -1870,7 +1871,7 @@ TEST_CASE("Bisque sync slew - a transient poll failure is tolerated and a persis
     fail_polls->store(-1);
     polls->store(0);
     const auto second_start = clock.now();
-    auto second = std::async(std::launch::async, [&] { driver->slew_to_coordinates(5.5, 20.0); });
+    auto second = async_on_clock(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); });
     CHECK(advance_until(clock, [&] { return ready(second); }));
     try {
         second.get();
@@ -1892,7 +1893,7 @@ TEST_CASE("Bisque park - the poll sleeps on the task clock and completes without
           "[bisque][telescope][taskclock]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 2;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     CHECK(advance_until(rig.clock, [&] { return ready(parked) && rig.driver->get_at_park(); }));
     REQUIRE_NOTHROW(parked.get());
     // Two polls that said "not yet" (one 1 s sleep each), then the third.
@@ -1904,7 +1905,7 @@ TEST_CASE("Bisque park - a park that never completes times out after 300 virtual
           "[bisque][telescope][taskclock]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     CHECK(advance_until(rig.clock, [&] { return ready(parked) && motion_failed(*rig.driver); }));
     REQUIRE_NOTHROW(parked.get());
     // #2809: AtPark raises the kept timeout instead of reading false.
@@ -1950,7 +1951,7 @@ TEST_CASE("Bisque Park - returns at once and Slewing reads true until AtPark (#2
           "[bisque][telescope][taskclock][park]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 2;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     // No clock advance: an asynchronous Park returns without its IsParked poll.
     CHECK(parked.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     CHECK(rig.driver->get_slewing());
@@ -1979,7 +1980,7 @@ TEST_CASE("Bisque Park - a failed Park keeps its error in AtPark, AtHome and Sle
           "[bisque][telescope][taskclock][park]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;  // never parks: the poll times out after 300 s (#2824)
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     CHECK(parked.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
     const auto kept = [&] {
         try {
@@ -2088,7 +2089,7 @@ TEST_CASE(
 TEST_CASE("Bisque sync slew - the poll sleep and completion run on the task clock", "[bisque][telescope][taskclock]") {
     ClockedBisque rig;
     rig.mount.slew_polls_needed = 3;
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
     CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
     CHECK_NOTHROW(slewed.get());
     CHECK(rig.mount.slew_polls.load() == 4);
@@ -2101,7 +2102,7 @@ TEST_CASE("Bisque sync slew - a slew that never completes times out after 120 vi
           "[bisque][telescope][taskclock][goto-safety]") {
     ClockedBisque rig;
     rig.mount.slew_polls_needed = 100000;
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
     CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
     try {
         slewed.get();
@@ -2542,7 +2543,7 @@ TEST_CASE("Bisque slew - a park in progress refuses both slew forms and sends no
           "[bisque][telescope][taskclock][park-race]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     // A failing check must not leave the park poll running: its future would wait for it.
     const struct FinishPark {
         ClockedBisque& rig;
@@ -2576,7 +2577,7 @@ TEST_CASE("Bisque park - AbortSlew during the park poll returns at once and a sl
           "[bisque][telescope][taskclock][park-race]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     // A failing check must not leave the park poll running: its future would wait for it.
     const struct FinishPark {
         ClockedBisque& rig;
@@ -2624,7 +2625,7 @@ TEST_CASE("Bisque AbortSlew - during a Park in flight it still sends Abort and c
           "[bisque][telescope][taskclock][park-race]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     // A failing check must not leave the park poll running: its future would wait for it.
     const struct FinishPark {
         ClockedBisque& rig;
@@ -2704,7 +2705,7 @@ TEST_CASE("Bisque park - Unpark during the park poll allows a slew again (#1838)
           "[bisque][telescope][taskclock][park-race]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     const struct FinishPark {
         ClockedBisque& rig;
         std::future<void>& parked;
@@ -2905,7 +2906,7 @@ TEST_CASE("Bisque sync slew - a 120 s deadline stop whose position still moves i
     ClockedBisque rig;
     rig.mount.slew_polls_needed = 100000;
     rig.mount.drift_ra_step_hours = 0.01;
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
     CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
     require_alpaca_error([&] { slewed.get(); }, alpacacore::AlpacaError::DriverException);
     rig.settle_slew_stop();
@@ -3421,7 +3422,7 @@ TEST_CASE("Bisque sync slew - an AbortSlew whose stop failed as the slew complet
         }
         rig.mount.fail_abort = false;
     });
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
     CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
     alpacacore::vendor::bisque::set_slew_complete_hook_for_testing(*rig.driver, nullptr);
     require_alpaca_error([&] { slewed.get(); }, alpacacore::AlpacaError::DriverException);
@@ -3687,7 +3688,7 @@ TEST_CASE("Bisque motion safety - a stop that fails is named in the failure, and
     ClockedBisque rig;
     rig.mount.slew_polls_needed = 100000;
     rig.mount.ignore_aborts = 100;
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
     CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
     try {
         slewed.get();
@@ -4041,7 +4042,7 @@ TEST_CASE("Bisque motion safety - a stop whose session ended meanwhile writes no
     }
     SECTION("the synchronous deadline") {
         ReconnectDuringStop reconnect(rig);
-        auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
+        auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
         CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
         try {
             slewed.get();
@@ -4122,7 +4123,7 @@ TEST_CASE("Bisque park - a park that times out at 300 s gets a verified Abort(),
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
     rig.mount.abort_ends_park = true;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     CHECK(advance_until(rig.clock, [&] { return ready(parked) && rig.mount.abort_commands.load() > 0; }));
     // The verified stop polls every 250 ms: steps that size let it see two still reads within its first round.
     CHECK(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, std::chrono::milliseconds(250)));
@@ -4158,7 +4159,7 @@ TEST_CASE("Bisque park - a timed-out park whose stop failed is stopped again 10 
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
     rig.mount.ignore_aborts = 100;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     CHECK(advance_until(rig.clock, [&] { return ready(parked) && motion_failed(*rig.driver); }));
     REQUIRE_NOTHROW(parked.get());
     CHECK(rig.mount.abort_commands.load() == 3);
@@ -4175,7 +4176,7 @@ TEST_CASE("Bisque sync slew - a timed-out slew whose stop failed is stopped agai
     ClockedBisque rig;
     rig.mount.slew_polls_needed = 100000;
     rig.mount.ignore_aborts = 100;
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(5.5, 20.0); });
     CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
     require_alpaca_error([&] { slewed.get(); }, alpacacore::AlpacaError::DriverException);
     rig.settle_slew_stop();  // #2699: the stop and its retry run on the slew stop's slot
@@ -4212,7 +4213,7 @@ TEST_CASE("Bisque slew - an unconfirmed slew whose stop failed is stopped again 
 TEST_CASE("Bisque sync slew - a slew that comes to rest far from its target fails, and Slewing raises it",
           "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;  // the fake stays at RA 5.5 h, Dec 20 deg
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(6.0, 21.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(6.0, 21.0); });
     CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
     try {
         slewed.get();
@@ -4224,7 +4225,7 @@ TEST_CASE("Bisque sync slew - a slew that comes to rest far from its target fail
     CHECK(contains(slewing_failure(*rig.driver), "came to rest"));
 
     rig.mount.land_on_target = true;
-    auto landed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(6.0, 21.0); });
+    auto landed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(6.0, 21.0); });
     CHECK(advance_until(rig.clock, [&] { return ready(landed); }));
     CHECK_NOTHROW(landed.get());
     CHECK_FALSE(rig.driver->get_slewing());
@@ -4434,7 +4435,7 @@ TEST_CASE("Bisque park - a Park whose poll outlives an AbortSlew sends no Abort(
           "[bisque][telescope][goto-safety][taskclock]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;  // the fake keeps parking after the Abort()
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     REQUIRE(advance_until(rig.clock, [&] { return rig.mount.park_polls.load() >= 1; }, 5));
     REQUIRE_NOTHROW(rig.driver->abort_slew());
     REQUIRE(rig.mount.abort_commands.load() == 1);
@@ -4468,7 +4469,7 @@ TEST_CASE("Bisque sync slew - a slew whose stop failed is not landing-checked wh
     ClockedBisque rig;  // the fake stays at RA 5.5 h, Dec 20 deg
     rig.mount.slew_polls_needed = 100000;
     rig.mount.ignore_aborts = 3;  // the timeout's three Abort() rounds are all ignored
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(6.0, 21.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(6.0, 21.0); });
     CHECK(advance_until(rig.clock, [&] { return ready(slewed); }));
     require_alpaca_error([&] { slewed.get(); }, alpacacore::AlpacaError::DriverException);
     rig.settle_slew_stop();     // #2699: the stop runs on its own slot
@@ -4508,7 +4509,7 @@ namespace {
 // report parked and the clock is stepped until the old Park returns.
 void park_cancel_then_mount_parks(ClockedBisque& rig, const std::function<void()>& cancel) {
     rig.mount.park_polls_needed = 100000;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     const struct FinishPark {
         ClockedBisque& rig;
         std::future<void>& parked;
@@ -4564,7 +4565,7 @@ TEST_CASE("Bisque park - a park poll retired with a lost link leaves the next se
           "[bisque][telescope][taskclock][park-race]") {
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     const struct FinishPark {
         ClockedBisque& rig;
         std::future<void>& parked;
@@ -4663,7 +4664,7 @@ TEST_CASE("Bisque motion owner - PulseGuide during a slew, a Park or a FindHome 
         REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));  // the wait loop sleeps between its polls
     } else if (leg == 2) {
         rig.mount.park_polls_needed = 100000;
-        motion = std::async(std::launch::async, [&] { rig.driver->park(); });
+        motion = async_on_clock(rig.clock, [&] { rig.driver->park(); });
         REQUIRE(advance_until(rig.clock, [&] { return rig.mount.park_polls.load() >= 1; }, 5));
     } else {
         rig.mount.find_home_ms = 1000000;  // homing until the case ends it
@@ -4989,7 +4990,7 @@ TEST_CASE("Bisque SlewToTarget slews to the stored target and returns once it la
     rig.mount.land_on_target = true;
     rig.driver->set_target_right_ascension(6.0);
     rig.driver->set_target_declination(21.0);
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_target(); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_target(); });
     REQUIRE(advance_until(rig.clock, [&] { return ready(slewed); }));
     REQUIRE_NOTHROW(slewed.get());
     CHECK_FALSE(rig.driver->get_slewing());
@@ -5393,7 +5394,7 @@ TEST_CASE("Bisque Telescope Driver - a failed position read after the slew end l
         }
         return reply;
     });
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(6.0, 25.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(6.0, 25.0); });
     REQUIRE(advance_until(rig.clock, [&] { return ready(slewed); }, 400, std::chrono::milliseconds(500)));
     REQUIRE_NOTHROW(slewed.get());
     rig.set_edit(nullptr);
@@ -5463,7 +5464,7 @@ TEST_CASE("Bisque Telescope Driver - a SlewToCoordinates whose polls keep failin
           "[bisque][telescope][unit][slew][taskclock]") {
     ClockedBisque rig;
     rig.mount.fail_slew_polls = 3;
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(6.0, 25.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(6.0, 25.0); });
     REQUIRE(advance_until(rig.clock, [&] { return ready(slewed); }));
     std::string message;
     CHECK(error_code_of([&] { slewed.get(); }, &message) == alpacacore::AlpacaError::DriverException);
@@ -5788,7 +5789,7 @@ TEST_CASE("Bisque SlewToCoordinates counts plain and non-standard poll failures 
         }
         throw std::runtime_error("plain IsSlewComplete failure");
     });
-    auto slewed = std::async(std::launch::async, [&] { rig.driver->slew_to_coordinates(6.0, 21.0); });
+    auto slewed = async_on_clock(rig.clock, [&] { rig.driver->slew_to_coordinates(6.0, 21.0); });
     REQUIRE(advance_until(rig.clock, [&] { return ready(slewed); }));
     try {
         slewed.get();
@@ -6467,7 +6468,7 @@ TEST_CASE("Bisque Telescope Driver - a slew is accepted after a Park timed out a
     ClockedBisque rig;
     rig.mount.park_polls_needed = 100000;
     rig.mount.abort_ends_park = true;
-    auto parked = std::async(std::launch::async, [&] { rig.driver->park(); });
+    auto parked = async_on_clock(rig.clock, [&] { rig.driver->park(); });
     CHECK(advance_until(rig.clock, [&] { return ready(parked) && rig.mount.abort_commands.load() > 0; }));
     CHECK(advance_until(rig.clock, [&] { return motion_failed(*rig.driver); }, 40, std::chrono::milliseconds(250)));
     REQUIRE_NOTHROW(parked.get());
