@@ -25,10 +25,13 @@ cannot be compared because the base is unavailable. --mode report writes finding
 reported when its missed non-exception branches grew (gcov `throw` branches never count). Branches are
 matched by their line's hash and their index on that line. A new file is not reported, and a base without
 per-branch data (none, or a stable counts-only summary) is a note in report mode and a failure in fail mode.
+CI gives --pr-branches: the PR's report collected before the [stress] cases, whose branches depend on thread
+timing (#3371). The branch comparison then reads only that file and the base artifact's file of the same name.
 
 Usage:
     coverage_ratchet.py --pr PR.json --base BASE.json [--only REGEX] [--mode report|fail]
-    coverage_ratchet.py --pr PR.json --find-base SHA --repo OWNER/NAME [--mode report|fail] [--branch-mode report|fail]
+    coverage_ratchet.py --pr PR.json --find-base SHA --repo OWNER/NAME [--mode report|fail]
+                         [--branch-mode report|fail [--pr-branches PR-BRANCHES.json]]
     coverage_ratchet.py --pr PR.json --require-full
     coverage_ratchet.py --self-test
 """
@@ -44,6 +47,7 @@ MAX_WALK = 20
 WORKFLOW = "ci.yml"
 ARTIFACT = "coverage"
 ARTIFACT_FILE = "combined-raw.json"
+BRANCHES_FILE = "combined-branches-raw.json"
 MAX_LINES_LISTED = 15
 WORDS = {
     "line": {"title": "Coverage ratchet", "unit": "lines", "lost": "no longer run: lines",
@@ -250,22 +254,31 @@ def read_base_artifact(directory):
     return summary_doc
 
 
+def read_base_branches(directory):
+    """The base report without the [stress] cases, or None: artifacts from before #3371 have no such file."""
+    path = os.path.join(directory, BRANCHES_FILE)
+    if not os.path.isfile(path):
+        return None
+    with open(path) as fh:
+        return json.load(fh)
+
+
 def fetch_base(repo, sha):
-    """(label, parsed base report), or (reason, None) when no ancestor has an artifact."""
+    """(label, base report, base branch report), or (reason, None, None) when no ancestor has an artifact."""
     shas = first_parents(sha, MAX_WALK + 1)
     found = pick_base(shas, lambda s: coverage_run(repo, s))
     if found is None:
-        return ("no %s artifact on the %d first-parent commits from %s" % (ARTIFACT, len(shas), sha[:12]), None)
+        return ("no %s artifact on the %d first-parent commits from %s" % (ARTIFACT, len(shas), sha[:12]), None, None)
     base_sha, run = found
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["gh", "run", "download", str(run), "--repo", repo, "-n", ARTIFACT, "-D", tmp],
                        check=True, capture_output=True)
-        doc = read_base_artifact(tmp)
+        doc, branches = read_base_artifact(tmp), read_base_branches(tmp)
     steps = shas.index(base_sha)
     label = "`%s` (push run %d%s)" % (
         base_sha[:12], run,
         "" if steps == 0 else ", %d first-parent commit%s before the base" % (steps, "" if steps == 1 else "s"))
-    return label, doc
+    return label, doc, branches
 
 
 # --- driver ------------------------------------------------------------------
@@ -474,6 +487,10 @@ def self_test():
         with open(os.path.join(directory, ARTIFACT_FILE), "w") as fh:
             json.dump(base, fh)
         check("an available per-line artifact takes precedence", read_base_artifact(directory) == base)
+        check("an artifact without a branch report has no branch base", read_base_branches(directory) is None)
+        with open(os.path.join(directory, BRANCHES_FILE), "w") as fh:
+            json.dump(dropped, fh)
+        check("the branch report is read from its own file", read_base_branches(directory) == dropped)
 
     # The workflow asks for a successful push at the base SHA. A main-only query would exclude stable pushes.
     from unittest import mock
@@ -564,6 +581,22 @@ def self_test():
               and "No file lost line coverage." in out.getvalue()
               and "## Branch coverage ratchet (report mode)" in out.getvalue())
 
+        def with_branches(base_branches):
+            """CI's call: the line reports lost a branch, the PR's branch report did not."""
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), contextlib.redirect_stdout(out), \
+                    mock.patch(__name__ + ".fetch_base", return_value=("base", br_base, base_branches)):
+                status = main(["--pr", paths["pr"], "--pr-branches", paths["base"], "--find-base", "HEAD",
+                               "--repo", "owner/repo", "--branch-mode", "fail"])
+            return status, out.getvalue()
+
+        status, text = with_branches(br_base)
+        check("--pr-branches replaces the line report in the branch ratchet",
+              status == 0 and "No file lost branch coverage." in text)
+        status, text = with_branches(None)
+        check("a base without a branch report is not replaced by its line report",
+              status == 1 and "No per-branch base" in text)
+
     try:
         load({"nope": []})
         check("a document without files is refused", False)
@@ -588,6 +621,8 @@ def main(argv):
     p.add_argument("--mode", choices=("report", "fail"), default="fail")
     p.add_argument("--branch-mode", choices=("report", "fail"),
                    help="also compare missed non-exception branches per file, in this mode")
+    p.add_argument("--pr-branches", metavar="FILE",
+                   help="the PR's report without the [stress] cases, for --branch-mode with --find-base")
     args = p.parse_args(argv)
     if args.self_test:
         return self_test()
@@ -595,6 +630,8 @@ def main(argv):
         p.error("give --pr and exactly one of --base, --find-base or --require-full")
     if args.require_full and (args.only or args.mode == "report"):
         p.error("--require-full always enforces the threshold across all files")
+    if args.pr_branches and not (args.branch_mode and args.find_base):
+        p.error("--pr-branches needs --branch-mode and --find-base")
     with open(args.pr) as fh:
         pr_doc = json.load(fh)
     if args.require_full:
@@ -602,17 +639,20 @@ def main(argv):
     if args.base:
         with open(args.base) as fh:
             base_doc = json.load(fh)
-        label = "`%s`" % args.base
+        label, base_branches = "`%s`" % args.base, None
     else:
         if not args.repo:
             p.error("--find-base needs --repo or GITHUB_REPOSITORY")
         try:
-            label, base_doc = fetch_base(args.repo, args.find_base)
+            label, base_doc, base_branches = fetch_base(args.repo, args.find_base)
         except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
-            label, base_doc = "base lookup failed: %s" % e, None
+            label, base_doc, base_branches = "base lookup failed: %s" % e, None, None
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     status = run(pr_doc, base_doc, label, args.mode, args.only, summary_path=summary_path)
     if args.branch_mode:
+        if args.pr_branches:
+            with open(args.pr_branches) as fh:
+                pr_doc, base_doc = json.load(fh), base_branches
         status = max(status, run_branches(pr_doc, base_doc, label, args.branch_mode, args.only,
                                           summary_path=summary_path))
     return status

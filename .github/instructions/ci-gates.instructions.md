@@ -123,6 +123,10 @@ author must do. Read the docstring before changing a gate.
   with gcovr `--exclude-throw-branches`, and the script also drops `throw` branches from older base reports. A new
   file is not reported, because branch coverage has no fixed target. `COVERAGE_BRANCH_RATCHET_MODE` stays `report`
   until branch coverage stops switching between runs of the same source.
+  The branch ratchet leaves out the `[stress]` cases, because the branches they take depend on thread timing (#3371): each
+  shard runs them last (`BEFORE_STRESS_CMD` in `run_all_tests.sh`) and collects `branches-N.json` before them, and the
+  ratchet compares the merged `combined-branches-raw.json` files. A branch that only a `[stress]` case takes is therefore
+  not protected. Line coverage still counts every case.
   Check locally first with `scripts/coverage.sh`
   (see [Testing](testing.instructions.md#measure-line-coverage-before-pushing)). Pre-flight runs only
   `--self-test`: a coverage build of the whole suite takes far longer than the quick set's minute.
