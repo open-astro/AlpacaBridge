@@ -1371,6 +1371,30 @@ jobs:
         # CHANGELOG.md; a malformed fragment would break the release step.
         run: python3 scripts/changelog_fragments.py --self-test && python3 scripts/changelog_fragments.py --check
 
+      - name: Docs drift - Require a changelog fragment on the PR
+        # The exemptions are listed under "Changelog fragments" in
+        # packaging-release.instructions.md (#3438): Dependabot, a release PR
+        # and a merge down, the last decided by scripts/merge_down.py. The head
+        # name is untrusted text: env only.
+        if: >-
+          ${{ !cancelled() && github.event_name == 'pull_request'
+          && github.event.pull_request.user.login != 'dependabot[bot]' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$SAME_REPO" == true && "$HEAD_REF" == release/* ]]; then
+            echo "release PR: exempt"
+          elif python3 scripts/merge_down.py --exempt --head-ref "$HEAD_REF" --base-ref "$GITHUB_BASE_REF" \
+                 --base-rev "$BASE_SHA" --head-rev "$HEAD_SHA" --same-repo "$SAME_REPO"; then
+            echo "merge down: exempt"
+          else
+            python3 scripts/changelog_fragments.py --check-pr "$BASE_SHA"
+          fi
+
       - name: Docs drift - Self-test the debian/changelog generator
         if: ${{ !cancelled() }}
         # build_deb.sh feeds the fragments into the .deb changelog through
