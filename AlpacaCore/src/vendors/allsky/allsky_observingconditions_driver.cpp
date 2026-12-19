@@ -25,6 +25,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <deque>
 #include <functional>
@@ -45,6 +46,9 @@ constexpr const char* kDriverComponent = "Allsky";
 
 // Decision 0009 rule 1: three failed poll fetches in a row latch the link fault, as every polled driver.
 constexpr int kFailuresToLatch = 3;
+
+// The retry wait checks for a Disconnect at least this often (#3819).
+constexpr std::chrono::milliseconds kProbeRetrySlice{50};
 
 // How long star positions are kept: a frame is compared with the newest one kAllskyStaticCompareAge older, so this
 // only bounds the memory when frames come seldom.
@@ -379,16 +383,50 @@ private:
     }
 
     // Connect: the image is there. HEAD fetches no body, so a wrong URL fails the Connect and no client waits for a
-    // whole frame. A server that does not answer HEAD (405, 501) still serves the image.
+    // whole frame. A server that does not answer HEAD (405, 501) still serves the image. A camera's server can answer
+    // one 404 between two good frames, as a poll tolerates it, so a 404 is asked again once after
+    // kAllskyProbeRetryDelay; a second 404 is a wrong URL (#3819).
     void probe() {
+        long status = head_status();
+        if (status == 404) {
+            ALPACA_LOG_INFO(kDriverComponent, "Allsky image URL answered HTTP 404 at Connect: asking once more in " +
+                                                  std::to_string(kAllskyProbeRetryDelay.count()) + " s");
+            wait_before_probe_retry();
+            status = head_status();
+        }
+        if (status >= 400 && status != 405 && status != 501) {
+            throw AlpacaException("Allsky image URL answered HTTP " + std::to_string(status),
+                                  AlpacaError::DriverException);
+        }
+    }
+
+    long head_status() {
         util::HttpGetOptions options;
         options.accept = "image/jpeg";
         options.max_body_bytes = kAllskyMaxImageBytes;
         options.abort = &abort_;
-        const util::HttpResponse response = http_->head(config_.image_url, config_.timeout, options);
-        if (response.status >= 400 && response.status != 405 && response.status != 501) {
-            throw AlpacaException("Allsky image URL answered HTTP " + std::to_string(response.status),
-                                  AlpacaError::DriverException);
+        return http_->head(config_.image_url, config_.timeout, options).status;
+    }
+
+    // The wait before the second HEAD, on the task clock (decision 0005). A Disconnect recorded against this Connect
+    // (connect_cancel()) or the destructor's abort ends it within kProbeRetrySlice, and the Connect fails NotConnected.
+    void wait_before_probe_retry() {
+        const std::atomic<bool>* cancel = connect_cancel();
+        const auto ended = [&] { return cancel->load() || abort_.aborted(); };
+        const auto deadline = clock_.now() + kAllskyProbeRetryDelay;
+        std::unique_lock<std::mutex> lock(probe_retry_mutex_);
+        for (;;) {
+            if (ended()) {
+                const std::string cancelled = connect_cancel_message("Allsky camera");
+                throw AlpacaException(cancelled.empty() ? "Allsky camera connection ended" : cancelled,
+                                      AlpacaError::NotConnected);
+            }
+            const auto left = deadline - clock_.now();
+            if (left <= std::chrono::nanoseconds::zero()) {
+                return;
+            }
+            (void)clock_.wait_for(lock, probe_retry_cv_, std::min<std::chrono::nanoseconds>(left, kProbeRetrySlice),
+                                  ended);
         }
     }
 
@@ -581,6 +619,10 @@ private:
     std::string last_modified_;
     std::chrono::system_clock::time_point wall_at_connect_{};
     TaskTime task_at_connect_{};
+
+    // The Connect's wait before its second HEAD (#3819); nothing notifies it, it wakes every kProbeRetrySlice.
+    std::mutex probe_retry_mutex_;
+    std::condition_variable probe_retry_cv_;
 
     // Guards set_connected() against a concurrent set_connected() only (#528).
     std::mutex transition_mutex_;

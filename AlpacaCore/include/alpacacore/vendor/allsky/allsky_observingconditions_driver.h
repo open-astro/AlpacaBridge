@@ -45,6 +45,10 @@ struct AllskyCameraConfig {
     std::chrono::milliseconds timeout{std::chrono::seconds(60)};
 };
 
+/// Connect asks HEAD once more after this wait when the first answers 404: a camera's server can answer one 404
+/// between two good frames (#3819). A second 404 fails the Connect.
+inline constexpr std::chrono::seconds kAllskyProbeRetryDelay{2};
+
 /// The wall clock the sun's altitude is computed from, read once per Connect; the time since then comes from the
 /// task clock. Tests pass a fixed one.
 using AllskyWallClock = std::function<std::chrono::system_clock::time_point()>;
@@ -62,8 +66,8 @@ inline constexpr std::chrono::minutes kAllskyStaleAfter{15};
  * no value (ValueNotSet) while the sun is at or above kAllskyNightSunAltitude, before the first frame, until a frame
  * kAllskyStaticCompareAge older exists, and once the frame is older than the stale bound.
  *
- * Connect only checks that the image is there (HEAD); the first frame follows on the poll. Disconnect aborts a
- * download in flight.
+ * Connect only checks that the image is there (HEAD, asked once more after kAllskyProbeRetryDelay on a 404); the
+ * first frame follows on the poll. Disconnect aborts a download in flight and ends the Connect's wait.
  *
  * @param http The image requests (decision 0023; a test seam, it must be thread-safe: the connect thread, the poll
  *             and Refresh call it)

@@ -28,7 +28,9 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -127,13 +129,14 @@ std::string star_field_jpeg(int stars, int background = 30, unsigned seed = 7, b
     return bytes;
 }
 
-// The camera's server. HEAD answers `head_status` with no body. With validators on it sends an ETag and a
-// Last-Modified for the frame and, like Apache, answers a GET holding that ETag with 304 and no body; with them off
-// every GET downloads.
+// The camera's server. HEAD answers the next of `head_script`, then `head_status`, with no body. With validators on it
+// sends an ETag and a Last-Modified for the frame and, like Apache, answers a GET holding that ETag with 304 and no
+// body; with them off every GET downloads.
 struct Camera {
     std::mutex m;
     std::string jpeg = star_field_jpeg(150);
     bool validators = true;
+    std::deque<long> head_script;
     long head_status = 200;
     long get_status = 200;
     int frame = 1;  // bumped by set(): the frame's ETag
@@ -149,6 +152,10 @@ struct Camera {
             }
             if (r.method == "HEAD") {
                 reply.status = head_status;
+                if (!head_script.empty()) {
+                    reply.status = head_script.front();
+                    head_script.pop_front();
+                }
                 return reply;
             }
             if (validators && r.if_none_match == reply.etag) {
@@ -215,6 +222,14 @@ struct Rig {
         return out;
     }
 };
+
+// Steps for the Connect's retry wait: it checks for a Disconnect every 50 ms.
+alpacacore::test::StepOptions retry_steps(std::chrono::nanoseconds limit = std::chrono::seconds(10)) {
+    alpacacore::test::StepOptions options;
+    options.step = std::chrono::milliseconds(50);
+    options.limit = limit;
+    return options;
+}
 
 // A JPEG whose header claims `width` x `height`: the frame header (SOF0) of a real small JPEG rewritten. The scan
 // data no longer fits, so only a decoder that reads the size first refuses it for the size.
@@ -331,27 +346,75 @@ TEST_CASE("Allsky ObservingConditions Driver - metadata, and a driver needs a UR
         std::make_pair(static_cast<int>(AlpacaError::InvalidValue), std::string("Allsky imageUrl is over 2048 bytes")));
 }
 
-// Connect asks HEAD and downloads no frame: a wrong URL fails it at once, whatever a frame would cost over the link.
-// A server that does not answer HEAD (405) still serves the image.
+// Connect asks HEAD and downloads no frame: a wrong URL fails it, whatever a frame would cost over the link. A 404 is
+// asked once more after kAllskyProbeRetryDelay (#3819), so a URL that answers 404 every time fails at the second, with
+// the same message. A server that does not answer HEAD (405) still serves the image.
 TEST_CASE("Allsky ObservingConditions Driver - Connect probes with HEAD; a bad URL fails it without a download",
           "[allsky][observingconditions][unit]") {
     Rig rig;
     rig.camera.head_status = 404;
     std::string message;
-    CHECK(rig.code([&] { rig.driver->set_connected(true); }, &message) == AlpacaError::DriverException);
+    auto call = alpacacore::test::async_on_clock(
+        rig.clock, [&] { return rig.code([&] { rig.driver->set_connected(true); }, &message); });
+    const auto returned = [&] { return call.wait_for(std::chrono::seconds(0)) == std::future_status::ready; };
+    // Not asked again before the delay.
+    CHECK_FALSE(
+        step_until(rig.clock, returned, retry_steps(as::kAllskyProbeRetryDelay - std::chrono::milliseconds(100))));
+    CHECK(rig.fake.requests().size() == 1);
+    REQUIRE(step_until(rig.clock, returned, retry_steps()));
+    CHECK(call.get() == AlpacaError::DriverException);
     CHECK(message == "Allsky image URL answered HTTP 404");
     CHECK_FALSE(rig.driver->get_connected());
-    REQUIRE(rig.fake.requests().size() == 1);
-    CHECK(rig.fake.requests()[0].method == "HEAD");
-    CHECK(rig.fake.requests()[0].url == "https://allsky.invalid/image.jpg");
-    CHECK(rig.fake.requests()[0].timeout == std::chrono::seconds(60));  // the default request timeout
+    REQUIRE(rig.fake.requests().size() == 2);
+    for (const auto& r : rig.fake.requests()) {
+        CHECK(r.method == "HEAD");
+        CHECK(r.url == "https://allsky.invalid/image.jpg");
+        CHECK(r.timeout == std::chrono::seconds(60));  // the default request timeout
+    }
     CHECK(rig.camera.bytes() == 0);
+    CHECK(rig.clock.waiter_count() == 0);
 
     rig.camera.head_status = 405;
     rig.connect();
     CHECK(rig.gets().size() == 1);  // the first frame came on the poll, right after the Connect
     CHECK(rig.gets()[0].max_body_bytes == as::kAllskyMaxImageBytes);
     rig.driver->set_connected(false);
+}
+
+// #3819: one 404 between two good frames fails no Connect. Asked again after the delay, the image is there.
+TEST_CASE("Allsky ObservingConditions Driver - one 404 at Connect is asked again and the Connect succeeds",
+          "[allsky][observingconditions][unit]") {
+    Rig rig;
+    rig.camera.head_script = {404};
+    const auto t0 = rig.clock.now();
+    auto call =
+        alpacacore::test::async_on_clock(rig.clock, [&] { return rig.code([&] { rig.driver->set_connected(true); }); });
+    REQUIRE(step_until(
+        rig.clock, [&] { return call.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }, retry_steps()));
+    CHECK(call.get() == 0);
+    CHECK(rig.driver->get_connected());
+    REQUIRE(rig.fake.requests().size() >= 2);
+    CHECK(rig.fake.requests()[0].method == "HEAD");
+    CHECK(rig.fake.requests()[1].method == "HEAD");
+    CHECK(rig.clock.now() - t0 >= as::kAllskyProbeRetryDelay);
+    rig.driver->set_connected(false);
+}
+
+// #3819: a Disconnect during the wait before the second HEAD ends the Connect within one 50 ms check, not at the
+// end of the wait, and no second HEAD goes out.
+TEST_CASE("Allsky ObservingConditions Driver - a Disconnect during the Connect's retry wait ends it",
+          "[allsky][observingconditions][unit]") {
+    Rig rig;
+    rig.camera.head_status = 404;
+    rig.driver->connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));  // the wait before the second HEAD
+    rig.driver->disconnect();
+    rig.clock.advance(std::chrono::milliseconds(50));
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connecting(); }, std::chrono::seconds(5)));
+    CHECK(rig.driver->get_last_connect_error() == "Allsky camera connection cancelled by Disconnect");
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.fake.requests().size() == 1);
+    CHECK(rig.clock.waiter_count() == 0);
 }
 
 TEST_CASE("Allsky ObservingConditions Driver - no CloudCover before the first frame or a frame 5 minutes older",

@@ -53,6 +53,11 @@ reading's time, so a camera that republishes one frame still ages out.
 - Each poll is a conditional GET: the held reading's `ETag` and `Last-Modified` go back as `If-None-Match` and
   `If-Modified-Since`; a 304 downloads and decodes nothing and is a good fetch. A 304 to a request without validators
   is an error. The validators are dropped with the reading on Disconnect.
+- A 404 to that HEAD is asked once more after `kAllskyProbeRetryDelay` (2 s, on the task clock): a camera's server can
+  answer one 404 between two good frames, as a poll tolerates it (#3819). A second 404 fails the Connect with the same
+  message, so a wrong URL still fails it. The wait checks every 50 ms for a Disconnect recorded against the Connect
+  (`connect_cancel()`) or the destructor's abort, and the Connect then fails `NotConnected` ("Allsky camera
+  connection cancelled by Disconnect") with no second HEAD.
 - Disconnect and the destructor abort the download in flight (`util::HttpAbort`); a `Refresh` overtaken that way ends
   as `NotConnected`.
 - Link loss is the WeeWX policy of [decision 0009](../../docs/adoption/0009-link-loss-and-relink-policy.md): three
