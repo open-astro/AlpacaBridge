@@ -1,334 +1,370 @@
-14:02:39.864 ASCOM Universal Device Conformance Checker Version 4.4.0.52526, Build time: Fri 26 June 2026 08:06:27
-14:02:39.867
-14:02:39.867 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.
-14:02:39.867
-14:02:39.867 Alpaca device: ZWO ASIAIR Plus Switch (RK3568) (192.168.1.248:6800 Switch/0)
-14:02:39.867
-14:02:39.868 CreateDevice                        INFO     Creating Alpaca device: IP address: 192.168.1.248, IP Port: 6800, Alpaca device number: 0
-14:02:39.871 CreateDevice                        INFO     Alpaca device created OK
-14:02:39.871 CreateDevice                        INFO     Successfully created driver
-14:02:40.907 CreateDevice                        OK       Found a valid interface version: 3
-14:02:40.908 CreateDevice                        OK       Driver instance created successfully
-14:02:40.908
-14:02:40.908 Connect to device
-14:02:41.076 Connected                           OK       Connected to device successfully using Connected = True
-14:02:41.658 Connected                           OK       Disconnected from device successfully using Connected = False
-14:02:41.703 Connect                             OK       Connected to device successfully using Connect()
-14:02:41.703
-14:02:41.707 Common Driver Methods
-14:02:41.707 InterfaceVersion                    OK       3
-14:02:41.716 Connected                           OK       True
-14:02:41.728 Description                         OK       ZWO ASIAIR Plus (RK3568) 12V power switch (/dev/pwm-gpio-misc)
-14:02:41.737 DriverInfo                          OK       AlpacaCore ZWO ASIAIR Plus Switch
-14:02:41.745 DriverVersion                       OK       3.0.0
-14:02:41.757 Name                                OK       ZWO ASIAIR Plus Switch (RK3568)
-14:02:41.757
-14:02:41.769 SupportedActions                    OK       Driver returned an empty action list
-14:02:41.770 Action                              INFO     Conform cannot test the Action method
-14:02:41.770
-14:02:41.784 DeviceState                         OK       Received 13 operational state properties.
-14:02:41.794 DeviceState                         INFO     MaxSwitch: 4
-14:02:41.794 DeviceState                         OK         GetSwitch0 = True
-14:02:41.794 DeviceState                         OK         GetSwitchValue0 = 100
-14:02:41.794 DeviceState                         OK         StateChangeComplete0 = True
-14:02:41.794 DeviceState                         OK         GetSwitch1 = True
-14:02:41.794 DeviceState                         OK         GetSwitchValue1 = 1
-14:02:41.794 DeviceState                         OK         StateChangeComplete1 = True
-14:02:41.794 DeviceState                         OK         GetSwitch2 = True
-14:02:41.794 DeviceState                         OK         GetSwitchValue2 = 1
-14:02:41.794 DeviceState                         OK         StateChangeComplete2 = True
-14:02:41.794 DeviceState                         OK         GetSwitch3 = True
-14:02:41.794 DeviceState                         OK         GetSwitchValue3 = 1
-14:02:41.794 DeviceState                         OK         StateChangeComplete3 = True
-14:02:41.794 DeviceState                         OK         TimeStamp = 9/3/2025 6:45:00 PM
-14:02:41.795 DeviceState                         OK       Found all expected operational properties
-14:02:41.795
-14:02:41.795 Properties
-14:02:41.804 MaxSwitch                           OK       4
-14:02:41.804
-14:02:41.804 Methods
-14:02:41.826 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: CanWrite
-14:02:41.837 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: CanWrite
-14:02:41.847 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitch
-14:02:41.858 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitch
-14:02:41.868 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitchDescription
-14:02:41.880 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitchDescription
-14:02:41.891 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitchName
-14:02:41.902 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitchName
-14:02:41.918 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitchValue
-14:02:41.927 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitchValue
-14:02:41.936 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: MaxSwitchValue
-14:02:41.945 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: MaxSwitchValue
-14:02:41.953 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: MinSwitchValue
-14:02:41.961 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: MinSwitchValue
-14:02:41.970 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetSwitch
-14:02:41.983 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetSwitch
-14:02:41.995 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetSwitchValue
-14:02:42.006 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetSwitchValue
-14:02:42.018 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SwitchStep
-14:02:42.113 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SwitchStep
-14:02:42.123 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: CanAsync
-14:02:42.130 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: CanAsync
-14:02:42.141 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: CancelAsync
-14:02:42.151 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: CancelAsync
-14:02:42.161 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetAsync
-14:02:42.172 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetAsync
-14:02:42.184 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetAsyncValue
-14:02:42.195 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetAsyncValue
-14:02:42.205 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: StateChangeComplete
-14:02:42.215 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: StateChangeComplete
-14:02:43.564 GetSwitchName                       OK       Found switch 0
-14:02:43.564 GetSwitchName                       OK         Name: Port 1
-14:02:43.576 GetSwitchDescription                OK         Description: ASIAIR Plus DC port 1 (PWM 0-100%)
-14:02:43.588 MinSwitchValue                      OK         Minimum: 0
-14:02:43.687 MaxSwitchValue                      OK         Maximum: 100
-14:02:43.697 SwitchStep                          OK         Step size: 1
-14:02:43.698 SwitchStep                          OK         Step size is greater than zero
-14:02:43.698 SwitchStep                          OK         Step size is less than the range of possible values
-14:02:43.698 SwitchStep                          OK         The switch range is an integer multiple of the step size.
-14:02:43.709 CanWrite                            OK         CanWrite: True
-14:02:43.720 CanAsync                            OK         CanAsync: False
-14:02:44.233 GetSwitch                           OK         True
-14:02:44.750 GetSwitchValue                      OK         100
-14:02:44.766 SetSwitchName                       OK         Successfully set switch 0 name to its current value: Port 1.
-14:02:47.878 SetSwitch                           OK         GetSwitch returned False after SetSwitch(False)
-14:02:48.912 SetSwitch                           OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitch(False)
-14:02:51.949 SetSwitch                           OK         GetSwitch read True after SetSwitch(True)
-14:02:52.966 SetSwitch                           OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitch(True)
-14:02:59.014 SetSwitchValue                      OK         GetSwitch returned False after SetSwitchValue(MINIMUM_VALUE)
-14:03:00.028 SetSwitchValue                      OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitchValue(MINIMUM_VALUE)
-14:03:00.040 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value below SwitchMinimum was set: -1
-14:03:03.091 SetSwitchValue                      OK         GetSwitch returned True after SetSwitchValue(MAXIMUM_VALUE)
-14:03:04.121 SetSwitchValue                      OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitchValue(MAXIMUM_VALUE)
-14:03:04.144 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value above SwitchMaximum was set: 1001
-14:03:04.146 SetSwitchValue                      INFO       Testing with steps that are 0% offset from integer SwitchStep values
-14:03:07.674 SetSwitchValue Offset:   0%         OK         Set and read match: 0
-14:03:11.218 SetSwitchValue Offset:   0%         OK         Set and read match: 10
-14:03:14.746 SetSwitchValue Offset:   0%         OK         Set and read match: 20
-14:03:18.280 SetSwitchValue Offset:   0%         OK         Set and read match: 30
-14:03:21.821 SetSwitchValue Offset:   0%         OK         Set and read match: 40
-14:03:25.354 SetSwitchValue Offset:   0%         OK         Set and read match: 50
-14:03:28.883 SetSwitchValue Offset:   0%         OK         Set and read match: 60
-14:03:32.439 SetSwitchValue Offset:   0%         OK         Set and read match: 70
-14:03:35.972 SetSwitchValue Offset:   0%         OK         Set and read match: 80
-14:03:39.500 SetSwitchValue Offset:   0%         OK         Set and read match: 90
-14:03:43.035 SetSwitchValue Offset:   0%         OK         Set and read match: 100
-14:03:43.036 SetSwitchValue                      INFO       Testing with steps that are 25% offset from integer SwitchStep values
-14:03:46.597 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.25, Read: 0
-14:03:50.137 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 10.25, Read: 10
-14:03:53.664 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 20.25, Read: 20
-14:03:57.190 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 30.25, Read: 30
-14:04:00.754 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 40.25, Read: 40
-14:04:04.295 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 50.25, Read: 50
-14:04:07.828 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 60.25, Read: 60
-14:04:11.361 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 70.25, Read: 70
-14:04:14.911 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 80.25, Read: 80
-14:04:18.454 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 90.25, Read: 90
-14:04:18.454 SetSwitchValue                      INFO       Testing with steps that are 50% offset from integer SwitchStep values
-14:04:21.984 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 0.5, Read: 1
-14:04:25.515 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 10.5, Read: 11
-14:04:29.070 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 20.5, Read: 21
-14:04:32.604 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 30.5, Read: 31
-14:04:36.136 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 40.5, Read: 41
-14:04:39.668 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 50.5, Read: 51
-14:04:43.225 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 60.5, Read: 61
-14:04:46.772 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 70.5, Read: 71
-14:04:50.303 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 80.5, Read: 81
-14:04:53.834 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 90.5, Read: 91
-14:04:53.834 SetSwitchValue                      INFO       Testing with steps that are 75% offset from integer SwitchStep values
-14:04:57.383 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.75, Read: 1
-14:05:00.923 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 10.75, Read: 11
-14:05:04.453 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 20.75, Read: 21
-14:05:07.982 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 30.75, Read: 31
-14:05:11.534 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 40.75, Read: 41
-14:05:15.077 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 50.75, Read: 51
-14:05:18.609 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 60.75, Read: 61
-14:05:22.137 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 70.75, Read: 71
-14:05:25.696 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 80.75, Read: 81
-14:05:29.232 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 90.75, Read: 91
-14:05:29.246 SetSwitchValue                      OK         Switch has been reset to its original state
-14:05:32.249 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
-14:05:32.249
-14:05:32.264 GetSwitchName                       OK       Found switch 1
-14:05:32.264 GetSwitchName                       OK         Name: Port 2
-14:05:32.276 GetSwitchDescription                OK         Description: ASIAIR Plus DC port 2 (on/off)
-14:05:32.287 MinSwitchValue                      OK         Minimum: 0
-14:05:32.300 MaxSwitchValue                      OK         Maximum: 1
-14:05:32.312 SwitchStep                          OK         Step size: 1
-14:05:32.312 SwitchStep                          OK         Step size is greater than zero
-14:05:32.313 SwitchStep                          OK         Step size is less than the range of possible values
-14:05:32.313 SwitchStep                          OK         The switch range is an integer multiple of the step size.
-14:05:32.324 CanWrite                            OK         CanWrite: True
-14:05:32.338 CanAsync                            OK         CanAsync: False
-14:05:32.851 GetSwitch                           OK         True
-14:05:33.365 GetSwitchValue                      OK         1
-14:05:33.380 SetSwitchName                       OK         Successfully set switch 1 name to its current value: Port 2.
-14:05:36.405 SetSwitch                           OK         GetSwitch returned False after SetSwitch(False)
-14:05:37.421 SetSwitch                           OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitch(False)
-14:05:40.447 SetSwitch                           OK         GetSwitch read True after SetSwitch(True)
-14:05:41.462 SetSwitch                           OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitch(True)
-14:05:47.506 SetSwitchValue                      OK         GetSwitch returned False after SetSwitchValue(MINIMUM_VALUE)
-14:05:48.524 SetSwitchValue                      OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitchValue(MINIMUM_VALUE)
-14:05:48.538 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value below SwitchMinimum was set: -1
-14:05:51.565 SetSwitchValue                      OK         GetSwitch returned True after SetSwitchValue(MAXIMUM_VALUE)
-14:05:52.580 SetSwitchValue                      OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitchValue(MAXIMUM_VALUE)
-14:05:52.594 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value above SwitchMaximum was set: 11
-14:05:52.595 SetSwitchValue                      INFO       Testing with steps that are 0% offset from integer SwitchStep values
-14:05:56.123 SetSwitchValue Offset:   0%         OK         Set and read match: 0
-14:05:59.654 SetSwitchValue Offset:   0%         OK         Set and read match: 1
-14:05:59.654 SetSwitchValue                      INFO       Testing with steps that are 25% offset from integer SwitchStep values
-14:06:03.183 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.25, Read: 0
-14:06:03.183 SetSwitchValue                      INFO       Testing with steps that are 50% offset from integer SwitchStep values
-14:06:06.719 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 0.5, Read: 1
-14:06:06.719 SetSwitchValue                      INFO       Testing with steps that are 75% offset from integer SwitchStep values
-14:06:10.262 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.75, Read: 1
-14:06:10.286 SetSwitchValue                      OK         Switch has been reset to its original state
-14:06:13.287 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
-14:06:13.287
-14:06:13.299 GetSwitchName                       OK       Found switch 2
-14:06:13.299 GetSwitchName                       OK         Name: Port 3
-14:06:13.310 GetSwitchDescription                OK         Description: ASIAIR Plus DC port 3 (on/off)
-14:06:13.324 MinSwitchValue                      OK         Minimum: 0
-14:06:13.424 MaxSwitchValue                      OK         Maximum: 1
-14:06:13.435 SwitchStep                          OK         Step size: 1
-14:06:13.435 SwitchStep                          OK         Step size is greater than zero
-14:06:13.435 SwitchStep                          OK         Step size is less than the range of possible values
-14:06:13.435 SwitchStep                          OK         The switch range is an integer multiple of the step size.
-14:06:13.448 CanWrite                            OK         CanWrite: True
-14:06:13.461 CanAsync                            OK         CanAsync: False
-14:06:13.978 GetSwitch                           OK         True
-14:06:14.494 GetSwitchValue                      OK         1
-14:06:14.509 SetSwitchName                       OK         Successfully set switch 2 name to its current value: Port 3.
-14:06:17.621 SetSwitch                           OK         GetSwitch returned False after SetSwitch(False)
-14:06:18.642 SetSwitch                           OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitch(False)
-14:06:21.694 SetSwitch                           OK         GetSwitch read True after SetSwitch(True)
-14:06:22.712 SetSwitch                           OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitch(True)
-14:06:28.756 SetSwitchValue                      OK         GetSwitch returned False after SetSwitchValue(MINIMUM_VALUE)
-14:06:29.773 SetSwitchValue                      OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitchValue(MINIMUM_VALUE)
-14:06:29.787 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value below SwitchMinimum was set: -1
-14:06:32.830 SetSwitchValue                      OK         GetSwitch returned True after SetSwitchValue(MAXIMUM_VALUE)
-14:06:33.856 SetSwitchValue                      OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitchValue(MAXIMUM_VALUE)
-14:06:33.883 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value above SwitchMaximum was set: 11
-14:06:33.883 SetSwitchValue                      INFO       Testing with steps that are 0% offset from integer SwitchStep values
-14:06:37.412 SetSwitchValue Offset:   0%         OK         Set and read match: 0
-14:06:40.939 SetSwitchValue Offset:   0%         OK         Set and read match: 1
-14:06:40.939 SetSwitchValue                      INFO       Testing with steps that are 25% offset from integer SwitchStep values
-14:06:44.473 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.25, Read: 0
-14:06:44.473 SetSwitchValue                      INFO       Testing with steps that are 50% offset from integer SwitchStep values
-14:06:48.007 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 0.5, Read: 1
-14:06:48.007 SetSwitchValue                      INFO       Testing with steps that are 75% offset from integer SwitchStep values
-14:06:51.552 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.75, Read: 1
-14:06:51.564 SetSwitchValue                      OK         Switch has been reset to its original state
-14:06:54.566 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
-14:06:54.567
-14:06:54.581 GetSwitchName                       OK       Found switch 3
-14:06:54.581 GetSwitchName                       OK         Name: Port 4
-14:06:54.593 GetSwitchDescription                OK         Description: ASIAIR Plus DC port 4 (on/off)
-14:06:54.604 MinSwitchValue                      OK         Minimum: 0
-14:06:54.614 MaxSwitchValue                      OK         Maximum: 1
-14:06:54.626 SwitchStep                          OK         Step size: 1
-14:06:54.626 SwitchStep                          OK         Step size is greater than zero
-14:06:54.626 SwitchStep                          OK         Step size is less than the range of possible values
-14:06:54.626 SwitchStep                          OK         The switch range is an integer multiple of the step size.
-14:06:54.636 CanWrite                            OK         CanWrite: True
-14:06:54.646 CanAsync                            OK         CanAsync: False
-14:06:55.158 GetSwitch                           OK         True
-14:06:55.672 GetSwitchValue                      OK         1
-14:06:55.684 SetSwitchName                       OK         Successfully set switch 3 name to its current value: Port 4.
-14:06:58.712 SetSwitch                           OK         GetSwitch returned False after SetSwitch(False)
-14:06:59.727 SetSwitch                           OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitch(False)
-14:07:02.757 SetSwitch                           OK         GetSwitch read True after SetSwitch(True)
-14:07:03.771 SetSwitch                           OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitch(True)
-14:07:09.817 SetSwitchValue                      OK         GetSwitch returned False after SetSwitchValue(MINIMUM_VALUE)
-14:07:10.832 SetSwitchValue                      OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitchValue(MINIMUM_VALUE)
-14:07:10.848 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value below SwitchMinimum was set: -1
-14:07:13.873 SetSwitchValue                      OK         GetSwitch returned True after SetSwitchValue(MAXIMUM_VALUE)
-14:07:14.893 SetSwitchValue                      OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitchValue(MAXIMUM_VALUE)
-14:07:14.905 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value above SwitchMaximum was set: 11
-14:07:14.906 SetSwitchValue                      INFO       Testing with steps that are 0% offset from integer SwitchStep values
-14:07:18.435 SetSwitchValue Offset:   0%         OK         Set and read match: 0
-14:07:21.965 SetSwitchValue Offset:   0%         OK         Set and read match: 1
-14:07:21.965 SetSwitchValue                      INFO       Testing with steps that are 25% offset from integer SwitchStep values
-14:07:25.498 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.25, Read: 0
-14:07:25.498 SetSwitchValue                      INFO       Testing with steps that are 50% offset from integer SwitchStep values
-14:07:29.027 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 0.5, Read: 1
-14:07:29.027 SetSwitchValue                      INFO       Testing with steps that are 75% offset from integer SwitchStep values
-14:07:32.576 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.75, Read: 1
-14:07:32.600 SetSwitchValue                      OK         Switch has been reset to its original state
-14:07:35.602 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
-14:07:35.602
-14:07:37.050
-14:07:37.050 Disconnect from device
-14:07:37.104 Disconnect                          OK       Disconnected from device successfully using Disconnect()
-14:07:37.104
-14:07:37.105 Conformance test has finished
-14:07:37.105
-14:07:37.105 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!
-14:07:37.105
-14:07:37.105 Timing Summary                               See Help for further information.
-14:07:37.105 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
-14:07:37.105 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
-14:07:37.105 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
-14:07:37.105 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
-14:07:37.105
-14:07:37.105 Connect                                      At 14:02:41.670 Connect                   0.011 seconds. ✓ (STANDARD)
-14:07:37.105 InterfaceVersion                             At 14:02:41.707 InterfaceVersion          0.000 seconds. ✓ (FAST)
-14:07:37.105 Connected                                    At 14:02:41.716 Connected                 0.008 seconds. ✓ (FAST)
-14:07:37.105 Description                                  At 14:02:41.728 Description               0.012 seconds. ✓ (FAST)
-14:07:37.105 DriverInfo                                   At 14:02:41.737 DriverInfo                0.009 seconds. ✓ (FAST)
-14:07:37.105 DriverVersion                                At 14:02:41.745 DriverVersion             0.008 seconds. ✓ (FAST)
-14:07:37.105 Name                                         At 14:02:41.757 Name                      0.011 seconds. ✓ (FAST)
-14:07:37.105 SupportedActions                             At 14:02:41.769 SupportedActions          0.012 seconds. ✓ (FAST)
-14:07:37.105 DeviceState                                  At 14:02:41.784 DeviceState               0.014 seconds. ✓ (FAST)
-14:07:37.105 MaxSwitch                                    At 14:02:41.804 MaxSwitch                 0.008 seconds. ✓ (FAST)
-14:07:37.105 SwitchName (0)                               At 14:02:43.564 SwitchName (0)            0.011 seconds. ✓ (FAST)
-14:07:37.105 GetSwitchDescription (0)                     At 14:02:43.576 GetSwitchDescription (0)  0.011 seconds. ✓ (FAST)
-14:07:37.106 MinSwitchValue (0)                           At 14:02:43.588 MinSwitchValue (0)        0.012 seconds. ✓ (FAST)
-14:07:37.106 MinSwitchValue (0)                           At 14:02:43.687 MinSwitchValue (0)        0.098 seconds. ✓ (FAST)
-14:07:37.106 SwitchStep (0)                               At 14:02:43.697 SwitchStep (0)            0.010 seconds. ✓ (FAST)
-14:07:37.106 CanWrite (0)                                 At 14:02:43.709 CanWrite (0)              0.012 seconds. ✓ (FAST)
-14:07:37.106 CanAsync (0)                                 At 14:02:43.720 CanAsync (0)              0.011 seconds. ✓ (FAST)
-14:07:37.106 GetSwitch (0)                                At 14:02:43.732 GetSwitch (0)             0.012 seconds. ✓ (FAST)
-14:07:37.106 MinSwitchValue (0)                           At 14:02:44.249 MinSwitchValue (0)        0.016 seconds. ✓ (FAST)
-14:07:37.106 SetSwitchName (0)                            At 14:02:44.766 SetSwitchName (0)         0.016 seconds. ✓ (STANDARD)
-14:07:37.106 SetSwitch (0)                                At 14:02:44.779 SetSwitch (0)             0.012 seconds. ✓ (STANDARD)
-14:07:37.106 SetSwitchValue (0)                           At 14:02:55.998 SetSwitchValue (0)        0.017 seconds. ✓ (STANDARD)
-14:07:37.106 SwitchName (1)                               At 14:05:32.264 SwitchName (1)            0.015 seconds. ✓ (FAST)
-14:07:37.107 GetSwitchDescription (1)                     At 14:05:32.275 GetSwitchDescription (1)  0.011 seconds. ✓ (FAST)
-14:07:37.107 MinSwitchValue (1)                           At 14:05:32.287 MinSwitchValue (1)        0.011 seconds. ✓ (FAST)
-14:07:37.107 MinSwitchValue (1)                           At 14:05:32.300 MinSwitchValue (1)        0.013 seconds. ✓ (FAST)
-14:07:37.107 SwitchStep (1)                               At 14:05:32.312 SwitchStep (1)            0.012 seconds. ✓ (FAST)
-14:07:37.107 CanWrite (1)                                 At 14:05:32.324 CanWrite (1)              0.011 seconds. ✓ (FAST)
-14:07:37.107 CanAsync (1)                                 At 14:05:32.338 CanAsync (1)              0.014 seconds. ✓ (FAST)
-14:07:37.107 GetSwitch (1)                                At 14:05:32.350 GetSwitch (1)             0.011 seconds. ✓ (FAST)
-14:07:37.107 MinSwitchValue (1)                           At 14:05:32.864 MinSwitchValue (1)        0.013 seconds. ✓ (FAST)
-14:07:37.107 SetSwitchName (1)                            At 14:05:33.379 SetSwitchName (1)         0.014 seconds. ✓ (STANDARD)
-14:07:37.107 SetSwitch (1)                                At 14:05:33.392 SetSwitch (1)             0.012 seconds. ✓ (STANDARD)
-14:07:37.107 SetSwitchValue (1)                           At 14:05:44.490 SetSwitchValue (1)        0.014 seconds. ✓ (STANDARD)
-14:07:37.107 SwitchName (2)                               At 14:06:13.299 SwitchName (2)            0.012 seconds. ✓ (FAST)
-14:07:37.107 GetSwitchDescription (2)                     At 14:06:13.310 GetSwitchDescription (2)  0.011 seconds. ✓ (FAST)
-14:07:37.107 MinSwitchValue (2)                           At 14:06:13.324 MinSwitchValue (2)        0.013 seconds. ✓ (FAST)
-14:07:37.107 MinSwitchValue (2)                           At 14:06:13.424 MinSwitchValue (2)        0.100 seconds. ✓ (FAST)
-14:07:37.107 SwitchStep (2)                               At 14:06:13.435 SwitchStep (2)            0.011 seconds. ✓ (FAST)
-14:07:37.107 CanWrite (2)                                 At 14:06:13.448 CanWrite (2)              0.013 seconds. ✓ (FAST)
-14:07:37.107 CanAsync (2)                                 At 14:06:13.461 CanAsync (2)              0.012 seconds. ✓ (FAST)
-14:07:37.107 GetSwitch (2)                                At 14:06:13.473 GetSwitch (2)             0.012 seconds. ✓ (FAST)
-14:07:37.107 MinSwitchValue (2)                           At 14:06:13.992 MinSwitchValue (2)        0.015 seconds. ✓ (FAST)
-14:07:37.107 SetSwitchName (2)                            At 14:06:14.509 SetSwitchName (2)         0.015 seconds. ✓ (STANDARD)
-14:07:37.107 SetSwitch (2)                                At 14:06:14.522 SetSwitch (2)             0.012 seconds. ✓ (STANDARD)
-14:07:37.107 SetSwitchValue (2)                           At 14:06:25.742 SetSwitchValue (2)        0.016 seconds. ✓ (STANDARD)
-14:07:37.107 SwitchName (3)                               At 14:06:54.581 SwitchName (3)            0.014 seconds. ✓ (FAST)
-14:07:37.107 GetSwitchDescription (3)                     At 14:06:54.593 GetSwitchDescription (3)  0.011 seconds. ✓ (FAST)
-14:07:37.107 MinSwitchValue (3)                           At 14:06:54.603 MinSwitchValue (3)        0.010 seconds. ✓ (FAST)
-14:07:37.107 MinSwitchValue (3)                           At 14:06:54.614 MinSwitchValue (3)        0.010 seconds. ✓ (FAST)
-14:07:37.107 SwitchStep (3)                               At 14:06:54.625 SwitchStep (3)            0.011 seconds. ✓ (FAST)
-14:07:37.107 CanWrite (3)                                 At 14:06:54.636 CanWrite (3)              0.010 seconds. ✓ (FAST)
-14:07:37.107 CanAsync (3)                                 At 14:06:54.646 CanAsync (3)              0.010 seconds. ✓ (FAST)
-14:07:37.107 GetSwitch (3)                                At 14:06:54.656 GetSwitch (3)             0.010 seconds. ✓ (FAST)
-14:07:37.107 MinSwitchValue (3)                           At 14:06:55.170 MinSwitchValue (3)        0.012 seconds. ✓ (FAST)
-14:07:37.107 SetSwitchName (3)                            At 14:06:55.684 SetSwitchName (3)         0.012 seconds. ✓ (STANDARD)
-14:07:37.107 SetSwitch (3)                                At 14:06:55.698 SetSwitch (3)             0.014 seconds. ✓ (STANDARD)
-14:07:37.107 SetSwitchValue (3)                           At 14:07:06.801 SetSwitchValue (3)        0.012 seconds. ✓ (STANDARD)
-14:07:37.107 Disconnect                                   At 14:07:37.076 Disconnect                0.012 seconds. ✓ (STANDARD)
-14:07:37.107
-14:07:37.107 Congratulations, all members returned within their target response times!!
+17:06:33.274 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+17:06:33.275                                              
+17:06:33.276 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+17:06:33.276                                              
+17:06:33.276 Alpaca device:  (localhost:6800 Switch/4)          
+17:06:33.276                                              
+17:06:33.278 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 4
+17:06:33.394 CreateDevice                        INFO     Alpaca device created OK
+17:06:33.394 CreateDevice                        INFO     Successfully created driver
+17:06:34.797 CreateDevice                        OK       Found a valid interface version: 3
+17:06:34.797 CreateDevice                        OK       Driver instance created successfully
+17:06:34.797                                              
+17:06:34.797 Connect to device                            
+17:06:34.991 Connected                           OK       Connected to device successfully using Connected = True
+17:06:35.499 Connected                           OK       Disconnected from device successfully using Connected = False
+17:06:35.512 Connect                             OK       Connected to device successfully using Connect()
+17:06:35.513                                              
+17:06:35.515 Common Driver Methods                        
+17:06:35.516 InterfaceVersion                    OK       3
+17:06:35.519 Connected                           OK       True
+17:06:35.531 Description                         OK       ZWO ASIAIR Plus (RK3568) 12V power switch (/dev/pwm-gpio-misc)
+17:06:35.534 DriverInfo                          OK       AlpacaCore ZWO ASIAIR Plus Switch
+17:06:35.537 DriverVersion                       OK       7.0.0~beta3
+17:06:35.541 Name                                OK       ZWO ASIAIR Plus Switch
+17:06:35.541                                              
+17:06:35.556 SupportedActions                    OK       Driver returned an empty action list
+17:06:35.556 Action                              INFO     Conform cannot test the Action method
+17:06:35.556                                              
+17:06:35.578 DeviceState                         OK       Received 13 operational state properties.
+17:06:35.582 DeviceState                         INFO     MaxSwitch: 4
+17:06:35.584 DeviceState                         OK         GetSwitch0 = True
+17:06:35.584 DeviceState                         OK         GetSwitchValue0 = 100
+17:06:35.584 DeviceState                         OK         StateChangeComplete0 = True
+17:06:35.584 DeviceState                         OK         GetSwitch1 = True
+17:06:35.585 DeviceState                         OK         GetSwitchValue1 = 100
+17:06:35.585 DeviceState                         OK         StateChangeComplete1 = True
+17:06:35.585 DeviceState                         OK         GetSwitch2 = True
+17:06:35.585 DeviceState                         OK         GetSwitchValue2 = 1
+17:06:35.585 DeviceState                         OK         StateChangeComplete2 = True
+17:06:35.585 DeviceState                         OK         GetSwitch3 = True
+17:06:35.585 DeviceState                         OK         GetSwitchValue3 = 1
+17:06:35.586 DeviceState                         OK         StateChangeComplete3 = True
+17:06:35.586 DeviceState                         OK         TimeStamp = 12/19/2026 5:06:35 PM
+17:06:35.603 DeviceState                         OK       Found all expected operational properties
+17:06:35.603                                              
+17:06:35.604 Properties                                   
+17:06:35.608 MaxSwitch                           OK       4
+17:06:35.609                                              
+17:06:35.609 Methods                                      
+17:06:35.695 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: CanWrite
+17:06:35.699 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: CanWrite
+17:06:35.703 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitch
+17:06:35.719 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitch
+17:06:35.732 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitchDescription
+17:06:35.735 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitchDescription
+17:06:35.739 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitchName
+17:06:35.743 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitchName
+17:06:35.749 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: GetSwitchValue
+17:06:35.753 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: GetSwitchValue
+17:06:35.757 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: MaxSwitchValue
+17:06:35.761 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: MaxSwitchValue
+17:06:35.765 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: MinSwitchValue
+17:06:35.768 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: MinSwitchValue
+17:06:35.773 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetSwitch
+17:06:35.777 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetSwitch
+17:06:35.781 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetSwitchValue
+17:06:35.785 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetSwitchValue
+17:06:35.789 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SwitchStep
+17:06:35.793 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SwitchStep
+17:06:35.797 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: CanAsync
+17:06:35.801 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: CanAsync
+17:06:35.805 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: CancelAsync
+17:06:35.809 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: CancelAsync
+17:06:35.813 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetAsync
+17:06:35.817 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetAsync
+17:06:35.821 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: SetAsyncValue
+17:06:35.825 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: SetAsyncValue
+17:06:35.828 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID below 0 was used in method: StateChangeComplete
+17:06:35.832 SwitchNumber                        OK       Switch device threw an InvalidValueException when a switch ID above MaxSwitch was used in method: StateChangeComplete
+17:06:36.212 GetSwitchName                       OK       Found switch 0
+17:06:36.212 GetSwitchName                       OK         Name: DC 1
+17:06:36.215 GetSwitchDescription                OK         Description: ASIAIR Plus DC port 1 (PWM 0-100%)
+17:06:36.224 MinSwitchValue                      OK         Minimum: 0
+17:06:36.226 MaxSwitchValue                      OK         Maximum: 100
+17:06:36.229 SwitchStep                          OK         Step size: 1
+17:06:36.229 SwitchStep                          OK         Step size is greater than zero
+17:06:36.229 SwitchStep                          OK         Step size is less than the range of possible values
+17:06:36.230 SwitchStep                          OK         The switch range is an integer multiple of the step size.
+17:06:36.236 CanWrite                            OK         CanWrite: True
+17:06:36.239 CanAsync                            OK         CanAsync: False
+17:06:36.742 GetSwitch                           OK         True
+17:06:37.247 GetSwitchValue                      OK         100
+17:06:37.258 SetSwitchName                       OK         Successfully set switch 0 name to its current value: DC 1.
+17:06:40.270 SetSwitch                           OK         GetSwitch returned False after SetSwitch(False)
+17:06:41.276 SetSwitch                           OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitch(False)
+17:06:44.296 SetSwitch                           OK         GetSwitch read True after SetSwitch(True)
+17:06:45.307 SetSwitch                           OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitch(True)
+17:06:51.341 SetSwitchValue                      OK         GetSwitch returned False after SetSwitchValue(MINIMUM_VALUE)
+17:06:52.349 SetSwitchValue                      OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitchValue(MINIMUM_VALUE)
+17:06:52.357 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value below SwitchMinimum was set: -1
+17:06:55.374 SetSwitchValue                      OK         GetSwitch returned True after SetSwitchValue(MAXIMUM_VALUE)
+17:06:56.381 SetSwitchValue                      OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitchValue(MAXIMUM_VALUE)
+17:06:56.388 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value above SwitchMaximum was set: 1001
+17:06:56.389 SetSwitchValue                      INFO       Testing with steps that are 0% offset from integer SwitchStep values
+17:06:59.924 SetSwitchValue Offset:   0%         OK         Set and read match: 0
+17:07:03.443 SetSwitchValue Offset:   0%         OK         Set and read match: 10
+17:07:06.965 SetSwitchValue Offset:   0%         OK         Set and read match: 20
+17:07:10.485 SetSwitchValue Offset:   0%         OK         Set and read match: 30
+17:07:14.003 SetSwitchValue Offset:   0%         OK         Set and read match: 40
+17:07:17.530 SetSwitchValue Offset:   0%         OK         Set and read match: 50
+17:07:21.048 SetSwitchValue Offset:   0%         OK         Set and read match: 60
+17:07:24.565 SetSwitchValue Offset:   0%         OK         Set and read match: 70
+17:07:28.097 SetSwitchValue Offset:   0%         OK         Set and read match: 80
+17:07:31.639 SetSwitchValue Offset:   0%         OK         Set and read match: 90
+17:07:35.158 SetSwitchValue Offset:   0%         OK         Set and read match: 100
+17:07:35.162 SetSwitchValue                      INFO       Testing with steps that are 25% offset from integer SwitchStep values
+17:07:38.678 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.25, Read: 0
+17:07:42.201 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 10.25, Read: 10
+17:07:45.727 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 20.25, Read: 20
+17:07:49.246 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 30.25, Read: 30
+17:07:52.772 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 40.25, Read: 40
+17:07:56.292 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 50.25, Read: 50
+17:07:59.811 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 60.25, Read: 60
+17:08:03.331 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 70.25, Read: 70
+17:08:06.850 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 80.25, Read: 80
+17:08:10.369 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 90.25, Read: 90
+17:08:10.369 SetSwitchValue                      INFO       Testing with steps that are 50% offset from integer SwitchStep values
+17:08:13.891 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 0.5, Read: 1
+17:08:17.410 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 10.5, Read: 11
+17:08:20.926 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 20.5, Read: 21
+17:08:24.446 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 30.5, Read: 31
+17:08:27.971 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 40.5, Read: 41
+17:08:31.496 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 50.5, Read: 51
+17:08:35.019 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 60.5, Read: 61
+17:08:38.540 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 70.5, Read: 71
+17:08:42.065 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 80.5, Read: 81
+17:08:45.590 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 90.5, Read: 91
+17:08:45.591 SetSwitchValue                      INFO       Testing with steps that are 75% offset from integer SwitchStep values
+17:08:49.117 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.75, Read: 1
+17:08:52.636 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 10.75, Read: 11
+17:08:56.161 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 20.75, Read: 21
+17:08:59.686 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 30.75, Read: 31
+17:09:03.207 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 40.75, Read: 41
+17:09:06.727 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 50.75, Read: 51
+17:09:10.252 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 60.75, Read: 61
+17:09:13.774 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 70.75, Read: 71
+17:09:17.296 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 80.75, Read: 81
+17:09:20.821 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 90.75, Read: 91
+17:09:20.839 SetSwitchValue                      OK         Switch has been reset to its original state
+17:09:23.843 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
+17:09:23.843                                              
+17:09:23.855 GetSwitchName                       OK       Found switch 1
+17:09:23.856 GetSwitchName                       OK         Name: DC 2
+17:09:23.858 GetSwitchDescription                OK         Description: ASIAIR Plus DC port 2 (PWM 0-100%)
+17:09:23.860 MinSwitchValue                      OK         Minimum: 0
+17:09:23.863 MaxSwitchValue                      OK         Maximum: 100
+17:09:23.865 SwitchStep                          OK         Step size: 1
+17:09:23.865 SwitchStep                          OK         Step size is greater than zero
+17:09:23.866 SwitchStep                          OK         Step size is less than the range of possible values
+17:09:23.866 SwitchStep                          OK         The switch range is an integer multiple of the step size.
+17:09:23.872 CanWrite                            OK         CanWrite: True
+17:09:23.874 CanAsync                            OK         CanAsync: False
+17:09:24.378 GetSwitch                           OK         True
+17:09:24.881 GetSwitchValue                      OK         100
+17:09:24.890 SetSwitchName                       OK         Successfully set switch 1 name to its current value: DC 2.
+17:09:27.907 SetSwitch                           OK         GetSwitch returned False after SetSwitch(False)
+17:09:28.914 SetSwitch                           OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitch(False)
+17:09:31.933 SetSwitch                           OK         GetSwitch read True after SetSwitch(True)
+17:09:32.941 SetSwitch                           OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitch(True)
+17:09:38.981 SetSwitchValue                      OK         GetSwitch returned False after SetSwitchValue(MINIMUM_VALUE)
+17:09:39.990 SetSwitchValue                      OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitchValue(MINIMUM_VALUE)
+17:09:39.998 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value below SwitchMinimum was set: -1
+17:09:43.015 SetSwitchValue                      OK         GetSwitch returned True after SetSwitchValue(MAXIMUM_VALUE)
+17:09:44.024 SetSwitchValue                      OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitchValue(MAXIMUM_VALUE)
+17:09:44.034 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value above SwitchMaximum was set: 1001
+17:09:44.035 SetSwitchValue                      INFO       Testing with steps that are 0% offset from integer SwitchStep values
+17:09:47.559 SetSwitchValue Offset:   0%         OK         Set and read match: 0
+17:09:51.078 SetSwitchValue Offset:   0%         OK         Set and read match: 10
+17:09:54.605 SetSwitchValue Offset:   0%         OK         Set and read match: 20
+17:09:58.125 SetSwitchValue Offset:   0%         OK         Set and read match: 30
+17:10:01.652 SetSwitchValue Offset:   0%         OK         Set and read match: 40
+17:10:05.176 SetSwitchValue Offset:   0%         OK         Set and read match: 50
+17:10:08.702 SetSwitchValue Offset:   0%         OK         Set and read match: 60
+17:10:12.229 SetSwitchValue Offset:   0%         OK         Set and read match: 70
+17:10:15.754 SetSwitchValue Offset:   0%         OK         Set and read match: 80
+17:10:19.282 SetSwitchValue Offset:   0%         OK         Set and read match: 90
+17:10:22.808 SetSwitchValue Offset:   0%         OK         Set and read match: 100
+17:10:22.808 SetSwitchValue                      INFO       Testing with steps that are 25% offset from integer SwitchStep values
+17:10:26.334 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.25, Read: 0
+17:10:29.851 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 10.25, Read: 10
+17:10:33.377 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 20.25, Read: 20
+17:10:36.897 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 30.25, Read: 30
+17:10:40.414 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 40.25, Read: 40
+17:10:43.939 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 50.25, Read: 50
+17:10:47.457 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 60.25, Read: 60
+17:10:50.982 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 70.25, Read: 70
+17:10:54.510 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 80.25, Read: 80
+17:10:58.036 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 90.25, Read: 90
+17:10:58.036 SetSwitchValue                      INFO       Testing with steps that are 50% offset from integer SwitchStep values
+17:11:01.563 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 0.5, Read: 1
+17:11:05.089 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 10.5, Read: 11
+17:11:08.616 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 20.5, Read: 21
+17:11:12.142 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 30.5, Read: 31
+17:11:15.667 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 40.5, Read: 41
+17:11:19.182 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 50.5, Read: 51
+17:11:22.712 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 60.5, Read: 61
+17:11:26.229 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 70.5, Read: 71
+17:11:29.753 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 80.5, Read: 81
+17:11:33.280 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 90.5, Read: 91
+17:11:33.280 SetSwitchValue                      INFO       Testing with steps that are 75% offset from integer SwitchStep values
+17:11:36.809 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.75, Read: 1
+17:11:40.331 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 10.75, Read: 11
+17:11:43.855 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 20.75, Read: 21
+17:11:47.379 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 30.75, Read: 31
+17:11:50.904 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 40.75, Read: 41
+17:11:54.429 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 50.75, Read: 51
+17:11:57.952 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 60.75, Read: 61
+17:12:01.476 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 70.75, Read: 71
+17:12:05.001 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 80.75, Read: 81
+17:12:08.527 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 90.75, Read: 91
+17:12:08.545 SetSwitchValue                      OK         Switch has been reset to its original state
+17:12:11.547 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
+17:12:11.548                                              
+17:12:11.553 GetSwitchName                       OK       Found switch 2
+17:12:11.553 GetSwitchName                       OK         Name: DC 3
+17:12:11.558 GetSwitchDescription                OK         Description: ASIAIR Plus DC port 3 (on/off)
+17:12:11.565 MinSwitchValue                      OK         Minimum: 0
+17:12:11.572 MaxSwitchValue                      OK         Maximum: 1
+17:12:11.576 SwitchStep                          OK         Step size: 1
+17:12:11.576 SwitchStep                          OK         Step size is greater than zero
+17:12:11.577 SwitchStep                          OK         Step size is less than the range of possible values
+17:12:11.577 SwitchStep                          OK         The switch range is an integer multiple of the step size.
+17:12:11.582 CanWrite                            OK         CanWrite: True
+17:12:11.585 CanAsync                            OK         CanAsync: False
+17:12:12.090 GetSwitch                           OK         True
+17:12:12.597 GetSwitchValue                      OK         1
+17:12:12.605 SetSwitchName                       OK         Successfully set switch 2 name to its current value: DC 3.
+17:12:15.629 SetSwitch                           OK         GetSwitch returned False after SetSwitch(False)
+17:12:16.634 SetSwitch                           OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitch(False)
+17:12:19.659 SetSwitch                           OK         GetSwitch read True after SetSwitch(True)
+17:12:20.669 SetSwitch                           OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitch(True)
+17:12:26.711 SetSwitchValue                      OK         GetSwitch returned False after SetSwitchValue(MINIMUM_VALUE)
+17:12:27.719 SetSwitchValue                      OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitchValue(MINIMUM_VALUE)
+17:12:27.727 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value below SwitchMinimum was set: -1
+17:12:30.758 SetSwitchValue                      OK         GetSwitch returned True after SetSwitchValue(MAXIMUM_VALUE)
+17:12:31.767 SetSwitchValue                      OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitchValue(MAXIMUM_VALUE)
+17:12:31.773 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value above SwitchMaximum was set: 11
+17:12:31.773 SetSwitchValue                      INFO       Testing with steps that are 0% offset from integer SwitchStep values
+17:12:35.290 SetSwitchValue Offset:   0%         OK         Set and read match: 0
+17:12:38.814 SetSwitchValue Offset:   0%         OK         Set and read match: 1
+17:12:38.815 SetSwitchValue                      INFO       Testing with steps that are 25% offset from integer SwitchStep values
+17:12:42.342 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.25, Read: 0
+17:12:42.342 SetSwitchValue                      INFO       Testing with steps that are 50% offset from integer SwitchStep values
+17:12:45.859 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 0.5, Read: 1
+17:12:45.860 SetSwitchValue                      INFO       Testing with steps that are 75% offset from integer SwitchStep values
+17:12:49.386 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.75, Read: 1
+17:12:49.405 SetSwitchValue                      OK         Switch has been reset to its original state
+17:12:52.411 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
+17:12:52.412                                              
+17:12:52.415 GetSwitchName                       OK       Found switch 3
+17:12:52.415 GetSwitchName                       OK         Name: DC 4
+17:12:52.420 GetSwitchDescription                OK         Description: ASIAIR Plus DC port 4 (on/off)
+17:12:52.422 MinSwitchValue                      OK         Minimum: 0
+17:12:52.425 MaxSwitchValue                      OK         Maximum: 1
+17:12:52.427 SwitchStep                          OK         Step size: 1
+17:12:52.427 SwitchStep                          OK         Step size is greater than zero
+17:12:52.427 SwitchStep                          OK         Step size is less than the range of possible values
+17:12:52.427 SwitchStep                          OK         The switch range is an integer multiple of the step size.
+17:12:52.429 CanWrite                            OK         CanWrite: True
+17:12:52.432 CanAsync                            OK         CanAsync: False
+17:12:52.936 GetSwitch                           OK         True
+17:12:53.443 GetSwitchValue                      OK         1
+17:12:53.451 SetSwitchName                       OK         Successfully set switch 3 name to its current value: DC 4.
+17:12:56.466 SetSwitch                           OK         GetSwitch returned False after SetSwitch(False)
+17:12:57.472 SetSwitch                           OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitch(False)
+17:13:00.492 SetSwitch                           OK         GetSwitch read True after SetSwitch(True)
+17:13:01.499 SetSwitch                           OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitch(True)
+17:13:07.549 SetSwitchValue                      OK         GetSwitch returned False after SetSwitchValue(MINIMUM_VALUE)
+17:13:08.556 SetSwitchValue                      OK         GetSwitchValue returned a value within 1% of MINIMUM_VALUE after SetSwitchValue(MINIMUM_VALUE)
+17:13:08.566 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value below SwitchMinimum was set: -1
+17:13:11.588 SetSwitchValue                      OK         GetSwitch returned True after SetSwitchValue(MAXIMUM_VALUE)
+17:13:12.597 SetSwitchValue                      OK         GetSwitchValue returned MAXIMUM_VALUE after SetSwitchValue(MAXIMUM_VALUE)
+17:13:12.605 SetSwitchValue                      OK         Switch threw an InvalidOperationException when a value above SwitchMaximum was set: 11
+17:13:12.606 SetSwitchValue                      INFO       Testing with steps that are 0% offset from integer SwitchStep values
+17:13:16.125 SetSwitchValue Offset:   0%         OK         Set and read match: 0
+17:13:19.651 SetSwitchValue Offset:   0%         OK         Set and read match: 1
+17:13:19.651 SetSwitchValue                      INFO       Testing with steps that are 25% offset from integer SwitchStep values
+17:13:23.176 SetSwitchValue Offset:  25%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.25, Read: 0
+17:13:23.177 SetSwitchValue                      INFO       Testing with steps that are 50% offset from integer SwitchStep values
+17:13:26.702 SetSwitchValue Offset:  50%         INFO       Set/Read differ by 40-50% of SwitchStep. Set: 0.5, Read: 1
+17:13:26.703 SetSwitchValue                      INFO       Testing with steps that are 75% offset from integer SwitchStep values
+17:13:30.229 SetSwitchValue Offset:  75%         INFO       Set/Read differ by 20-30% of SwitchStep. Set: 0.75, Read: 1
+17:13:30.247 SetSwitchValue                      OK         Switch has been reset to its original state
+17:13:33.248 SetAsync/SetAsyncValue              INFO     Skipping asynchronous method tests because the switch cannot write or doesn't support asynchronous operation.
+17:13:33.249                                              
+17:13:33.532                                              
+17:13:33.532 Disconnect from device                       
+17:13:33.541 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+17:13:33.541                                              
+17:13:33.541 Conformance test has finished                
+17:13:33.541                                              
+17:13:33.541 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+17:13:33.541                                     
+17:13:33.541 Timing Summary                               See Help for further information.
+17:13:33.541 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+17:13:33.541 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+17:13:33.541 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+17:13:33.541 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+17:13:33.541                                              
+17:13:33.542 Connect                                      At 17:06:35.504 Connect                   0.003 seconds. ✓ (STANDARD)
+17:13:33.542 InterfaceVersion                             At 17:06:35.516 InterfaceVersion          0.000 seconds. ✓ (FAST)
+17:13:33.542 Connected                                    At 17:06:35.519 Connected                 0.003 seconds. ✓ (FAST)
+17:13:33.542 Description                                  At 17:06:35.530 Description               0.009 seconds. ✓ (FAST)
+17:13:33.542 DriverInfo                                   At 17:06:35.534 DriverInfo                0.003 seconds. ✓ (FAST)
+17:13:33.542 DriverVersion                                At 17:06:35.537 DriverVersion             0.003 seconds. ✓ (FAST)
+17:13:33.542 Name                                         At 17:06:35.540 Name                      0.003 seconds. ✓ (FAST)
+17:13:33.542 SupportedActions                             At 17:06:35.555 SupportedActions          0.014 seconds. ✓ (FAST)
+17:13:33.542 DeviceState                                  At 17:06:35.578 DeviceState               0.022 seconds. ✓ (FAST)
+17:13:33.542 MaxSwitch                                    At 17:06:35.608 MaxSwitch                 0.003 seconds. ✓ (FAST)
+17:13:33.542 SwitchName (0)                               At 17:06:36.212 SwitchName (0)            0.007 seconds. ✓ (FAST)
+17:13:33.542 GetSwitchDescription (0)                     At 17:06:36.215 GetSwitchDescription (0)  0.002 seconds. ✓ (FAST)
+17:13:33.542 MinSwitchValue (0)                           At 17:06:36.223 MinSwitchValue (0)        0.008 seconds. ✓ (FAST)
+17:13:33.542 MinSwitchValue (0)                           At 17:06:36.226 MinSwitchValue (0)        0.002 seconds. ✓ (FAST)
+17:13:33.542 SwitchStep (0)                               At 17:06:36.229 SwitchStep (0)            0.002 seconds. ✓ (FAST)
+17:13:33.542 CanWrite (0)                                 At 17:06:36.236 CanWrite (0)              0.006 seconds. ✓ (FAST)
+17:13:33.542 CanAsync (0)                                 At 17:06:36.238 CanAsync (0)              0.002 seconds. ✓ (FAST)
+17:13:33.542 GetSwitch (0)                                At 17:06:36.241 GetSwitch (0)             0.002 seconds. ✓ (FAST)
+17:13:33.543 MinSwitchValue (0)                           At 17:06:36.745 MinSwitchValue (0)        0.003 seconds. ✓ (FAST)
+17:13:33.543 SetSwitchName (0)                            At 17:06:37.258 SetSwitchName (0)         0.011 seconds. ✓ (STANDARD)
+17:13:33.543 SetSwitch (0)                                At 17:06:37.265 SetSwitch (0)             0.007 seconds. ✓ (STANDARD)
+17:13:33.543 SetSwitchValue (0)                           At 17:06:48.333 SetSwitchValue (0)        0.011 seconds. ✓ (STANDARD)
+17:13:33.543 SwitchName (1)                               At 17:09:23.855 SwitchName (1)            0.012 seconds. ✓ (FAST)
+17:13:33.543 GetSwitchDescription (1)                     At 17:09:23.858 GetSwitchDescription (1)  0.002 seconds. ✓ (FAST)
+17:13:33.543 MinSwitchValue (1)                           At 17:09:23.860 MinSwitchValue (1)        0.002 seconds. ✓ (FAST)
+17:13:33.543 MinSwitchValue (1)                           At 17:09:23.863 MinSwitchValue (1)        0.002 seconds. ✓ (FAST)
+17:13:33.543 SwitchStep (1)                               At 17:09:23.865 SwitchStep (1)            0.002 seconds. ✓ (FAST)
+17:13:33.543 CanWrite (1)                                 At 17:09:23.872 CanWrite (1)              0.006 seconds. ✓ (FAST)
+17:13:33.543 CanAsync (1)                                 At 17:09:23.874 CanAsync (1)              0.002 seconds. ✓ (FAST)
+17:13:33.543 GetSwitch (1)                                At 17:09:23.877 GetSwitch (1)             0.002 seconds. ✓ (FAST)
+17:13:33.543 MinSwitchValue (1)                           At 17:09:24.380 MinSwitchValue (1)        0.002 seconds. ✓ (FAST)
+17:13:33.543 SetSwitchName (1)                            At 17:09:24.889 SetSwitchName (1)         0.007 seconds. ✓ (STANDARD)
+17:13:33.543 SetSwitch (1)                                At 17:09:24.900 SetSwitch (1)             0.009 seconds. ✓ (STANDARD)
+17:13:33.543 SetSwitchValue (1)                           At 17:09:35.972 SetSwitchValue (1)        0.016 seconds. ✓ (STANDARD)
+17:13:33.544 SwitchName (2)                               At 17:12:11.552 SwitchName (2)            0.005 seconds. ✓ (FAST)
+17:13:33.544 GetSwitchDescription (2)                     At 17:12:11.558 GetSwitchDescription (2)  0.004 seconds. ✓ (FAST)
+17:13:33.544 MinSwitchValue (2)                           At 17:12:11.564 MinSwitchValue (2)        0.006 seconds. ✓ (FAST)
+17:13:33.544 MinSwitchValue (2)                           At 17:12:11.571 MinSwitchValue (2)        0.006 seconds. ✓ (FAST)
+17:13:33.544 SwitchStep (2)                               At 17:12:11.576 SwitchStep (2)            0.004 seconds. ✓ (FAST)
+17:13:33.544 CanWrite (2)                                 At 17:12:11.581 CanWrite (2)              0.003 seconds. ✓ (FAST)
+17:13:33.544 CanAsync (2)                                 At 17:12:11.585 CanAsync (2)              0.003 seconds. ✓ (FAST)
+17:13:33.544 GetSwitch (2)                                At 17:12:11.588 GetSwitch (2)             0.003 seconds. ✓ (FAST)
+17:13:33.544 MinSwitchValue (2)                           At 17:12:12.096 MinSwitchValue (2)        0.006 seconds. ✓ (FAST)
+17:13:33.544 SetSwitchName (2)                            At 17:12:12.605 SetSwitchName (2)         0.008 seconds. ✓ (STANDARD)
+17:13:33.544 SetSwitch (2)                                At 17:12:12.622 SetSwitch (2)             0.017 seconds. ✓ (STANDARD)
+17:13:33.544 SetSwitchValue (2)                           At 17:12:23.703 SetSwitchValue (2)        0.020 seconds. ✓ (STANDARD)
+17:13:33.544 SwitchName (3)                               At 17:12:52.415 SwitchName (3)            0.003 seconds. ✓ (FAST)
+17:13:33.544 GetSwitchDescription (3)                     At 17:12:52.420 GetSwitchDescription (3)  0.004 seconds. ✓ (FAST)
+17:13:33.544 MinSwitchValue (3)                           At 17:12:52.422 MinSwitchValue (3)        0.002 seconds. ✓ (FAST)
+17:13:33.544 MinSwitchValue (3)                           At 17:12:52.424 MinSwitchValue (3)        0.002 seconds. ✓ (FAST)
+17:13:33.544 SwitchStep (3)                               At 17:12:52.426 SwitchStep (3)            0.002 seconds. ✓ (FAST)
+17:13:33.544 CanWrite (3)                                 At 17:12:52.429 CanWrite (3)              0.002 seconds. ✓ (FAST)
+17:13:33.544 CanAsync (3)                                 At 17:12:52.432 CanAsync (3)              0.002 seconds. ✓ (FAST)
+17:13:33.545 GetSwitch (3)                                At 17:12:52.434 GetSwitch (3)             0.002 seconds. ✓ (FAST)
+17:13:33.545 MinSwitchValue (3)                           At 17:12:52.942 MinSwitchValue (3)        0.006 seconds. ✓ (FAST)
+17:13:33.545 SetSwitchName (3)                            At 17:12:53.450 SetSwitchName (3)         0.006 seconds. ✓ (STANDARD)
+17:13:33.545 SetSwitch (3)                                At 17:12:53.460 SetSwitch (3)             0.009 seconds. ✓ (STANDARD)
+17:13:33.545 SetSwitchValue (3)                           At 17:13:04.540 SetSwitchValue (3)        0.020 seconds. ✓ (STANDARD)
+17:13:33.545 Disconnect                                   At 17:13:33.536 Disconnect                0.002 seconds. ✓ (STANDARD)
+17:13:33.545                                              
+17:13:33.545 Congratulations, all members returned within their target response times!!          
