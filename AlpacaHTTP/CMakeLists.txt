@@ -204,6 +204,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/CMakeLists.txt")
     if(TARGET alpacacore_conditions)
         add_definitions(-DALPACACORE_ENABLE_CONDITIONS)
     endif()
+    if(TARGET alpacacore_allsky)
+        add_definitions(-DALPACACORE_ENABLE_ALLSKY)
+    endif()
 else()
     # AlpacaCore is installed system-wide
     find_package(AlpacaCore REQUIRED)
@@ -291,6 +294,9 @@ else()
     if(TARGET alpacacore_conditions)
         add_definitions(-DALPACACORE_ENABLE_CONDITIONS)
     endif()
+    if(TARGET alpacacore_allsky)
+        add_definitions(-DALPACACORE_ENABLE_ALLSKY)
+    endif()
 endif()
 
 # Include directories
@@ -329,6 +335,9 @@ if(ALPACAHTTP_BUILD_FUZZERS)
         target_link_libraries(fuzz_${weather}_reply PRIVATE alpacacore_http_client)
         target_compile_definitions(fuzz_${weather}_reply PRIVATE ALPACACORE_VERSION="${ALPACABRIDGE_VERSION}")
     endforeach()
+    # The allsky frame decode (the vendored stb_image, JPEG only) and the star count (issue #3761).
+    add_vendor_fuzzer(fuzz_allsky_image allsky/allsky_image_analysis.cpp)
+    target_include_directories(fuzz_allsky_image PRIVATE ${ALPACACORE_DIR}/external/stb)
 endif()
 
 

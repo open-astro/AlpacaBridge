@@ -122,6 +122,7 @@ See the [Development Guide](development.md) for step-by-step implementation.
 | Jackery | SafetyMonitor (battery charge threshold), Switch (read-only power station gauges), both sharing one Bluetooth LE session (Explorer 1000 v2) | Protocol wrapper (BlueZ over the system D-Bus) | Production |
 | WeeWX | ObservingConditions | HTTP client | Production |
 | OpenWeather | ObservingConditions | HTTP client | Production |
+| Allsky camera (`allsky`) | ObservingConditions (CloudCover from the star count in the camera's published image) | HTTP client, JPEG decoder (stb_image) | In development |
 | Remote Alpaca (`remotealpaca`) | ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera of an upstream Alpaca server, served as proxied devices | Upstream Alpaca client over `util::HttpClient` | In development (fake evidence only) |
 | Bisque | Telescope | Script/protocol | In development |
 | gphoto (DSLR/mirrorless) | Camera (Canon, Nikon, Sony via libgphoto2) | SDK wrapper (bundled libgphoto2 built from source, system libraw) | Production |
@@ -242,7 +243,7 @@ AlpacaBridge/
 |   |   |   +- zwo/ qhy/ ioptron/    # One directory per vendor
 |   |   |   +- synscan/ celestron/
 |   |   |   +- playerone/ svbony/ touptek/ altair/
-|   |   |   +- gemini/ wandererastro/ weewx/ openweather/ bisque/
+|   |   |   +- gemini/ wandererastro/ weewx/ openweather/ allsky/ bisque/
 |   |   |   +- gphoto/                # libgphoto2 tarball is under external/libgphoto2; libraw is a system package
 |   |   +- management/               # Device registry
 |   +- external/                      # Vendor SDKs and protocol docs

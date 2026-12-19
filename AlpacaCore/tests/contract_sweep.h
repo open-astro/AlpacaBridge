@@ -92,6 +92,9 @@
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_ALLSKY
+#include <alpacacore/vendor/allsky/allsky_observingconditions_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_JACKERY
 #include <alpacacore/vendor/jackery/jackery_config.h>
 #include <alpacacore/vendor/jackery/jackery_safetymonitor_driver.h>
@@ -801,6 +804,20 @@ inline ContractEntry contract_entry_openweather_observingconditions() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_ALLSKY
+// No tier-1 probe reaches the camera: the placeholder URL is never requested.
+inline ContractEntry contract_entry_allsky_observingconditions() {
+    return make_entry(
+        "allsky_observingconditions", "allsky", "observingconditions", DeviceType::ObservingConditions,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            vendor::allsky::AllskyCameraConfig config;
+            config.image_url = "http://allsky.invalid/image.jpg";
+            return vendor::allsky::create_allsky_observingconditions(n, config);
+        },
+        kSrcAgents);
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 // A proxied device (decision 0023): no tier-1 probe reaches the upstream, so the placeholder upstream is never called.
 inline ContractEntry contract_entry_remotealpaca_observingconditions() {
@@ -1285,6 +1302,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #else
 #define CS_OPENWEATHER(X)
 #endif
+#ifdef ALPACACORE_ENABLE_ALLSKY
+#define CS_ALLSKY(X) X(allsky_observingconditions)
+#else
+#define CS_ALLSKY(X)
+#endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #define CS_REMOTEALPACA(X)              \
     X(remotealpaca_observingconditions) \
@@ -1387,6 +1409,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_BISQUE(X) \
     CS_WEEWX(X) \
     CS_OPENWEATHER(X) \
+    CS_ALLSKY(X) \
     CS_REMOTEALPACA(X) \
     CS_GEMINI(X) \
     CS_SVBONY(X) \
@@ -1485,6 +1508,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"remotealpaca", "covercalibrator", "fake_http_client.h"},      // the same, as a CoverCalibrator
     {"weewx", "observingconditions", "fake_http_client.h"},         // a scripted WeeWX JSON feed
     {"openweather", "observingconditions", "fake_http_client.h"},   // a scripted OpenWeather reply
+    {"allsky", "observingconditions", "fake_http_client.h"},        // a scripted camera server (HEAD, then the frame)
     {"deepskydad", "covercalibrator", "fake_deepskydad_flatpanel.h"},
     {"gemini", "focuser", "fake_gemini_focuser.h"},
     {"gemini", "covercalibrator", "fake_gemini_flatpanel.h"},       // the Pro firmware: gemini_covercalibrator_pro

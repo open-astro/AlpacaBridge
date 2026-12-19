@@ -386,6 +386,9 @@ endif()
 if(TARGET alpacacore_conditions)
     list(APPEND TEST_SOURCES test_conditions_safetymonitor.cpp test_conditions_concurrency_stress.cpp)
 endif()
+if(TARGET alpacacore_allsky)
+    list(APPEND TEST_SOURCES test_allsky_observingconditions.cpp test_allsky_concurrency_stress.cpp)
+endif()
 if(TARGET alpacacore_svbony)
     list(APPEND TEST_SOURCES test_svbony_camera.cpp test_svbony_fake_sdk.cpp)
     # Camera lifecycle storm for the issue-#116 close-order/held-mutex fixes;
@@ -627,6 +630,13 @@ endif()
 if(TARGET alpacacore_conditions)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_conditions)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_CONDITIONS)
+endif()
+if(TARGET alpacacore_allsky)
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_allsky)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_ALLSKY)
+    # The allsky cases encode their synthetic star fields with the vendored stb_image_write (test only).
+    set_source_files_properties(test_allsky_observingconditions.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../external/stb")
 endif()
 
 # Driver-level build flags the registry also keys on (same names the router
