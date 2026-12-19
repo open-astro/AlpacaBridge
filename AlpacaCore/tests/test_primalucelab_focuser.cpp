@@ -327,11 +327,11 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
     }
 }
 
-// An ESATTO 2" LP and an ESATTO 2 (firmware 3.05.28) halted mid-move: ABS_POS_STEP settled one or two CAL_BKLASH off
-// the real stop (up to -6713 on the ESATTO 2) and never left the start value after a short move; POSITION_STEP read
-// the real stop in all 12 runs, but in 6 of 11 the first stopped frame still carried the old POSITION_STEP, the real
-// one a read later (fork rig 2026-12-19, #3599). Falsified by: primalucelab_protocol_wrapper.cpp focuser_status()
-// reading ABS_POS_STEP, or get_is_moving() answering false on the first stopped frame after a Halt.
+// An ESATTO 2" LP and an ESATTO 2 (firmware 3.05.28) halted mid-move: every position key (ABS_POS_STEP,
+// POSITION_STEP, alone or with STATUS) stayed on a stale value, the start of a short move included, until one get of
+// ABS_POS after the motor stopped; from then on all read the real stop (fork rig 2026-12-19, #3599). Falsified by:
+// primalucelab_focuser_driver.cpp get_is_moving() not sending the ABS_POS get on the first stopped frame after a Halt,
+// or answering false before stopped frames have shown one position for 500 ms.
 TEST_CASE("PrimaLuceLab Focuser Driver - Position after a Halt is the real stop", "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
     FakeTaskClock clock;
@@ -347,14 +347,13 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Position after a Halt is the real stop"
     const int at_halt = driver->get_position();
     REQUIRE(at_halt > 1000);
     REQUIRE(at_halt < 9000);
+    CHECK(fake.count("\"ABS_POS\"") == 0);  // a move reads no ABS_POS
 
-    SECTION("the first stopped frame is stale; IsMoving waits for the real stop") {
-        fake.set_halt_stale(534, 1);
+    SECTION("the first stopped frame sends one ABS_POS get, and the real stop holds") {
+        fake.set_halt_stale(534);
         driver->halt();
-        CHECK(driver->get_is_moving() == true);
-        CHECK(driver->get_position() == at_halt);  // stale, stopped
-        next_poll(clock);
         CHECK(driver->get_is_moving() == true);  // the real stop just came in: its 500 ms start now
+        CHECK(fake.count("\"ABS_POS\"") == 1);
         CHECK(driver->get_position() == at_halt + 534);
         next_poll(clock);
         CHECK(driver->get_is_moving() == true);
@@ -362,6 +361,17 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Position after a Halt is the real stop"
         CHECK(driver->get_is_moving() == false);
         CHECK(driver->get_position() == at_halt + 534);
         CHECK(fake.focuser_position() == at_halt + 534);
+        CHECK(fake.count("\"ABS_POS\"") == 1);  // once per Halt
+    }
+
+    SECTION("a refused ABS_POS get leaves the stale position, and the Halt still ends") {
+        fake.set_halt_stale(534);
+        fake.refuse_key("ABS_POS");
+        driver->halt();
+        CHECK(driver->get_is_moving() == true);
+        clock.advance(std::chrono::milliseconds(600));
+        CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == at_halt);
     }
 
     SECTION("a position still changing 5 s after the Halt is reported stopped") {
@@ -379,10 +389,6 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Position after a Halt is the real stop"
     }
 }
 
-// A SESTO SENSO 3 SC took a GOTO sent 14 ms after the frame that showed it at the last target, and ran the whole
-// move at its final-approach creep speed (about 14 steps/s; fork rig 2026-12-12, ConformU "Moving back to starting
-// position", #3600). A move that follows an arrival waits until kArrivalQuiet (250 ms) has passed since it.
-// Falsified by: primalucelab_focuser_driver.cpp move() sending the GOTO without waiting out the rest of the window.
 TEST_CASE("PrimaLuceLab Focuser Driver - a move right after an arrival waits out the quiet window",
           "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
