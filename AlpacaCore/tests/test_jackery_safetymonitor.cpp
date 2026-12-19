@@ -40,6 +40,7 @@
 #include <thread>
 #include <variant>
 
+#include "../src/vendors/jackery/jackery_session.h"
 #include "catch2_compat.h"
 #include "connect_hold_gate.h"
 #include "driver_rig.h"
@@ -531,6 +532,40 @@ TEST_CASE("Jackery SafetyMonitor Driver - a frame past the bound reads unsafe fr
     jackery::set_poll_paused_for_testing(sm, false);
     sm.set_connected(false);
     require_alpaca_error([&] { (void)sm.get_is_safe(); }, AlpacaError::NotConnected);
+}
+
+// The read is past its first link check when the poll finds the loss and closes the session.
+// Falsified by: jackery_safetymonitor_driver.cpp get_is_safe() rethrowing every NotConnected from served() (the client
+// whose read meets the loss gets an error instead of "unsafe").
+TEST_CASE("Jackery SafetyMonitor Driver - a link lost during an IsSafe read reads unsafe",
+          "[jackery][safetymonitor][unit][link]") {
+    Rig rig;
+    rig.connect();
+    auto& sm = *rig.driver;
+    int reads = 0;
+    rig.clock.set_before_now([&, reader = std::this_thread::get_id()] {
+        // The second clock read of a getter's served(): the frame's age, with no lock held.
+        if (std::this_thread::get_id() != reader || ++reads != 2) return;
+        rig.unit->drop_link("org.bluez.Device1 Connected false");
+        rig.poll(alpacacore::util::kLinkStalenessBound);
+    });
+    CHECK_FALSE(sm.get_is_safe());
+    CHECK(reads >= 2);
+    CHECK_FALSE(sm.get_connected());
+    CHECK(sm.get_link_fault() == "Jackery Bluetooth link lost: org.bluez.Device1 Connected false");
+    rig.clock.set_before_now(nullptr);
+}
+
+// A getter can read the holder after a Disconnect has dropped the session.
+// Falsified by: jackery_session.h link_fault() answering no_reply_text() when nothing is held (a client reads a link
+// fault on a unit it has disconnected).
+TEST_CASE("Jackery session holder - no session held has no link fault", "[jackery][safetymonitor][unit][link]") {
+    alpacacore::test::FakeTaskClock clock;
+    jackery::detail::JackerySessionHolder holder(jackery::JackeryLinkConfig{kSerial, {}, {}}, clock);
+    CHECK(holder.link_fault().empty());
+    CHECK_FALSE(holder.alive());
+    holder.close();  // nothing held: a no-op
+    CHECK(holder.link_fault().empty());
 }
 
 // Decision 0009 rule 3, the OnStep switch shape: the loss is found by the sibling Switch's poll while this device's

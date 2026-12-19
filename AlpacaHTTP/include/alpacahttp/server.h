@@ -70,7 +70,8 @@ public:
     bool is_running() const {
         const std::uint64_t epoch = restart_epoch_.load();
         const bool running = running_.load() && !listener_failed_.load();
-        return (epoch & 1U) != 0 || restart_epoch_.load() != epoch || running;
+        // One expression with no short circuit: the moved-epoch answer is a race no test can pin as a branch (#3371).
+        return ((epoch & 1U) | (restart_epoch_.load() ^ epoch) | static_cast<std::uint64_t>(running)) != 0;
     }
 
     // Test-only: true from the moment a management restart claims the server

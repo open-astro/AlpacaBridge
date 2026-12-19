@@ -2983,6 +2983,35 @@ TEST_CASE("GPhoto camera fake - a second model's priming keeps the first model's
     again->set_connected(false);
 }
 
+// Issue #3371. Falsified by: gphoto_camera_driver.cpp store_cached_sensor_geometry() without its
+// `&& entry_model != model` (the unreadable line stays in the file beside the new one, for good)
+TEST_CASE("GPhoto camera fake - priming replaces the model's unreadable sensor cache line and keeps the others",
+          "[gphoto][camera][unit][fakesdk][issue3371]") {
+    ScopedWorkingDir cwd;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    const std::string model = fake.cameras[0].model;
+    const std::string other = "Canon EOS 250D\t6000\t4000\t0\t0\t16383";
+    std::filesystem::create_directory("config");
+    std::ofstream(kSensorCachePath) << '\n' << model << "\tnot a geometry\n" << other << '\n';
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+
+    CHECK(decoder.decode_call_count.load() == 1);  // the unreadable line is no geometry: a priming capture
+    const auto& frame = decoder.canned_frame;
+    CHECK(driver->get_camera_x_size() == frame.width);
+    driver->set_connected(false);
+
+    std::vector<std::string> lines;
+    std::ifstream in(kSensorCachePath);
+    for (std::string line; std::getline(in, line);) lines.push_back(line);
+    CHECK(lines == std::vector<std::string>{
+                       other, model + '\t' + std::to_string(frame.width) + '\t' + std::to_string(frame.height) + '\t' +
+                                  std::to_string(frame.bayer_offset_x) + '\t' + std::to_string(frame.bayer_offset_y) +
+                                  '\t' + std::to_string(frame.max_adu)});
+}
+
 TEST_CASE("GPhoto camera fake - a model name holding a tab primes but is never written to the sensor cache",
           "[gphoto][camera][unit][fakesdk]") {
     ScopedWorkingDir cwd;

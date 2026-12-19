@@ -660,6 +660,28 @@ TEST_CASE("ZWO host clock - exceptions while deferring or releasing a transition
     CHECK(rig.time_writes() == 3);
 }
 
+// Falsified by: zwo_telescope_driver.cpp run_clock_resync() without its "a disconnect, quiet" return (a lost link
+// logs a second warning about the mount clock).
+TEST_CASE("ZWO host clock - a re-sync whose link is lost as it writes ends without a warning",
+          "[zwo][telescope][clock][issue2419][interleaving]") {
+    HostClockTrustGuard trusted(true);
+    ZwoLog log;
+    Rig rig;
+    // On the re-sync's thread, past its checks: another client's call finds the link silent past its bound.
+    rig.on_stage = [&](std::string_view stage) {
+        if (stage != "exchange") return;
+        rig.clock.advance(alpacacore::util::kLinkStalenessBound + 1s);
+        static_cast<void>(rig.driver->get_link_fault());
+    };
+    rig.connect();
+    const int writes = rig.time_writes();
+    rig.driver->on_host_clock_changed(kStepped);
+    REQUIRE(rig.wait_for_stage("done"));
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.time_writes() == writes);
+    CHECK(log.count("the mount clock re-sync failed") == 0);
+}
+
 TEST_CASE("ZWO host clock - a change the hook defers just as a connect returns still re-syncs",
           "[zwo][telescope][clock][issue2419]") {
     HostClockTrustGuard untrusted(false);

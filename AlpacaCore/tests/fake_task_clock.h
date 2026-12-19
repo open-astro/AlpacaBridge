@@ -107,6 +107,15 @@ public:
         before_sleep_ = std::move(stored);
     }
 
+    /// Test-only hook, null by default: called at the start of each now(), on the calling thread, before the fake's
+    /// mutex is taken. It holds a driver's thread at a clock read, or acts there (the GIOTTO command a Disconnect
+    /// overtakes). The same lifetime rule as set_before_block().
+    void set_before_now(std::function<void()> hook) {
+        auto stored = hook ? std::make_shared<const std::function<void()>>(std::move(hook)) : nullptr;
+        std::lock_guard<std::mutex> guard(mutex_);
+        before_now_ = std::move(stored);
+    }
+
     /// Off by default. On, a sleep_for() does not block: the sleeping thread advance()s the clock by the duration
     /// itself. For a driver whose sleeps pace a fake device that keeps its own time on this clock (the SVBONY SV241
     /// Connect's boot and warm-up retries), so the test needs no thread to step each sleep. The sleeping thread then
@@ -153,6 +162,12 @@ public:
     /// lock that reads the time, so a call counted after an advance() has
     /// returned saw the advanced time.
     clock::time_point now() const override {
+        std::shared_ptr<const std::function<void()>> before_now;
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            before_now = before_now_;
+        }
+        if (before_now) (*before_now)();
         std::lock_guard<std::mutex> guard(mutex_);
         ++now_calls_;
         count_cv_.notify_all();
@@ -604,6 +619,7 @@ private:
     std::set<std::thread::id> bodyless_;  // spawn_without_body() threads whose task_started() is still to come
     std::shared_ptr<const BeforeBlock> before_block_;            // guarded by mutex_
     std::shared_ptr<const std::function<void()>> before_sleep_;  // guarded by mutex_
+    std::shared_ptr<const std::function<void()>> before_now_;    // guarded by mutex_
     std::shared_ptr<const AfterWake> after_wake_;                // guarded by mutex_
     std::atomic<bool> sleeps_advance_{false};
     std::atomic<bool> track_task_starts_{false};

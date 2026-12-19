@@ -597,6 +597,8 @@ public:
         yield_cv_.notify_all();
     }
 
+    void set_io_wait_hook_for_testing(std::function<void(bool)> hook) { io_wait_hook_ = std::move(hook); }
+
     void try_disconnect() {
         std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
         if (lock.owns_lock())
@@ -754,9 +756,11 @@ private:
                 yield_cv_.wait_for(yield, kBackgroundYieldBound,
                                    [&] { return foreground_waiting_.load() == 0 || closing_.load(); });
             }
+            if (io_wait_hook_) io_wait_hook_(true);
             return std::unique_lock<std::mutex>(mutex_);
         }
         foreground_waiting_.fetch_add(1);
+        if (io_wait_hook_) io_wait_hook_(false);
         std::unique_lock<std::mutex> lock(mutex_);
         if (foreground_waiting_.fetch_sub(1) == 1) {
             std::lock_guard<std::mutex> yield(yield_mutex_);
@@ -1120,6 +1124,7 @@ private:
     // open-astro#2165 (lock_exchange()): client exchanges waiting for mutex_, and the background poll's wait on them.
     // yield_mutex_ is a leaf, never held while taking mutex_.
     std::atomic<int> foreground_waiting_{0};
+    std::function<void(bool)> io_wait_hook_;  // test seam
     std::mutex yield_mutex_;
     std::condition_variable yield_cv_;
     std::chrono::steady_clock::time_point owed_until_{};
@@ -1145,6 +1150,9 @@ ZWOMountProtocolWrapper::BackgroundIoScope::~BackgroundIoScope() { t_background_
 bool ZWOMountProtocolWrapper::link_lost() const { return pimpl_->link_lost(); }
 void ZWOMountProtocolWrapper::cancel_pending_io() { pimpl_->cancel_pending_io(); }
 void ZWOMountProtocolWrapper::try_disconnect() { pimpl_->try_disconnect(); }
+void ZWOMountProtocolWrapper::set_io_wait_hook_for_testing(std::function<void(bool background)> hook) {
+    pimpl_->set_io_wait_hook_for_testing(std::move(hook));
+}
 
 bool ZWOMountProtocolWrapper::connect(const ConnectionInfo& info, const std::atomic<bool>* cancel) {
     return pimpl_->connect(info, cancel);

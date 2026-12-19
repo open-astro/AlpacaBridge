@@ -65,4 +65,9 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
 void set_connection_spawn_for_testing(FilterWheelDriver& driver,
                                       std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test seam (#3371): runs in a Position write between its link check and its status read, with no driver lock held, so
+/// a case can make the link fault in that window. Pass an empty function to clear it; set it while no write runs.
+/// `driver` must come from the factories above (std::bad_cast otherwise).
+void set_move_link_checked_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook);
+
 }  // namespace alpacacore::vendor::wandererastro

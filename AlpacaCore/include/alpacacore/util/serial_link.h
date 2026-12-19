@@ -535,17 +535,16 @@ public:
     bool note_error(int err) {
         if (!is_open()) return false;
         if (!is_serial_loss_errno(err)) return lost();
-        if (!lost_.load(std::memory_order_acquire)) {
-            {
-                std::lock_guard<std::mutex> lock(fault_mutex_);
-                if (fault_.empty() && !fault_unplugged_) fault_ = serial_link_lost_text(err);
-            }
-            lost_.store(true, std::memory_order_release);
-            if (err == EBADF) {
-                // Our own fd is unusable: a bug in this process, not a pulled cable (issue #2262).
-                ALPACA_LOG_ERROR("Serial", "The fd for " + path_ +
-                                               " is no longer valid (EBADF); a driver bug, treated as a lost link");
-            }
+        bool first = false;
+        {
+            std::lock_guard<std::mutex> lock(fault_mutex_);
+            if (fault_.empty() && !fault_unplugged_) fault_ = serial_link_lost_text(err);
+            first = !lost_.exchange(true);
+        }
+        if (first && err == EBADF) {
+            // Our own fd is unusable: a bug in this process, not a pulled cable (issue #2262).
+            ALPACA_LOG_ERROR(
+                "Serial", "The fd for " + path_ + " is no longer valid (EBADF); a driver bug, treated as a lost link");
         }
         return true;
     }

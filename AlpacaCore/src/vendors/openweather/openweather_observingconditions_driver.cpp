@@ -62,10 +62,10 @@ std::string normalize_property_name(std::string name) {
 // The sensor names IObservingConditions defines, normalized. A name outside this set is InvalidValue; one inside it
 // that OpenWeather does not serve is NotImplemented.
 bool is_ascom_sensor_name(const std::string& normalized) {
-    static const std::unordered_set<std::string> kSensorNames = {
+    static constexpr std::array<std::string_view, 13> kSensorNames = {
         "cloudcover",     "dewpoint", "humidity",    "pressure",      "rainrate", "skybrightness", "skyquality",
         "skytemperature", "starfwhm", "temperature", "winddirection", "windgust", "windspeed"};
-    return kSensorNames.count(normalized) != 0;
+    return std::find(kSensorNames.begin(), kSensorNames.end(), normalized) != kSensorNames.end();
 }
 
 // The body of the first object value of "key" (between its braces). The first occurrence of a key need not hold an

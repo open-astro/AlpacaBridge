@@ -656,6 +656,64 @@ TEST_CASE("ZWO wrapper - a background exchange goes as soon as the last waiting 
     CHECK_FALSE(second.get().empty());
 }
 
+// Falsified by: zwo_mount_protocol_wrapper.cpp exchange() without its closing_ check (the waiting commands go out
+// while the driver disconnects).
+TEST_CASE("ZWO wrapper - a link closed while a client waits fails the waiting client and the poll, sending neither",
+          "[zwo][telescope][unit][wrapper][interleaving]") {
+    alpacacore::test::CaseWatchdog watchdog(60s);
+    alpacacore::test::Latch deciding;
+    std::atomic<int> clients{0};
+    std::atomic<int> polls{0};
+    MountRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{deciding};
+    rig.wrapper.set_io_wait_hook_for_testing([&](bool background) { ++(background ? polls : clients); });
+    // Holds the I/O lock with nothing on the wire, so closing the link cannot end it first.
+    auto first = std::async(std::launch::async, [&] {
+        return rig.wrapper.set_time_info_if([&]() -> std::optional<TimeInfo> {
+            deciding.block();
+            return std::nullopt;
+        });
+    });
+    REQUIRE(deciding.wait_entered());
+    auto client = std::async(std::launch::async,
+                             [&] { return error_code_of([&] { (void)rig.wrapper.send_command(":GU", false); }); });
+    REQUIRE(wait_until([&] { return clients.load() == 2; }));  // the holder, then the waiting client
+    rig.wrapper.cancel_pending_io();
+    auto poll = std::async(std::launch::async, [&] {
+        const ZWOMountProtocolWrapper::BackgroundIoScope scope;
+        return error_code_of([&] { (void)rig.wrapper.send_command(":GR"); });
+    });
+    // The yield ends on the closing link while the client still waits; the poll then waits for the I/O lock.
+    CHECK(wait_until([&] { return polls.load() == 1; }));
+    deciding.release();
+    CHECK_FALSE(first.get());
+    CHECK(client.get() == AlpacaError::NotConnected);
+    CHECK(poll.get() == AlpacaError::NotConnected);
+    CHECK(rig.mount.commands().empty());
+}
+
+// Falsified by: zwo_mount_protocol_wrapper.cpp send_command_blind() without its connected_ check (AbortSlew reports
+// a serial error, not NotConnected).
+TEST_CASE("ZWO wrapper - a blind command on a wrapper that never connected is NotConnected",
+          "[zwo][telescope][unit][wrapper][interleaving]") {
+    ZWOMountProtocolWrapper wrapper;
+    std::string message;
+    CHECK(error_code_of([&] { wrapper.abort_motion(); }, &message) == AlpacaError::NotConnected);
+    CHECK(message == "Not connected to ZWO mount");
+}
+
+// Falsified by: zwo_mount_protocol_wrapper.cpp read_reply() without `now() < end` in its return of a quiet,
+// unterminated reply (half a position is taken as the whole reply).
+TEST_CASE("ZWO wrapper - an unterminated reply still quiet at the read's deadline is owed, not returned",
+          "[zwo][telescope][unit][wrapper][interleaving]") {
+    alpacacore::test::CaseWatchdog watchdog(60s);
+    MountRig rig(1000);
+    rig.mount.override_wire_reply(":GU", "GN", 1);
+    // The bytes come inside the first 100 ms read slice; the 150 ms deadline then ends the quiet second one.
+    rig.mount.delay_next(":GU", 30ms);
+    CHECK(rig.wrapper.send_command(":GU", false, 150).empty());
+}
+
 // ---- The scan --------------------------------------------------------------------------------------------------
 
 TEST_CASE("ZWO wrapper - a USB probe keeps its reply bytes, reads past the first hash and caps a runaway reply",

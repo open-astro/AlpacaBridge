@@ -1195,6 +1195,30 @@ TEST_CASE("WandererAstro FilterWheel Driver - a failed command preserves the pre
     driver->set_connected(false);
 }
 
+// #3371: the link faults after a move passed its link check. The last slot is then no longer known, so the move goes to
+// the wheel even when it names that slot.
+// Falsified by: wandererastro_filterwheel_driver.cpp set_position() dropping `s.valid &&` (the move is taken as already
+// done on a slot nobody has read since the fault).
+TEST_CASE("WandererAstro FilterWheel Driver - a move to the last known slot is sent when the link faults under it",
+          "[wandererastro][filterwheel][unit][fake]") {
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeSerialStreamer wheel(kSfwFrame, std::chrono::milliseconds(20));
+    auto driver = wanderer::create_wandererastro_filterwheel(0, wheel.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_position() == 2);
+    wheel.set_muted(true);
+    REQUIRE(drain_after_mute(wheel, clock));
+    bool faulted = false;
+    wanderer::set_move_link_checked_hook_for_testing(*driver, [&] {
+        faulted = advance_one_pass(clock, std::chrono::milliseconds(10001)) && !driver->get_link_fault().empty();
+    });
+    REQUIRE_NOTHROW(driver->set_position(2));
+    wanderer::set_move_link_checked_hook_for_testing(*driver, {});
+    REQUIRE(faulted);
+    CHECK(wait_until_sfw([&] { return wheel.received("2003"); }, std::chrono::seconds(5)));
+    driver->set_connected(false);
+}
+
 // Falsified by: wandererastro_stream_session.cpp read_pass not re-checking link_lost_ before a field lands,
 // so the position read across a write's loss refills the cleared cache.
 TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a slot read across a write's loss leaves the cache cleared",
