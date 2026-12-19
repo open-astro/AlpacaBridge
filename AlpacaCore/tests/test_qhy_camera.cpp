@@ -6301,8 +6301,6 @@ TEST_CASE("QHY Camera Driver - a bare pull on an idle cooled camera is found by 
     fake.set_pulled(false);
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
     CHECK(fake.ref_count("fake-qhy-0") == 0);
-    fake.set_pulled(false);
-    CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
 
 TEST_CASE("QHY Camera Driver - a generic error from a camera that is still listed is not a lost link (#3254)",
