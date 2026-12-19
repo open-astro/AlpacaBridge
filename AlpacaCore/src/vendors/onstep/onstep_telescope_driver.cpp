@@ -1387,11 +1387,15 @@ public:
         return guiding;
     }
 
-    // The rate offsets are read-only: OnStepX eases a small change of :SXTR/:SXTD in firmware, so a client write
-    // cannot be verified, and the driver offers none (#3614). RightAscensionRate / DeclinationRate report what the
-    // mount runs.
-    bool get_can_set_declination_rate() const override { return false; }
-    bool get_can_set_right_ascension_rate() const override { return false; }
+    // The rate offsets (:SXTR/:SXTD) are settable on OnStepX 10.30d and later only, which apply a write at once
+    // (rate_offsets_settable_version(), #3815); OnStep 4.x, older OnStepX and unknown firmware keep both false, and so
+    // does a driver that is not connected (the firmware is not known). Answers from the driver's state, no I/O.
+    bool get_can_set_declination_rate() const override { return can_set_rate_offsets(); }
+    bool get_can_set_right_ascension_rate() const override { return can_set_rate_offsets(); }
+    bool can_set_rate_offsets() const {
+        StateLock lock(lock_gate_, StateLock::Mode::State);
+        return published_connected_.load() && rate_offsets_settable_;
+    }
     bool get_can_set_guide_rates() const override { return false; }
     bool get_can_set_park() const override { return true; }
     // True only on OnStepX, on a German mount, with the meridian flips on and a preferred-side letter read from
@@ -1418,7 +1422,7 @@ public:
         return served_position_locked().dec_degrees;
     }
 
-    // The rate offsets are driver state, read from the mount at connect, after a TrackingRate write and when the polled
+    // The rate offsets are driver state, read from the mount at connect, after each write and when the polled
     // frame shows a change (read_rate_offsets_locked()); a getter asks the mount nothing (decision 0016). ITelescopeV4:
     // a read is 0 unless TrackingRate is driveSidereal. A stale frame is served as it is (decision 0010 rule 6); a
     // latched fault throws (decision 0009 rule 1, as Sky-Watcher's rate getters).
@@ -1431,11 +1435,8 @@ public:
         return rate_offset_dec_arcsec_ / kSiSecondsPerSiderealSecond;
     }
 
-    // CanSetDeclinationRate is false: connected, then PropertyNotImplemented; nothing is sent to the mount.
     void set_declination_rate(double rate) override {
-        (void)rate;
-        check_connected_lock_free();
-        throw AlpacaException("DeclinationRate is read-only on OnStep", AlpacaError::PropertyNotImplemented);
+        set_rate_offset("DeclinationRate", rate, kSiSecondsPerSiderealSecond, /*ra=*/false);
     }
 
     bool get_tracking() const override {
@@ -1534,11 +1535,59 @@ public:
         return rate_offset_ra_arcsec_ / kRaArcsecPerRaSecond;
     }
 
-    // CanSetRightAscensionRate is false: connected, then PropertyNotImplemented; nothing is sent to the mount.
     void set_right_ascension_rate(double rate) override {
-        (void)rate;
-        check_connected_lock_free();
-        throw AlpacaException("RightAscensionRate is read-only on OnStep", AlpacaError::PropertyNotImplemented);
+        set_rate_offset("RightAscensionRate", rate, kRaArcsecPerRaSecond, /*ra=*/true);
+    }
+
+    // ITelescopeV4 RightAscensionRate / DeclinationRate write (OnStepX 10.30d and later, rate_offsets_settable_):
+    // `rate` times `to_firmware` is the offset in arcseconds per sidereal second that :SXTR/:SXTD take. Order: the
+    // value (InvalidValue, before the connection check: the firmware clamps silently at +/-1800, so a larger request
+    // is refused instead), connected, the firmware (older OnStepX and OnStep 4.x do not apply a write at once),
+    // a latched fault, then TrackingRate not sidereal (InvalidOperation, ITelescopeV4). A refusal throws with the :GE#
+    // reason (#1379). On a connected firmware that is read-only the answer is the connected, not implemented one,
+    // whatever the value (as before #3815).
+    void set_rate_offset(const char* who, double rate, double to_firmware, bool ra) {
+        bool judge_value = true;
+        {
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            judge_value = !published_connected_.load() || rate_offsets_settable_;
+        }
+        if (judge_value) {
+            util::check_rate_offset_arguments(
+                kCommandLimits, ra ? util::RateOffsetAxis::RightAscension : util::RateOffsetAxis::Declination, rate);
+        }
+        const double offset = rate * to_firmware;
+        StateLock lock(lock_gate_);
+        check_connected();
+        if (!rate_offsets_settable_) {
+            throw AlpacaException(std::string(who) + " is read-only on this firmware; OnStepX 10.30d or later takes it",
+                                  AlpacaError::PropertyNotImplemented);
+        }
+        refuse_while_faulted_locked(who);
+        if (tracking_rate_served_locked() != 0) {
+            throw AlpacaException(std::string(who) + " can only be set while TrackingRate is driveSidereal",
+                                  AlpacaError::InvalidOperation);
+        }
+        const Wire protocol = wire();
+        // The reply, then :GE# for its code, with no sibling device's exchange between them (#2223).
+        const auto sequence = protocol.hold_sequence();
+        if (!(ra ? protocol.set_rate_offset_ra(offset) : protocol.set_rate_offset_dec(offset))) {
+            if (const auto code = refusal_code_locked(who)) {
+                throw mount_refused(who, *code);
+            }
+        }
+        // What the mount took, read back (it may differ by the firmware's float precision); the written value
+        // stands until the read answers.
+        (ra ? rate_offset_ra_arcsec_ : rate_offset_dec_arcsec_) = offset;
+        try {
+            read_rate_offsets_locked();
+        } catch (const std::exception& ex) {
+            if (is_link_lost(ex)) {
+                throw;
+            }
+            ALPACA_LOG_INFO("OnStep",
+                            std::string("Rate offset read-back failed; the written value is kept: ") + ex.what());
+        }
     }
 
     int get_side_of_pier() const override {
@@ -4200,8 +4249,8 @@ private:
         set_rate_offsets_locked(ra.value_or(rate_offset_ra_arcsec_), dec.value_or(rate_offset_dec_arcsec_));
     }
 
-    // Stores what the mount reports: the connect's read, an offset change the poll finds, the read after a
-    // TrackingRate write. Caller holds mutex_.
+    // Stores what the mount reports: the connect's read, an offset change the poll finds, the read-back of a write and
+    // the read after a TrackingRate write. Caller holds mutex_.
     void set_rate_offsets_locked(double ra, double dec) {
         rate_offset_ra_arcsec_ = ra;
         rate_offset_dec_arcsec_ = dec;

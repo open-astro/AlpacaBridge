@@ -2131,6 +2131,9 @@ void elapse(Rig& rig, std::chrono::nanoseconds span) {
     REQUIRE(rig.tick(false));
 }
 
+// A firmware that applies a client-set rate offset at once (OnStepX 10.30d and later, #3815).
+constexpr const char* kSettableVersion = "10.30e";
+
 // A connected, paused rig whose mount answers `version`.
 void connect_rates(Rig& rig, const char* version = "10.23a") {
     {
@@ -2538,6 +2541,201 @@ TEST_CASE("OnStepX rates - changing the TrackingRate zeroes non-zero offsets fir
     rig.driver->set_tracking_rate(0);
     CHECK(rig.driver->get_right_ascension_rate() == 0.0);
     CHECK(rig.driver->get_declination_rate() == 0.0);
+}
+
+// A 0 from :SXTR/:SXTD is a refusal, read rather than drained (#1379), with the :GE# reason.
+// Falsified by: set_rate_offset() ignoring the reply (the write would report success).
+TEST_CASE("OnStepX rates - a refused rate offset throws with the :GE# reason", "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig, kSettableVersion);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->sxt_reply = "0";
+        rig.mount->ge_code = "15#";
+    }
+    for (const bool ra : {true, false}) {
+        try {
+            if (ra) {
+                rig.driver->set_right_ascension_rate(0.5);
+            } else {
+                rig.driver->set_declination_rate(0.5);
+            }
+            FAIL("a refused rate offset was accepted");
+        } catch (const alpacacore::AlpacaException& ex) {
+            CHECK(ex.error_code() == alpacacore::AlpacaError::InvalidOperation);
+            CHECK(std::string(ex.what()).find("refused by the mount (target below the horizon limit)") !=
+                  std::string::npos);
+        }
+    }
+    CHECK(rig.driver->get_right_ascension_rate() == 0.0);  // nothing was taken
+}
+
+// The rate offsets are writable on OnStepX 10.30 from patch 'd', on 10.31 and later and on 11 and later (OnStepX
+// 79d8e42de, #3815); every other :GVN# reply, 10.30c (a build from the 10 minutes before the bump to 10.30d too), older
+// OnStepX, OnStep 4.x, a reply with no version and an unparseable one, stays read-only: Can* false, the setters not
+// implemented, nothing sent. Can* is false while disconnected, whatever the mount runs.
+// Falsified by: rate_offsets_settable_version() accepting 10.30c ('c' >= 'd' flipped to 'b'), rejecting 10.30d ('d'
+// to 'e'), rejecting 10.31 (minor > 30 to > 31) or 11.0 (major > 10 dropped), accepting a letter past 'z' (the
+// patch <= 'z' check dropped), or can_set_rate_offsets() answering from onstepx_ alone; judging the value before the
+// read-only answer (a 121 s/s write on 10.23a would be InvalidValue).
+TEST_CASE("OnStepX rates - the rate offsets are writable from OnStepX 10.30d and read-only on anything older",
+          "[onstep][telescope][rates]") {
+    const std::vector<std::pair<const char*, bool>> versions = {
+        {"10.30d", true},  {"10.30e", true},  {"10.30z", true},      {"10.31a", true},  {"10.40b", true},
+        {"11.0a", true},   {"12.1c", true},   {"10.30c", false},     {"10.30a", false}, {"10.30", false},
+        {"10.30#", false}, {"10.30D", false}, {"10.29z", false},     {"10.24c", false}, {"10.23a", false},
+        {"10.3d", false},  {"10.", false},    {"10", false},         {"9.99z", false},  {"4.24s", false},
+        {"", false},       {"junk", false},   {"1000000.0a", false}, {"10.30{", false}};
+    for (const auto& [version, settable] : versions) {
+        CAPTURE(version, settable);
+        Rig rig;
+        CHECK_FALSE(rig.driver->get_can_set_right_ascension_rate());
+        CHECK_FALSE(rig.driver->get_can_set_declination_rate());
+        connect_rates(rig, version);
+        CHECK(rig.driver->get_can_set_right_ascension_rate() == settable);
+        CHECK(rig.driver->get_can_set_declination_rate() == settable);
+        rig.mount->clear_log();
+        if (settable) {
+            rig.driver->set_right_ascension_rate(0.5);
+            rig.driver->set_declination_rate(0.5);
+            CHECK(rig.mount->count(":SXTR,") == 1);
+            CHECK(rig.mount->count(":SXTD,") == 1);
+        } else {
+            CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+                  alpacacore::AlpacaError::PropertyNotImplemented);
+            CHECK(error_code_of([&] { rig.driver->set_declination_rate(0.5); }) ==
+                  alpacacore::AlpacaError::PropertyNotImplemented);
+            // As on read-only firmware before #3815, the value is not judged: the answer is the same for a value the
+            // firmware would clamp.
+            CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(121.0); }) ==
+                  alpacacore::AlpacaError::PropertyNotImplemented);
+            CHECK(rig.mount->count(":SXT") == 0);
+        }
+        rig.driver->set_connected(false);
+        CHECK_FALSE(rig.driver->get_can_set_right_ascension_rate());
+        CHECK_FALSE(rig.driver->get_can_set_declination_rate());
+        // A reconnect to firmware that differs: the answer follows the new session.
+        connect_rates(rig, settable ? "10.23a" : kSettableVersion);
+        CHECK(rig.driver->get_can_set_declination_rate() == !settable);
+    }
+}
+
+// ASCOM RightAscensionRate is seconds of RA per sidereal second (x 15 for the firmware's arcseconds), DeclinationRate
+// arcseconds per SI second (x 0.9972695663 for arcseconds per sidereal second); a read divides back.
+// Falsified by: the RA conversion multiplying by 1 or the Dec one dropping the 0.9972695663 (the wire values change),
+// or the getters not dividing back.
+TEST_CASE("OnStepX rates - the rate offsets convert units on the wire and on the read", "[onstep][telescope][rates]") {
+    Rig rig;
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxtr = "30.00000000";  // 2 seconds of RA per sidereal second
+        rig.mount->gxtd = "-0.99726957";  // -1 arcsecond per SI second
+    }
+    connect_rates(rig, kSettableVersion);
+    CHECK(rig.driver->get_right_ascension_rate() == Approx(2.0).margin(1e-6));
+    CHECK(rig.driver->get_declination_rate() == Approx(-1.0).margin(1e-6));
+
+    rig.mount->clear_log();
+    rig.driver->set_right_ascension_rate(0.5);
+    rig.driver->set_declination_rate(2.0);
+    const auto commands = rig.mount->commands();
+    CHECK(index_of(commands, ":SXTR,7.500000#") < commands.size());
+    CHECK(index_of(commands, ":SXTD,1.994539#") < commands.size());
+    CHECK(rig.driver->get_right_ascension_rate() == Approx(0.5).margin(1e-6));  // read back from the mount
+    CHECK(rig.driver->get_declination_rate() == Approx(2.0).margin(1e-6));
+    CHECK(rig.mount->count(":GXTR#") >= 1);
+    CHECK(rig.mount->count(":GXTD#") >= 1);
+    rig.mount->clear_log();
+    rig.driver->set_right_ascension_rate(1.0);  // 1 RA second per sidereal second: 15 arcseconds
+    rig.driver->set_declination_rate(1.0);      // 1 arcsecond per SI second: 0.99727 per sidereal second
+    CHECK(rig.mount->count(":SXTR,15.000000#") == 1);
+    CHECK(rig.mount->count(":SXTD,0.997270#") == 1);
+    rig.driver->set_right_ascension_rate(-0.25);
+    CHECK(rig.driver->get_right_ascension_rate() == Approx(-0.25).margin(1e-6));
+    rig.mount->clear_log();
+    CHECK(rig.driver->get_right_ascension_rate() == Approx(-0.25).margin(1e-6));
+    CHECK(rig.mount->count(":") == 0);  // a getter asks the mount nothing
+}
+
+// The firmware clamps beyond +/-1800 arcseconds per sidereal second without saying so, so the driver refuses the
+// request itself, before the connection check.
+// Falsified by: dropping the range check (121 s/s would send :SXTR,1815.000000# and the mount would clamp it) or
+// moving it after check_connected() (the disconnected calls would read NotConnected).
+TEST_CASE("OnStepX rates - a rate beyond the firmware's limit is InvalidValue, before the connection check",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    const auto invalid = [&](auto&& call) { return error_code_of(call) == alpacacore::AlpacaError::InvalidValue; };
+    SECTION("disconnected") {
+        CHECK(invalid([&] { rig.driver->set_right_ascension_rate(121.0); }));
+        CHECK(invalid([&] { rig.driver->set_right_ascension_rate(-121.0); }));
+        CHECK(invalid([&] { rig.driver->set_declination_rate(1805.0); }));  // x 0.9972695663 = 1800.07
+        CHECK(invalid([&] { rig.driver->set_declination_rate(-1805.0); }));
+        CHECK(invalid([&] { rig.driver->set_right_ascension_rate(std::nan("")); }));
+        CHECK(invalid([&] { rig.driver->set_declination_rate(std::numeric_limits<double>::infinity()); }));
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(120.0); }) ==
+              alpacacore::AlpacaError::NotConnected);
+        CHECK(error_code_of([&] { rig.driver->set_declination_rate(1804.0); }) ==
+              alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("connected") {
+        connect_rates(rig, kSettableVersion);
+        rig.mount->clear_log();
+        CHECK(invalid([&] { rig.driver->set_right_ascension_rate(121.0); }));
+        CHECK(invalid([&] { rig.driver->set_declination_rate(-1805.0); }));
+        CHECK(rig.mount->count(":SXT") == 0);
+        rig.driver->set_right_ascension_rate(120.0);  // exactly the limit
+        rig.driver->set_declination_rate(-1804.0);    // x 0.9972695663 = -1799.07
+        CHECK(rig.mount->count(":SXTR,1800.000000#") == 1);
+        CHECK(rig.mount->count(":SXTD,-1799.07") == 1);
+    }
+}
+
+// The order after the value and the connection: a latched fault (three failed polls), then TrackingRate
+// not sidereal (InvalidOperation, ITelescopeV4), which also reads both offsets as zero.
+// Falsified by: dropping refuse_while_faulted_locked() from set_rate_offset() (the fault case would send :SXTR), or the
+// sidereal condition from it (the lunar write would go out).
+TEST_CASE(
+    "OnStepX rates - the offsets read zero and refuse writes while TrackingRate is not sidereal or the link is faulted",
+    "[onstep][telescope][rates]") {
+    Rig rig;
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxtr = "15.00000000";
+        rig.mount->gxtd = "0.99726957";
+    }
+    SECTION("a latched fault") {
+        connect_rates(rig, kSettableVersion);
+        rig.mount->garble_position = true;  // the poll's :GRa# no longer parses: three failed ticks latch the fault
+        for (int i = 0; i < 3; ++i) {
+            REQUIRE(rig.tick(false));
+        }
+        REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+        rig.mount->clear_log();
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(error_code_of([&] { rig.driver->set_declination_rate(0.5); }) ==
+              alpacacore::AlpacaError::DriverException);
+        try {  // the member's own refusal (refuse_while_faulted_locked()), not the rate getter's, names it
+            rig.driver->set_declination_rate(0.5);
+            FAIL("a write on a faulted link was accepted");
+        } catch (const alpacacore::AlpacaException& ex) {
+            CHECK(std::string(ex.what()).rfind("DeclinationRate: OnStep mount communications compromised", 0) == 0);
+        }
+        CHECK(rig.mount->count(":SXT") == 0);
+    }
+    SECTION("TrackingRate lunar") {
+        connect_rates(rig, kSettableVersion);
+        CHECK(rig.driver->get_right_ascension_rate() == Approx(1.0).margin(1e-6));
+        show(rig, kLunarStatus);
+        CHECK(rig.driver->get_right_ascension_rate() == 0.0);
+        CHECK(rig.driver->get_declination_rate() == 0.0);
+        rig.mount->clear_log();
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(error_code_of([&] { rig.driver->set_declination_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(rig.mount->count(":SXT") == 0);
+    }
 }
 
 // OnStepX zeroes both offsets on every home reset (a find home, the boot, the unpark path): the poll reads them again
@@ -4927,6 +5125,31 @@ TEST_CASE("OnStep Telescope Driver - an already-parked answer reports a link los
     CHECK(error_code_of([&] { rig.driver->park(); }) == alpacacore::AlpacaError::NotConnected);
     rig.mount->set_on_command({});
     CHECK_FALSE(rig.driver->get_connected());
+}
+
+// The rate offsets read back after a write: a read that times out keeps what the driver wrote, and the write does not
+// fail for it. A link lost on that read is reported as the lost link it is.
+// Falsified by: set_rate_offset() storing nothing before the read-back (the getter would read 0), letting the
+// read-back's failure out of the setter, or swallowing a lost link with the other failures.
+TEST_CASE("OnStepX rates - a rate-offset read-back that times out keeps the written value, a lost link is reported",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig, kSettableVersion);
+    SECTION("a timeout") {
+        auto* mount = rig.mount.get();
+        rig.mount->set_on_command([mount](const std::string& c) { mount->mute = c == ":GXTR#" || c == ":GXTD#"; });
+        LevelCounter logged("Rate offset");  // "Rate offset read-back failed ..."
+        REQUIRE_NOTHROW(rig.driver->set_right_ascension_rate(0.01));
+        CHECK(rig.driver->get_right_ascension_rate() == Approx(0.01));
+        CHECK(logged.info() == 1);
+        rig.mount->set_on_command(nullptr);
+        rig.mount->mute = false;
+    }
+    SECTION("a lost link") {
+        rig.server.hang_up_on(":GXTR#");
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.01); }) ==
+              alpacacore::AlpacaError::NotConnected);
+    }
 }
 
 // A link lost on the read that follows a TrackingRate write, or on the poll's own rate reads, is reported as the lost
