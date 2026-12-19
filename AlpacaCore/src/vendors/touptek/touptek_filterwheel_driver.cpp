@@ -634,7 +634,7 @@ private:
 
     static constexpr std::chrono::milliseconds kStatusTtl{100};
     static constexpr int kMovingPosition = -1;  // the SDK's value while the wheel moves
-    // The slowest move of the AFW-M ConformU report took 6.0 s.
+    // The slowest move of the AFW-M ConformU report took 7.2 s.
     static constexpr std::chrono::seconds kMoveDeadline{15};
 
     // The wheel's centring after it first reads the target (#3420). Rig, 2026-12-18, 16 moves on one open: a move
