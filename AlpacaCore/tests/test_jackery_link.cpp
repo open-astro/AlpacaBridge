@@ -671,6 +671,38 @@ TEST_CASE("Jackery link - a waiter whose link closes before it attaches opens th
     waited->detach();
 }
 
+// #3371: a waiter whose opener succeeds holds the same link, so the opener's detach leaves the radio open.
+// Falsified by: jackery_protocol_wrapper.cpp acquire() returning the waited link without `&& link->impl_->attach()`
+// (the opener's detach closes the radio under the waiter).
+TEST_CASE("Jackery link - a waiter whose opener succeeds shares the link and keeps it open", "[jackery][link][unit]") {
+    Rig rig;
+    ConnectHoldGate gate;
+    rig.unit->hold_next_connect(5s);
+    std::shared_ptr<JackeryLink> opened;
+    std::thread opener([&] { opened = rig.acquire(); });
+    const bool opening = gate.wait_entered(5s);
+    std::atomic<int> waits{0};
+    set_jackery_waiter_hook_for_testing([&] {
+        ++waits;
+        gate.release();
+    });
+    std::shared_ptr<JackeryLink> waited;
+    const int code = test::worker_code_of([&] { waited = rig.acquire(); });
+    set_jackery_waiter_hook_for_testing({});
+    gate.release();
+    opener.join();
+    REQUIRE(opening);
+    REQUIRE(code == 0);
+    REQUIRE(waits == 1);
+    REQUIRE(opened);
+    CHECK(waited == opened);
+    CHECK(rig.unit->opens() == 1);
+    opened->detach();
+    CHECK(waited->link_alive());
+    CHECK(waited->status(kT0).battery_percent == 75);
+    waited->detach();
+}
+
 TEST_CASE("Jackery link - a waiter racing the last detach always ends with a live attached link",
           "[jackery][link][unit]") {
     for (int round = 0; round < 20; ++round) {
