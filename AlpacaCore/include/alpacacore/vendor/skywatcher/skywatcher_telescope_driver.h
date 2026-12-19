@@ -241,6 +241,11 @@ void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std:
 /// window (#2651). Pass an empty function to clear it, and release anything the hook blocks on first.
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
+/// Test seam (#3371): `hook` runs on the thread of a MoveAxis(axis, 0) that found the axis moving, with the driver
+/// locks released and before it sends its stop, so a case can end the move in that window. Pass an empty function to
+/// clear it.
+void set_move_axis_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
 /// Test seam (#2889): `hook` runs on a MoveAxis cap body's thread with the driver locks released: with false before
 /// each stop the cap sends, with true before it keeps the outcome of an expired cap. A case lands a newer command on
 /// the axis there. Pass an empty function to clear it.

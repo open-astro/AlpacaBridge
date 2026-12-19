@@ -589,6 +589,47 @@ TEST_CASE("OnStep link loss - a Disconnect during the node check records no loss
     CHECK_FALSE(protocol.consume_last_alive_before_loss().has_value());
 }
 
+// #3371: two checks that find the same removed node record one loss. The second one is held before its record until the
+// first has recorded and not yet closed the port.
+// Falsified by: onstep_protocol_wrapper.cpp note_loss_if_current() with `if (true)` for `if (recorded)` (the loss is
+// logged twice).
+TEST_CASE("OnStep link loss - a loss that two node checks find at once is logged once", "[onstep][serial][connected]") {
+    LossHookReset hook_reset;
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
+    FakeOnStepSerialMount mount;
+    PortLink link(mount.slave_path());
+    REQUIRE(protocol.connect(serial_info(link)));
+    REQUIRE(protocol.link_alive());
+    link.remove();
+
+    std::atomic<int> logged{0};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                             [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message.find("Link to the mount lost") != std::string_view::npos)
+                                                     ++logged;
+                                             });
+    alpacacore::test::Latch recorded;
+    std::atomic<bool> first_recorded{false};
+    std::thread first;
+    JoinOnExit join{first};
+    const alpacacore::test::ReleaseLatchOnExit release{recorded};
+    const auto second = std::this_thread::get_id();
+    alpacacore::vendor::onstep::detail::set_link_loss_hook([&](LinkLossHookPoint point) {
+        if (std::this_thread::get_id() != second) {
+            if (point == LinkLossHookPoint::AliveBeforeClose) recorded.block();
+        } else if (point == LinkLossHookPoint::AliveBeforeRecord) {
+            first = std::thread([&] { static_cast<void>(protocol.link_alive()); });
+            first_recorded = recorded.wait_entered();
+        } else if (point == LinkLossHookPoint::AliveBeforeClose) {
+            recorded.release();
+        }
+    });
+    CHECK_FALSE(protocol.link_alive());
+    CHECK(first_recorded.load());
+    CHECK(logged.load() == 1);
+    CHECK_FALSE(protocol.link_lost_reason().empty());
+}
+
 // The same race with the Disconnect still in progress: it has marked the link
 // down but not yet closed the port when link_alive() goes to record. The
 // snapshot link_alive() took before it must not match by then.

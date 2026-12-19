@@ -712,6 +712,25 @@ TEST_CASE("WandererAstro Box scan - gives up on a port that is silent until the 
     CHECK(wanderer::enumerate_wandererbox_ports(tree.roots()).empty());
 }
 
+// A stream that never goes quiet: terminated tokens, no identity token, and the writer keeps the line full, so the
+// reader never finds it empty. The probe must still end at its 3.5 s deadline.
+// Falsified by: wandererastro_box_protocol_wrapper.cpp:148 await_frame()'s deadline check replaced by true.
+TEST_CASE("WandererAstro Box scan - a token stream that never goes quiet ends the probe at its deadline",
+          "[wandererastro][switch][autodetect]") {
+    using namespace std::chrono_literals;
+    alpacacore::test::FakeUsbSerialTree tree;
+    std::string flood;
+    while (flood.size() < 256 * 1024) flood += "1.5A";
+    alpacacore::test::FakeSerialStreamer box(flood, 0ms);
+    tree.add_linked_port("ttyUSB0", box.slave_path(), "1a86", "", "USB Serial");
+
+    auto scan = std::async(std::launch::async, [&tree] { return wanderer::enumerate_wandererbox_ports(tree.roots()); });
+    const bool ended = scan.wait_for(20s) == std::future_status::ready;
+    if (!ended) box.sever_link();  // unblock the hung probe so the case can fail instead of hanging
+    CHECK(ended);
+    CHECK(scan.get().empty());
+}
+
 // Falsified by: dropping ttyACM nodes in serial_scan.h or ignoring the requested index in select_port().
 TEST_CASE("WandererAstro Box Switch Driver - auto-detect picks the indexed box and names what it found",
           "[wandererastro][switch][autodetect]") {

@@ -4644,10 +4644,10 @@ private:
     // True while a motion that owns the RA motor or the tracking state is running. The RA motor stop turns
     // handset tracking off, so the handset's mode is not read while one runs (open-astro#1259). A pulse counts
     // as running until its hold window ends, and the slew state is polled, never taken from the frame. A Dec-only jog
-    // is not an RA motion.
+    // is not an RA motion. The caller checks parking_ itself, before the slew slot.
     bool ra_motion_active_locked(std::unique_lock<std::mutex>& lock) const {
         const bool pulsing = pulse_hold_[0].active(clock_.now());
-        if (pulsing || parking_ || refining_locked()) {
+        if (pulsing || refining_locked()) {
             return true;
         }
         return poll_hardware_slewing_locked(lock, false, 1);
@@ -4672,7 +4672,9 @@ private:
             return;
         }
         // A Dec MoveAxis too: the handset reads a moving mode while the Dec motor runs (kTrackingReadSettle).
-        if (tracking_mode_valid_ && (slew_.running() || manual_axis_slewing_[1] || ra_motion_active_locked(lock))) {
+        // parking_ first: an AbortSlew that ends a Park gets one answer, whether or not the Park body has exited yet.
+        if (tracking_mode_valid_ &&
+            (parking_ || slew_.running() || manual_axis_slewing_[1] || ra_motion_active_locked(lock))) {
             return;
         }
         // Just after a stop or a `T` the handset still reads the old or a moving mode: the one the driver commanded

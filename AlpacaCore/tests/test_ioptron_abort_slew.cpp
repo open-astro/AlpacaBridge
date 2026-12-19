@@ -667,6 +667,7 @@ TEST_CASE("iOptron Link - a relink stop the mount ignores is sent again, then Sl
         return;
     }
     REQUIRE(rig.check.parked(rig.clock));
+    REQUIRE(clock.wait_for_quiescent(std::chrono::seconds(5)));  // the new session's poll too: Slewing reads its frame
     if (then == "obeys") {
         mount.ignore_stops(0);
         CHECK(advance_verify_until(clock, [&] { return !mount.moving(); }));

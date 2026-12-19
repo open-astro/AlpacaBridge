@@ -8451,10 +8451,19 @@ std::string refused_start_after_wait(FakeTaskClock& clock, FakeSkyWatcherMount& 
     for (int i = 0; i < 3; ++i) {
         driver.slew_to_coordinates_async(std::fmod(driver.get_sidereal_time() - 1.0 - i + 24.0, 24.0), 30.0 + i);
     }
-    sw::set_slew_spawn_for_testing(driver, [](std::function<void()> f) { return std::thread(std::move(f)); });
+    std::thread::id goto_thread;
+    sw::set_slew_spawn_for_testing(driver, [&goto_thread](std::function<void()> f) {
+        std::thread body(std::move(f));
+        goto_thread = body.get_id();
+        return body;
+    });
     driver.slew_to_coordinates_async(std::fmod(driver.get_sidereal_time() - 3.0 + 24.0, 24.0), 20.0);
     REQUIRE(run_clock_until(
         clock, [&] { return mount.axis_running(1) || mount.axis_running(2); }, std::chrono::milliseconds(5000)));
+    // Parked on the clock, the GoTo stays in the slot when `second` supersedes it. Between two waits it would see that
+    // and return, and `second` would find room without a wait.
+    REQUIRE(clock.wait_for_woken_settled(kRendezvous));
+    REQUIRE(clock.wait_for_waiter_thread(goto_thread, kRendezvous));
 
     sw::set_slew_spawn_for_testing(driver, [](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
@@ -10669,6 +10678,79 @@ TEST_CASE("SkyWatcher async - after a jog, a pulse is accepted once the goto on 
     driver->set_connected(false);
 }
 
+// #3371: the same with the axes swapped: the jog takes Dec, and the goto drives RA on until it lands.
+// Falsified by: skywatcher_telescope_driver.cpp poll_status_once() with frame.dec_running for both axes (the jog runs
+// Dec, so RA never reads at rest and its pulses stay refused).
+TEST_CASE("SkyWatcher async - a pulse on RA beside a Dec jog is accepted once the goto there is done",
+          "[skywatcher][async][pulseguide][motion-owner][goto-safety]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(2, 20.0);
+    driver->set_tracking(true);
+    driver->slew_to_coordinates_async(std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0), 10.0);
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.axis_running(1) && mount.axis_running(2); }, std::chrono::milliseconds(5000)));
+    auto jog = alpacacore::test::async_on_clock(clock, [&] { driver->move_axis(1, 1.0); });
+    REQUIRE(run_clock_until(
+        clock, [&] { return jog.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
+        std::chrono::milliseconds(5000)));
+    REQUIRE_NOTHROW(jog.get());
+    REQUIRE(alpacacore::test::error_code_of([&] { driver->pulse_guide(2, 1000); }) ==
+            alpacacore::AlpacaError::InvalidOperation);
+    REQUIRE(run_clock_until(clock, [&] { return !mount.axis_running(1); }, std::chrono::seconds(40)));
+    for (int i = 0; i < 8; ++i) {  // 2 s: a poll sampled after the landing
+        clock.advance(std::chrono::milliseconds(250));
+        clock.wait_for_woken_settled(kRendezvous);
+    }
+    REQUIRE(mount.axis_running(2));
+    CHECK(alpacacore::test::error_code_of([&] { driver->pulse_guide(2, 1000); }) == 0);
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
+// #3371: a poll that sampled before the goto reads Dec at rest. Published after a jog took RA from that goto, it says
+// nothing about the goto's Dec motion. The hook runs the goto and the jog on the poll's own thread.
+// Falsified by: skywatcher_telescope_driver.cpp poll_status_once() without `sampled_at > leftover_since_` (the old
+// sample ends the record, and a pulse is accepted on the axis the goto still drives).
+TEST_CASE("SkyWatcher async - a poll that sampled before a goto does not free the axis the goto drives after a jog",
+          "[skywatcher][async][pulseguide][motion-owner][goto-safety]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.jump_axis_degrees(2, 20.0);
+    driver->set_tracking(true);
+    const double ra = std::fmod(driver->get_sidereal_time() - 2.0 + 24.0, 24.0);
+    std::atomic<bool> started{false};
+    std::atomic<bool> jogged{false};
+    std::atomic<int> code{-1};
+    sw::set_status_poll_after_sample_hook_for_testing(*driver, [&] {
+        if (started.exchange(true)) return;
+        code = alpacacore::test::error_code_of([&] {
+            driver->slew_to_coordinates_async(ra, 10.0);
+            for (int i = 0; i < 50 && !(mount.axis_running(1) && mount.axis_running(2)); ++i) {
+                clock.sleep_for(std::chrono::milliseconds(100));
+            }
+            driver->move_axis(0, 1.0);
+        });
+        jogged = true;
+    });
+    REQUIRE(run_clock_until(clock, [&] { return jogged.load(); }, std::chrono::seconds(10)));
+    REQUIRE(code.load() == 0);
+    for (int i = 0; i < 36; ++i) {  // 9 s: past the slew window
+        clock.advance(std::chrono::milliseconds(250));
+        clock.wait_for_woken_settled(kRendezvous);
+    }
+    sw::set_status_poll_after_sample_hook_for_testing(*driver, nullptr);
+    REQUIRE(mount.axis_running(2));  // the goto still drives Dec
+    CHECK(alpacacore::test::error_code_of([&] { driver->pulse_guide(0, 1000); }) ==
+          alpacacore::AlpacaError::InvalidOperation);
+    driver->abort_slew();
+    driver->set_connected(false);
+}
+
 // #3306: the same for FindHome. A pulse on Dec after a jog took RA is refused and sends Dec nothing. On the fake this
 // holds on main too: the AutoHome body keeps running after the jog (its re-dispatch claims both axes again), so
 // slew_running() refuses it; the jog's leftover record refuses it in the gap before that claim.
@@ -10962,5 +11044,31 @@ TEST_CASE("SkyWatcher async - a Dec axis running at a rate the driver did not se
     clock.wait_for_woken_settled(kRendezvous);
     CHECK_FALSE(driver->get_slewing());
     CHECK(mount.axis_running(2));
+    driver->set_connected(false);
+}
+
+// #3371: a MoveAxis(axis, 0) whose axis another stop ends first has nothing left to stop.
+// Falsified by: skywatcher_telescope_driver.cpp move_axis() with `else if (true)` for
+// `else if (manual_axis_slewing_[axis])` (a second stop goes out and Slewing reads true on a mount at rest).
+TEST_CASE("SkyWatcher async - a MoveAxis stop that another stop overtakes sends nothing",
+          "[skywatcher][async][moveaxis]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    bool ended = false;
+    int stops = 0;
+    sw::set_move_axis_stop_hook_for_testing(*driver, [&] {
+        sw::set_move_axis_stop_hook_for_testing(*driver, {});
+        driver->move_axis(1, 0.0);
+        ended = run_clock_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::seconds(5));
+        stops = mount.frames_seen('K');
+    });
+    driver->move_axis(1, 0.0);
+    REQUIRE(ended);
+    CHECK(mount.frames_seen('K') == stops);
+    CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
 }
