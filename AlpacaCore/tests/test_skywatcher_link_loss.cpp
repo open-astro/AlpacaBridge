@@ -621,7 +621,9 @@ TEST_CASE("SkyWatcher link loss - a pulse sent with Tracking off and ended after
           "[skywatcher][linkloss][serial]") {
     RestartedBoardRig r;
     r.driver->set_tracking(false);
+    const std::size_t sent = r.board.frames().size();
     r.driver->pulse_guide(2, 12000);
+    REQUIRE(alpacacore::test::wait_until([&] { return r.frames_since(sent, "J") >= 1; }, std::chrono::seconds(5)));
     r.step(20);
     r.driver->set_tracking(true);  // lands mid-pulse: the end would normally put RA back on the drive
     r.restart_board();
