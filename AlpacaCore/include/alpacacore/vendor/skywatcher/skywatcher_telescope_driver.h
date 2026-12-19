@@ -280,6 +280,10 @@ void set_slots_cancelled_hook_for_testing(TelescopeDriver& driver, std::function
 /// empty function to clear it.
 void set_slots_joined_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
+/// Test probe (#3371): true while a limit guard body runs that nothing has told to stop. `driver` must come from the
+/// factories above; anything else reads false.
+bool limit_guard_live_for_testing(const TelescopeDriver& driver);
+
 /// Endpoint resolved at connect time by `connection_resolver` (#659); the
 /// auto-detect factory below wraps it, tests inject a fake's endpoint.
 std::unique_ptr<TelescopeDriver> create_skywatcher_telescope_deferred(

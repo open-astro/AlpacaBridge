@@ -7550,6 +7550,8 @@ public:
         slots_cancelled_hook_ = std::move(hook);
     }
 
+    bool limit_guard_live_for_testing() const { return limit_guard_.live(); }
+
     void set_slots_joined_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
         slots_joined_hook_ = std::move(hook);
@@ -8291,6 +8293,11 @@ void set_slots_cancelled_hook_for_testing(TelescopeDriver& driver, std::function
     if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
         sw->set_slots_cancelled_hook_for_testing(std::move(hook));
     }
+}
+
+bool limit_guard_live_for_testing(const TelescopeDriver& driver) {
+    const auto* sw = dynamic_cast<const SkyWatcherTelescopeDriver*>(&driver);
+    return sw != nullptr && sw->limit_guard_live_for_testing();
 }
 
 void set_slots_joined_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {

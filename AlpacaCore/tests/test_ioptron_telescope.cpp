@@ -8994,3 +8994,43 @@ TEST_CASE("iOptron zero search - a watchdog superseded before it runs leaves the
     CHECK(wait_until([&] { return mount.count(":Q#") == stops + 1; }));  // its own watchdog bounds it
     driver->set_connected(false);
 }
+
+// A synchronous slew takes the axes from an async GOTO and has its own bound. When the bound of the replaced GOTO runs
+// out, its watchdog has no motion left to bound. Falsified by: ioptron_telescope_driver.cpp run_motion_bound_watchdog
+// drop "&& owns_locked(*slew_bound_claim_)" (a :Q# stops the client's slew).
+TEST_CASE("iOptron GOTO - the bound of a replaced GOTO does not stop the synchronous slew that replaced it",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.ignore_stops(0);  // motion is modelled: a GOTO runs until a stop
+    FakeTaskClock clock;
+    auto driver = hold_driver(mount, clock);
+    alpacacore::test::MotionWorker watchdog;
+    io::set_motion_bound_watchdog_spawn_for_testing(*driver, watchdog.spawn());
+    driver->slew_to_coordinates_async(13.0, 20.0);
+    REQUIRE(wait_for_goto_dispatch(mount));
+    REQUIRE(watchdog.parked(clock));
+    clock.advance(std::chrono::seconds(10));  // the new slew's bound ends this much later
+    REQUIRE(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    auto slew = std::async(std::launch::async, [&] { driver->slew_to_coordinates(13.0, 20.0); });
+    const bool sent = wait_until([&] { return mount.count(":MS1#") == 2; });
+    const auto bound = clock.now() + alpacacore::util::kMaxSlewDuration;
+    while (sent && !watchdog.state->exited && clock.now() < bound) {
+        clock.advance(std::chrono::seconds(1));
+        if (!clock.wait_for_woken_settled(std::chrono::seconds(5))) break;
+    }
+    const int stops = mount.count(":Q#");
+    const bool bounded = watchdog.state->exited;
+    const bool slewing = slew.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    driver->abort_slew();
+    CHECK(wait_until([&] {
+        clock.advance(std::chrono::milliseconds(250));
+        return slew.wait_for(std::chrono::milliseconds(5)) == std::future_status::ready;
+    }));
+    CHECK_THROWS_AS(slew.get(), alpacacore::AlpacaException);
+    REQUIRE(sent);
+    REQUIRE(bounded);
+    CHECK(slewing);
+    CHECK(stops == 0);
+    driver->set_connected(false);
+}

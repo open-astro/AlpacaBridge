@@ -10944,3 +10944,23 @@ TEST_CASE("SkyWatcher async - a slew that outlives its disconnect owes the next 
     CHECK(mount.axis_running(1));
     driver->set_connected(false);
 }
+
+// A Dec axis that runs at a rate (speed mode) while RA rests is no goto, whoever started it: the polled frame decides.
+// Falsified by: skywatcher_telescope_driver.cpp goto_running() dropping `&& !dec_speed_mode` (Slewing reads true for as
+// long as Dec runs at a rate).
+TEST_CASE("SkyWatcher async - a Dec axis running at a rate the driver did not set does not read as slewing",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    mount.set_axis_running(2, true, /*speed_mode=*/true);
+    const int status_frames = mount.frames_seen('f');
+    // Two whole polls, each a status read of both axes, so a frame taken with Dec running is the one served.
+    REQUIRE(run_clock_until(
+        clock, [&] { return mount.frames_seen('f') >= status_frames + 4; }, std::chrono::milliseconds(10000)));
+    clock.wait_for_woken_settled(kRendezvous);
+    CHECK_FALSE(driver->get_slewing());
+    CHECK(mount.axis_running(2));
+    driver->set_connected(false);
+}

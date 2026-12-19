@@ -31,6 +31,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_limits.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 
@@ -42,6 +43,7 @@
 #include <future>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -1705,4 +1707,58 @@ TEST_CASE("SkyWatcher limits - a guard body that starts after the disconnect clo
     guard.release();
     CHECK(ended.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
     CHECK(mount.frames_seen() == frames);
+}
+
+// #3371: a Disconnect that lands during the guard's own position read ends the guard there. The read shows the floor
+// crossed, but the stop is the Disconnect's.
+// Falsified by: skywatcher_telescope_driver.cpp run_limit_guard() dropping `&& ctx.stop_reason() != Cancelled` (the log
+// reports a limit stop for a motion that the Disconnect ended).
+TEST_CASE("SkyWatcher limits - a guard cancelled during its position read reports no limit stop",
+          "[skywatcher][telescope][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg);
+    alpacacore::test::Latch reply;
+    std::atomic<bool> armed{false};
+    std::atomic<int> limit_stops{0};
+    const alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn,
+                                            [&](alpacacore::logging::LogLevel, std::string_view line) {
+                                                if (line.find("Minimum altitude limit") != std::string_view::npos)
+                                                    ++limit_stops;
+                                            });
+    const alpacacore::test::MotionWorker guard;
+    auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
+    const alpacacore::test::ReleaseLatchOnExit release{reply};
+    sw::set_status_poll_paused_for_testing(*driver, true);  // the guard then reads the position itself
+    sw::set_limit_guard_spawn_for_testing(*driver, guard.spawn());
+    const auto no_body = [&](std::function<void()>) { return clock.spawn_without_body(); };
+    sw::set_rate_verify_spawn_for_testing(*driver, no_body);  // the guard's replies are the only ones held
+    sw::set_move_axis_cap_spawn_for_testing(*driver, no_body);
+    driver->move_axis(1, -0.01);
+    REQUIRE(guard.parked(clock));
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg + 10.0);  // below the floor
+    mount.set_reply_hook([&] {
+        if (armed.exchange(false)) reply.block();
+    });
+    armed = true;
+    REQUIRE(alpacacore::test::wait_until(
+        [&] {
+            if (!armed) return true;
+            if (clock.wait_for_waiter_thread(guard.state->id.load(), std::chrono::milliseconds(50)) && armed) {
+                clock.advance(std::chrono::milliseconds(250));
+            }
+            return !armed;
+        },
+        std::chrono::seconds(10)));
+    REQUIRE(reply.wait_entered());
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    const bool cancelled = alpacacore::test::wait_until([&] { return !sw::limit_guard_live_for_testing(*driver); },
+                                                        std::chrono::seconds(5));
+    reply.release();
+    CHECK_NOTHROW(disconnect.get());
+    mount.set_reply_hook({});
+    CHECK(cancelled);
+    CHECK(limit_stops == 0);
+    CHECK_FALSE(mount.axis_running(2));
 }
