@@ -3402,7 +3402,9 @@ TEST_CASE("OnStep rate offsets - an offset change the poll finds re-anchors unde
 }
 
 // A sync anchors the model at the synced position.
-// Falsified by: sync_to_mount_locked() leaving the model's anchor where it was.
+// Falsified by: sync_to_mount_locked() leaving the model's anchor where it was, which takes both edits: dropping its
+// anchor_offset_model_at_sync_locked() call and the adopt_offset_model_frame_locked() call of its read-back (the
+// read-back alone anchors the model on the synced position; the next case isolates the first).
 TEST_CASE("OnStep rate offsets - a sync anchors the model at the synced position",
           "[onstep][telescope][rates][offset-model]") {
     Rig rig;
