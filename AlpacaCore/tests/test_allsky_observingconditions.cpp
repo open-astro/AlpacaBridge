@@ -278,6 +278,16 @@ TEST_CASE("Allsky image analysis - a truncated frame and one over the pixel cap 
     CHECK(error_code_of([] { (void)as::decode_allsky_jpeg(jpeg_claiming(6000, 5000)); }, &message) ==
           AlpacaError::DriverException);
     CHECK(message == "Allsky image is 6000x5000, over the 25 MP the driver decodes");
+    // Bytes a web server adds after the EOI marker (a newline) are no truncation.
+    CHECK(as::decode_allsky_jpeg(whole + "\r\n").width == 320);
+    // SOI and EOI round no header: the header read refuses it.
+    CHECK(error_code_of([] { (void)as::decode_allsky_jpeg(std::string("\xFF\xD8garbage\xFF\xD9", 11)); }, &message) ==
+          AlpacaError::DriverException);
+    CHECK(message.find("Allsky image is not a readable JPEG: ") == 0);
+    // Every header and no scan, then EOI: the header read passes, the decode refuses it.
+    const std::string headers = whole.substr(0, whole.find(std::string("\xFF\xDA", 2))) + "\xFF\xD9";
+    CHECK(error_code_of([&] { (void)as::decode_allsky_jpeg(headers); }, &message) == AlpacaError::DriverException);
+    CHECK(message.find("Allsky image is not a readable JPEG: ") == 0);
 }
 
 TEST_CASE("Allsky ObservingConditions Driver - metadata, and a driver needs a URL and a client",
@@ -290,6 +300,8 @@ TEST_CASE("Allsky ObservingConditions Driver - metadata, and a driver needs a UR
     CHECK(d.get_driver_version() == alpacacore::kVersion);
     CHECK(d.get_interface_version() == 2);
     CHECK(d.get_unique_id() == "ALLSKY_OC_0");
+    CHECK(d.get_device_number() == 0);
+    CHECK(d.get_description() == "Cloud cover from the star count of an allsky camera image");
     auto no_url = camera_config();
     no_url.image_url.clear();
     require_alpaca_error([&] { (void)as::create_allsky_observingconditions(0, no_url, rig.fake.client(), rig.clock); },
@@ -436,6 +448,12 @@ TEST_CASE("Allsky ObservingConditions Driver - overlay text and hot pixels that 
     rig.camera.set(star_field_jpeg(150, 30, 7, false, 6, 60));
     rig.poll();
     CHECK(rig.driver->get_cloud_cover() <= 20.0);  // a few real stars fall next to an overlay point
+    // Over two hours of frames: the oldest positions are dropped, and the 5-minute compare still finds its frame.
+    for (int i = 0; i < 26; ++i) {
+        rig.camera.set(star_field_jpeg(150, 30, 7, false, 6 + 6 * (i % 2), 60));  // stars to and fro
+        rig.poll();
+    }
+    CHECK(rig.driver->get_cloud_cover() <= 30.0);  // a value still: the compare frame was kept
     rig.driver->set_connected(false);
 }
 
@@ -569,6 +587,28 @@ TEST_CASE("Allsky ObservingConditions Driver - three failed polls latch a fault;
           "Allsky camera communications compromised: scripted HTTP request failure (3 consecutive failures)");
     CHECK(rig.code([&] { (void)rig.driver->get_time_since_last_update(""); }) == AlpacaError::DriverException);
     rig.fake.fail_next(0);
+    {
+        std::lock_guard<std::mutex> lock(rig.camera.m);
+        rig.camera.validators = false;
+        rig.camera.get_status = 500;
+    }
+    // Rule 1: a failed Refresh reaches its caller; a good one clears the standing fault, as a good poll does.
+    CHECK(rig.code([&] { rig.driver->refresh(); }, &message) == AlpacaError::DriverException);
+    CHECK(message == "Allsky image request answered HTTP 500");
+    CHECK_FALSE(rig.driver->get_link_fault().empty());
+    {
+        std::lock_guard<std::mutex> lock(rig.camera.m);
+        rig.camera.get_status = 200;
+    }
+    rig.driver->refresh();
+    CHECK(rig.driver->get_link_fault().empty());
+    // Whatever a fetch throws counts as a failed poll, an exception outside std::exception too.
+    rig.fake.set_responder([](const FakeHttpClient::Request&) -> alpacacore::util::HttpResponse { throw 42; });
+    for (int i = 0; i < 3; ++i) {
+        rig.poll(std::chrono::seconds(60));
+    }
+    CHECK(rig.driver->get_link_fault() == "Allsky image request failed (3 consecutive failures)");
+    rig.fake.set_responder(rig.camera.responder());
     rig.poll(std::chrono::seconds(60));
     CHECK(rig.driver->get_link_fault().empty());
 

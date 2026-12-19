@@ -180,11 +180,12 @@ GrayImage decode_allsky_jpeg(const std::string& jpeg_bytes) {
     image.pixels.resize(static_cast<std::size_t>(image.width) * static_cast<std::size_t>(image.height));
     const stbi_uc* src = full.get();
     for (int y = 0; y < image.height; ++y) {
-        const stbi_uc* r0 = src + static_cast<std::size_t>(2 * y) * w;
+        const stbi_uc* r0 = src + static_cast<std::size_t>(y) * 2 * static_cast<std::size_t>(w);
         const stbi_uc* r1 = r0 + w;
         std::uint8_t* out = image.pixels.data() + static_cast<std::size_t>(y) * image.width;
         for (int x = 0; x < image.width; ++x) {
-            out[x] = static_cast<std::uint8_t>((r0[2 * x] + r0[2 * x + 1] + r1[2 * x] + r1[2 * x + 1] + 2) / 4);
+            const std::size_t c = static_cast<std::size_t>(x) * 2;
+            out[x] = static_cast<std::uint8_t>((r0[c] + r0[c + 1] + r1[c] + r1[c + 1] + 2) / 4);
         }
     }
     return image;
