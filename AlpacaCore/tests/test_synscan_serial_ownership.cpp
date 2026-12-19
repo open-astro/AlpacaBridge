@@ -471,6 +471,23 @@ TEST_CASE("SynScan wrapper - a blind command whose reply drain is interrupted do
     wrapper.set_interrupt(false);
 }
 
+// #3371: a disconnect that interrupts a fixed-length reply ends the read as a closing link, not as a silent mount.
+// Falsified by: synscan_protocol_wrapper.cpp read_response() dropping `if (r.outcome == Cancelled) throw_interrupted()`
+// from its binary read (the exchange fails with "Timeout waiting for SynScan response").
+TEST_CASE("SynScan wrapper - a fixed-length reply that a disconnect interrupts reports the closing link",
+          "[synscan][wrapper][unit]") {
+    auto& wrapper = SynScanProtocolWrapper::instance();
+    RecordingHandset handset;
+    handset.set_answer([](const std::string&) { return std::string(); });
+    WrapperSession session(handset.info());
+    wrapper.set_interrupt(true);
+    std::string message;
+    const int code = alpacacore::test::error_code_of([&] { (void)wrapper.get_tracking_mode(); }, &message);
+    wrapper.set_interrupt(false);
+    CHECK(code == alpacacore::AlpacaError::NotConnected);
+    CHECK(message.find("the link is closing") != std::string::npos);
+}
+
 TEST_CASE("SynScan wrapper - a variable rate of exactly 1e-6 goes out as the slowest rate and zero sends both stops",
           "[synscan][wrapper][unit]") {
     auto& wrapper = SynScanProtocolWrapper::instance();

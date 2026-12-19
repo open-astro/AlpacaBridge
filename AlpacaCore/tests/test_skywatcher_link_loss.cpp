@@ -19,6 +19,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_limits.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
@@ -28,11 +29,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "catch2_compat.h"
@@ -405,6 +408,25 @@ TEST_CASE("SkyWatcher link loss - a latched loss does not close a session relink
     CHECK(s.protocol.link_alive());
     CHECK(s.protocol.link_fault().empty());
     s.protocol.disconnect();
+}
+
+// Falsified by: skywatcher_protocol_wrapper.cpp lose_stale_link() dropping `connected_.load() && link_lost_.load()`,
+// (the log reports a lost link for a session the client has closed itself).
+TEST_CASE("SkyWatcher link loss - a latched loss closes nothing once the client has disconnected",
+          "[skywatcher][linkloss][udp]") {
+    StaleUdpLink s;
+    std::atomic<int> closes{0};
+    const alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.find("; link closed") != std::string_view::npos) ++closes;
+    });
+    s.protocol.set_link_loss_hook_for_test([&](auto point) {
+        if (point == sw::SkyWatcherProtocolWrapper::LinkLossPoint::AfterStaleLatch) s.protocol.disconnect();
+    });
+    CHECK_FALSE(s.protocol.link_alive());  // latches, then the hook disconnects before the close
+    s.protocol.set_link_loss_hook_for_test({});
+    CHECK_FALSE(s.protocol.is_connected());
+    CHECK(s.protocol.link_fault().empty());
+    CHECK(closes == 0);
 }
 
 TEST_CASE("SkyWatcher link loss - serial: a node-gone verdict does not stamp or close a session relinked after it",

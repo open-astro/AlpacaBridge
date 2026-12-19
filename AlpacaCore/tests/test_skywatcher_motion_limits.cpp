@@ -31,6 +31,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_limits.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 
@@ -42,6 +43,7 @@
 #include <future>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -1628,4 +1630,174 @@ TEST_CASE("SkyWatcher limits - Tracking on during a duty worker join still start
         clock, [&] { return sw::detail::limit_guard_bodies_running() == 1; }, std::chrono::milliseconds(2000)));
     sw::set_duty_before_exit_stop_hook_for_testing(*driver, nullptr);
     driver->set_connected(false);
+}
+
+// #3371: a jog on RA supersedes the guard body inside the last stop it owes, after that stop has gone out. The position
+// of the crossing is then no baseline for the body that guards the new jog: it would read as a start below the floor.
+// Falsified by: skywatcher_telescope_driver.cpp run_limit_guard() dropping `ctx.stop_reason() == None &&` where the
+// stops have landed, (a jog that starts as the guard stops the mount runs on below the floor).
+TEST_CASE("SkyWatcher limits - a guard body superseded in its last stop leaves the baseline to the new jog's guard",
+          "[skywatcher][telescope][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg);
+    alpacacore::test::Latch dec_stop;
+    alpacacore::test::Latch new_guard;
+    auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
+    const alpacacore::test::ReleaseLatchOnExit release_stop{dec_stop};
+    const alpacacore::test::ReleaseLatchOnExit release_guard{new_guard};
+    driver->move_axis(1, -kMaxMoveAxisRate);
+    std::atomic<bool> held{false};
+    sw::set_move_axis_stop_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        if (!held.exchange(true)) dec_stop.block();  // on the guard's own thread, its ":K2" sent
+        return std::thread(std::move(body));
+    });
+    sw::set_limit_guard_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            new_guard.block();
+            body();
+        });
+    });
+    REQUIRE(pump_until(clock, mount, [&] { return held.load(); }, std::chrono::seconds(10)));
+    driver->move_axis(0, kMaxMoveAxisRate / 10.0);
+    REQUIRE(mount.axis_running(1));
+    dec_stop.release();
+    REQUIRE(pump_until(
+        clock, mount, [&] { return sw::detail::limit_guard_bodies_running() == 0; }, std::chrono::seconds(10)));
+    new_guard.release();
+    CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(10)));
+    sw::set_limit_guard_spawn_for_testing(*driver, nullptr);
+    sw::set_move_axis_stop_spawn_for_testing(*driver, nullptr);
+    pumped(clock, mount, [&] { driver->set_connected(false); });
+}
+
+// #3371: a MoveAxis accepted after a disconnect joined the guard starts a guard body that the disconnect does not join.
+// That body finds the connection closed and ends.
+// Falsified by: skywatcher_telescope_driver.cpp run_limit_guard() without its `!connected_ || (!manual && !tracking_)`
+// return, (a guard polls on for a mount the client has disconnected).
+TEST_CASE("SkyWatcher limits - a guard body that starts after the disconnect closed ends at once",
+          "[skywatcher][telescope][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg);
+    alpacacore::test::Latch guard;
+    std::promise<void> guard_ended;
+    auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
+    const alpacacore::test::ReleaseLatchOnExit release_guard{guard};
+    sw::set_limit_guard_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            guard.block();
+            body();
+            guard_ended.set_value();
+        });
+    });
+    bool jogged = false;
+    sw::set_slots_joined_hook_for_testing(*driver, [&] {
+        driver->move_axis(1, kMaxMoveAxisRate / 10.0);
+        jogged = mount.axis_running(2);
+    });
+    driver->set_connected(false);
+    sw::set_slots_joined_hook_for_testing(*driver, {});
+    REQUIRE(jogged);
+    CHECK_FALSE(mount.axis_running(2));
+    const int frames = mount.frames_seen();
+    auto ended = guard_ended.get_future();
+    guard.release();
+    CHECK(ended.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    CHECK(mount.frames_seen() == frames);
+}
+
+// #3371: a Disconnect that lands during the guard's own position read ends the guard there. The read shows the floor
+// crossed, but the stop is the Disconnect's.
+// Falsified by: skywatcher_telescope_driver.cpp run_limit_guard() dropping `&& ctx.stop_reason() != Cancelled` (the log
+// reports a limit stop for a motion that the Disconnect ended).
+TEST_CASE("SkyWatcher limits - a guard cancelled during its position read reports no limit stop",
+          "[skywatcher][telescope][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg);
+    alpacacore::test::Latch reply;
+    std::atomic<bool> armed{false};
+    std::atomic<int> limit_stops{0};
+    const alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn,
+                                            [&](alpacacore::logging::LogLevel, std::string_view line) {
+                                                if (line.find("Minimum altitude limit") != std::string_view::npos)
+                                                    ++limit_stops;
+                                            });
+    const alpacacore::test::MotionWorker guard;
+    auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
+    const alpacacore::test::ReleaseLatchOnExit release{reply};
+    sw::set_status_poll_paused_for_testing(*driver, true);  // the guard then reads the position itself
+    sw::set_limit_guard_spawn_for_testing(*driver, guard.spawn());
+    const auto no_body = [&](std::function<void()>) { return clock.spawn_without_body(); };
+    sw::set_rate_verify_spawn_for_testing(*driver, no_body);  // the guard's replies are the only ones held
+    sw::set_move_axis_cap_spawn_for_testing(*driver, no_body);
+    driver->move_axis(1, -0.01);
+    REQUIRE(guard.parked(clock));
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg + 10.0);  // below the floor
+    mount.set_reply_hook([&] {
+        if (armed.exchange(false)) reply.block();
+    });
+    armed = true;
+    REQUIRE(alpacacore::test::wait_until(
+        [&] {
+            if (!armed) return true;
+            if (clock.wait_for_waiter_thread(guard.state->id.load(), std::chrono::milliseconds(50)) && armed) {
+                clock.advance(std::chrono::milliseconds(250));
+            }
+            return !armed;
+        },
+        std::chrono::seconds(10)));
+    REQUIRE(reply.wait_entered());
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    const bool cancelled = alpacacore::test::wait_until([&] { return !sw::limit_guard_live_for_testing(*driver); },
+                                                        std::chrono::seconds(5));
+    reply.release();
+    CHECK_NOTHROW(disconnect.get());
+    mount.set_reply_hook({});
+    CHECK(cancelled);
+    CHECK(limit_stops == 0);
+    CHECK_FALSE(mount.axis_running(2));
+}
+
+// #3371: Park is exempt from the limits from the moment it is accepted, also before its GOTO goes out: the guard of the
+// tracking that still runs then drops its baseline and stops nothing.
+// Falsified by: skywatcher_telescope_driver.cpp run_limit_guard() without `parking_ ||` and `slewing_cached_ ||`, (the
+// guard turns Tracking off below the floor and logs a limit stop during the park).
+TEST_CASE("SkyWatcher limits - a guard poll between Park and its GOTO stops nothing",
+          "[skywatcher][telescope][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg);
+    alpacacore::test::Latch park_body;
+    std::atomic<int> limit_stops{0};
+    const alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn,
+                                            [&](alpacacore::logging::LogLevel, std::string_view line) {
+                                                if (line.find("Minimum altitude limit") != std::string_view::npos)
+                                                    ++limit_stops;
+                                            });
+    const alpacacore::test::MotionWorker guard;
+    auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
+    const alpacacore::test::ReleaseLatchOnExit release{park_body};
+    sw::set_status_poll_paused_for_testing(*driver, true);  // the guard then reads the position itself
+    sw::set_limit_guard_spawn_for_testing(*driver, guard.spawn());
+    sw::set_slew_spawn_for_testing(*driver, alpacacore::test::spawn_held_by(park_body));
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
+    REQUIRE(guard.parked(clock));  // its first sample is inside the floor
+    driver->park();
+    REQUIRE(park_body.wait_entered());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg + 10.0);  // below the floor
+    for (int poll = 0; poll < 2; ++poll) {
+        REQUIRE(guard.parked(clock));
+        clock.advance(std::chrono::milliseconds(2000));
+        REQUIRE(clock.wait_for_thread_settled(guard.state->id.load(), std::chrono::seconds(5)));
+    }
+    CHECK(limit_stops == 0);
+    CHECK(driver->get_tracking());
+    park_body.release();
+    step_pumped(clock, mount, [&] { driver->set_connected(false); });
 }

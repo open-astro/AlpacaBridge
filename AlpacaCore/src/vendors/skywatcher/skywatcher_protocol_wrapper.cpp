@@ -1333,7 +1333,7 @@ private:
                 throw AlpacaException("Serial write failed: " + util::errno_string(err));
             }
             std::string reply;
-            while (std::chrono::steady_clock::now() < deadline) {
+            for (;;) {  // ends at `remaining` below: one deadline check, so which one sees it is no race (#3371)
                 const auto remaining =
                     std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now())
                         .count();

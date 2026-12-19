@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -409,6 +410,40 @@ TEST_CASE("Celestron SkyPortal beacon - datagrams without a printable source add
     REQUIRE(lines.size() == 1);
     CHECK(lines.front().find("0 adapter(s), ") != std::string::npos);
     CHECK(lines.front().find("0 adapter(s), 0 other") == std::string::npos);
+}
+
+// A receive that outlasts the window ends the listen. The address conversion of the first beacon holds the listener for
+// a whole window, so the deadline, set before that datagram arrived, has passed when the listener looks at it again.
+// Falsified by: celestron_aux_beacon.cpp poll_ms() returning the negative remainder instead of 0, (poll() then waits
+// with no timeout and "Find adapter" never returns while an adapter is heard).
+TEST_CASE("Celestron SkyPortal beacon - a listen whose window ends while it handles a beacon returns",
+          "[celestron][beacon]") {
+    using alpacacore::vendor::celestron::detail::BeaconSocketOps;
+    static constexpr milliseconds kWindow{400};
+    static std::chrono::steady_clock::time_point first;  // the seam takes plain function pointers
+    first = {};
+    const HeldPort held;
+    const int port = held.port;
+    REQUIRE(port > 0);
+    BeaconSender adapter("127.0.0.12", port, {kCapturedBeacon});
+    REQUIRE(adapter.ok());
+    const BeaconSocketOps ops{.open_socket = ::socket,
+                              .format_address = [](int family, const void* source, char* text, socklen_t size) {
+                                  const auto now = std::chrono::steady_clock::now();
+                                  if (first == std::chrono::steady_clock::time_point{}) {
+                                      first = now;
+                                      // Real time: the window is wire timing on steady_clock (decision 0005 rule 6).
+                                      std::this_thread::sleep_until(now + kWindow + milliseconds(10));
+                                  } else if (now - first > std::chrono::seconds(5)) {
+                                      throw std::runtime_error("the listener outlived its window");
+                                  }
+                                  return ::inet_ntop(family, source, text, size);
+                              }};
+
+    std::vector<AuxBeacon> found;
+    REQUIRE_NOTHROW(found = alpacacore::vendor::celestron::detail::listen_for_aux_beacons(kWindow, port, ops));
+
+    CHECK(ips_of(found) == std::vector<std::string>{"127.0.0.12"});
 }
 
 TEST_CASE("Celestron SkyPortal beacon - a bad window or port is an invalid value", "[celestron][beacon]") {

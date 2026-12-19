@@ -905,6 +905,65 @@ TEST_CASE("OnStep snapshot - IsPulseGuiding stays true until a frame sampled aft
     CHECK(std::abs(rig.driver->get_right_ascension() - (12.0 + 7.0 / 3600.0)) < 1e-6);
 }
 
+// #3371: a pulse-end tick that a newer PulseGuide replaced while it waited for the operation lock reads nothing: the
+// newer pulse's own tick measures.
+// Falsified by: onstep_telescope_driver.cpp poll_tick drop "|| stopped()" from its first check (the replaced tick reads
+// the mount once more, in the middle of the newer pulse).
+TEST_CASE("OnStep snapshot - a pulse-end tick replaced while it waits for the operation lock reads nothing",
+          "[onstep][telescope][snapshot]") {
+    alpacacore::test::Latch sending;
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{sending};
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));
+    rig.driver->pulse_guide(2, 500);  // East, 0.5 s
+    REQUIRE(rig.clock.wait_for_waiters(2, seconds(5)));
+    rig.mount->set_on_command([&](const std::string& command) {
+        if (command.rfind(":Mge", 0) == 0) sending.block();
+    });
+    auto newer = std::async(std::launch::async, [&] { rig.driver->pulse_guide(2, 3000); });
+    REQUIRE(sending.wait_entered());  // the newer pulse holds the operation lock
+    const auto polls = rig.mount->count(":GU#");
+    rig.clock.advance(milliseconds(550));
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.clock.waiter_count() == 1; }));  // the tick left its wait
+    sending.release();
+    REQUIRE_NOTHROW(newer.get());
+    REQUIRE(rig.clock.wait_for_woken_settled(seconds(5)));
+    CHECK(rig.mount->count(":GU#") == polls);
+    CHECK(rig.driver->get_is_pulse_guiding());
+    rig.mount->set_on_command(nullptr);
+}
+
+// #3371: a pulse-end tick stopped while it samples, as a Disconnect stops it, publishes nothing: the getters keep the
+// frame from before it.
+// Falsified by: onstep_telescope_driver.cpp start_pulse_measurement pass a `stopped` that is always false to poll_tick
+// (the stopped tick publishes the position it read).
+TEST_CASE("OnStep snapshot - a pulse-end tick stopped during its sample publishes nothing",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));
+    const double ra_before = rig.driver->get_right_ascension();
+    rig.driver->pulse_guide(2, 500);  // East, 0.5 s
+    REQUIRE(rig.clock.wait_for_waiters(2, seconds(5)));
+    rig.mount->ra_seconds = 7;  // what the stopped tick samples
+    std::future<void> pause;
+    std::atomic<bool> stopped{false};
+    rig.mount->set_on_command([&](const std::string& command) {
+        if (command.rfind(":GDe", 0) != 0 || stopped.load()) return;
+        const bool was_live = onstep::pulse_measurement_live_for_testing(*rig.driver);
+        pause = std::async(std::launch::async, [&] { onstep::set_status_poll_paused_for_testing(*rig.driver, true); });
+        stopped = was_live && alpacacore::test::wait_until(
+                                  [&] { return !onstep::pulse_measurement_live_for_testing(*rig.driver); }, seconds(5));
+    });
+    rig.clock.advance(milliseconds(550));
+    REQUIRE(rig.clock.wait_for_woken_settled(seconds(10)));
+    REQUIRE(stopped.load());
+    pause.get();
+    rig.mount->set_on_command(nullptr);
+    CHECK(rig.driver->get_right_ascension() == Approx(ra_before));
+}
+
 // The 1 s ticks run on through a pulse guide; one extra tick 50 ms after its end ends the IsPulseGuiding hold.
 TEST_CASE("OnStep snapshot - a pulse guide keeps the poll's 1 s ticks and adds one at the pulse's end",
           "[onstep][telescope][snapshot]") {
@@ -3145,6 +3204,42 @@ TEST_CASE("OnStep limit stop - an OnStep 4.x GOTO whose end frame shows a latche
         CHECK_NOTHROW(rig.driver->get_slewing());
         CHECK(rig.mount->count(":ST60.164275#") == 1);
     }
+}
+
+// #3371: a status read right after the Park command, before the mount shows 'I' or a GOTO, is no sign that the park
+// ended: the watch waits for one that is.
+// Falsified by: onstep_telescope_driver.cpp note_motion_end_locked drop "reason != nullptr || watched.saw_motion"
+// (AtPark raises "Park failed" for a park that has only just begun).
+TEST_CASE("OnStep park watch - a status from before the park shows any motion does not fail it",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    rig.driver->park();
+    show(rig, "nNpEW180#");  // not yet parking
+    CHECK_NOTHROW(rig.driver->get_at_park());
+    show(rig, "nIEW180#");   // parking
+    show(rig, "nNPEW180#");  // parked
+    CHECK(rig.driver->get_at_park());
+}
+
+// #3371: the tracking restore a GOTO owes is not sent while an axis jogs (a 4.x mount refuses it mid-move), and goes
+// out once the jog ended. Falsified by: onstep_telescope_driver.cpp finish_slew_if_ended_locked drop the
+// manual_axis_slewing_ checks (:Te# goes out during the jog).
+TEST_CASE("OnStep snapshot - a tracking restore waits until a MoveAxis that followed the GOTO ends",
+          "[onstep][telescope][snapshot]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    Rig rig;
+    goto_started(rig);
+    rig.mount->set_position(2.0, 20.0);   // on the target
+    rig.mount->set_status("nNpgEW180#");  // the GOTO ended with tracking off, and the axis jogs
+    rig.driver->move_axis(axis, 1.0);
+    REQUIRE(rig.tick(false));
+    CHECK(rig.mount->count(":Te#") == 0);
+    rig.driver->move_axis(axis, 0.0);
+    show(rig, "nNpEW180#");
+    CHECK(rig.mount->count(":Te#") == 1);
 }
 
 // Item 5 (#2296): a watched park fails when the mount ends it without parking (a handset abort, a park that gave up),

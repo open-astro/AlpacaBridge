@@ -88,6 +88,9 @@ void set_slewing_read_hook_for_testing(TelescopeDriver& driver, std::function<vo
 /// send gate, on the chain's thread with no driver lock held; a newer command that lands here must stop the chunk.
 /// Null clears it.
 void set_pulse_chunk_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Runs when a motion command finds another one on the wire and is about to queue behind it in the send gate, with the
+/// driver's state mutex held, so it may only note the fact. Null clears it.
+void set_send_queued_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 enum class FailureStopStep : std::uint8_t { BeforeSend, BeforePublish, AxisCapPublish };
 /// Runs without a driver lock before the failed motion's stop attempt or before publishing its result.
 void set_failure_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook,

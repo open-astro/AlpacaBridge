@@ -583,6 +583,16 @@ TEST_CASE("SynScan Telescope Driver - the two target properties are independent"
     CHECK(driver->get_target_right_ascension() == 7.25);
     CHECK(driver->get_target_declination() == -30.25);
     driver->set_connected(false);
+
+    // The other half, in a session whose RA was never written: Dec alone slews and syncs nowhere either.
+    // Falsified by: synscan_telescope_driver.cpp slew_to_target_async() dropping `!target_ra_set_ ||`, (the client's
+    // half-set target starts a slew to RA 0).
+    auto dec_only = make_connected_driver(server);
+    dec_only->set_target_declination(-30.25);
+    require_alpaca_error([&]() { dec_only->slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { dec_only->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
+    require_alpaca_error([&]() { dec_only->sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    dec_only->set_connected(false);
 }
 
 TEST_CASE("SynScan Telescope Driver - UTCDate requires a mount sample or successful write without getter I/O",

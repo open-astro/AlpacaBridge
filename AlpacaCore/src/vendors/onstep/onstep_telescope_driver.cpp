@@ -2236,6 +2236,7 @@ public:
         // found nothing to re-send may still read as running while it exits.
         // The new one supersedes it.
         lock.unlock();  // start() without mutex_: decision 0006 rule 4, async_operation.h rule 10
+        run_move_axis_resend_before_start_hook();
         try {
             start_move_axis_resend();
         } catch (const AlpacaException& ex) {
@@ -2547,6 +2548,11 @@ public:
         move_axis_cap_before_outcome_hook_ = std::move(hook);
     }
 
+    void set_move_axis_resend_before_start_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
+        move_axis_resend_before_start_hook_ = std::move(hook);
+    }
+
     void set_move_axis_cap_before_start_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
         move_axis_cap_before_start_hook_ = std::move(hook);
@@ -2633,6 +2639,8 @@ public:
 
     // False once the pulse-end body has returned (or none was started).
     bool pulse_measurement_running_for_testing() const { return pulse_measurement_.running(); }
+    // False too once it was told to stop, even while it is still sampling.
+    bool pulse_measurement_live_for_testing() const { return pulse_measurement_.live(); }
 
     void set_pulse_guide_gap_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
@@ -2671,6 +2679,17 @@ private:
         {
             std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
             hook = move_axis_cap_before_outcome_hook_;
+        }
+        if (hook) {
+            hook();
+        }
+    }
+
+    void run_move_axis_resend_before_start_hook() const {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
+            hook = move_axis_resend_before_start_hook_;
         }
         if (hook) {
             hook();
@@ -5776,6 +5795,7 @@ private:
     std::function<void()> pulse_guide_gap_hook_;
     std::function<bool()> move_axis_resend_before_send_hook_;
     std::function<void()> move_axis_send_hook_;
+    std::function<void()> move_axis_resend_before_start_hook_;
     std::function<void()> move_axis_cap_before_start_hook_;
     std::function<void()> move_axis_cap_before_outcome_hook_;
     std::function<void(const char*)> abort_verify_hook_;  // under disconnect_hook_mutex_ (#2698)
@@ -5918,6 +5938,12 @@ void set_move_axis_cap_before_outcome_hook_for_testing(TelescopeDriver& driver, 
     }
 }
 
+void set_move_axis_resend_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
+        onstep->set_move_axis_resend_before_start_hook_for_testing(std::move(hook));
+    }
+}
+
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
         onstep->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));
@@ -5998,6 +6024,11 @@ void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std:
 bool pulse_measurement_running_for_testing(const TelescopeDriver& driver) {
     const auto* onstep = dynamic_cast<const OnStepTelescopeDriver*>(&driver);
     return onstep != nullptr && onstep->pulse_measurement_running_for_testing();
+}
+
+bool pulse_measurement_live_for_testing(const TelescopeDriver& driver) {
+    const auto* onstep = dynamic_cast<const OnStepTelescopeDriver*>(&driver);
+    return onstep != nullptr && onstep->pulse_measurement_live_for_testing();
 }
 
 void set_pulse_guide_gap_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {

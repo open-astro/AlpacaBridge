@@ -6953,7 +6953,7 @@ private:
         pulse_ops_[1].cancel();
         rate_verify_.cancel();
         duty_.cancel();
-        run_slots_cancelled_hook();
+        run_slots_hook(slots_cancelled_hook_);
         slew_.cancel_all_and_join();
         move_axis_cap_.join();
         pulse_ops_[0].cancel_all_and_join();
@@ -6962,6 +6962,7 @@ private:
         stop_ops_[1].cancel_all_and_join();
         rate_verify_.cancel_all_and_join();
         stop_duty_worker();
+        run_slots_hook(slots_joined_hook_);
     }
 
     // ── Slew and stop slots ─────────────────────────────────────────────────
@@ -7501,6 +7502,10 @@ public:
         rate_verify_.set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_duty_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        duty_.set_spawn_for_testing(std::move(spawn));
+    }
+
     using AsyncConnectable::set_connection_spawn_for_testing;
 
     void set_status_poll_paused_for_testing(bool paused) { status_poll_paused_for_testing_.store(paused); }
@@ -7545,12 +7550,20 @@ public:
         slots_cancelled_hook_ = std::move(hook);
     }
 
-    // Test seam: runs in cancel_async_tasks() once every slot is told to stop and before any is joined.
-    void run_slots_cancelled_hook() {
+    bool limit_guard_live_for_testing() const { return limit_guard_.live(); }
+
+    void set_slots_joined_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
+        slots_joined_hook_ = std::move(hook);
+    }
+
+    // Test seams of cancel_async_tasks(): slots_cancelled_hook_ once every slot is told to stop and before any is
+    // joined, slots_joined_hook_ once all are.
+    void run_slots_hook(const std::function<void()>& slot_hook) {
         std::function<void()> hook;
         {
             std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
-            hook = slots_cancelled_hook_;
+            hook = slot_hook;
         }
         if (hook) {
             hook();
@@ -7912,6 +7925,7 @@ private:
     std::function<void()> disconnect_before_close_hook_;
     std::function<void()> duty_before_exit_stop_hook_;
     std::function<void()> slots_cancelled_hook_;  // test seam, see set_slots_cancelled_hook_for_testing()
+    std::function<void()> slots_joined_hook_;     // test seam, see set_slots_joined_hook_for_testing()
     mutable std::mutex stopped_body_wake_hook_mutex_;
     std::function<void()> stopped_body_wake_hook_;  // test seam, see set_stopped_body_wake_hook_for_testing()
     util::OperationGeneration status_poll_generation_;
@@ -8197,6 +8211,12 @@ void set_rate_verify_spawn_for_testing(TelescopeDriver& driver,
     }
 }
 
+void set_duty_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_duty_spawn_for_testing(std::move(spawn));
+    }
+}
+
 void set_connection_spawn_for_testing(TelescopeDriver& driver,
                                       std::function<std::thread(std::function<void()>)> spawn) {
     if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
@@ -8272,6 +8292,17 @@ void set_stopped_body_wake_hook_for_testing(TelescopeDriver& driver, std::functi
 void set_slots_cancelled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
         sw->set_slots_cancelled_hook_for_testing(std::move(hook));
+    }
+}
+
+bool limit_guard_live_for_testing(const TelescopeDriver& driver) {
+    const auto* sw = dynamic_cast<const SkyWatcherTelescopeDriver*>(&driver);
+    return sw != nullptr && sw->limit_guard_live_for_testing();
+}
+
+void set_slots_joined_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_slots_joined_hook_for_testing(std::move(hook));
     }
 }
 

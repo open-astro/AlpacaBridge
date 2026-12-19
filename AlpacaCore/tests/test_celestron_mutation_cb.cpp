@@ -882,6 +882,26 @@ TEST_CASE("Celestron CGX - an AbortSlew stop verifies through a one-count creep 
     rig.mount.set_post_stop_motion_reads(kDec, 0, 0);
 }
 
+// A driver destroyed right after an AbortSlew: the destructor cancels the stop body, which takes the free transition
+// lock and must leave the axes to the stop of the teardown.
+// Falsified by: celestron_cgx_telescope_driver.cpp run_stop_operation() dropping the stop_reason() check after the
+// transition lock, (the mount gets the abort's whole stop sequence on top of the disconnect's).
+TEST_CASE("Celestron CGX - a stop body the destructor cancels before it runs sends no stop of its own",
+          "[celestron][cgx][telescope][mutation]") {
+    CbRig rig;
+    rig.connect();
+    cel::set_stop_start_hook_for_testing(
+        *rig.driver, [](alpacacore::util::OperationContext& context) { CHECK_FALSE(context.wait_for(1h)); });
+    const int ra_stops = rig.mount.count_command(kRa, 0x24);
+    const int dec_stops = rig.mount.count_command(kDec, 0x24);
+    rig.driver->abort_slew();
+    rig.driver.reset();
+    CHECK(rig.mount.count_command(kRa, 0x24) == ra_stops + 1);
+    CHECK(rig.mount.count_command(kDec, 0x24) == dec_stops + 1);
+}
+
+// Falsified by: celestron_cgx_telescope_driver.cpp get_slewing() dropping both `|| stop_slot_.running()`, (Slewing
+// reads false while the stop worker is still returning and every new motion is refused).
 TEST_CASE("Celestron CGX - site writes are refused until the stop worker returns",
           "[celestron][cgx][telescope][mutation]") {
     alpacacore::test::Latch latch;
@@ -893,10 +913,27 @@ TEST_CASE("Celestron CGX - site writes are refused until the stop worker returns
     rig.driver->abort_slew();
     REQUIRE(latch.wait_entered());
     require_alpaca_error([&] { rig.driver->set_site_latitude(46.0); }, AlpacaError::InvalidOperation);
+    CHECK(rig.driver->get_slewing());  // the stop is verified, its worker has not returned
     latch.release();
     REQUIRE(wait_until([&] { return rig.idle(); }));
     cel::set_stop_completion_hook_for_testing(*rig.driver, nullptr);
     CHECK_NOTHROW(rig.driver->set_site_latitude(46.0));
+}
+
+// Falsified by: celestron_cgx_telescope_driver.cpp MotionTransition() dropping `if (!supersede_motion &&
+// ...running())`, (a Tracking write reaches the RA motor in the middle of a GOTO).
+TEST_CASE("Celestron CGX - a Tracking write during a GOTO is refused and sends nothing",
+          "[celestron][cgx][telescope][mutation]") {
+    CbRig rig;
+    rig.connect_home_track();
+    rig.mount.set_auto_complete_motions(false);
+    rig.driver->slew_to_coordinates_async(rig.ra_at_hour_angle(1.0), 40.0);
+    REQUIRE(rig.clock.wait_for_waiters(1, 2s));
+    const int writes = rig.mount.count_command(kRa, 0x06);
+    std::string message;
+    CHECK(error_code_of([&] { rig.driver->set_tracking(false); }, &message) == AlpacaError::InvalidOperation);
+    CHECK(message == "Celestron CGX is already moving");
+    CHECK(rig.mount.count_command(kRa, 0x06) == writes);
 }
 
 TEST_CASE("Celestron CGX - Tracking is unknown while an unacknowledged stop is verified",

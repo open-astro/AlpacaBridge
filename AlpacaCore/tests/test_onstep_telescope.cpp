@@ -270,6 +270,12 @@ TEST_CASE("OnStep Telescope Driver - the two target properties are independent",
     CHECK(connected.get_target_right_ascension() == 7.25);
     require_alpaca_error([&]() { (void)connected.get_target_declination(); }, alpacacore::AlpacaError::ValueNotSet);
 
+    // Dec alone is no target either. Falsified by: onstep_telescope_driver.cpp target_or_throw_locked drop the
+    // "!target_ra_set_" half (the mount is sent to RA 0, which no client asked for).
+    ConnectedFakeMount dec_only;
+    dec_only.driver->set_target_declination(-30.25);
+    require_alpaca_error([&]() { dec_only.driver->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
+
     // SlewToTarget, SlewToTargetAsync and SyncToTarget still need BOTH halves: a half-set pair must refuse
     // rather than slew to a default Dec.
     require_alpaca_error([&]() { connected.slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
@@ -3484,6 +3490,79 @@ TEST_CASE("OnStep Telescope Driver - a Park body that starts late leaves a newer
     driver->set_connected(false);
 }
 
+// #3371: a Park body that a newer FindHome superseded while it waited for the mount to stop must leave the FindHome's
+// request alone when it ends. The body is held as its wait ends, until the FindHome's own body was started.
+// Falsified by: onstep_telescope_driver.cpp run_park_or_home reset park_home_request_ without its three checks (the old
+// Park ends the newer FindHome: Slewing reads false while the home still runs).
+TEST_CASE("OnStep Telescope Driver - a Park body superseded in its settle leaves a newer FindHome to run",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    mount->brake_ms = 3000;
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    alpacacore::test::Latch woken;
+    auto driver = connect_park_home_fake(server, *mount);
+    const alpacacore::test::ReleaseLatchOnExit release{woken};
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    pause_poll(*driver);
+    start_move(*driver, *mount, 0, 1.0);  // so Park stops first and its body waits for the settle
+    alpacacore::test::MotionWorker park_body;
+    alpacacore::vendor::onstep::set_park_home_spawn_for_testing(
+        *driver, [&, first = true](std::function<void()> body) mutable {
+            return std::exchange(first, false) ? park_body.spawn()(std::move(body)) : std::thread(std::move(body));
+        });
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(park_body.parked(mount->clock));
+    mount->clock.set_after_wake(
+        [&, id = park_body.state->id.load()](std::unique_lock<std::mutex>& lock, const std::function<bool()>&) {
+            if (std::this_thread::get_id() != id) return;
+            lock.unlock();
+            woken.block();
+            lock.lock();
+        });
+    REQUIRE_NOTHROW(driver->find_home());
+    REQUIRE(woken.wait_entered());
+    woken.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return park_body.state->exited.load(); }));
+    CHECK(driver->get_slewing());  // the FindHome still waits for the mount to stop
+    run_clock(*mount, std::chrono::seconds(10));
+    CHECK(mount->count(":hC#") == 1);
+    CHECK(mount->count(":hP#") == 0);
+    driver->set_connected(false);
+}
+
+// The same when the Park body ends before the FindHome started its own: cancelled, not superseded, with the FindHome's
+// request already stored. Falsified by: onstep_telescope_driver.cpp run_park_or_home drop the same_claim() check (the
+// old Park ends the FindHome's request, so no home is ever sent).
+TEST_CASE("OnStep Telescope Driver - a Park body that ends before a newer FindHome starts leaves its request alone",
+          "[onstep][telescope][unit]") {
+    auto mount = std::make_shared<ParkHomeFake>();
+    mount->brake_ms = 3000;
+    alpacacore::test::FakeMountServer server([mount](const std::string& chunk) { return mount->reply(chunk); });
+    REQUIRE(server.ok());
+    auto driver = connect_park_home_fake(server, *mount);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    pause_poll(*driver);
+    start_move(*driver, *mount, 0, 1.0);  // so Park stops first and its body waits for the settle
+    alpacacore::test::MotionWorker park_body;
+    alpacacore::vendor::onstep::set_park_home_spawn_for_testing(
+        *driver, [&, first = true](std::function<void()> body) mutable {
+            return std::exchange(first, false) ? park_body.spawn()(std::move(body)) : std::thread(std::move(body));
+        });
+    REQUIRE_NOTHROW(driver->park());
+    REQUIRE(park_body.parked(mount->clock));
+    bool ended = false;
+    alpacacore::vendor::onstep::set_park_home_before_start_for_testing(
+        *driver, [&] { ended = alpacacore::test::wait_until([&] { return park_body.state->exited.load(); }); });
+    REQUIRE_NOTHROW(driver->find_home());
+    REQUIRE(ended);
+    CHECK(driver->get_slewing());
+    run_clock(*mount, std::chrono::seconds(10));
+    CHECK(mount->count(":hC#") == 1);
+    CHECK(mount->count(":hP#") == 0);
+    driver->set_connected(false);
+}
+
 // #1626 (from the #1564 review): a MoveAxis, slew or Unpark refused for a
 // latched link fault is refused before it supersedes a waiting Park, so the
 // Park still runs once the mount answers. The spawn seam holds the Park's body
@@ -6086,6 +6165,29 @@ TEST_CASE("OnStep Telescope Driver - a re-send body superseded before it starts 
     CHECK(fake.logged(":Mn#", 2));
     CHECK_FALSE(fake.logged(":Me#", 3, std::chrono::milliseconds(300)));
     driver->set_connected(false);
+}
+
+// #3371: a Disconnect that lands between a MoveAxis and the start of its re-send body leaves no body behind: nothing is
+// re-sent, and nothing waits on the clock for a mount that is gone.
+// Falsified by: onstep_telescope_driver.cpp start_move_axis_resend drop "|| !connected_" from the body's first check
+// together with the "!wants_resend(0) && !wants_resend(1)" return after it (the body then waits on the clock with no
+// mount). The Disconnect also clears the manual motion, so either one alone ends the body.
+TEST_CASE("OnStep Telescope Driver - a Disconnect before a MoveAxis re-send starts leaves no re-send running",
+          "[onstep][telescope][unit]") {
+    MoveAxisFake fake(true);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    fake.guide_active->store(true);
+    alpacacore::test::MotionWorker resend;
+    alpacacore::vendor::onstep::set_move_axis_resend_spawn_for_testing(*driver, resend.spawn());
+    alpacacore::vendor::onstep::set_move_axis_resend_before_start_hook_for_testing(
+        *driver, [&] { driver->set_connected(false); });
+    REQUIRE_NOTHROW(driver->move_axis(0, 1.0));
+    REQUIRE(resend.state->id.load() != std::thread::id{});  // the body did start, after the Disconnect
+    CHECK(alpacacore::test::wait_until([&] { return resend.state->exited.load(); }, std::chrono::seconds(5)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.logged(":Me#", 1));
 }
 
 // A MoveAxis(axis, 0) that lands between a MoveAxis's re-send start and its cap start clears the move's window, so

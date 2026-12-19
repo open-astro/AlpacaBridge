@@ -3335,6 +3335,7 @@ private:
     // still holds once the gate frees (accepted; a hardware-timed chunk that goes out late just ends the pulse late).
     template <typename Owns, typename Fn>
     bool send_motion_locked(std::unique_lock<std::mutex>& lock, Owns&& owns, Fn&& fn) const {
+        run_send_queued_hook_locked();
         send_cv_.wait(lock, [&] { return !owns() || motion_sends_in_flight_ == 0; });
         if (!owns()) {
             return false;
@@ -3986,6 +3987,12 @@ private:
         }
     }
 
+    void run_send_queued_hook_locked() const {
+        if (motion_sends_in_flight_ != 0 && send_queued_hook_) {
+            send_queued_hook_();
+        }
+    }
+
     void run_failure_stop_hook(FailureStopStep step) const {
         std::function<void()> hook;
         {
@@ -4087,6 +4094,11 @@ public:
     void set_pulse_chunk_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
         pulse_chunk_hook_ = std::move(hook);
+    }
+
+    void set_send_queued_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        send_queued_hook_ = std::move(hook);
     }
 
     void set_failure_stop_hook_for_testing(std::function<void()> hook, FailureStopStep step) {
@@ -4954,6 +4966,7 @@ private:
     // end. Both guarded by mutex_.
     mutable unsigned motion_sends_in_flight_ = 0;
     mutable std::condition_variable send_cv_;
+    std::function<void()> send_queued_hook_;           // test seam, guarded by mutex_
     mutable std::optional<PendingStop> pending_stop_;  // a failure stop that found an initiator busy; mutex_
     bool skip_next_ra_learn_ = false;
 
@@ -5139,6 +5152,12 @@ void set_pulse_chunk_hook_for_testing(TelescopeDriver& driver, std::function<voi
 void set_slewing_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook, SlewingReadStep step) {
     if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
         celestron->set_slewing_read_hook_for_testing(std::move(hook), step);
+    }
+}
+
+void set_send_queued_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* celestron = dynamic_cast<CelestronTelescopeDriver*>(&driver)) {
+        celestron->set_send_queued_hook_for_testing(std::move(hook));
     }
 }
 

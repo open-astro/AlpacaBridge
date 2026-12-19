@@ -189,19 +189,7 @@ private:
             if (tl_state_poll_driver == &driver_) {
                 driver_.throw_if_poll_stopped();
             }
-            // Decision 0009 rule 3: the exchange that finds the link lost stamps it, once, on the task clock. A leaf
-            // lock only, after the exchange returned or threw. Not while a Connect is still publishing: that
-            // connect fails with NotConnected and the link was never Connected.
-            struct LossStamp {
-                const iOptronTelescopeDriver& driver;
-                const iOptronProtocolWrapper& wrapper;
-                const bool was_alive;
-                ~LossStamp() {
-                    if (was_alive && !wrapper.link_alive() && driver.published_connected_.load()) {
-                        driver.link_lost_at_.note(driver.clock_.now());
-                    }
-                }
-            } loss_stamp{driver_, wrapper, wrapper.link_alive()};
+            const LossStamp loss_stamp{driver_, wrapper, wrapper.link_alive()};
             return gate.exchange([&]() -> decltype(auto) { return f(wrapper); });
         }
 
@@ -329,6 +317,20 @@ private:
         }
 
     private:
+        // Decision 0009 rule 3: the exchange that finds the link lost stamps it, once, on the task clock. A leaf
+        // lock only, after the exchange returned or threw. Not while a Connect is still publishing: that
+        // connect fails with NotConnected and the link was never Connected.
+        struct LossStamp {
+            const iOptronTelescopeDriver& driver;
+            const iOptronProtocolWrapper& wrapper;
+            const bool was_alive;
+            ~LossStamp() {
+                if (was_alive && !wrapper.link_alive() && driver.published_connected_.load()) {
+                    driver.link_lost_at_.note(driver.clock_.now());
+                }
+            }
+        };
+
         const iOptronTelescopeDriver& driver_;
     };
 
@@ -3645,6 +3647,7 @@ private:
     // motion unbounded. A start the slot refuses is logged and leaves the router's client-silence watchdog as the
     // bound. The MoveAxis cap is not here: it is util::MoveAxisCap (move_axis_cap_).
     void start_motion_bound_watchdog() {
+        if (motion_bound_watchdog_before_start_hook_) motion_bound_watchdog_before_start_hook_();
         try {
             motion_bound_watchdog_.start([this](util::OperationContext& ctx) {
                 run_motion_bound_watchdog(ctx);
@@ -4835,6 +4838,11 @@ public:
         motion_bound_watchdog_.set_spawn_for_testing(std::move(spawn));
     }
     bool motion_bound_watchdog_running_for_testing() const { return motion_bound_watchdog_.running(); }
+    void set_motion_bound_watchdog_before_start_hook_for_testing(std::function<void()> hook) {
+        motion_bound_watchdog_before_start_hook_ = std::move(hook);
+    }
+    bool slew_dispatch_live_for_testing() const { return slew_.live(); }
+    bool state_poll_stopping_for_testing() const { return poll_stop_.load(); }
     void set_jog_floor_check_hook_for_testing(std::function<void()> hook) { jog_floor_check_hook_ = std::move(hook); }
     void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
         move_axis_cap_.set_spawn_for_testing(spawn);
@@ -5075,6 +5083,7 @@ private:
     mutable std::array<JogFloor, 2> jog_floor_{};
     mutable std::array<int, 2> jog_floor_stopped_{};  // #2967: per axis, the direction the floor stopped, or 0
     std::function<void()> jog_floor_check_hook_;  // test seam; set before the jog starts
+    std::function<void()> motion_bound_watchdog_before_start_hook_;
 
     mutable bool dec_guide_calibration_attempted_ = false;
     mutable bool dec_guide_calibrated_ = false;
@@ -5495,6 +5504,22 @@ void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_move_axis_cap_spawn_for_testing(std::move(spawn));
     }
+}
+
+void set_motion_bound_watchdog_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
+        ioptron->set_motion_bound_watchdog_before_start_hook_for_testing(std::move(hook));
+    }
+}
+
+bool slew_dispatch_live_for_testing(TelescopeDriver& driver) {
+    const auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver);
+    return ioptron != nullptr && ioptron->slew_dispatch_live_for_testing();
+}
+
+bool state_poll_stopping_for_testing(TelescopeDriver& driver) {
+    const auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver);
+    return ioptron != nullptr && ioptron->state_poll_stopping_for_testing();
 }
 
 bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver) {

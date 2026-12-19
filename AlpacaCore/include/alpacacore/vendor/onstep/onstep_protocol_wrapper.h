@@ -781,6 +781,7 @@ enum class LinkLossHookPoint : std::uint8_t {
     AliveBeforeClose,       ///< link_alive(): loss recorded, port not yet closed; no lock held
     DisconnectBeforeClose,  ///< disconnect_locked(): link marked down, port not yet closed; mutex_ held
     BeforeExchange,         ///< send_command(): before this exchange takes the wire; only a caller's Sequence held
+    BeforeLinkRead,         ///< a focuser, rotator or switch is about to read its shared link; no lock of a getter held
     AfterConnectionCheck,   ///< a focuser, rotator or switch member passed its connection check; no lock held
     WriteFailed,            ///< fail_write_locked(): a command's write failed, before the loss checks; mutex_ held
     AcquireFoundLost,       ///< acquire(): the registered link reads lost, before it is closed; registry lock held
@@ -793,6 +794,8 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook);
 /// connection check, so a test can land a Disconnect between that check and the member's read of the connect-time
 /// state. Does nothing (and takes no lock) while no hook is set.
 void run_connection_check_hook();
+/// The same at BeforeLinkRead: between a read's connected flag and the shared link it then asks.
+void run_link_read_hook();
 /// The live registered link on @p info's key, or null; opens nothing. For tests that inspect a driver's link.
 std::shared_ptr<OnStepProtocolWrapper> registered_link_for_testing(const ConnectionInfo& info);
 /// The read slice over TCP: the drain after a blind command waits it for a first byte and ends after one quiet slice,

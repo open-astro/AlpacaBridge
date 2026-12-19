@@ -17,6 +17,7 @@
 
 #include <alpacacore/switch_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/vendor/onstep/onstep_protocol_wrapper.h>
 #include <alpacacore/vendor/onstep/onstep_switch_driver.h>
 #include <alpacacore/version.h>
@@ -25,6 +26,7 @@
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -335,6 +337,34 @@ TEST_CASE("OnStep Switch Driver - a change at the controller shows up after the 
 
 // Connect refuses OnStep 4.x and holds no link after.
 // Falsified by: onstep_switch_driver.cpp check_controller() without its is_onstepx_version() check.
+// A write that lands during a poll keeps the poll's older frame out, and the served frame keeps its age. The poll was
+// still answered, so a frame past the staleness bound is served and the link stays up.
+// Falsified by: util/polled_state.h link_silent() without its answered_at_ check (GetSwitchValue throws NotConnected on
+// a link that has just answered).
+TEST_CASE("OnStep Switch Driver - a poll answered across a write keeps the link up", "[onstep][switch][unit]") {
+    alpacacore::test::FakeTaskClock clock;
+    Controller controller;
+    auto driver = onstep::create_onstep_switch(0, controller.info(), clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    onstep::set_onstep_switch_poll_paused_for_testing(*driver, true);
+    bool wrote = false;
+    onstep::detail::set_link_loss_hook([&, me = std::this_thread::get_id()](onstep::detail::LinkLossHookPoint point) {
+        if (point != onstep::detail::LinkLossHookPoint::BeforeExchange || std::this_thread::get_id() != me) return;
+        if (std::exchange(wrote, true)) return;
+        std::async(std::launch::async, [&] { driver->set_switch_value(2, 17.0); }).get();
+        clock.advance(alpacacore::util::kLinkStalenessBound);
+    });
+    onstep::poll_onstep_switch_now_for_testing(*driver);
+    onstep::detail::set_link_loss_hook({});
+    REQUIRE(wrote);
+    double value = 0.0;
+    CHECK_NOTHROW(value = driver->get_switch_value(2));
+    CHECK(value == 17.0);
+    CHECK(driver->get_connected());
+    driver->set_connected(false);
+}
+
 TEST_CASE("OnStep Switch Driver - Connect refuses OnStep 4.x", "[onstep][switch][unit]") {
     Controller controller;
     {

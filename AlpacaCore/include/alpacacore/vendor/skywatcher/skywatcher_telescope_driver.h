@@ -219,6 +219,11 @@ void set_connection_spawn_for_testing(TelescopeDriver& driver, std::function<std
 void set_rate_verify_spawn_for_testing(TelescopeDriver& driver,
                                        std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test seam: replaces the thread factory of the duty-cycle worker slot (the sub-floor RA and Dec rates), so a case can
+/// hold a worker before its first tick. Call only while no start is in flight. `driver` must come from the factories
+/// above; anything else is ignored.
+void set_duty_spawn_for_testing(TelescopeDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
+
 /// Test seam: while paused the driver's status poll (decision 0010) wakes and
 /// samples nothing, so a case can age the snapshot's frame on the task clock
 /// without the board going quiet. `driver` must come from the factories above;
@@ -269,6 +274,15 @@ void set_stopped_body_wake_hook_for_testing(TelescopeDriver& driver, std::functi
 /// joined, with no driver lock held, so a case can release a body it holds in an exchange right after the cancel
 /// (#2889). Pass an empty function to clear it.
 void set_slots_cancelled_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
+/// Test seam: `hook` runs on the disconnecting thread once every operation slot is joined and before the disconnect
+/// takes the driver locks to close, so a case can start a motion that the disconnect no longer joins (#3371). Pass an
+/// empty function to clear it.
+void set_slots_joined_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
+/// Test probe (#3371): true while a limit guard body runs that nothing has told to stop. `driver` must come from the
+/// factories above; anything else reads false.
+bool limit_guard_live_for_testing(const TelescopeDriver& driver);
 
 /// Endpoint resolved at connect time by `connection_resolver` (#659); the
 /// auto-detect factory below wraps it, tests inject a fake's endpoint.

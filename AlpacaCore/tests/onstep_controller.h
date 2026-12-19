@@ -100,16 +100,17 @@ std::vector<std::string> run_with_a_sibling_at_every_exchange(Controller& contro
     return controller.state->commands();
 }
 
-// Runs `member` on this thread with a Disconnect of `driver` landed right after the member's connection check passed
-// (the AfterConnectionCheck hook, once, on this thread only): the window a TSan storm found (#2222). Returns the
-// error code the member threw, or -1 when it returned.
+// Runs `member` on this thread with a Disconnect of `driver` landed at `at` (once, on this thread only): by default
+// right after the member's connection check passed, the window a TSan storm found (#2222). Returns the error code the
+// member threw, or -1 when it returned.
 template <typename Member>
-int code_with_disconnect_after_check(alpacacore::AlpacaDriver& driver, Member&& member) {
+int code_with_disconnect_after_check(
+    alpacacore::AlpacaDriver& driver, Member&& member,
+    onstep::detail::LinkLossHookPoint at = onstep::detail::LinkLossHookPoint::AfterConnectionCheck) {
     const auto me = std::this_thread::get_id();
     std::atomic<bool> fired{false};
     onstep::detail::set_link_loss_hook([&](onstep::detail::LinkLossHookPoint point) {
-        if (point != onstep::detail::LinkLossHookPoint::AfterConnectionCheck || std::this_thread::get_id() != me ||
-            fired.exchange(true)) {
+        if (point != at || std::this_thread::get_id() != me || fired.exchange(true)) {
             return;
         }
         driver.set_connected(false);
