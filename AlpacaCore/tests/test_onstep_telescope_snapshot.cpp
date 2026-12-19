@@ -108,6 +108,7 @@ struct SnapshotMount {
     std::atomic<bool> garble_site{false};
     std::atomic<int> ra_seconds{0};            // :GRa# answers 12:00:<ra_seconds>
     std::atomic<bool> refuse_park{false};      // :hP# answers 0 and :GE# 22, "mount still in motion"
+    std::atomic<bool> refuse_unpark{false};    // :hR# answers 0; set ge_code for the :GE# code
     std::atomic<bool> refuse_tracking_stop{false};  // :ST0# answers 0: the mount refuses to stop tracking
     std::atomic<bool> garble_position{false};  // :GRa# answers something that does not parse
     std::atomic<bool> garble_altaz{false};     // :GA# answers something that does not parse
@@ -308,6 +309,7 @@ struct SnapshotMount {
             return "";  // no reply (Mount.command.cpp, af1d26bf)
         }
         if (chunk.rfind(":hP", 0) == 0 && refuse_park.load()) return "0";
+        if (chunk.rfind(":hR", 0) == 0 && refuse_unpark.load()) return "0";
         if (chunk == ":ST0#" && refuse_tracking_stop.load()) return "0";
         if (chunk.rfind(":CM", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
@@ -3883,7 +3885,9 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
 // OnStepX turns tracking on for the first GOTO after a boot or a home reset (Goto.cpp, firstGoto), but an Alt/Az slew
 // is sent with Tracking off (ITelescopeV4), so the mount would track away from the Alt/Az it was sent to. A slew that
 // started untracked and ended tracked gets :ST0#, once; one that ended untracked gets none; a client Tracking write
-// during it owns the state and leaves its landing unjudged; and a tracked equatorial slew keeps the #1230 restore.
+// during it that changes the tracking owns the state and leaves its landing unjudged, and one that changes nothing
+// keeps the far-miss check; the :ST0# is owed after a stop code and after a far miss too; and a tracked equatorial
+// slew keeps the #1230 restore.
 // Falsified by: dispatch_goto_locked() not setting untrack_after_slew_ (a, e, f: no :ST0#);
 // finish_slew_tracking_locked() sending :ST0# without the end frame showing tracking (b), or without clearing the flag
 // (a: a second :ST0# on the next tick), or writing tracking off through after the mount refused the :ST0# (g);
@@ -3891,7 +3895,11 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
 // (c: a far miss :Q#) or not clearing goto_seen_slewing_ (c: SiteLatitude refused after the GOTO);
 // finish_slew_tracking_locked() sending :ST0# for a tracked slew, or not sending :Te# (d); the synchronous wait not
 // calling finish_slew_tracking_from_frame_locked() (e); abort_slew()'s restore block not running for
-// untrack_after_slew_ (f).
+// untrack_after_slew_ (f); set_tracking() resetting goto_target_ for a write that changes nothing (h: no far miss,
+// i: no far miss); note_motion_end_locked() clearing untrack_after_slew_ for a stop code (j: no :ST0#);
+// stop_goto_locked() clearing untrack_after_slew_ (k: no :ST0# after the far miss; l: none on the next tick).
+// set_tracking() reading whether the write changes the tracking before the exchange instead of after it (m: the frame a
+// poll published during the exchange is missed, and the far miss is not judged).
 TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stopped",
           "[onstep][telescope][snapshot][goto-safety]") {
     Rig rig;
@@ -3992,6 +4000,172 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
         elapse(rig, seconds(1));
         CHECK(rig.mount->count(":ST0#") == 1);  // given up, not retried
         CHECK(rig.driver->get_tracking());
+    }
+    SECTION("a tracked equatorial GOTO whose Tracking write changes nothing keeps its far-miss check") {
+        show(rig, "NpEW180#");  // tracking
+        rig.driver->slew_to_coordinates_async(12.0, 45.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        rig.mount->clear_log();
+        rig.driver->set_tracking(true);  // already tracking: nothing changes
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);  // 7.5 degrees from the target
+        show(rig, "NpEW180#");
+        CHECK(rig.mount->count(":Q#") >= 1);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
+    }
+    SECTION("an Alt/Az GOTO the firmware tracked whose Tracking write changes nothing: far miss, no :ST0#") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");  // OnStepX turned tracking on with the GOTO
+        rig.mount->clear_log();
+        rig.driver->set_tracking(true);  // the frame shows tracking: nothing changes, and the client owns the state
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);
+        show(rig, "NpEW180#");
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":Q#") >= 1);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
+        CHECK(rig.mount->count(":ST0#") == 0);
+        CHECK(rig.driver->get_tracking());
+    }
+    SECTION("a poll frame published during the Tracking exchange decides whether the write changes anything") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "npEW180#");             // running, tracking off
+        rig.mount->set_status("pEW180#");  // OnStepX turned tracking on with the GOTO
+        std::atomic<bool> sampled{false};
+        std::atomic<bool> published{false};
+        std::atomic<bool> release{false};
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+            sampled = true;
+            for (int i = 0; i < 500 && !release.load(); ++i) std::this_thread::sleep_for(milliseconds(10));
+        });
+        // The tick sampled tracking on and holds its publish until the :Te# exchange is under way.
+        std::thread tick([&] {
+            REQUIRE(rig.tick());
+            published = true;
+        });
+        for (int i = 0; i < 500 && !sampled.load(); ++i) std::this_thread::sleep_for(milliseconds(10));
+        REQUIRE(sampled.load());
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Te", 0) != 0) return;
+            release = true;  // the tick publishes its frame (tracking on) while mutex_ is dropped for this exchange
+            for (int i = 0; i < 500 && !published.load(); ++i) std::this_thread::sleep_for(milliseconds(10));
+        });
+        rig.driver->set_tracking(true);  // the frame says on by now: this write changes nothing
+        tick.join();
+        rig.mount->set_on_command(nullptr);
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+        REQUIRE(published.load());
+        rig.mount->clear_log();
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);  // 7.5 degrees from the target
+        show(rig, "NpEW180#");
+        CHECK(rig.mount->count(":Q#") >= 1);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
+    }
+    SECTION("an Alt/Az GOTO the firmware tracked that ends with a stop code gets :ST0# once") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra, dec);
+        show(rig, "NpEW187#");  // on its target, with a stop code (the meridian limit), tracking
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 1);
+    }
+    SECTION("an Alt/Az GOTO the firmware tracked that ends far off gets :Q# and :ST0# once") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);  // 7.5 degrees from the target
+        show(rig, "NpEW180#");
+        CHECK(rig.mount->count(":Q#") >= 1);
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK(contains(thrown_by([&] { (void)rig.driver->get_slewing(); }).second, "arcsec from its target"));
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 1);
+    }
+    SECTION("a synchronous SlewToAltAz that throws a far miss still gets :ST0# once, on the next tick") {
+        std::atomic<int> reads_after_goto{-1};  // -1: the :MS# has not gone out
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":MS", 0) == 0) {
+                reads_after_goto = 0;
+                double ra = 0.0;
+                double dec = 0.0;
+                {
+                    std::lock_guard<std::mutex> lock(rig.mount->mutex);
+                    ra = rig.mount->target_ra;
+                    dec = rig.mount->target_dec;
+                }
+                rig.mount->set_position(ra + 0.5, dec);  // 7.5 degrees from the target
+            } else if (chunk.rfind(":GU", 0) == 0 && reads_after_goto.load() >= 0) {
+                rig.mount->set_status(reads_after_goto.fetch_add(1) == 0 ? "pEW180#" : "NpEW180#");
+            }
+        });
+        const auto [code, message] =
+            thrown_by([&] { synchronous_call(rig, [&] { rig.driver->slew_to_alt_az(40.0, 0.0); }); });
+        rig.mount->set_on_command(nullptr);
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK(rig.mount->count(":Q#") >= 1);
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 1);
+    }
+}
+
+// OnStepX's :hR# restores the park with tracking on (Park.cpp Park::restore(true) -> mount.tracking(true)), so an
+// Unpark the mount took (a `1`, or a `0` with :GE# 00 or 25) reads Tracking true at once; the poll's next frame is not
+// waited for. "Not parked" (:GE# 11) unparks nothing, and OnStep 4.x has no source here to check, so both keep the
+// frame's Tracking until the next poll.
+// Falsified by: unpark() not writing is_tracking through (a); not writing it for a `0` reply with :GE# code 00 or 25
+// (taken as accepted: the second section); writing it for code 11 (b) or for OnStep 4.x (c).
+TEST_CASE("OnStep Unpark - Tracking reads true at once on OnStepX", "[onstep][telescope][snapshot]") {
+    Rig rig;
+    SECTION("OnStepX accepts :hR#") {
+        connect_rates(rig);
+        show(rig, "nNPEW180#");  // parked, tracking off
+        REQUIRE_FALSE(rig.driver->get_tracking());
+        rig.driver->unpark();
+        CHECK(rig.mount->count(":hR#") == 1);
+        CHECK(rig.driver->get_tracking());
+        CHECK_FALSE(rig.driver->get_at_park());
+    }
+    SECTION("OnStepX answers 0 and :GE# says 00 or 25 (taken as accepted): Tracking reads true") {
+        const char* const ge = GENERATE("00#", "25#");
+        connect_rates(rig);
+        show(rig, "nNPEW180#");  // parked, tracking off
+        rig.mount->refuse_unpark = true;
+        rig.mount->ge_code = ge;
+        REQUIRE_NOTHROW(rig.driver->unpark());
+        CHECK(rig.mount->count(":hR#") == 1);
+        CHECK(rig.driver->get_tracking());
+        CHECK_FALSE(rig.driver->get_at_park());
+    }
+    SECTION("OnStepX answers 'not parked' (code 11): Tracking keeps the frame's value") {
+        connect_rates(rig);
+        show(rig, "nNpEW180#");  // not parked, tracking off
+        rig.mount->refuse_unpark = true;
+        rig.mount->ge_code = "11#";
+        CHECK_NOTHROW(rig.driver->unpark());
+        CHECK(rig.mount->count(":hR#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+        CHECK_FALSE(rig.driver->get_at_park());
+    }
+    SECTION("OnStep 4.x accepts :hR#: Tracking keeps the frame's value") {
+        connect_rates(rig, "4.24s");
+        show(rig, "nNPEW180#");
+        rig.driver->unpark();
+        CHECK(rig.mount->count(":hR#") == 1);
+        CHECK_FALSE(rig.driver->get_tracking());
+        CHECK_FALSE(rig.driver->get_at_park());
     }
 }
 
