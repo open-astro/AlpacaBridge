@@ -52,6 +52,11 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   else the motor's `NTC_T`, cached 2 s. Calibration, backlash, temperature compensation and the LED dimmer are never
   sent. A move that follows an arrival the driver saw goes out no sooner than 250 ms after it: a SESTO SENSO 3 SC
   ran a `GOTO` sent 14 ms after arriving at its final-approach creep speed (#3600).
+  `Position` is `POSITION_STEP`, never `ABS_POS_STEP`: after `MOT_STOP` an ESATTO (3.05.28) keeps `ABS_POS_STEP` one or
+  two `CAL_BKLASH` off the real stop (2" LP -534..+534, ESATTO 2 up to -6713) and, after a short move, on the start
+  value, while `POSITION_STEP` read the real stop in all 12 halted runs; the SESTO SENSO 3 and SC report the same in
+  both (fork rig 2026-12-19, #3599). The first stopped frame after a Halt can still carry the old `POSITION_STEP`, so
+  after a Halt of a move IsMoving stays true until stopped frames show one position for 500 ms (5 s at most).
 - **ARCO**: the refusal for a disabled ARCO port (`ARCO` 0) is the rotator's; INDI enables it, this driver does not.
   `POSITION_DEG` is the ARCO's own frame, -180..+180, positive counter-clockwise from behind; `MechanicalPosition` is
   it wrapped to 0..360. **The ARCO's frame is never moved**: `SYNC_POS` is not sent (Sync is a decision 0008 offset
@@ -71,8 +76,9 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   rule 3), so the focuser and the ARCO of one unit both take `primaluceIndex` 0. The SESTO SENSO 3's USB bridge is
   unconfirmed.
 - **Fake**: `tests/fake_primalucelab.h` advances a moving motor on the driver's first read of each frame (the
-  focuser's `ABS_POS_STEP`, the ARCO's `POSITION_DEG`), so the position and `STATUS` of one frame agree, as on a
-  unit. Knobs reproduce the markers, `ERR:` lines, braking, a delayed start and an ARCO that stops short.
+  focuser's `POSITION_STEP`, the ARCO's `POSITION_DEG`), so the position and `STATUS` of one frame agree, as on a
+  unit. Knobs reproduce the markers, `ERR:` lines, braking, a delayed start, an ARCO that stops short and an ESATTO
+  whose first stopped frame after `MOT_STOP` is stale (`set_halt_stale()`).
 - **Test executables**: the driver, link and JSON cases (`test_primalucelab_focuser.cpp`, `_rotator.cpp`, `_link.cpp`,
   `_json.cpp`, `_units.cpp`) build into their own `alpacacore_primalucelab_tests`, which links only `alpacacore` and
   `alpacacore_primalucelab`. In `alpacacore_tests` they pushed the all-vendors coverage build past the +/-128 MiB reach

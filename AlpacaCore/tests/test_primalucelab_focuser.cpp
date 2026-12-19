@@ -296,12 +296,86 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
         CHECK(driver->get_position() == 4466);
     }
 
-    SECTION("Halt ends the hold and stops the motor") {
+    SECTION("Halt ends the hold, stops the motor, and IsMoving waits for the stopped position to hold") {
         fake.set_start_delay_polls(1 << 20);
         driver->move(4000);
         driver->halt();
         CHECK(fake.count("{\"req\":{\"cmd\":{\"MOT1\":{\"MOT_STOP\":\"\"}}}}") == 1);
+        CHECK(driver->get_is_moving() == true);  // stopped at 3000, not held for 500 ms yet
+        clock.advance(std::chrono::milliseconds(600));
         CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == 3000);
+    }
+
+    SECTION("Halt with no move of ours in flight answers stopped at once") {
+        driver->halt();
+        CHECK(fake.count("\"MOT_STOP\"") == 1);
+        CHECK(driver->get_is_moving() == false);
+    }
+
+    SECTION("a move after a Halt is watched as a move, not as the halt") {
+        fake.set_start_delay_polls(1 << 20);
+        driver->move(4000);
+        driver->halt();
+        CHECK(driver->get_is_moving() == true);
+        fake.set_start_delay_polls(0);
+        driver->move(3500);
+        CHECK(driver->get_is_moving() == true);  // running
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == false);  // arrived: no halt wait left over
+        CHECK(driver->get_position() == 3500);
+    }
+}
+
+// An ESATTO 2" LP and an ESATTO 2 (firmware 3.05.28) halted mid-move: ABS_POS_STEP settled one or two CAL_BKLASH off
+// the real stop (up to -6713 on the ESATTO 2) and never left the start value after a short move; POSITION_STEP read
+// the real stop in all 12 runs, but in 6 of 11 the first stopped frame still carried the old POSITION_STEP, the real
+// one a read later (fork rig 2026-12-19, #3599). Falsified by: primalucelab_protocol_wrapper.cpp focuser_status()
+// reading ABS_POS_STEP, or get_is_moving() answering false on the first stopped frame after a Halt.
+TEST_CASE("PrimaLuceLab Focuser Driver - Position after a Halt is the real stop", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    fake.set_focuser_polls(4);
+    auto driver = connected_focuser(fake, clock);
+    CHECK(fake.count("\"POSITION_STEP\"") >= 1);
+    CHECK(fake.count("\"ABS_POS_STEP\"") == 0);
+
+    driver->move(9000);  // from 1000
+    next_poll(clock);
+    REQUIRE(driver->get_is_moving() == true);
+    const int at_halt = driver->get_position();
+    REQUIRE(at_halt > 1000);
+    REQUIRE(at_halt < 9000);
+
+    SECTION("the first stopped frame is stale; IsMoving waits for the real stop") {
+        fake.set_halt_stale(534, 1);
+        driver->halt();
+        CHECK(driver->get_is_moving() == true);
+        CHECK(driver->get_position() == at_halt);  // stale, stopped
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);  // the real stop just came in: its 500 ms start now
+        CHECK(driver->get_position() == at_halt + 534);
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);
+        clock.advance(std::chrono::milliseconds(400));
+        CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == at_halt + 534);
+        CHECK(fake.focuser_position() == at_halt + 534);
+    }
+
+    SECTION("a position still changing 5 s after the Halt is reported stopped") {
+        const auto halted_at = clock.now();
+        driver->halt();
+        bool moving = true;
+        for (int i = 1; i <= 30 && moving; ++i) {
+            fake.set_focuser_position(at_halt + i);  // stopped, but a new position every read
+            next_poll(clock);
+            moving = driver->get_is_moving();
+        }
+        CHECK(moving == false);
+        CHECK(clock.now() - halted_at >= std::chrono::milliseconds(5000));
+        CHECK(clock.now() - halted_at < std::chrono::milliseconds(5500));
     }
 }
 
@@ -640,7 +714,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a status frame is one request where the
         next_poll(clock);
         CHECK(driver->get_position() == 1000);
         CHECK(fake.count("\"MOT1\"") == before + 2);
-        CHECK(fake.count("{\"ABS_POS_STEP\":\"\",\"STATUS\":\"\"}") == 1);  // tried once, at connect
+        CHECK(fake.count("{\"POSITION_STEP\":\"\",\"STATUS\":\"\"}") == 1);  // tried once, at connect
     }
 }
 
@@ -670,14 +744,14 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a garbled reply is asked again", "[prim
         fake.set_two_key_gets(two_key);
         auto driver = connected_focuser(fake, clock);
         next_poll(clock);
-        const int before = fake.count("\"ABS_POS_STEP\"");
+        const int before = fake.count("\"POSITION_STEP\"");
         fake.garble_next_reply(65);
         const auto state = driver->get_device_state();
         bool has_is_moving = false;
         for (const auto& s : state) has_is_moving = has_is_moving || s.name == "IsMoving";
         CHECK(has_is_moving);
         CHECK(driver->get_position() == 1000);
-        CHECK(fake.count("\"ABS_POS_STEP\"") == before + 2);  // the garbled get, then the same get again
+        CHECK(fake.count("\"POSITION_STEP\"") == before + 2);  // the garbled get, then the same get again
     }
 }
 
@@ -693,12 +767,12 @@ TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered get is asked again", "[pr
         auto driver = connected_focuser(fake, clock);
         driver->move(1500);
         next_poll(clock);
-        const int before = fake.count("\"ABS_POS_STEP\"");
+        const int before = fake.count("\"POSITION_STEP\"");
         fake.drop_next_reply();
         const auto started = std::chrono::steady_clock::now();
         CHECK_NOTHROW(driver->get_position());
         CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(900));  // not the 1 s wait
-        CHECK(fake.count("\"ABS_POS_STEP\"") == before + 2);
+        CHECK(fake.count("\"POSITION_STEP\"") == before + 2);
         CHECK(driver->get_connected());
     }
 }

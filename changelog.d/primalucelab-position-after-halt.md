@@ -1,0 +1,3 @@
+### Fixed
+
+- **A PrimaLuceLab ESATTO reports the position it really stopped at after a Halt** (issue #3599). The focuser driver reads `POSITION_STEP` instead of `ABS_POS_STEP`: after `MOT_STOP` the ESATTO firmware (3.05.28) left `ABS_POS_STEP` one or two backlash lengths off the real stop (up to 6713 steps on an ESATTO 2), and after a short move on the position the move started from, while `POSITION_STEP` was right in every halted run. After a Halt, `IsMoving` stays true until the stopped position has held for 500 ms (5 s at most), because the first stopped reading can still be the old one. The SESTO SENSO 3 and SC were not affected and report the same as before.
