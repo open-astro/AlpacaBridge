@@ -12,6 +12,7 @@ ConformU (ASCOM Universal Device Conformance Checker) is used to verify that Alp
 Test results are organized by vendor/driver:
 - Each subdirectory contains ConformU test output files for a specific driver
 - Files are named `Linux-arm64.txt` (or `Linux-arm64-<transport>.txt` for drivers tested over multiple connection types, e.g. USB vs Wi-Fi). Sky-Watcher reports, which two drivers share, put the driver first: `Linux-arm64-<synscan|direct>[-<transport>].txt`; SUPPORTED-DRIVERS.md lists them under `### Sky-Watcher (SynScan hand controller)` and `### Sky-Watcher (EQMOD direct)`
+- OnStep is open-source firmware, so many OnStep controllers are DIY builds with no maker or model. A commercial OnStep product keeps `<Maker> <Model>` (`OnStep/TeSeek HM-17/`). A DIY controller is named `OnStep/DIY <Firmware> <Pinmap> <MCU>[ <DeviceType>]`: `<Firmware>` is `OnStepX` or `OnStep4`, `<Pinmap>` is the exact `PINMAP` name from the build's Config.h, and `<MCU>` the chip (some pinmaps take more than one). The device type is added for a focuser, rotator or switch report (`OnStep/DIY OnStepX CNC3 ESP32 Focuser/`). Motor drivers, gearing and the firmware point release go in SUPPORTED-DRIVERS.md, not the path, and a newer run of the same build class replaces the report
 - AlpacaBridge is arm64-only; amd64/x64 ConformU reports are no longer produced or retained
 - A report against a test double belongs under a `Fake` folder and its first line starts `FAKE REPORT:`; `scripts/check_conformu_reports.py` requires both. The `ConformU fake Sky-Watcher` workflow (`.github/workflows/conformu-fake.yml`, `scripts/run_fake_conformu.sh`; it runs on PRs that touch its `paths:`, nightly and on demand) makes one per `run` row of `scripts/conformu_fake_runs.tsv` (one matrix job per row) as a CI artifact, and a copy is committed at the row's report path: `<Vendor>/Fake/Fake-<deviceType>-<fakeStem>-Linux-arm64.txt`, except the first one, `Sky-Watcher/Fake/Fake-Linux-arm64.txt`. It is never hardware validation
 
@@ -25,7 +26,7 @@ One folder per vendor, one subfolder per tested model. See [SUPPORTED-DRIVERS.md
 - **Gemini** - Astro Flat Panel Cover Lite, Astro Automatic FlatPanel v2, Motorized Flat Panel V3 (CoverCalibrator); Astro Focuser Pro (Focuser); Power & Data Hubs Advanced 3 (Switch)
 - **GPhoto** - Nikon D5300, D3200, D3300 and Canon EOS 4000D, 70D, 250D, 600D cameras (libgphoto2, USB)
 - **iOptron** - HEM27, HAE43, HAE29C, HAE16 telescopes; iCAM178M, iCAM462C, iCAM464C cameras; iEFW-15, iEFW-18 filter wheels; iEAF, iAFS2 focusers; iMate PowerBox switch
-- **OnStep** - TeSeek HM-17 telescope
+- **OnStep** - TeSeek HM-17 telescope; a DIY OnStepX controller (CNC Shield V3, ESP32): focuser, rotator and switch (`DIY OnStepX CNC3 ESP32 Focuser/`, `… Rotator/`, `… Switch/`)
 - **Player One** - Ceres 462M, Uranus-C PRO, Mars-C II cameras; PW8 filter wheel; Uranus-C PRO thermal switch
 - **PrimaLuceLab** - ESATTO 2" LP, ESATTO 2", SESTO SENSO 3 and SESTO SENSO 3 SC focusers; ARCO 2 rotator (plugged into the ESATTO, sharing its USB link); ECCO2 environmental module (ObservingConditions, its own USB port); ALTO-1 and ALTO-2 cover motors (CoverCalibrator, no calibrator)
 - **QHY** - QHY268C, miniCam8M cameras; miniCam8M CFW filter wheel

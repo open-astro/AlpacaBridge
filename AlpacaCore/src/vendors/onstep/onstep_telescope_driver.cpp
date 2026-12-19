@@ -104,10 +104,11 @@ constexpr double kAltitudeLimitMarginDeg = 1.0;
 // open-astro#1378: how often a running MoveAxis is re-sent so OnStepX's guide
 // time limit (10 s by default) does not end it. Tests advance a FakeTaskClock.
 constexpr auto kMoveAxisResendInterval = std::chrono::seconds(7);
-// #2406 (motion fails closed, #2396): a GOTO the mount still shows this long after its :MS# is stopped with
-// AbortSlew's stops, and Slewing raises the failure. The status poll checks it for an async slew, and the
-// synchronous slew's wait uses the same bound.
-constexpr auto kGotoTimeout = std::chrono::seconds(120);
+// #2406 (motion fails closed, #2396): a GOTO the mount still shows once its bound has passed since its :MS# is
+// stopped with AbortSlew's stops, and Slewing raises the failure. The status poll checks it for an async slew, and the
+// synchronous slew's wait uses the same bound. The bound follows the base slew rate read at connect (#3755,
+// kGotoTravelSeconds) and is never under this floor, which a mount whose rate does not read keeps.
+constexpr auto kGotoBoundFloor = std::chrono::seconds(120);
 // open-astro#1430: how long Park and FindHome wait for the motion they stopped
 // to end, and how long they retry a park or home OnStepX refuses as "in motion"
 // (an axis brakes for about 0.4 s at 0.5 deg/s on the HM-17; a home that just
@@ -276,9 +277,9 @@ std::optional<int> tracking_rate_for_hz(double hz) {
 
 // Standard spherical-trig horizontal-to-equatorial transform (azimuth
 // measured from North through East). Used to implement SlewToAltAz/
-// SlewToAltAzAsync via an ordinary equatorial slew — OnStep/LX200 has no
-// native Alt/Az goto command — mirroring the approach other equatorial-only
-// drivers in this project use for the same capability.
+// SlewToAltAzAsync via an ordinary equatorial slew. OnStepX has a native
+// Alt/Az GOTO (:Sz/:Sa, then :MA#, Goto.command.cpp); the conversion keeps one
+// GOTO path, with its watch, landing judgment and tracking restore.
 void alt_az_to_ra_dec(double alt_deg, double az_deg, double lat_deg, double lst_hours, double& ra_hours_out,
                       double& dec_deg_out) {
     const double lat_rad = lat_deg * std::numbers::pi / 180.0;
@@ -415,6 +416,13 @@ constexpr double kStopLandedToleranceDegrees = 1.0;
 // Sidereal seconds per SI second: a target held at a fixed hour angle moves this fast in RA (#2296).
 constexpr double kSiderealPerSolar = 1.00273790935;
 
+// #2296, #3756: how far in RA (hours) a target held at a fixed hour angle moves from `from` to `to`. Both firmwares
+// hold the hour angle of a GOTO that runs with tracking off (OnStepX Goto.cpp moves the target only while tracking;
+// OnStep 4.x likewise), so its landing is judged against its target RA advanced by this.
+double fixed_hour_angle_ra_drift_hours(util::TaskClock::clock::time_point from, util::TaskClock::clock::time_point to) {
+    return std::chrono::duration<double>(to - from).count() * kSiderealPerSolar / 3600.0;
+}
+
 // #2296: a park or home the driver started that has not ended within its bound fails. The bound is
 // kParkHomeTravelSeconds divided by the mount's base slew rate in deg/s (:GX93# us/step and :GXE4# steps per degree,
 // read at connect), clamped to [kParkHomeBoundFloor, kParkHomeBoundCap]. Both firmwares move a park or home at no less
@@ -429,6 +437,14 @@ constexpr double kSiderealPerSolar = 1.00273790935;
 constexpr auto kParkHomeBoundFloor = std::chrono::minutes(20);
 constexpr double kParkHomeTravelSeconds = 2160.0;  // seconds at 1 deg/s of base slew rate
 constexpr auto kParkHomeBoundCap = std::chrono::hours(24);
+// #3755: the GOTO bound is kGotoTravelSeconds divided by the same base slew rate, clamped to
+// [kGotoBoundFloor, kGotoBoundCap]. A GOTO moves each axis about 180 degrees at most (a meridian flip; the meridian
+// limits add tens of degrees, inside the margin), once, at no less than a quarter of the base by the reasoning above,
+// so half the park and home travel: 1080 s at 1 deg/s of base (a 1 deg/s flip takes 180 s at full rate). The time a
+// flip waits at home is not counted, as for the park and home. The cap is the park and home floor: it covers a
+// 0.5 deg/s base flipping at the slowest preset (720 s), and a GOTO still running after it is a fault on any mount.
+constexpr double kGotoTravelSeconds = kParkHomeTravelSeconds / 2.0;
+constexpr auto kGotoBoundCap = std::chrono::minutes(20);
 
 }  // namespace
 
@@ -965,6 +981,7 @@ public:
             slew_hold_.clear();
             clear_pulse_guides_locked();
             tracking_before_slew_ = false;
+            untrack_after_slew_ = false;
             status_read_since_move_ = false;
             begin_motion_command_locked();  // no stored motion failure or stop check outlives a session (#2406)
             if (relink_stops_sent) {        // checked and sent again, as AbortSlew's (#3348)
@@ -1140,7 +1157,7 @@ public:
                 }
             }
             seed_rate_state_locked();
-            seed_park_home_bound_locked();
+            seed_motion_bounds_locked();
             // The seed takes each failed read as a silent mount's, so a link lost during the connect (decision
             // 0009) shows only here: Connect fails instead of returning while Connected reads false (#1895).
             if (!protocol.link_alive()) {
@@ -1420,8 +1437,15 @@ public:
         // Write-through (decision 0010): the next Tracking read sees it before the next poll.
         write_status_locked([tracking](MountStatus& status) { status.is_tracking = tracking; });
         // The client has said what it wants; a pending GOTO restore must not
-        // override it when the slew ends (#1230).
+        // override it when the slew ends (#1230), nor the stop an untracked one owes.
         tracking_before_slew_ = false;
+        untrack_after_slew_ = false;
+        // A GOTO running now holds its target's hour angle while untracked and its RA while tracked, so after this
+        // write its end lies between the two: its landing is not judged, and its GOTO bound still runs.
+        // Clearing goto_seen_slewing_ too: judge_landing_locked() returns early without a target, so it would stay
+        // set after the mount stops; goto_running_ still covers a GOTO that runs.
+        goto_target_.reset();
+        goto_seen_slewing_ = false;
     }
 
     double get_focal_length() const override {
@@ -2395,7 +2419,7 @@ public:
         // slew. Decide now instead of at a later slew end the driver may never
         // see (#1230). Only an aborted GOTO costs the extra :GU#. A latched
         // fault gives the restore up without asking (the call refuses below).
-        if (tracking_before_slew_) {
+        if (tracking_before_slew_ || untrack_after_slew_) {
             try {
                 if (link_faulted()) {
                     throw AlpacaException("faulted", AlpacaError::DriverException);
@@ -2417,11 +2441,13 @@ public:
                 finish_slew_tracking_from_frame_locked();
             } catch (const AlpacaException& ex) {
                 tracking_before_slew_ = false;  // status unknown: never restart blind
+                untrack_after_slew_ = false;
                 if (ex.error_code() == AlpacaError::NotConnected) {
                     throw;  // the link is gone: reported, not swallowed (#1783)
                 }
             } catch (...) {
                 tracking_before_slew_ = false;
+                untrack_after_slew_ = false;
             }
         }
         // The stops went out, but a silent mount may not have heard them
@@ -3165,6 +3191,7 @@ private:
         clear_pulse_guides_locked();  // AbortSlew's stops end every guide, a pulse guide included
         slew_hold_.clear();
         tracking_before_slew_ = false;
+        untrack_after_slew_ = false;
         return true;
     }
 
@@ -3317,6 +3344,7 @@ private:
     // The mount took the park or home: it now moves to it with tracking off.
     void finish_park_or_home_locked(bool home) {
         tracking_before_slew_ = false;  // never restart tracking afterwards (#1218)
+        untrack_after_slew_ = false;    // the park or home ends with tracking off itself
         if (slew_claim_) {
             slew_claim_->taken = true;  // #2522: held until a status shows the park or home ended
         }
@@ -3675,9 +3703,11 @@ private:
 
     // Whether a watched GOTO that ended with a stop code is at its target: within kStopLandedToleranceDegrees of it,
     // and a flip also on the requested pier side when the frame reports one (OnStepX derives the side from axis2
-    // alone, so a flip stopped part-way can already show it). A GOTO started with tracking off holds its target's
-    // hour angle, so its target RA is advanced by the sidereal time since the command (the Alt/Az slews: the mount sits
-    // at the requested Alt/Az while the RA it reports moves on). nullopt when the position cannot be read now.
+    // alone, so a flip stopped part-way can already show it). A GOTO started with tracking off whose end status still
+    // shows no tracking held its target's hour angle, so its target RA is advanced by the sidereal time since the
+    // command (the Alt/Az slews: the mount sits at the requested Alt/Az while the RA it reports moves on); one whose
+    // end status shows tracking held its RA (#3756: OnStepX turns tracking on for the first GOTO after a boot or a
+    // home reset, Goto.cpp firstGoto). nullopt when the position cannot be read now.
     // Decision 0016 rule 6: the read drops mutex_, and the watch needs no re-check after it: every caller holds the
     // operation lock across the read, as does every write that starts, replaces or ends a slew's watch
     // (watch_motion_locked(), the target writes after a GOTO dispatch and a flip, the relink, AbortSlew, a disconnect,
@@ -3706,8 +3736,8 @@ private:
             }
         }
         auto [ra, dec] = target;
-        if (fixed_hour_angle) {
-            ra += std::chrono::duration<double>(clock_.now() - commanded_at).count() * kSiderealPerSolar / 3600.0;
+        if (fixed_hour_angle && !status.is_tracking) {
+            ra += fixed_hour_angle_ra_drift_hours(commanded_at, clock_.now());
         }
         return separation_degrees(position->ra_hours, position->dec_degrees, ra, dec) <= kStopLandedToleranceDegrees;
     }
@@ -3842,6 +3872,7 @@ private:
         // the new session. cancel() never blocks (rule 7); the next disconnect or connect joins the body.
         clock_resync_.cancel();
         park_home_bound_ = kParkHomeBoundFloor;
+        goto_bound_ = kGotoBoundFloor;
         home_moves_one_axis_.reset();
         warned_stop_code_ = 0;
         warned_stop_keys_.clear();
@@ -4162,9 +4193,11 @@ private:
     }
 
     // #2296: the park and home bound from the mount's base slew rate (kParkHomeTravelSeconds / deg/s, clamped to
-    // [kParkHomeBoundFloor, kParkHomeBoundCap]), read at connect with the operation lock held. A rate that does not
-    // read keeps the floor; a lost link is left to the connect's link check that follows, as for the other seed reads.
-    void seed_park_home_bound_locked() {
+    // [kParkHomeBoundFloor, kParkHomeBoundCap]), and the GOTO bound from the same rate (#3755, kGotoTravelSeconds /
+    // deg/s, clamped to [kGotoBoundFloor, kGotoBoundCap]), read at connect with the operation lock held. A rate
+    // that does not read keeps both floors; a lost link is left to the connect's link check that follows, as for the
+    // other seed reads.
+    void seed_motion_bounds_locked() {
         std::optional<double> base;
         try {
             base = wire().get_base_slew_degrees_per_second();
@@ -4175,10 +4208,18 @@ private:
             return;
         }
         // Capped in double before the cast, so a tiny rate cannot overflow it; the floor is applied after.
-        const double travel = std::min(kParkHomeTravelSeconds / *base,
-                                       static_cast<double>(std::chrono::seconds(kParkHomeBoundCap).count()));
-        park_home_bound_ = std::max(std::chrono::seconds(static_cast<long long>(std::ceil(travel))),
-                                    std::chrono::seconds(kParkHomeBoundFloor));
+        const auto bound = [&](double travel_seconds, std::chrono::seconds floor, std::chrono::seconds cap) {
+            const double travel = std::min(travel_seconds / *base, static_cast<double>(cap.count()));
+            return std::max(std::chrono::seconds(static_cast<long long>(std::ceil(travel))), floor);
+        };
+        park_home_bound_ = bound(kParkHomeTravelSeconds, kParkHomeBoundFloor, kParkHomeBoundCap);
+        goto_bound_ = bound(kGotoTravelSeconds, kGotoBoundFloor, kGotoBoundCap);
+        if (goto_bound_ > kGotoBoundFloor) {
+            char rate[32];
+            std::snprintf(rate, sizeof(rate), "%.4g", *base);
+            ALPACA_LOG_INFO("OnStep", "GOTO bound: " + std::to_string(goto_bound_.count()) + " s (base slew rate " +
+                                          rate + " deg/s)");
+        }
         if (park_home_bound_ > kParkHomeBoundFloor) {
             char rate[32];
             std::snprintf(rate, sizeof(rate), "%.4g", *base);
@@ -4311,9 +4352,11 @@ private:
             }
             throw slew_refused(context, reply, command, frame_status_locked().is_parking);
         }
-        goto_deadline_ = clock_.now() + kGotoTimeout;
+        goto_bound_taken_ = goto_bound_;
+        goto_deadline_ = clock_.now() + goto_bound_taken_;
         clear_manual_motion_locked();
         tracking_before_slew_ = frame_status_locked().is_tracking;
+        untrack_after_slew_ = !tracking_before_slew_;
         watch_motion_locked(MotionKind::Slew, context);  // #2296: before the write-through, from the status read
         slew_claim_->taken = true;                       // #2522: held until a status shows the GOTO ended
         // Write-through (decision 0010): Slewing reads true past the grace until a poll sampled after the GOTO
@@ -4335,6 +4378,11 @@ private:
         goto_running_ = true;
         goto_seen_slewing_ = false;
         if (watched_motion_) {
+            // #3756: a GOTO sent with tracking off (an Alt/Az slew) holds its target's hour angle, so its landing is
+            // judged with the target RA advanced by the sidereal time since the :MS#, as the #2296 watch does
+            // (watch_motion_locked() just took both from the status before the GOTO).
+            goto_commanded_at_ = watched_motion_->commanded_at;
+            goto_fixed_hour_angle_ = watched_motion_->fixed_hour_angle;
             watched_motion_->target = std::make_pair(ra, dec);  // #2296: a stop code at the end is judged against it
         }
         store_target_locked(ra, dec, targets);
@@ -4381,32 +4429,53 @@ private:
     // mount off home (#1218). Every caller holds the operation lock, so no
     // command lands between the status read and the restore.
     //
-    // A restore that fails is logged and given up, except a lost link, which
-    // is reported (NotConnected): it is no longer swallowed (#1783).
-    // `tracking_now` is what that read says; true is returned when the restore went out, and the caller writes
-    // it through (the poll into the frame it is about to publish, which a write would drop).
-    bool finish_slew_tracking_locked(bool tracking_now) const {
+    // The reverse uses and clears untrack_after_slew_: a slew that started with
+    // tracking off and ends with it on gets :ST0#. OnStepX turns tracking on
+    // for the first GOTO after a boot or a home reset (Goto.cpp, firstGoto),
+    // and an Alt/Az slew is always sent with tracking off (#1377), so without
+    // it the mount would track away from the Alt/Az it was sent to. That flag
+    // outlives a stop code and a far miss, which clear the restore: stopping
+    // tracking is safe past a limit, and the :Q# of a far miss leaves it on.
+    //
+    // A restore or stop that fails is logged and given up, except a lost link,
+    // which is reported (NotConnected): it is no longer swallowed (#1783).
+    // `tracking_now` is what that read says; the tracking state the driver sent is returned (nullopt when it sent
+    // nothing, or the mount refused the stop), and the caller writes it through (the poll into the frame it is about
+    // to publish, which a write would drop).
+    std::optional<bool> finish_slew_tracking_locked(bool tracking_now) const {
         const bool restore_tracking = tracking_before_slew_ && !tracking_now;
+        const bool stop_tracking = untrack_after_slew_ && tracking_now;
         tracking_before_slew_ = false;
-        if (!restore_tracking) {
-            return false;
+        untrack_after_slew_ = false;
+        if (!restore_tracking && !stop_tracking) {
+            return std::nullopt;
         }
         try {
-            wire().start_tracking(onstepx_);
+            if (restore_tracking) {
+                wire().start_tracking(onstepx_);
+                return true;
+            }
+            if (!wire().set_tracking_checked(false, onstepx_)) {
+                ALPACA_LOG_WARN("OnStep", "Tracking stop after the GOTO (the firmware turned tracking on): refused");
+                return std::nullopt;
+            }
+            ALPACA_LOG_INFO("OnStep",
+                            "Tracking stopped after a GOTO sent with tracking off (the firmware turned it on)");
+            return false;
         } catch (const std::exception& ex) {
             if (is_link_lost(ex)) {
                 throw;
             }
-            ALPACA_LOG_WARN("OnStep", std::string("Tracking restore after the GOTO failed: ") + ex.what());
-            return false;
+            ALPACA_LOG_WARN("OnStep", std::string(restore_tracking ? "Tracking restore" : "Tracking stop") +
+                                          " after the GOTO failed: " + ex.what());
+            return std::nullopt;
         }
-        return true;
     }
 
     // finish_slew_tracking_locked() on the frame's status, written through.
     void finish_slew_tracking_from_frame_locked() const {
-        if (finish_slew_tracking_locked(frame_status_locked().is_tracking)) {
-            write_status_locked([](MountStatus& status) { status.is_tracking = true; });
+        if (const auto tracking = finish_slew_tracking_locked(frame_status_locked().is_tracking)) {
+            write_status_locked([on = *tracking](MountStatus& status) { status.is_tracking = on; });
         }
     }
 
@@ -4427,7 +4496,7 @@ private:
             if (done()) {
                 return;
             }
-            if (clock_.now() - start > kGotoTimeout) {
+            if (clock_.now() - start > goto_bound_taken_) {
                 // #2406: a timeout that sends no stop left the GOTO running. Stop it first; Slewing then raises.
                 stop_overdue_goto_locked();
                 throw AlpacaException(bound_error_, AlpacaError::DriverException);
@@ -4459,7 +4528,8 @@ private:
             throw AlpacaException(bound_error_, AlpacaError::DriverException);
         }
         // Decide the restore here; the status was just read (#1230). A slew the mount stopped owes none (#2296), and
-        // one the driver stopped for a far miss gave it up (#2406).
+        // one the driver stopped for a far miss gave it up (#2406). The tracking stop such a slew still owes (it
+        // threw above) goes out on the next poll tick's frame.
         finish_slew_tracking_from_frame_locked();
         if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
             lock.unlock();
@@ -4890,16 +4960,17 @@ private:
         slew_hold_.clear();  // landed: a frame with no GOTO (decision 0022 rules 2, 3)
         goto_running_ = false;
         judge_landing_locked(frame);  // a far miss stops the mount and gives up the restore (#2406)
-        if (!tracking_before_slew_ || manual_axis_slewing_[0] || manual_axis_slewing_[1] || park_home_request_) {
+        if ((!tracking_before_slew_ && !untrack_after_slew_) || manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
+            park_home_request_) {
             return;
         }
-        if (finish_slew_tracking_locked(frame.status.is_tracking)) {
-            frame.status.is_tracking = true;
+        if (const auto tracking = finish_slew_tracking_locked(frame.status.is_tracking)) {
+            frame.status.is_tracking = *tracking;
         }
     }
 
     // #2406: the bound the status poll enforces on each frame, under the operation lock its :GU# took: a GOTO past
-    // kGotoTimeout is stopped. The bound outlives a frame that shows no GOTO: the mount may start the GOTO only after
+    // the GOTO bound is stopped. The bound outlives a frame that shows no GOTO: the mount may start the GOTO only after
     // that frame. It ends at its deadline, or with the next motion command.
     void check_motion_bounds_locked(const MountStatus& status) const {
         if (goto_deadline_ && clock_.now() >= *goto_deadline_) {
@@ -4928,13 +4999,23 @@ private:
     // than util::kLandingFarMissArcsec from its target on either axis did not land: it is stopped, and Slewing
     // raises it. One frame is taken as still, without util::LandingGate's stillness pair.
     // Only a GOTO a :GU# has shown running is judged: a frame from before the mount started it holds the position
-    // before the slew. A GOTO never seen running is left to the kGotoTimeout bound.
+    // before the slew. A GOTO never seen running is left to the GOTO bound.
+    // #3756: a GOTO sent with tracking off (SlewToAltAz) that ends with tracking still off held its target's hour
+    // angle, not its RA, so its target RA is advanced by the sidereal time from the :MS# to the frame's sample, as
+    // watched_goto_landed_locked() does; otherwise a slew longer than about 40 s reads as a far miss. A frame that
+    // shows tracking keeps the RA: OnStepX turns tracking on for the first GOTO after a boot or a home reset
+    // (Goto.cpp, firstGoto), and that GOTO lands on its RA; the driver stops that tracking afterwards
+    // (finish_slew_tracking_locked()), so this frame is judged first. A Tracking write during the GOTO leaves it
+    // unjudged (set_tracking()).
     // TODO(#2406): check on a rig that :GU# shows no GOTO only once both axes have stopped.
     void judge_landing_locked(const PolledFrame& frame) const {
         if (!goto_target_ || !goto_seen_slewing_ || frame.status.is_slewing || !frame.equatorial_known) {
             return;
         }
-        const util::MountPosition target = *goto_target_;
+        util::MountPosition target = *goto_target_;
+        if (goto_fixed_hour_angle_ && !frame.status.is_tracking) {
+            target.ra_hours += fixed_hour_angle_ra_drift_hours(goto_commanded_at_, frame.sampled_at);
+        }
         goto_target_.reset();
         goto_seen_slewing_ = false;
         const double miss = util::axis_miss_arcsec({frame.ra_hours, frame.dec_degrees}, target);
@@ -4994,7 +5075,7 @@ private:
     // util::kStopVerifyPollInterval it reads :GU# and the position; the stop is verified when :GU# shows no GOTO, home
     // search or guide move (a pulse guide is not motion) and two position reads util::kStillSampleSpacing apart agree.
     // AbortSlew's stops go out again when a round ends unverified, util::kStopResendRounds stops in all. One that never
-    // verifies appends util::kStopNotVerifiedText to bound_error_, so a GOTO the 120 s bound stopped still says so.
+    // verifies appends util::kStopNotVerifiedText to bound_error_, so a GOTO its bound stopped still says so.
     // Every hook takes the operation lock for its own exchange only (decision 0016) and sends nothing once the check
     // is cancelled or its `epoch` is over (decision 0006 rule 6). A body that owns nothing never cancels the slot:
     // cancel() would reach a newer body.
@@ -5052,11 +5133,11 @@ private:
         }
     }
 
-    // #2406: a GOTO past kGotoTimeout. AbortSlew's stops go out, the stop is checked as after an AbortSlew, and
-    // Slewing raises the failure.
+    // #2406: a GOTO past its bound (goto_bound_taken_). AbortSlew's stops go out, the stop is checked as after an
+    // AbortSlew, and Slewing raises the failure.
     void stop_overdue_goto_locked() const {
-        const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(kGotoTimeout).count();
-        stop_goto_locked("The GOTO did not end within " + std::to_string(seconds) + " s; the driver stopped it");
+        stop_goto_locked("The GOTO did not end within " + std::to_string(goto_bound_taken_.count()) +
+                         " s; the driver stopped it");
     }
 
     // #2406: a GOTO the driver stops itself (its bound, a far miss): `text` is stored for Slewing.
@@ -5514,13 +5595,24 @@ private:
     mutable bool status_read_since_move_ = false;
     // Set only by a coordinate slew; consumed when that slew completes (#1218).
     mutable bool tracking_before_slew_ = false;
-    // #2406: kGotoTimeout from the last GOTO's :MS#; kept after it lands, since the mount may start a GOTO only after
-    // a frame that shows none, and cleared at the deadline, by the next motion command, an AbortSlew and a connect. A
-    // fail-safe timeout, not a hold window: Slewing's hold stays slew_hold_ (decision 0022 rule 1). Under mutex_.
+    // The same slew started with tracking off: if it ends with tracking on, the driver stops it
+    // (finish_slew_tracking_locked()). Cleared with tracking_before_slew_ except by a stop code and a far miss.
+    mutable bool untrack_after_slew_ = false;
+    // #2406: the bound (goto_bound_taken_) from the last GOTO's :MS#; kept after it lands, since the mount may start a
+    // GOTO only after a frame that shows none, and cleared at the deadline, by the next motion command, an AbortSlew
+    // and a connect. A fail-safe timeout, not a hold window: Slewing's hold stays slew_hold_ (decision 0022 rule 1).
+    // Under mutex_.
     mutable std::optional<std::chrono::steady_clock::time_point> goto_deadline_;
+    // #3755: the GOTO bound the last :MS# took (goto_bound_ then), for its deadline, the synchronous slew's wait and
+    // the failure text. Under mutex_.
+    mutable std::chrono::seconds goto_bound_taken_{kGotoBoundFloor};
     // #2406: the last GOTO's target, until a frame with no GOTO after one that showed it running judges its landing
     // (judge_landing_locked()); cleared like goto_deadline_ otherwise. Under mutex_.
     mutable std::optional<util::MountPosition> goto_target_;
+    // #3756: when the last GOTO's :MS# was answered, and that it was sent with tracking off, so its landing is judged
+    // in hour angle (judge_landing_locked()). Written with goto_target_. Under mutex_.
+    mutable util::TaskClock::clock::time_point goto_commanded_at_{};
+    mutable bool goto_fixed_hour_angle_ = false;
     // #2406: no frame has shown the GOTO end since its :MS#. Under mutex_.
     mutable bool goto_running_ = false;
     // #2406: a :GU# showed the GOTO running since its :MS# (not the write-through), so its end is judged. Under
@@ -5528,7 +5620,7 @@ private:
     mutable bool goto_seen_slewing_ = false;
     // #2406: a sync went out since the connect, so the next one is bounded (sync_locked()). Under mutex_.
     bool synced_this_session_ = false;
-    // #2406: a motion the driver had to stop itself (a GOTO past kGotoTimeout, a MoveAxis past its cap, a mount
+    // #2406: a motion the driver had to stop itself (a GOTO past its bound, a MoveAxis past its cap, a mount
     // still moving after its stop check, util::kStopNotVerifiedText). Slewing raises it as DriverException until the
     // next motion command, AbortSlew or connect (an async failure keeps its error, ascom-contract). Under mutex_.
     mutable std::string bound_error_;
@@ -5605,8 +5697,9 @@ private:
     // none); `saw_motion` and `saw_switch_home`: a status has shown it running, and running as a home with switches;
     // `commanded_at` and `fixed_hour_angle`: when the GOTO was sent, and that it started with tracking off, so both
     // firmwares hold its target's hour angle, not its RA (OnStepX Goto.cpp moves the target only while tracking; OnStep
-    // 4.x Astro.ino/OnStep.ino likewise); `bound`: the park and home bound, park_home_bound_ when it was taken. Under
-    // mutex_.
+    // 4.x Astro.ino/OnStep.ino likewise), unless the end status shows tracking (#3756: OnStepX's first GOTO after a
+    // boot or a home reset turns it on); `bound`: the park and home bound, park_home_bound_ when it was taken.
+    // Under mutex_.
     struct WatchedMotion {
         MotionKind motion;
         const char* who;
@@ -5620,10 +5713,13 @@ private:
         std::chrono::seconds bound;
     };
     mutable std::optional<WatchedMotion> watched_motion_;
-    // #2296: the park and home bound a new watch takes (seed_park_home_bound_locked(), from the base slew rate read at
+    // #2296: the park and home bound a new watch takes (seed_motion_bounds_locked(), from the base slew rate read at
     // connect; kParkHomeBoundFloor until then). A watch keeps its own, so a relink that resets this one before it
     // judges the carried watch does not shorten it. Under mutex_.
     std::chrono::seconds park_home_bound_{kParkHomeBoundFloor};
+    // #3755: the GOTO bound a new :MS# takes (seed_motion_bounds_locked(), from the same base slew rate;
+    // kGotoBoundFloor until then). Under mutex_.
+    std::chrono::seconds goto_bound_{kGotoBoundFloor};
     // #2296: whether this mount's FindHome centres a tangent arm or a sector gear (read_home_geometry_locked()), so a
     // home is not watched; read at connect (#3630: the bare-digit reads wait out their timeout, which over Wi-Fi put
     // FindHome past its 1 s target), and unknown after a connect that could not read it until a FindHome that sends a

@@ -4222,8 +4222,8 @@ std::pair<int, std::string> alpaca_error_of(const std::function<void()>& fn) {
 }  // namespace
 
 // #1274: ITelescopeV4 refuses an equatorial slew while Tracking is false.
-// OnStepX turns tracking on at a GOTO only in some cases (the first GOTO after a
-// home reset, or one that starts from home), so this is the interface contract.
+// OnStepX turns tracking on at a GOTO only for the first one after a boot or a
+// home reset (Goto.cpp, firstGoto), so this is the interface contract.
 TEST_CASE("OnStep Telescope Driver - an equatorial slew needs Tracking", "[onstep][telescope][unit]") {
     auto mount = std::make_shared<ScriptedOnStep>();
     mount->set_status("nNpEW180#");  // not tracking, not slewing, not parked

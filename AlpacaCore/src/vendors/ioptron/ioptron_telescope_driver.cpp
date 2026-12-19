@@ -451,7 +451,8 @@ public:
 
     std::string get_description() const override {
         constexpr char description[] = "iOptron CEM120,70,40,26, GEM, HEM, HAE, HAZ series and SkyHunter Mount Driver";
-        // Issue #2766: the connect's limit warning, until the next connect or disconnect.
+        // Issue #2766: the last limit read's warning (the connect's, or a command's #3774), until the next connect or
+        // disconnect.
         const int warning = altitude_limit_warning_.load();
         if (warning == kLimitNotRead) {
             return std::string(description) + " (warning: the mount's altitude limit could not be read; " +
@@ -4177,25 +4178,49 @@ private:
         }
     }
 
-    // Issue #2766: the mount's altitude limit and meridian treatment, read once at connect and kept; the driver never
-    // writes them (:SAL, :SMT). A failed :GAL# leaves the limit "not verified": GOTOs and MoveAxis then fail closed.
-    void read_mount_limits_locked() {
+    // Issue #2766: the mount's altitude limit, read at connect and kept; the driver never writes it (:SAL). A failed
+    // :GAL# leaves the limit "not verified": GOTOs and MoveAxis read it again (#3774) and fail closed without it. A
+    // failure at `on_connect` is a WARN; a command's is INFO, since a client can repeat it (decision 0007 rule 9).
+    void read_altitude_limit_locked(bool on_connect) {
         const Wire protocol = wire();
         try {
             altitude_limit_deg_ = protocol.get_altitude_limit();
         } catch (const std::exception& e) {
             altitude_limit_deg_.reset();
             altitude_limit_warning_ = kLimitNotRead;
-            ALPACA_LOG_WARN("iOptron", std::string("Altitude limit (:GAL#) unavailable on connect; GOTOs and MoveAxis "
-                                                   "are refused until a connect reads it: ") +
-                                           e.what());
+            const std::string message = std::string(
+                                            "Altitude limit (:GAL#) unavailable; the next GOTO or MoveAxis "
+                                            "reads it again and is refused without it: ") +
+                                        e.what();
+            if (on_connect) {
+                ALPACA_LOG_WARN("iOptron", message);
+            } else {
+                ALPACA_LOG_INFO("iOptron", message);
+            }
+            return;
         }
-        if (altitude_limit_deg_ && *altitude_limit_deg_ <= kLowAltitudeLimitDeg) {
+        altitude_limit_warning_ = kNoLimitWarning;
+        if (*altitude_limit_deg_ <= kLowAltitudeLimitDeg) {
             altitude_limit_warning_ = *altitude_limit_deg_;
             ALPACA_LOG_ERROR("iOptron", low_altitude_limit_text(*altitude_limit_deg_) +
                                             (accept_low_altitude_limit_.load() ? " (accepted by the device setting)"
                                                                                : "; GOTOs are refused"));
         }
+    }
+
+    // Issue #3774: one more :GAL# for a command that needs the limit when no read has answered yet. A hangup during it
+    // lost the link: NotConnected, not "could not be read".
+    void ensure_altitude_limit_locked() {
+        if (altitude_limit_deg_) return;
+        read_altitude_limit_locked(/*on_connect=*/false);
+        if (!altitude_limit_deg_) throw_if_link_lost();
+    }
+
+    // Issue #2766: the mount's own limits, read on the connect path; the driver never writes the meridian treatment
+    // (:SMT) either.
+    void read_mount_limits_locked() {
+        read_altitude_limit_locked(/*on_connect=*/true);
+        const Wire protocol = wire();
         try {
             const std::string treatment = protocol.send_command(":GMT");
             ALPACA_LOG_INFO("iOptron", "Mount meridian treatment (:GMT#): " + treatment);
@@ -4224,6 +4249,10 @@ private:
         return std::nullopt;
     }
 
+    static constexpr const char* kLimitUnreadText =
+        "the mount's altitude limit (:GAL#) could not be read; check the mount's connection (Wi-Fi or cable) and try "
+        "again";
+
     static std::string low_altitude_limit_text(int limit_deg) {
         return "the mount's altitude limit is " + std::to_string(limit_deg) + "°; set it in the hand controller";
     }
@@ -4233,12 +4262,13 @@ private:
     // InvalidOperation (the user can change it in the hand controller); an unread one is DriverException, a value only
     // the device supplies that it did not answer (decision 0010 rule 8). Logged at INFO: a client started it (decision
     // 0007 rule 9).
-    void refuse_goto_on_altitude_limit_locked(const char* label) const {
+    void refuse_goto_on_altitude_limit_locked(const char* label) {
         if (accept_low_altitude_limit_.load()) return;
+        ensure_altitude_limit_locked();
         std::string reason;
         auto code = AlpacaError::InvalidOperation;
         if (!altitude_limit_deg_) {
-            reason = "the mount's altitude limit (:GAL#) could not be read at connect, so the GOTO is not verified";
+            reason = kLimitUnreadText;
             code = AlpacaError::DriverException;
         } else if (*altitude_limit_deg_ <= kLowAltitudeLimitDeg) {
             reason = low_altitude_limit_text(*altitude_limit_deg_);
@@ -4254,11 +4284,12 @@ private:
     // MoveAxis with no limit read (DriverException, decision 0010 rule 8) or no site known (InvalidOperation: the
     // client can set it) is refused before anything is sent. The override does not lift it. The site read here is a
     // command's exchange under the operation lock, so the gate result above still holds (decision 0016 rule 6).
-    void refuse_unchecked_jog_locked() const {
+    void refuse_unchecked_jog_locked() {
+        ensure_altitude_limit_locked();
         std::string reason;
         auto code = AlpacaError::InvalidOperation;
         if (!altitude_limit_deg_) {
-            reason = "the mount's altitude limit (:GAL#) could not be read at connect";
+            reason = kLimitUnreadText;
             code = AlpacaError::DriverException;
         } else {
             try {
@@ -4269,7 +4300,7 @@ private:
             if (!site_info_valid_) reason = "the site is not known";
         }
         if (reason.empty()) return;
-        const std::string message = "MoveAxis refused: " + reason + ", so the altitude of the move cannot be checked";
+        const std::string message = "MoveAxis refused: the altitude of the move cannot be checked: " + reason;
         ALPACA_LOG_INFO("iOptron", message);
         throw AlpacaException(message, code);
     }
@@ -5023,8 +5054,8 @@ private:
     mutable GuideRate cached_guide_rate_{};
     mutable bool guide_rate_valid_;
 
-    // Issue #2766, under mutex_: the mount's own limits, read once at connect (:GAL#, :GMT#) and never written. Empty
-    // when the read failed: "not verified", never "limit OK".
+    // Issue #2766, under mutex_: the mount's own altitude limit, read at connect (:GAL#), again by a GOTO or MoveAxis
+    // that finds it unread (#3774), and never written. Empty when no read answered: "not verified", never "limit OK".
     std::optional<int> altitude_limit_deg_;
     // Issue #2766: the Description's warning, lock-free (get_description() takes no driver lock): kNoLimitWarning,
     // kLimitNotRead, or the low limit in degrees.
