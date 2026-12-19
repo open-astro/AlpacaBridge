@@ -168,7 +168,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - homing poll sleeps on the task cloc
         clock.advance(1ms);
         REQUIRE(clock.wait_for_woken_settled(5s));
     }
-    // Then the open settle (#3420): 6 s from the open on the same clock, with no further Position read.
+    // No open settle in the connect (#3420): it returns once the home reads settled.
     for (int step = 0; step < 100 && connect.wait_for(1ms) != std::future_status::ready; ++step) clock.advance(100ms);
     REQUIRE(connect.wait_for(5s) == std::future_status::ready);
     connect.get();
@@ -204,11 +204,13 @@ struct ConnectedAfw {
         driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
         connect();
     }
-    // Connect, stepping the homing polls (100 ms each) on the fake clock until the connect returns.
-    void connect() {
+    // Connect, stepping the homing polls (100 ms each) on the fake clock until the connect returns, then step past
+    // the open settle (#3420) unless @p in_open_settle, so a move is sent at once.
+    void connect(bool in_open_settle = false) {
         auto done = std::async(std::launch::async, [this] { driver->set_connected(true); });
         while (done.wait_for(1ms) != std::future_status::ready) clock.advance(100ms);
         done.get();
+        if (!in_open_settle) clock.advance(6s);
         base = fake.call_count(kPositionCall);
     }
     ~ConnectedAfw() {
@@ -570,10 +572,10 @@ constexpr const char* kStuckMoveText =
 
 }  // namespace
 
-TEST_CASE("ToupTek AFW Filter Wheel Driver - Connect waits out the wheel's busy time after the open",
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a move inside the open settle is held until it ends",
           "[touptek][filterwheel][unit][stuck-move]") {
     // The rig AFW-M dropped a move sent within seconds of Toupcam_Open although it read slot 0 and its home read
-    // settled at once (#3420). Each reconnect-then-move cycle must land.
+    // settled at once (#3420). Connect must stay under ConformU's 5 s, so the driver holds the move instead.
     ConnectedAfw wheel;
     wheel.fake.wheel_clock = [&] { return wheel.clock.now(); };
     wheel.fake.wheel_busy_after_open = 5900ms;
@@ -581,13 +583,34 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - Connect waits out the wheel's busy 
     for (int target : {4, 5, 3, 6}) {
         wheel.driver->set_connected(false);
         const auto before = wheel.clock.now();
-        wheel.connect();
-        CHECK(wheel.clock.now() - before >= 6s);
+        wheel.connect(true);
+        CHECK(wheel.clock.now() - before < 1s);
+        const int sends = wheel.fake.call_count("set_filter_wheel_position");
+        CHECK(wheel.driver->get_position() >= 0);  // no move held: the wheel's slot
         wheel.driver->set_position(target);
-        CHECK(wheel.driver->get_position() == -1);  // landed: the move settle (#3420)
+        CHECK(wheel.fake.call_count("set_filter_wheel_position") == sends);
+        wheel.clock.advance(kPastTtl);
+        CHECK(wheel.driver->get_position() == -1);  // held
+        wheel.clock.advance(6s);
+        CHECK(wheel.driver->get_position() == -1);  // the refill sends it
+        CHECK(wheel.fake.call_count("set_filter_wheel_position") == sends + 1);
+        wheel.clock.advance(kPastTtl);
+        CHECK(wheel.driver->get_position() == -1);  // landed: the move settle
         wheel.clock.advance(kMoveSettle);
         CHECK(wheel.driver->get_position() == target);
     }
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a held move the SDK refuses fails Position",
+          "[touptek][filterwheel][unit][stuck-move]") {
+    ConnectedAfw wheel;
+    wheel.driver->set_connected(false);
+    wheel.connect(true);
+    wheel.driver->set_position(3);
+    wheel.fake.throw_from.insert("set_filter_wheel_position");
+    wheel.clock.advance(7s);
+    CHECK(position_failure(*wheel.driver).rfind("Filter wheel move to position 3 failed", 0) == 0);
+    CHECK(wheel.driver->get_connected());
 }
 
 TEST_CASE("ToupTek AFW Filter Wheel Driver - a move that never lands fails Position at its deadline",
@@ -806,7 +829,9 @@ alpacacore::test::FakeToupTekSDK::ToupFilterWheelInfo fake_wheel() {
 int connect_stepping(alpacacore::FilterWheelDriver& driver, alpacacore::test::FakeTaskClock& clock) {
     auto done = std::async(std::launch::async, [&] { return worker_code_of([&] { driver.set_connected(true); }); });
     while (done.wait_for(1ms) != std::future_status::ready) clock.advance(100ms);
-    return done.get();
+    const int code = done.get();
+    clock.advance(6s);  // past the open settle (#3420), so a move is sent at once
+    return code;
 }
 
 }  // namespace
@@ -943,63 +968,6 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a Disconnect during the sync connec
     CHECK(connect.get() == 0);  // superseded, not failed
     CHECK_FALSE(driver->get_connected());
     CHECK(fake.call_count("close_filter_wheel") == 1);
-    CHECK(fake.ref_count("fake-afw-0") == 0);
-}
-
-TEST_CASE("ToupTek AFW Filter Wheel Driver - a Disconnect or the destructor ends the open settle at once",
-          "[touptek][filterwheel][unit][taskclock][coverage]") {
-    // #3420: the connect holds Connecting 6 s after the open. A sync Disconnect, an async Disconnect and the
-    // destructor each end that wait at once: after the one tick that wakes its current sleep, the connect returns
-    // with the clock frozen. Without the early return it would sleep again and only end after the full 6 s.
-    enum class Stop { SyncDisconnect, AsyncDisconnect, Destructor };
-    Stop stop = Stop::SyncDisconnect;
-    SECTION("a sync Disconnect") { stop = Stop::SyncDisconnect; }
-    SECTION("an async Disconnect") { stop = Stop::AsyncDisconnect; }
-    SECTION("the destructor") { stop = Stop::Destructor; }
-
-    alpacacore::test::FakeTaskClock clock;
-    alpacacore::test::FakeToupTekSDK fake;
-    fake.wheels.push_back(fake_wheel());
-    fake.wheel_position_script = {-1, 0, 0, 0};  // moving, then three settled reads
-    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
-
-    driver->connect();
-    // Step the four homing polls, then park the connect in the open settle's first sleep (wait 5).
-    for (std::uint64_t poll = 1; poll <= 4; ++poll) {
-        REQUIRE(clock.wait_for_wait_count(poll, 5s));
-        clock.advance(100ms);
-        REQUIRE(clock.wait_for_woken_settled(5s));
-    }
-    REQUIRE(clock.wait_for_wait_count(5, 5s));
-    REQUIRE(driver->get_connecting());
-
-    std::future<void> destroyed;
-    switch (stop) {
-        case Stop::SyncDisconnect:
-            driver->set_connected(false);  // the homing gate: recorded, returns at once
-            break;
-        case Stop::AsyncDisconnect:
-            driver->disconnect();
-            break;
-        case Stop::Destructor:
-            // The destructor's first statement ends the settle, then it joins the connect task.
-            destroyed = std::async(std::launch::async, [&] { driver.reset(); });
-            break;
-    }
-    const auto done = [&] {
-        return stop == Stop::Destructor ? destroyed.wait_for(0ms) == std::future_status::ready
-                                        : !driver->get_connecting();
-    };
-    // Step the clock one settle poll at a time until the connect ends. A settle that ends at once takes the tick
-    // that wakes its current sleep (two if the stop lands just after that tick); one that runs out takes ~58.
-    int ticks = 0;
-    while (ticks < 100 && !wait_until(done, 200ms)) {
-        clock.advance(100ms);
-        ++ticks;
-    }
-    REQUIRE(wait_until(done, 5s));
-    CHECK(ticks <= 3);
-    if (stop != Stop::Destructor) CHECK_FALSE(driver->get_connected());
     CHECK(fake.ref_count("fake-afw-0") == 0);
 }
 
