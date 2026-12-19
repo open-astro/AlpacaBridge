@@ -1783,8 +1783,7 @@ private:
     // The sample half of publish_measurement(), callable without mutex_. nullopt: the position read failed.
     std::optional<PolledFrame> measure_frame() const {
         try {
-            const auto previous = polled_.read();
-            return sample_frame(previous ? previous->value : PolledFrame{});
+            return sample_frame(polled_.read().value_or(util::PolledState<PolledFrame>::Reading{}).value);
         } catch (const std::exception&) {
             return std::nullopt;
         }

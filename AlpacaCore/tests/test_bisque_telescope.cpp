@@ -4057,6 +4057,32 @@ TEST_CASE("Bisque MoveAxis - a renewal that lands just before the cap's resend i
     rig.mount.drift_ra_step_hours = 0.0;
 }
 
+// #3371: a renewal that lands after the cap's stop verified, and before the cap keeps its outcome, owns the axis: the
+// outcome is dropped. The cap body is held at the clock read of the round's verdict.
+// Falsified by: bisque_telescope_driver.cpp keep_move_axis_cap_outcome delete "!move_axis_cap_owns_locked(axis, ctx)"
+// (Slewing raises "ran 60 s" for the renewed move and its flag is cleared).
+TEST_CASE("Bisque MoveAxis - a renewal that lands as the cap's stop verifies keeps its own move",
+          "[bisque][telescope][goto-safety][taskclock]") {
+    alpacacore::test::ClockReadHold hold;
+    ClockedBisque rig;
+    const alpacacore::test::ReleaseLatchOnExit release{hold.latch};
+    rig.move(0, 0.5);
+    rig.clock.advance(std::chrono::seconds(61));  // the cap's stop goes out
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    rig.clock.advance(std::chrono::milliseconds(500));  // the first position of the still pair
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    REQUIRE(rig.mount.move_stops.load() == 1);
+    hold.arm(rig.clock, 3);  // the cap's reads: the status, the position, then the round's verdict
+    rig.clock.advance(std::chrono::milliseconds(500));
+    REQUIRE(hold.latch.wait_entered());
+    rig.move(0, 0.5);
+    hold.latch.release();
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    CHECK(slewing_failure(*rig.driver).empty());
+    CHECK(rig.driver->get_slewing());
+    CHECK(rig.mount.move_stops.load() == 1);
+}
+
 // #2651: a move whose cap the slot cannot start is stopped and the MoveAxis fails (fail closed).
 TEST_CASE("Bisque MoveAxis - a cap the slot cannot start stops the axis and fails the MoveAxis",
           "[bisque][telescope][goto-safety][taskclock]") {
