@@ -487,6 +487,21 @@ std::map<std::string, std::weak_ptr<JackeryLink>>& registry() {
     return links;
 }
 
+// Test seam, see set_jackery_waiter_hook_for_testing(); under registry_mutex().
+std::function<void()>& waiter_hook() {
+    static std::function<void()> hook;
+    return hook;
+}
+
+void run_waiter_hook() {
+    std::function<void()> hook;
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex());
+        hook = waiter_hook();
+    }
+    if (hook) hook();
+}
+
 }  // namespace
 
 std::shared_ptr<JackeryLink> JackeryLink::acquire(const JackeryLinkConfig& config, const std::atomic<bool>* cancel) {
@@ -521,7 +536,9 @@ std::shared_ptr<JackeryLink> JackeryLink::acquire(const JackeryLinkConfig& confi
         }
         // A waiter: never holds the registry lock, so another unit's Connect, or this unit's Disconnect, is never
         // stuck behind this open.
-        if (link->impl_->wait_open(cancel) && link->impl_->attach()) return link;
+        const bool open = link->impl_->wait_open(cancel);
+        run_waiter_hook();
+        if (open && link->impl_->attach()) return link;
         // The opener's client cancelled, or the link closed before this caller attached: try again.
     }
 }
@@ -546,6 +563,11 @@ void JackeryLink::declare_link_lost(const std::string& reason) { impl_->declare_
 void reset_jackery_link_registry_for_testing() {
     std::lock_guard<std::mutex> lock(registry_mutex());
     registry().clear();
+}
+
+void set_jackery_waiter_hook_for_testing(std::function<void()> hook) {
+    std::lock_guard<std::mutex> lock(registry_mutex());
+    waiter_hook() = std::move(hook);
 }
 
 }  // namespace alpacacore::vendor::jackery

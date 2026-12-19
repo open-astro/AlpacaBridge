@@ -638,6 +638,45 @@ TEST_CASE("Jackery link - a waiter whose opener failed gets the same refusal", "
     CHECK(contains(waiter_message, "EE01 does not write without response") == (rig.unit->opens() == 1));
 }
 
+// #3371: the link the waiter waited for is closed again before the waiter attaches, so it opens its own.
+// Falsified by: jackery_protocol_wrapper.cpp attach() dropping `closed_ ||` (the waiter gets a link whose radio is
+// closed, and its first status query fails).
+TEST_CASE("Jackery link - a waiter whose link closes before it attaches opens the link itself",
+          "[jackery][link][unit]") {
+    Rig rig;
+    ConnectHoldGate gate;
+    rig.unit->hold_next_connect(5s);
+    std::shared_ptr<JackeryLink> opened;
+    std::thread opener([&] { opened = rig.acquire(); });
+    const bool opening = gate.wait_entered(5s);
+    std::atomic<int> waits{0};
+    set_jackery_waiter_hook_for_testing([&] {
+        if (waits++ != 0) return;
+        opener.join();
+        opened->detach();
+    });
+    std::shared_ptr<JackeryLink> waited;
+    std::atomic<bool> started{false};
+    std::thread waiter([&] {
+        started.store(true);
+        waited = rig.acquire();
+    });
+    const bool running = test::wait_until([&] { return started.load(); });
+    std::this_thread::sleep_for(100ms);  // real time: lets the waiter find the link still opening
+    gate.release();
+    waiter.join();
+    set_jackery_waiter_hook_for_testing({});
+    if (opener.joinable()) opener.join();
+    REQUIRE(opening);
+    REQUIRE(running);
+    REQUIRE(waits == 1);
+    REQUIRE(waited);
+    CHECK(waited != opened);
+    CHECK(rig.unit->opens() == 2);
+    CHECK(waited->status(kT0).battery_percent == 75);
+    waited->detach();
+}
+
 TEST_CASE("Jackery link - a waiter racing the last detach always ends with a live attached link",
           "[jackery][link][unit]") {
     for (int round = 0; round < 20; ++round) {

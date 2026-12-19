@@ -23,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -112,5 +113,9 @@ private:
 
 /// Drops every registry entry (tests only; call with no link attached).
 void reset_jackery_link_registry_for_testing();
+
+/// Test seam (#3371): runs on the thread of an acquire() that waited for another caller's open, once that open ended
+/// and before it attaches, so a case can close the link in that window. Pass an empty function to clear it.
+void set_jackery_waiter_hook_for_testing(std::function<void()> hook);
 
 }  // namespace alpacacore::vendor::jackery

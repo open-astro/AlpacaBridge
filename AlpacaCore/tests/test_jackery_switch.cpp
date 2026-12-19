@@ -616,6 +616,26 @@ TEST_CASE("Jackery Switch Driver - BlueZ's loss evidence loses both devices at t
     rig.driver->set_connected(false);
 }
 
+// #3371: the other holder of the session found the loss first, so the Switch's poll starts on a link already lost.
+// Falsified by: jackery_switch_driver.cpp probe() not calling state_.lose_link() when it finds the link down (its poll
+// runs on every period for a lost link).
+TEST_CASE("Jackery Switch Driver - a poll that starts on a link already lost sends nothing and ends the poll",
+          "[jackery][switch][unit][link]") {
+    Rig rig;
+    rig.connect();
+    const auto sibling = jackery::JackeryLink::acquire(
+        {kSerial, alpacacore::test::fake_jackery_ble_factory(rig.unit), fast_timing()}, nullptr);
+    sibling->declare_link_lost("lost by the sibling");
+    const auto queries = rig.unit->queries();
+    rig.poll();
+    CHECK(rig.unit->queries() == queries);
+    CHECK(rig.clock.waiter_count() == 0);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.driver->get_link_fault() == "lost by the sibling");
+    sibling->detach();
+    rig.driver->set_connected(false);
+}
+
 // Decision 0009 rule 4 (#1289), the SafetyMonitor's sibling site: a Disconnect queued against a relink over a lost link
 // that has not run yet still reaches the driver.
 // Falsified by: jackery_switch_driver.cpp set_connected() returning on a consumed Disconnect without teardown() (the
