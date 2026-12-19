@@ -408,6 +408,8 @@ jobs:
           CXXFLAGS: "--coverage -O0 -g"
           LDFLAGS: "--coverage -fuse-ld=gold"
           CTEST_SHARD: ${{ matrix.shard }}/3
+          # The branch ratchet reads the counters from before the [stress] cases (#3371).
+          BEFORE_STRESS_CMD: .github/scripts/coverage-collect.sh coverage-raw/branches-${{ matrix.shard }}.json
         # Zeroed first: the statistics live in the cached directory, so they
         # would otherwise add up every run since the cache was first saved.
         run: |
@@ -435,29 +437,11 @@ jobs:
           key: ccache-all-vendors-coverage-${{ github.sha }}
 
       - name: Collect this shard's coverage data
-        # Over the one tree run_all_tests.sh builds: AlpacaHTTP/build holds
-        # AlpacaCore as a subdirectory, and both suites write the same .gcda
-        # files there (issue #1251). Raw JSON only: build-vendors merges the
-        # three shards' files (gcovr -a adds the hit counts) and writes the
-        # reports. --exclude-throw-branches drops the exception branches gcc
-        # emits at every call that can throw (about 30% of all branches, issue
-        # #2958): the branch numbers count decisions the code makes.
+        # Raw JSON only: build-vendors merges the three shards' files (gcovr -a
+        # adds the hit counts) and writes the reports.
         env:
           SHARD: ${{ matrix.shard }}
-        run: |
-          set -euo pipefail
-          mkdir -p coverage-raw
-          gcovr --root . -j "$(nproc)" \
-            --exclude '.*/tests/' \
-            --exclude '.*/external/' \
-            --exclude '.*/examples/' \
-            --exclude '.*/build[^/]*/' \
-            --gcov-ignore-parse-errors=all \
-            --exclude-throw-branches \
-            --filter 'AlpacaCore/(src|include)/' \
-            --filter 'AlpacaHTTP/(src|include)/' \
-            --json "coverage-raw/shard-${SHARD}.json" \
-            AlpacaHTTP/build
+        run: .github/scripts/coverage-collect.sh "coverage-raw/shard-${SHARD}.json"
 
       - name: Upload this shard's coverage data
         # Re-running one failed shard reads its siblings from the earlier attempt. All events,
@@ -522,8 +506,9 @@ jobs:
           set -euo pipefail
           mkdir -p coverage/html
           shards=(coverage-raw/shard-*.json)
-          if [ "${#shards[@]}" -ne 3 ] || [ ! -f "${shards[0]}" ]; then
-            echo "::error::expected three shard coverage files, found: ${shards[*]}"
+          branches=(coverage-raw/branches-*.json)
+          if [ "${#shards[@]}" -ne 3 ] || [ "${#branches[@]}" -ne 3 ]; then
+            echo "::error::expected three shard and three branch coverage files, found: ${shards[*]} ${branches[*]}"
             exit 1
           fi
           tracefiles=()
@@ -538,6 +523,10 @@ jobs:
             --txt coverage/combined.txt \
             --json-summary-pretty --json-summary coverage/combined.json \
             --html-details coverage/html/index.html
+          # Without the [stress] cases, for the branch ratchet only (#3371).
+          gcovr --root . "${branches[@]/#/--add-tracefile=}" \
+            --filter 'AlpacaCore/(src|include)/' --filter 'AlpacaHTTP/(src|include)/' \
+            --json coverage/combined-branches-raw.json
           report() {
             local name="$1"
             shift
@@ -592,15 +581,16 @@ jobs:
         # against the nearest base-branch push run with a coverage artifact goes to the
         # job summary and an error annotation. A new untested file or a per-file
         # increase in missed lines fails the required all-vendors check. Files whose
-        # missed non-exception branches grew (#2958) are listed as warnings: branch
-        # coverage still switches between runs of the same source, so the branch
-        # ratchet reports only.
+        # missed non-exception branches grew (#2958) are listed as warnings. That part
+        # compares the reports collected before the [stress] cases, and it reports
+        # only until branch coverage stops switching between runs of the same
+        # source (#3371).
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           COVERAGE_RATCHET_MODE: fail
           COVERAGE_BRANCH_RATCHET_MODE: report
-        run: python3 -I scripts/coverage_ratchet.py --mode "${COVERAGE_RATCHET_MODE}" --branch-mode "${COVERAGE_BRANCH_RATCHET_MODE}" --pr coverage/combined-raw.json --find-base HEAD^1
+        run: python3 -I scripts/coverage_ratchet.py --mode "${COVERAGE_RATCHET_MODE}" --branch-mode "${COVERAGE_BRANCH_RATCHET_MODE}" --pr coverage/combined-raw.json --pr-branches coverage/combined-branches-raw.json --find-base HEAD^1
 
       - name: Require full per-file line coverage
         run: python3 -I scripts/coverage_ratchet.py --pr coverage/combined-raw.json --require-full

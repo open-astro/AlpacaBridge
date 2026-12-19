@@ -661,7 +661,9 @@ if(TARGET alpacacore_svbony)
 endif()
 # Include Catch2's test discovery module
 include(${Catch2_DIR}/Catch.cmake)
-catch_discover_tests(alpacacore_tests)
+# The [stress] cases get the ctest label `stress`, so run_all_tests.sh can run them apart from the rest (#3371).
+catch_discover_tests(alpacacore_tests TEST_SPEC "~[stress]")
+catch_discover_tests(alpacacore_tests TEST_SPEC "[stress]" PROPERTIES LABELS stress)
 
 if(TARGET alpacacore_ioptron)
     add_executable(alpacacore_iguider_v4l2_tests
