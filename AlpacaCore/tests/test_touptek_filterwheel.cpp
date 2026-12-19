@@ -946,6 +946,63 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a Disconnect during the sync connec
     CHECK(fake.ref_count("fake-afw-0") == 0);
 }
 
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a Disconnect or the destructor ends the open settle at once",
+          "[touptek][filterwheel][unit][taskclock][coverage]") {
+    // #3420: the connect holds Connecting 6 s after the open. A sync Disconnect, an async Disconnect and the
+    // destructor each end that wait at once: after the one tick that wakes its current sleep, the connect returns
+    // with the clock frozen. Without the early return it would sleep again and only end after the full 6 s.
+    enum class Stop { SyncDisconnect, AsyncDisconnect, Destructor };
+    Stop stop = Stop::SyncDisconnect;
+    SECTION("a sync Disconnect") { stop = Stop::SyncDisconnect; }
+    SECTION("an async Disconnect") { stop = Stop::AsyncDisconnect; }
+    SECTION("the destructor") { stop = Stop::Destructor; }
+
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeToupTekSDK fake;
+    fake.wheels.push_back(fake_wheel());
+    fake.wheel_position_script = {-1, 0, 0, 0};  // moving, then three settled reads
+    auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
+
+    driver->connect();
+    // Step the four homing polls, then park the connect in the open settle's first sleep (wait 5).
+    for (std::uint64_t poll = 1; poll <= 4; ++poll) {
+        REQUIRE(clock.wait_for_wait_count(poll, 5s));
+        clock.advance(100ms);
+        REQUIRE(clock.wait_for_woken_settled(5s));
+    }
+    REQUIRE(clock.wait_for_wait_count(5, 5s));
+    REQUIRE(driver->get_connecting());
+
+    std::future<void> destroyed;
+    switch (stop) {
+        case Stop::SyncDisconnect:
+            driver->set_connected(false);  // the homing gate: recorded, returns at once
+            break;
+        case Stop::AsyncDisconnect:
+            driver->disconnect();
+            break;
+        case Stop::Destructor:
+            // The destructor's first statement ends the settle, then it joins the connect task.
+            destroyed = std::async(std::launch::async, [&] { driver.reset(); });
+            break;
+    }
+    const auto done = [&] {
+        return stop == Stop::Destructor ? destroyed.wait_for(0ms) == std::future_status::ready
+                                        : !driver->get_connecting();
+    };
+    // Step the clock one settle poll at a time until the connect ends. A settle that ends at once takes the tick
+    // that wakes its current sleep (two if the stop lands just after that tick); one that runs out takes ~58.
+    int ticks = 0;
+    while (ticks < 100 && !wait_until(done, 200ms)) {
+        clock.advance(100ms);
+        ++ticks;
+    }
+    REQUIRE(wait_until(done, 5s));
+    CHECK(ticks <= 3);
+    if (stop != Stop::Destructor) CHECK_FALSE(driver->get_connected());
+    CHECK(fake.ref_count("fake-afw-0") == 0);
+}
+
 TEST_CASE("ToupTek AFW Filter Wheel Driver - a wheel that reports no slots fails the connect and closes",
           "[touptek][filterwheel][unit][coverage]") {
     alpacacore::test::FakeTaskClock clock;
