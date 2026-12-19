@@ -130,6 +130,12 @@ when it is the fix. `scripts/changelog_fragments.py --check`
 validates every fragment (the `static-checks` CI job and pre-flight run it with `--self-test`), and
 apart from such corrections only `/bump-release` writes `CHANGELOG.md`, through `--release`.
 
+On a PR, `static-checks` also runs `--check-pr`, which fails when the PR adds or edits no fragment
+(issue #3438). Three kinds of PR are exempt, and no others: a PR Dependabot opened, a release PR
+(head `release/*` in this repository, which consumes the fragments), and a merge down that
+`scripts/merge_down.py` accepts (its fragments came with the fix PRs). A PR that changes only CI,
+tests or docs still needs a fragment.
+
 ## Privileged operations from the daemon (polkit + root helper unit)
 
 The service runs as the `alpacabridge` user with `NoNewPrivileges=true`, so

@@ -4820,22 +4820,21 @@ TEST_CASE("SkyWatcher async - a Sync whose stop-wait an AbortSlew takes over is 
     std::atomic<int> code{-2};
     std::thread syncer([&] { code = alpacacore::test::worker_code_of([&] { driver->sync_to_coordinates(ra, dec); }); });
     REQUIRE(clock.wait_for_waiters(kPollerWaiter + 1, kRendezvous));  // the Sync is parked in its stop-wait
-    // AbortSlew restores tracking (#3749), so it too waits for RA on the clock.
-    const int instant_stops = mount.frames_seen('L');
-    std::thread aborter([&] { driver->abort_slew(); });
-    REQUIRE(wait_until([&] { return mount.frames_seen('L') > instant_stops; }, 5s));
+    // AbortSlew restores tracking (#3749), so it too waits for RA on the clock: step until both calls are back (#3795).
+    std::atomic<bool> aborted{false};
+    std::thread aborter([&] {
+        driver->abort_slew();
+        aborted = true;
+    });
+    const bool abort_parked =
+        alpacacore::test::wait_for_caller(clock, aborter.get_id(), [&] { return aborted.load(); });
     mount.hold_running(1, false);
-    REQUIRE(wait_until(
-        [&] {
-            if (clock.wait_for_waiters(kPollerWaiter + 1, std::chrono::milliseconds(20))) {
-                clock.advance(kClockStep);
-                clock.wait_for_woken_settled(kRendezvous);
-            }
-            return code.load() != -2;
-        },
-        5s));
-    syncer.join();
-    aborter.join();
+    const auto both_returned = [&] { return code.load() != -2 && aborted.load(); };
+    const bool returned = run_clock_until(clock, both_returned, std::chrono::seconds(10));
+    alpacacore::test::join_or_abort(syncer, [&] { return code.load() != -2; }, clock, kClockStep);
+    alpacacore::test::join_or_abort(aborter, [&] { return aborted.load(); }, clock, kClockStep);
+    CHECK(abort_parked);
+    CHECK(returned);
     CHECK(code.load() == static_cast<int>(alpacacore::AlpacaError::DriverException));
     CHECK(mount.frames_seen('E') == sets);  // no count written
     driver->set_connected(false);
