@@ -1437,6 +1437,41 @@ TEST_CASE("Bisque FindHome - an AbortSlew that lands on its reply ends it before
     CHECK_FALSE(rig.driver->get_at_home());
 }
 
+// #3371: an AbortSlew that lands while TheSkyX's last "complete" is on its way ends the home: the mount is not reported
+// at home. The reply is held until the AbortSlew has cleared Slewing; its own Abort() waits for that reply.
+// Falsified by: bisque_telescope_driver.cpp run_home_poll delete the "if (!owns()) return;" after its loop (AtHome
+// reads true for a home the client ended).
+TEST_CASE("Bisque FindHome - an AbortSlew that lands on the last IsSlewComplete reply leaves AtHome false",
+          "[bisque][telescope][findhome][taskclock]") {
+    std::thread aborter;
+    std::atomic<bool> arm{false};
+    std::atomic<bool> aborted{false};
+    std::atomic<int> code{-1};
+    ClockedBisque rig;
+    rig.clock.set_track_task_starts(true);  // so the settle below also waits for the body to return
+    rig.mount.find_home_ms = 1000000;
+    rig.set_edit([&](const std::string& command, const std::string& reply) {
+        if (command.find("IsSlewComplete") != std::string::npos && arm.exchange(false)) {
+            aborter = std::thread([&] { code = error_code_of([&] { rig.driver->abort_slew(); }); });
+            aborted = wait_real([&] { return !rig.driver->get_slewing(); });
+        }
+        return reply;
+    });
+    REQUIRE_NOTHROW(rig.driver->find_home());
+    REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
+    rig.mount.find_home_ms = 0;  // the next reply is "complete"
+    arm = true;
+    rig.clock.advance(std::chrono::seconds(1));
+    CHECK(wait_real([&] { return code.load() != -1; }));
+    if (aborter.joinable()) aborter.join();
+    rig.set_edit({});
+    REQUIRE(aborted.load());
+    CHECK(code.load() == 0);
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    CHECK_FALSE(rig.driver->get_at_home());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
 // Falsified by: bisque_telescope_driver.cpp, find_home: drop last_error from the 300 s timeout message.
 TEST_CASE("Bisque FindHome - the timeout names the last IsSlewComplete error", "[bisque][telescope][findhome]") {
     ClockedBisque rig;

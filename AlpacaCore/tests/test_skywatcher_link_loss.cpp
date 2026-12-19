@@ -591,12 +591,15 @@ TEST_CASE("SkyWatcher link loss - a park started before the board restarted send
 TEST_CASE("SkyWatcher link loss - a pulse that ends after the board restarted does not restore the tracking drive",
           "[skywatcher][linkloss][serial]") {
     RestartedBoardRig r;
+    const std::size_t sent = r.board.frames().size();
     r.driver->pulse_guide(2, 12000);  // East: a live in-place rate change, restored at the end
-    r.step(60);                       // dispatch and its rate check are done; the hold is in flight
+    REQUIRE(alpacacore::test::wait_until([&] { return r.frames_since(sent, "I") >= 1; }, std::chrono::seconds(5)));
+    r.step(60);  // dispatch and its rate check are done; the hold is in flight
     r.restart_board();
     const std::size_t from = r.board.frames().size();
     r.step(80);  // past the end of the hold
 
+    CHECK(r.frames_since(from, "K") >= 1);  // the pulse ended after the restart; its stop is ungated
     CHECK(r.frames_since(from, "IJG") == 0);
 }
 
