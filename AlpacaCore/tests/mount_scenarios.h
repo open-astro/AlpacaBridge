@@ -41,6 +41,7 @@ enum class Scenario {
     AbortKeepsTracking,
     AbortWhileParked,
     AbortDuringPark,
+    LateReplyKeepsJog,
 };
 
 /// A scenario a mount does not run, and why.
@@ -166,6 +167,15 @@ private:
                  REQUIRE(stopped(m));
                  REQUIRE_FALSE(m.driver().get_at_park());
                  REQUIRE_FALSE(m.state().parked);
+             }},
+            {Scenario::LateReplyKeepsJog, "A poll reply that comes in late does not end a MoveAxis (#3811)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 // The nightly run's shrunk steps. The refused pulses carry the faults and let the jog run on: the late
+                 // reply must hit the poll that shares its tick with OnStep's 7 s MoveAxis re-send, whose status read
+                 // goes out at once after the poll's timeout and takes the late reply.
+                 m.run(0,
+                       "MoveAxis axis=1\nPulseGuide direction=1 fault=cut\nPulseGuide direction=1\n"
+                       "PulseGuide direction=0\nPulseGuide direction=1 fault=late");
              }},
         };
     }
