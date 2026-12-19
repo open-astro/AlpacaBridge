@@ -383,8 +383,11 @@ bool PrimaLuceLink::lose_link_if(const std::function<bool()>& stale, const std::
     return impl_->io.lose_link_if(stale, reason);
 }
 
+// POSITION_STEP, not ABS_POS_STEP: after an ABS_POS read the ESATTO (firmware 3.05.28) has been seen with
+// ABS_POS_STEP one CAL_BKLASH off the real stop and POSITION_STEP on it; the SESTO SENSO 3 and the SC report the same
+// in both (fork rig 2026-12-19, #3599). After a Halt see focuser_refresh_position().
 PrimaLuceFocuserStatus PrimaLuceLink::focuser_status() {
-    auto [position, status] = impl_->io.get_pair("MOT1", "ABS_POS_STEP", "STATUS");
+    auto [position, status] = impl_->io.get_pair("MOT1", "POSITION_STEP", "STATUS");
     return parse_motor_status(position, status);
 }
 
@@ -430,6 +433,8 @@ PrimaLuceAck PrimaLuceLink::focuser_goto(std::int32_t position) {
     }
     return fallback;
 }
+
+void PrimaLuceLink::focuser_refresh_position() { (void)impl_->io.get("MOT1", "ABS_POS"); }
 
 PrimaLuceAck PrimaLuceLink::focuser_stop() { return impl_->io.command("cmd", "MOT1", "{\"MOT_STOP\":\"\"}"); }
 
