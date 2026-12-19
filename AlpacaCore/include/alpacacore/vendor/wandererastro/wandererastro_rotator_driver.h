@@ -12,12 +12,15 @@
 
 #pragma once
 
+#include <alpacacore/catalog/attached_devices.h>
 #include <alpacacore/rotator_driver.h>
 #include <alpacacore/util/task_clock.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 
 namespace alpacacore::vendor::wandererastro {
 
@@ -44,12 +47,19 @@ std::unique_ptr<RotatorDriver> create_wandererastro_rotator(int device_number, c
  *
  * @param device_number Alpaca device number
  * @param rotator_index 0-based index into the list of detected rotators
+ * @param roots Device and sysfs roots for serial discovery
  * @return Unique pointer to rotator driver
  */
-std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_number, int rotator_index = 0);
+std::unique_ptr<RotatorDriver> create_wandererastro_rotator_by_index(int device_number, int rotator_index = 0,
+                                                                     const catalog::AttachedDeviceRoots& roots = {});
 
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(RotatorDriver& driver);
+
+/// Test seam: the thread the connection task runs on (AsyncConnectable::set_connection_spawn_for_testing). A spawn
+/// that holds the task before it runs lets a case queue a Disconnect against a Connect still in flight. Set it before
+/// the first connect or disconnect. `driver` must come from the factories above (std::bad_cast otherwise).
+void set_connection_spawn_for_testing(RotatorDriver& driver, std::function<std::thread(std::function<void()>)> spawn);
 
 }  // namespace alpacacore::vendor::wandererastro

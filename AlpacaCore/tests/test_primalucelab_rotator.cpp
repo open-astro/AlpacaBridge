@@ -357,6 +357,7 @@ TEST_CASE("PrimaLuceLab ARCO Rotator Driver - a unit that stops answering loses 
     clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().rfind("PrimaLuceLab ARCO gave no good status reply for 30 s (", 0) == 0);
 }
 
 // Falsified by: primalucelab_rotator_driver.cpp create_primalucelab_rotator_deferred() accepting an empty resolver,

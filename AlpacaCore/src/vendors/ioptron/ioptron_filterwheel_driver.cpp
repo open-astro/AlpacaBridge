@@ -16,6 +16,7 @@
 #include <alpacacore/util/filterwheel_slots.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/vendor/ioptron/ioptron_filterwheel_driver.h>
@@ -419,14 +420,11 @@ private:
     // Checked under io_mutex_: a Connect since the failed read reset the cache in its teardown before it reopened
     // the port, so a fresh session is never lost on the old fault.
     void lose_link_if_fault_stale_locked() const {
-        // The text first: a stale fault was latched at least the bound ago, so it is already set here (a refill that
-        // finished its exchange before this took io_mutex_ can clear it or latch a fresh one, never a stale one).
-        const std::string fault = status_cache_.fault();
-        if (!status_cache_.fault_stale()) {
+        const auto fault = status_cache_.stale_fault();
+        if (!fault) {
             return;
         }
-        protocol_.lose_link("iEFW Position fault stood for " + std::to_string(util::kLinkStalenessBound.count()) +
-                            " s with no good reply: " + fault);
+        protocol_.lose_link(util::stale_fault_reason(kCacheLabel, *fault));
         ensure_connected();
     }
 

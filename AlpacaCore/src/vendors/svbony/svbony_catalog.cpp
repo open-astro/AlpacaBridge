@@ -15,19 +15,25 @@
 // only under ALPACACORE_ENABLE_SVBONY, so the vendor header here is fine.
 
 #include <alpacacore/vendor/svbony/svbony_camera_driver.h>
+#include <alpacacore/vendor/svbony/svbony_sdk_wrapper.h>
 
 #include "../../catalog/builtin_descriptors.h"
 #include "svbony_fields.h"
 
 namespace alpacacore::catalog {
 
-void register_svbony_factory(DeviceCatalog& catalog) {
+void register_svbony_camera_factory(DeviceCatalog& catalog, vendor::svbony::SVBSDK& sdk) {
     Factory factory;
     factory.key = DeviceKey{"svbony", DeviceType::Camera};
-    factory.create = [](const DeviceConfig& config, int device_number) {
-        return vendor::svbony::create_svbony_camera(device_number, static_cast<int>(config.get(kSvbonyCameraIndex)));
+    factory.create = [&sdk](const DeviceConfig& config, int device_number) {
+        return vendor::svbony::create_svbony_camera(device_number, static_cast<int>(config.get(kSvbonyCameraIndex)),
+                                                    sdk);
     };
     catalog.add(std::move(factory));
+}
+
+void register_svbony_factory(DeviceCatalog& catalog) {
+    register_svbony_camera_factory(catalog, vendor::svbony::SVBSDKWrapper::instance());
 }
 
 }  // namespace alpacacore::catalog

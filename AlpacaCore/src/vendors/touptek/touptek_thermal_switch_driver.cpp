@@ -16,6 +16,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/thermal_camera_choice.h>
 #include <alpacacore/util/ttl_status_cache.h>
@@ -310,6 +311,22 @@ public:
         }
     }
 
+    // Test seam: runs in a write after the connected/handle check, holding only io_mutex_, so a test can
+    // land a Disconnect in the gap before the element check. Empty (a no-op) in production.
+    void set_after_connected_check_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        after_connected_check_hook_ = std::move(hook);
+    }
+
+    void run_after_connected_check_hook() {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            hook = after_connected_check_hook_;
+        }
+        if (hook) hook();
+    }
+
     // Writes value_long to the element's SDK control under the I/O lock, which a disconnect takes before
     // it closes the shared handle (no use-after-close). `element` is the copy value_long was resolved
     // against; if a reconnect to another model replaced the element since, the write is refused rather
@@ -321,6 +338,7 @@ public:
             if (!link_.is_open() || !handle_) {
                 throw_closed("Camera handle not available");
             }
+            run_after_connected_check_hook();
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 const auto index = static_cast<std::size_t>(id);
@@ -510,34 +528,20 @@ private:
     // flight) and no other driver lock. @p captured is the link word the read loaded before its refill, so a Connect
     // or Disconnect since then makes mark_lost() refuse and the new session is never dropped on the old one's fault.
     void lose_link_if_fault_stale_locked(util::LostLinkLatch::Word captured) const {
-        if (!status_cache_.fault_stale()) {
-            return;
-        }
-        const std::string fault = status_cache_.fault();
-        const std::string seconds = std::to_string(util::kLinkStalenessBound.count());
-        // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
-        if (!link_.mark_lost(captured,
-                             "ToupTek thermal switch did not answer for " + seconds + " s (" + fault +
-                                 "); Connect again when it answers",
-                             clock_.now())) {
-            return;
-        }
-        ALPACA_LOG_WARN(kLogTag, "ToupTek thermal switch lost: status fault stood for " + seconds + " s");
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            elements_.clear();
-        }
-        // The camera may still be attached (a failed read, not a removal), so release this switch's open now:
-        // best effort, the loss stands whatever the close does. The open is shared and reference counted, so a
-        // camera driver's own open is untouched.
-        const HToupcam handle = std::exchange(handle_, nullptr);
-        if (handle) {
-            try {
-                sdk_.close_camera(handle);
-            } catch (const std::exception& e) {
-                ALPACA_LOG_WARN(kLogTag, std::string("Thermal switch close at a lost link failed: ") + e.what());
-            }
-        }
+        // Decision 0009 rules 3 and 5: the shared step latches the reason and the task-clock stamp with the loss. The
+        // unit may still be attached (a failed read, not a removal), so it is closed: best effort.
+        (void)util::lose_link_if_fault_stale(status_cache_, link_, captured, "ToupTek thermal switch", kLogTag,
+                                             clock_.now(), [this] {
+                                                 {
+                                                     std::lock_guard<std::mutex> lock(mutex_);
+                                                     elements_.clear();
+                                                 }
+                                                 // The open is shared and reference counted, so a camera driver's own
+                                                 // open is untouched.
+                                                 if (const HToupcam handle = std::exchange(handle_, nullptr)) {
+                                                     sdk_.close_camera(handle);
+                                                 }
+                                             });
     }
 
     // Reads the live SDK value for an element. Caller holds io_mutex_ and has verified handle_ is
@@ -666,6 +670,8 @@ private:
     std::mutex transition_mutex_;
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
+    // Guarded by mutex_. Test seam (set_after_connected_check_hook_for_testing); empty in production.
+    std::function<void()> after_connected_check_hook_;
     mutable util::TtlStatusCache<Status> status_cache_;
     std::function<void()> write_gap_hook_;  // set by a test before any concurrent call; null in production
     std::function<void()> read_gap_hook_;   // set by a test before any concurrent call; null in production
@@ -691,6 +697,12 @@ void set_write_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> 
 
 void set_read_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
     dynamic_cast<ToupTekThermalSwitchDriver&>(driver).set_read_gap_hook_for_testing(std::move(hook));
+}
+
+void set_after_connected_check_hook_for_testing(SwitchDriver& driver, std::function<void()> hook) {
+    if (auto* sw = dynamic_cast<ToupTekThermalSwitchDriver*>(&driver)) {
+        sw->set_after_connected_check_hook_for_testing(std::move(hook));
+    }
 }
 
 std::vector<util::ThermalCameraCandidate> list_touptek_thermal_cameras(ToupTekSDK& sdk) {

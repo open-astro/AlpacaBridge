@@ -224,7 +224,8 @@ WeeWxCurrentValues to_values(const SensorSnapshot& snapshot) {
     };
 }
 
-SensorSnapshot parse_snapshot(std::string_view payload) {
+// `fetched` is the bridge's clock at the fetch: the stamp when the payload has no usable epoch, or one ahead of it.
+SensorSnapshot parse_snapshot(std::string_view payload, std::chrono::system_clock::time_point fetched) {
     SensorSnapshot snapshot;
     // Each key is a member of its own object (#3483): lcd_datasheet of the top-level object, current of lcd_datasheet.
     const auto top_block = object_body(payload, skip_space(payload, 0));
@@ -285,7 +286,6 @@ SensorSnapshot parse_snapshot(std::string_view payload) {
     if (!epoch.has_value()) {
         epoch = parse_epoch_seconds(*top_block, "generation_time");
     }
-    const auto fetched = std::chrono::system_clock::now();
     if (epoch.has_value() && epoch.value() <= std::chrono::duration<double>(fetched.time_since_epoch()).count()) {
         snapshot.timestamp =
             std::chrono::system_clock::time_point(std::chrono::seconds(static_cast<long long>(epoch.value())));
@@ -377,6 +377,8 @@ public:
         // dropped without the record; a connect must honor a newer pending
         // disconnect by staying down.
         if (!connected && record_disconnect_if_connect_in_flight(connected_.load())) {
+            std::lock_guard<std::mutex> lock(data_mutex_);
+            link_health_.reset();  // rule 5: a recorded Disconnect ends the kept fault text too
             return;
         }
         if (connected && consume_pending_disconnect(connected_.load())) {
@@ -562,6 +564,10 @@ public:
         poll_op_.set_spawn_for_testing(std::move(spawn));
     }
 
+    void set_connection_spawn(std::function<std::thread(std::function<void()>)> spawn) {
+        set_connection_spawn_for_testing(std::move(spawn));
+    }
+
 private:
     // NotConnected before a NotImplemented answer (ASCOM contract precedence).
     void require_connected() const {
@@ -648,7 +654,7 @@ private:
             throw AlpacaException("HTTP request returned status " + std::to_string(response.status),
                                   AlpacaError::DriverException);
         }
-        return parse_snapshot(response.body);
+        return parse_snapshot(response.body, std::chrono::system_clock::now());
     }
 
     // Decision 0006 rule 1: the poll is a slot body. set_connected() runs under
@@ -788,9 +794,19 @@ void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
     }
 }
 
+void set_connection_spawn_for_testing(ObservingConditionsDriver& driver,
+                                      std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<WeeWxObservingConditionsDriver&>(driver).set_connection_spawn(std::move(spawn));
+}
+
+std::chrono::system_clock::time_point parse_weewx_timestamp_for_testing(std::string_view payload,
+                                                                        std::chrono::system_clock::time_point fetched) {
+    return parse_snapshot(payload, fetched).timestamp;
+}
+
 std::optional<WeeWxCurrentValues> parse_weewx_current(std::string_view payload) {
     try {
-        SensorSnapshot snapshot = parse_snapshot(payload);
+        SensorSnapshot snapshot = parse_snapshot(payload, std::chrono::system_clock::now());
         return to_values(snapshot);
     } catch (const AlpacaException&) {
         return std::nullopt;

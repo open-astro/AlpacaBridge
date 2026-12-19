@@ -1585,6 +1585,8 @@ TEST_CASE("Astroasis Focuser Driver - a loss by silence is stamped when the boun
 // finds it does not run an exchange).
 // Falsified by: astroasis_focuser_driver.cpp probe() without state_.lose_link() in the entry check (the poll stays
 // parked on the clock and the transport is never released).
+// Falsified by: astroasis_focuser_driver.cpp served_frame() without ensure_connected(); probe() without its entry check
+// (a good exchange after the failed Move leaves the loss undeclared) or without the note in it (the stamp comes late).
 TEST_CASE("Astroasis Focuser Driver - a loss latched by a failed Move is stamped by the next poll",
           "[astroasis][focuser][snapshot][unit][link-lost]") {
     using alpacacore::vendor::astroasis::consume_link_lost_at_for_testing;
@@ -1593,15 +1595,25 @@ TEST_CASE("Astroasis Focuser Driver - a loss latched by a failed Move is stamped
     (void)rig.connect();
     REQUIRE(rig.driver().get_connected());
 
+    // Time passes after the poll's failure is logged: a stamp taken any later than the poll's first look shows.
+    alpacacore::test::CaseLogSink late(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message.starts_with("State poll failed")) rig.clock().advance(std::chrono::seconds(1));
+    });
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         state->removed = true;
     }
-    CHECK_THROWS_AS(rig.driver().move(2000), alpacacore::AlpacaException);    // the write fails and latches the loss
+    CHECK_THROWS_AS(rig.driver().move(2000), alpacacore::AlpacaException);  // the write fails and latches the loss
+    // The node answers again, and the latch still stands: no getter serves the frame, before any poll has seen it.
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->removed = false;
+    }
+    require_alpaca_error([&] { (void)rig.driver().get_position(); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(consume_link_lost_at_for_testing(rig.driver()).has_value());  // no poll has seen it yet
 
+    const auto lost_at = rig.clock().now() + kTick;
     rig.settle_tick(kTick);
-    const auto lost_at = rig.clock().now();
     REQUIRE_FALSE(rig.driver().get_connected());
     CHECK(rig.poll_ended());
     CHECK(closes(rig) == 1);

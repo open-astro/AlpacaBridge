@@ -13,6 +13,7 @@ set(PRIMALUCELAB_SOURCES
     primalucelab_rotator_driver.cpp
     primalucelab_ecco_protocol_wrapper.cpp
     primalucelab_ecco_driver.cpp
+    primalucelab_unit.cpp
     primalucelab_alto_link.cpp
     primalucelab_alto_driver.cpp
     primalucelab_giotto_link.cpp

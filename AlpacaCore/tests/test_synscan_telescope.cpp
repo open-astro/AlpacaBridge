@@ -13,7 +13,9 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/client_utc_warning.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 #include <alpacacore/version.h>
 #include <unistd.h>
@@ -45,6 +47,7 @@
 #include "fake_synscan_handset.h"
 #include "fake_task_clock.h"
 #include "hc_motion_rig.h"
+#include "late_reply_checks.h"
 #include "sidereal_time_check.h"
 
 using alpacacore::DeviceType;
@@ -1161,16 +1164,9 @@ TEST_CASE("SynScan Telescope Driver - a cancelled pulse whose stop fails logs th
     }
 }
 
-// Steps the fake clock until `pred` holds, so a pulse timer parked on it fires without a sleep. Each step waits for
-// the woken task to settle; the 10 s bound is real time (the handset's response timeouts run on it).
+// step_until(), so a pulse timer parked on the clock fires without a sleep.
 bool advance_until(alpacacore::test::FakeTaskClock& clock, const std::function<bool()>& pred) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!pred() && std::chrono::steady_clock::now() < deadline) {
-        clock.wait_for_waiters(1, std::chrono::milliseconds(100));
-        clock.advance(std::chrono::milliseconds(250));
-        clock.wait_for_woken_settled(std::chrono::seconds(2));
-    }
-    return pred();
+    return alpacacore::test::step_until(clock, pred);
 }
 
 // A failed `T` restore after an RA stop leaves the handset in an unknown tracking state (the stop itself ends
@@ -2443,4 +2439,475 @@ TEST_CASE("SynScan Telescope Driver - an Alt-Az Park whose landing read has no a
         std::chrono::milliseconds(100), std::chrono::seconds(60)));
     CHECK(message.find("Park: the mount did not report its altitude and azimuth") != std::string::npos);
     CHECK_FALSE(d.get_at_park());
+}
+
+// #3710: the checks and their scripted hand controller are in late_reply_checks.h, one set for both NexStar wrappers.
+using SynScanLateReplyRig = alpacacore::test::LateReplyRig<alpacacore::vendor::synscan::SynScanProtocolWrapper,
+                                                           alpacacore::vendor::synscan::ConnectionInfo,
+                                                           alpacacore::vendor::synscan::ConnectionType>;
+
+TEST_CASE("SynScan Link - a reply that comes after its timeout answers no later command",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_late_reply_is_skipped<SynScanLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("SynScan Link - a reply sent twice answers no later command", "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_repeated_reply_is_dropped<SynScanLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("SynScan Link - the stops after a reply timeout go out before the echo check",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_stops_go_before_the_echo<SynScanLateReplyRig>(GENERATE(false, true));
+}
+
+// On this handset the tracking command alone ends an RA guide pulse, so it waits no more than a stop does.
+TEST_CASE("SynScan Link - a tracking command after a reply timeout goes out before the echo check",
+          "[synscan][telescope][unit][fake]") {
+    SynScanLateReplyRig rig(GENERATE(false, true));
+    rig.answer_late('e');
+    CHECK_THROWS(rig.wrapper().get_ra_dec_raw(true));
+    rig.wrapper().set_tracking_mode(2);
+    CHECK(rig.take_commands() == "eT");
+    CHECK(rig.wrapper().get_tracking_mode() == 2);
+    CHECK(rig.take_commands() == "Kt");
+}
+
+TEST_CASE("SynScan Link - a hand controller that stays silent fails each command after one timeout",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_silence_fails_as_before<SynScanLateReplyRig>(GENERATE(false, true),
+                                                                         "Timeout waiting for SynScan response");
+}
+
+TEST_CASE("SynScan Link - an echo check that cannot be written fails its command and keeps the link",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_unsent_echo_keeps_the_link<SynScanLateReplyRig>("Failed to send command to mount");
+}
+
+TEST_CASE("SynScan Link - an echo check with no time left is a timeout", "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_spent_echo_time_is_a_timeout<SynScanLateReplyRig>(GENERATE(false, true),
+                                                                              "Timeout waiting for SynScan response");
+}
+
+// #3709: the motion a link loss ended is stopped by the next Connect even when the driver's own body, or the command
+// that met the loss, had dropped the motion state by then. Fourteen virtual seconds pass before the reconnect: every
+// body has ended and the 8 s start window is over.
+namespace {
+void check_relink_stops(HandsetRig& rig, int stops_before) {
+    auto& d = *rig.driver;
+    for (int i = 0; i < 56; ++i) {
+        rig.clock.advance(std::chrono::milliseconds(250));
+        REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    }
+    REQUIRE_FALSE(d.get_connected());
+    const int modes_before = rig.handset.command_count('T');
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    CHECK(d.get_connected());
+    CHECK(rig.handset.command_count('M') > stops_before);
+    CHECK(rig.handset.command_count('T') > modes_before);  // the RA stop ended tracking, so its mode goes back
+    CHECK_FALSE(d.get_slewing());
+}
+
+// A GOTO or Park that never ends, run past its 8 s start window.
+void start_endless(HandsetRig& rig, const std::function<void()>& start) {
+    rig.clock.set_track_task_starts(true);  // no step runs ahead of a body on its first exchanges
+    rig.handset.goto_never_ends.store(true);
+    start();
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; }));
+    for (int i = 0; i < 40; ++i) {
+        rig.clock.advance(std::chrono::milliseconds(250));
+        REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    }
+    REQUIRE(rig.driver->get_slewing());
+}
+}  // namespace
+
+TEST_CASE("SynScan Telescope Driver - a relink stops the motion whose own body ended over the lost link",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    rig.clock.set_track_task_starts(true);  // no step runs ahead of a body on its first exchanges
+    auto& d = *rig.driver;
+    d.set_tracking(true);  // a mode the driver knows, so the relink restores it
+    SECTION("a SlewToCoordinatesAsync that was waiting") { rig.drop_link_during_goto(); }
+    SECTION("a SlewToCoordinatesAsync whose GOTO met the loss") {
+        rig.server->hang_up_on("r");
+        d.slew_to_coordinates_async(2.0, 46.0);
+        REQUIRE(alpacacore::test::wait_until([&] { return !d.get_connected(); }));
+    }
+    SECTION("a Park that was waiting") {
+        start_endless(rig, [&] { d.park(); });
+        rig.server->reset_connections();
+    }
+    SECTION("a blocking SlewToCoordinates") {
+        rig.handset.goto_never_ends.store(true);
+        std::thread dropper([&] {
+            (void)alpacacore::test::wait_until([&] { return rig.handset.goto_count.load() == 1; });
+            rig.server->reset_connections();
+        });
+        int code = 0;
+        alpacacore::test::call_stepping(
+            rig.clock, [&] { code = alpacacore::test::error_code_of([&] { d.slew_to_coordinates(2.0, 46.0); }); });
+        dropper.join();
+        CHECK(code == alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("an AbortSlew that was verifying its stops") {
+        start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+        d.abort_slew();
+        rig.server->reset_connections();
+    }
+    SECTION("a MoveAxis whose time limit met the loss") {
+        d.move_axis(1, 1.0);
+        rig.server->reset_connections();
+        for (int i = 0; i < 260; ++i) {
+            rig.clock.advance(std::chrono::milliseconds(250));
+            REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        }
+    }
+    check_relink_stops(rig, rig.handset.command_count('M'));
+}
+
+TEST_CASE("SynScan Telescope Driver - a relink stops the motion that a command over the lost link was to end",
+          "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    const auto fails = [&](const std::function<void()>& command) {
+        rig.server->reset_connections();
+        CHECK(alpacacore::test::error_code_of(command) != 0);
+    };
+    SECTION("AbortSlew of a GOTO") {
+        start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+        fails([&] { d.abort_slew(); });
+    }
+    SECTION("Unpark during a Park") {
+        start_endless(rig, [&] { d.park(); });
+        fails([&] { d.unpark(); });
+    }
+    SECTION("a Dec MoveAxis stop") {
+        d.move_axis(1, 1.0);
+        fails([&] { d.move_axis(1, 0.0); });
+    }
+    SECTION("an RA MoveAxis that replaces a GOTO") {
+        start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+        fails([&] { d.move_axis(0, 1.0); });
+    }
+    check_relink_stops(rig, rig.handset.command_count('M'));
+}
+
+TEST_CASE("SynScan Telescope Driver - a relink with no motion under way sends no stop", "[synscan][telescope][unit]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.move_axis(1, 1.0);
+    d.move_axis(1, 0.0);
+    const int stops = rig.handset.command_count('M');
+    rig.server->reset_connections();
+    CHECK(alpacacore::test::error_code_of([&] { d.set_tracking(false); }) != 0);
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    CHECK(d.get_connected());
+    CHECK(rig.handset.command_count('M') == stops);
+}
+
+// #3739: a pulse guide, and a Park or AbortSlew whose stops the silent handset never answered, owe the mount a stop
+// once the link is lost, as a GOTO does (#3709).
+namespace {
+namespace ss = alpacacore::vendor::synscan;
+
+// The first command the reconnect sent after `from` that is not an echo check is the stop.
+void check_stops_lead(HandsetRig& rig, std::size_t from) {
+    const auto commands = rig.handset.command_snapshot();
+    REQUIRE(commands.size() > from);
+    const auto first = std::find_if(commands.begin() + static_cast<std::ptrdiff_t>(from), commands.end(),
+                                    [](const std::string& c) { return c.empty() || c[0] != 'K'; });
+    REQUIRE(first != commands.end());
+    CHECK(*first == "M");
+}
+
+// Steps the task clock until `done` holds; every woken body parks again or ends between steps.
+void step_until(HandsetRig& rig, const std::function<bool()>& done,
+                std::chrono::milliseconds step = std::chrono::milliseconds(250)) {
+    // 5 s: a silent handset's stops time out in real time, one after another.
+    REQUIRE(alpacacore::test::step_until(rig.clock, done,
+                                         {.step = step, .limit = step * 400, .rendezvous = std::chrono::seconds(5)}));
+}
+
+// The handset stays silent until the poll's latched fault outlives the staleness bound: the link is lost.
+void lose_by_silence(HandsetRig& rig) {
+    auto& d = *rig.driver;
+    rig.handset.silent.store(true);
+    for (int i = 0; i < 3; ++i) ss::poll_status_now_for_testing(d);
+    rig.clock.advance(alpacacore::util::kLinkStalenessBound + std::chrono::seconds(1));
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    ss::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    rig.handset.silent.store(false);
+}
+
+// A Park, or an AbortSlew of a GOTO, whose stops the silent handset never confirms: the stops go out blind, the reads
+// that verify them time out, and the driver drops the motion state and keeps "the mount may still be moving".
+void fail_stops_by_silence(HandsetRig& rig, bool park) {
+    auto& d = *rig.driver;
+    SynScanLogLines log;
+    start_endless(rig, [&] {
+        if (park) {
+            d.park();
+        } else {
+            d.slew_to_coordinates_async(2.0, 46.0);
+        }
+    });
+    ss::set_status_poll_paused_for_testing(d, true);
+    rig.handset.silent.store(true);
+    if (park) {
+        step_until(rig, [&] { return log.count("stop after park failure failed") > 0; });
+    } else {
+        // Its tracking restore is not answered either, so AbortSlew throws that; the verify runs on.
+        alpacacore::test::call_stepping(rig.clock,
+                                        [&] { CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) != 0); });
+        step_until(rig, [&] { return log.count("AbortSlew: the stop was not verified") > 0; });
+    }
+}
+
+// Polls the handset twice, a poll period apart: what the stop check needs to tell that the mount is stopped.
+void poll_twice(HandsetRig& rig, const std::function<void()>& between = {}) {
+    ss::poll_status_now_for_testing(*rig.driver);
+    if (between) between();
+    rig.clock.advance(std::chrono::seconds(1));
+    REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    ss::poll_status_now_for_testing(*rig.driver);
+}
+
+// Cuts the link and reconnects: the Connect sends the stops first exactly when one is owed.
+void check_stop_owed_after_loss(HandsetRig& rig, bool owed) {
+    auto& d = *rig.driver;
+    rig.server->reset_connections();
+    ss::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    const int stops = rig.handset.command_count('M');
+    const auto from = rig.handset.command_snapshot().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    CHECK((rig.handset.command_count('M') > stops) == owed);
+    if (owed) check_stops_lead(rig, from);
+}
+
+bool is_stop(const std::string& c) { return !c.empty() && (c[0] == 'M' || c[0] == 'P'); }
+
+// The other stops after a motion fault (#3739): each fails to send, so it is never verified. The poll is paused, so
+// no answer clears the record before the loss; a superseded or ended body is stepped out after the fault is gone.
+void fail_stop_by_send_fault(HandsetRig& rig, const std::string& site) {
+    rig.clock.set_track_task_starts(true);  // no step runs ahead of a body on its first exchanges
+    auto& d = *rig.driver;
+    SynScanLogLines log;
+    if (site == "Unpark") {
+        start_endless(rig, [&] { d.park(); });
+    } else if (site == "a GOTO past its deadline" || site == "a refused slew start" ||
+               site == "an AbortSlew whose stop check did not start") {
+        start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+    }
+    ss::set_status_poll_paused_for_testing(d, true);
+    {
+        const SendFault fault(
+            [&](const std::string& c) { return site != "an AbortSlew whose stop check did not start" && is_stop(c); });
+        if (site == "Unpark") {
+            CHECK(alpacacore::test::error_code_of([&] { d.unpark(); }) == alpacacore::AlpacaError::DriverException);
+        } else if (site == "AbortSlew send") {
+            CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
+        } else if (site == "an AbortSlew whose stop check did not start") {
+            // The stops go out (only the verify's spawn is refused), so the fault picks nothing here.
+            ss::set_slew_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            });
+            CHECK_THROWS(d.abort_slew());
+            ss::set_slew_spawn_for_testing(d, {});
+        } else if (site == "an unstarted GOTO") {
+            rig.handset.no_motion.store(true);
+            d.slew_to_coordinates_async(2.0, 46.0);
+            step_until(rig, [&] { return log.count("GOTO not confirmed") > 0; });
+        } else if (site == "a GOTO past its deadline") {
+            step_until(rig, [&] { return log.count("stop after slew timeout failed") > 0; }, std::chrono::seconds(1));
+        } else {
+            ss::set_slew_spawn_for_testing(d, [](std::function<void()>) -> std::thread {
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            });
+            alpacacore::test::call_stepping(rig.clock, [&] {
+                CHECK(alpacacore::test::error_code_of([&] { d.slew_to_coordinates_async(6.5, 25.0); }) != 0);
+            });
+            ss::set_slew_spawn_for_testing(d, {});
+            CHECK(log.count("stop after refused slew start failed") > 0);
+        }
+    }
+    for (int i = 0; i < 8; ++i) {
+        rig.clock.advance(std::chrono::milliseconds(250));
+        REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    }
+}
+}  // namespace
+
+TEST_CASE("SynScan Link - a pulse guide running when the link is lost is stopped by the next Connect",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);                  // a mode the driver knows, so the relink restores it
+    const int direction = GENERATE(3, 0);  // West: RA; North: Dec
+    const bool disconnect_first = GENERATE(false, true);
+    INFO("direction " << direction << (disconnect_first ? ", Disconnect first" : ""));
+    d.pulse_guide(direction, 5000);  // its stop body waits out the pulse on the task clock
+    REQUIRE(d.get_is_pulse_guiding());
+    rig.server->reset_connections();
+    ss::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    if (disconnect_first) d.set_connected(false);
+    const int stops = rig.handset.command_count('M');
+    const int modes = rig.handset.command_count('T');
+    const auto from = rig.handset.command_snapshot().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    CHECK(rig.handset.command_count('M') > stops);
+    CHECK(rig.handset.command_count('T') > modes);  // the RA stop ends tracking, so its mode goes back
+    check_stops_lead(rig, from);
+}
+
+TEST_CASE("SynScan Link - a stop after a motion fault that was never confirmed is stopped once the link is lost",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    const std::string site =
+        GENERATE(as<std::string>{}, "Park", "AbortSlew verify", "Unpark", "AbortSlew send", "an unstarted GOTO",
+                 "a GOTO past its deadline", "a refused slew start", "an AbortSlew whose stop check did not start");
+    INFO(site);
+    if (site == "Park" || site == "AbortSlew verify") {
+        fail_stops_by_silence(rig, site == "Park");
+    } else {
+        fail_stop_by_send_fault(rig, site);
+    }
+    lose_by_silence(rig);
+    const int stops = rig.handset.command_count('M');
+    const auto from = rig.handset.command_snapshot().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    CHECK(rig.handset.command_count('M') > stops);
+    check_stops_lead(rig, from);
+}
+
+// #3739, #3769: the handset answered again before the staleness bound and its polls read the mount stopped, so the
+// failed stops alone owe nothing: a later loss with nothing moving sends no stop.
+TEST_CASE("SynScan Link - a silence that ends before the staleness bound leaves no stop owed",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    const bool park = GENERATE(true, false);
+    INFO((park ? "Park" : "AbortSlew"));
+    fail_stops_by_silence(rig, park);
+    rig.handset.silent.store(false);
+    rig.handset.goto_seen.store(false);  // the stops did end the GOTO; only the replies were lost
+    poll_twice(rig);                     // the handset answers again
+    REQUIRE(d.get_connected());
+    check_stop_owed_after_loss(rig, false);
+}
+
+// #3769: the stop check failed while the handset kept answering and reporting motion. Polls that still show motion, or
+// that cannot tell yet, leave the stop owed: an answer alone does not prove that the mount stopped.
+TEST_CASE("SynScan Link - answered polls that do not show the mount stopped leave the stop owed",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    const bool abort = GENERATE(true, false);
+    const std::string polls = GENERATE(as<std::string>{}, "a GOTO in progress", "a changing position", "one reading");
+    INFO((abort ? "AbortSlew" : "a GOTO past its deadline") << ", " << polls);
+    {
+        SynScanLogLines log;
+        start_endless(rig, [&] { d.slew_to_coordinates_async(2.0, 46.0); });
+        ss::set_status_poll_paused_for_testing(d, true);
+        rig.handset.ignore_cancels.store(100);
+        if (abort) alpacacore::test::call_stepping(rig.clock, [&] { d.abort_slew(); });
+        step_until(
+            rig,
+            [&] {
+                return log.count(abort ? "AbortSlew: the stop was not verified" : "stop after slew timeout failed") > 0;
+            },
+            std::chrono::milliseconds(abort ? 250 : 1000));
+        rig.handset.ignore_cancels.store(0);
+    }
+    if (polls != "a GOTO in progress") rig.handset.goto_seen.store(false);  // L reads 0, as during a MoveAxis
+    if (polls == "one reading") {
+        ss::poll_status_now_for_testing(d);
+    } else {
+        poll_twice(rig, [&] {
+            if (polls == "a changing position") rig.handset.set_position("22AB0500,20000500#");
+        });
+    }
+    REQUIRE(d.get_connected());
+    check_stop_owed_after_loss(rig, true);
+}
+
+// #3769: a poll that sampled the mount before a stop failed says nothing about that stop. Its position must not count
+// as the first of the two that show the mount stopped.
+TEST_CASE("SynScan Link - a poll in flight when a stop fails does not count towards clearing it",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    ss::set_status_poll_paused_for_testing(d, true);
+    ss::set_status_poll_after_sample_hook_for_testing(d, [&] {
+        const SendFault fault(is_stop);
+        CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
+    });
+    const bool another = GENERATE(false, true);
+    INFO((another ? "a second poll after the failure" : "one poll after the failure"));
+    poll_twice(rig, [&] { ss::set_status_poll_after_sample_hook_for_testing(d, {}); });
+    if (another) {
+        rig.clock.advance(std::chrono::seconds(1));
+        REQUIRE(rig.clock.wait_for_woken_settled(std::chrono::seconds(5)));
+        ss::poll_status_now_for_testing(d);
+    }
+    check_stop_owed_after_loss(rig, !another);
+}
+
+// #3739: what ends the stop owed after a motion fault. The fault is an AbortSlew of an idle mount whose stop failed to
+// send; the poll stays paused, so no answered poll clears the record first. A verified AbortSlew and a new session
+// clear it; an AbortSlew with nothing moving sends its stops unverified and leaves it owed.
+TEST_CASE("SynScan Link - only a verified stop or a new session clears the stop owed after a motion fault",
+          "[synscan][telescope][unit][link-lost][goto-safety]") {
+    HandsetRig rig;
+    auto& d = *rig.driver;
+    d.set_tracking(true);
+    const std::string then = GENERATE(as<std::string>{}, "a verified AbortSlew", "a Disconnect and Connect",
+                                      "an AbortSlew with nothing moving");
+    INFO(then);
+    ss::set_status_poll_paused_for_testing(d, true);
+    {
+        const SendFault fault(is_stop);
+        CHECK(alpacacore::test::error_code_of([&] { d.abort_slew(); }) == alpacacore::AlpacaError::DriverException);
+    }
+    if (then == "a verified AbortSlew") {
+        d.move_axis(0, 1.0);
+        alpacacore::test::call_stepping(rig.clock, [&] { d.abort_slew(); });
+        step_until(rig, [&] { return !d.get_slewing(); });
+    } else if (then == "a Disconnect and Connect") {
+        d.set_connected(false);
+        // The Connect's seed probe gets no position, so it publishes an empty frame and clears nothing: the session
+        // reset alone ends the record.
+        rig.handset.goto_seen.store(true);
+        rig.handset.silent_position.store(true);
+        alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+        REQUIRE(d.get_connected());
+        ss::set_status_poll_paused_for_testing(d, true);
+        rig.handset.silent_position.store(false);
+    } else {
+        d.abort_slew();
+    }
+    rig.server->reset_connections();
+    ss::poll_status_now_for_testing(d);
+    REQUIRE_FALSE(d.get_connected());
+    const int stops = rig.handset.command_count('M');
+    const auto from = rig.handset.command_snapshot().size();
+    alpacacore::test::call_stepping(rig.clock, [&] { d.set_connected(true); });
+    REQUIRE(d.get_connected());
+    if (then == "an AbortSlew with nothing moving") {
+        CHECK(rig.handset.command_count('M') > stops);
+        check_stops_lead(rig, from);
+    } else {
+        CHECK(rig.handset.command_count('M') == stops);
+    }
 }

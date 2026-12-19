@@ -552,6 +552,7 @@ TEST_CASE("PrimaLuceLab - a unit that stops answering faults, then loses the lin
     require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(focuser->get_connected());
     CHECK_FALSE(rotator->get_connected());
+    CHECK(focuser->get_link_fault().rfind("PrimaLuceLab focuser gave no good status reply for 30 s (", 0) == 0);
     CHECK(focuser->get_link_fault() == rotator->get_link_fault());
 
     fake.set_silent(false);
@@ -873,7 +874,7 @@ TEST_CASE("PrimaLuceLab scan - finds units by by-id name and raw node, counts a 
     const char* bridge = "CP2102N USB to UART Bridge Controller";
     tree.add_linked_port("ttyUSB4", by_id_unit.slave_path(), "10c4", cp210x, bridge,
                          "usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_A1-if00-port0");
-    tree.add_linked_port("ttyUSB1", raw_unit.slave_path(), "10c4", cp210x, bridge);
+    tree.add_linked_port("ttyUSB12", raw_unit.slave_path(), "10c4", cp210x, bridge);
     tree.add_linked_port("ttyUSB2", foreign.slave_path(), "10c4", cp210x, bridge);
     tree.add_linked_port("ttyUSB3", session.slave_path(), "10c4", cp210x, bridge);
     tree.add_linked_port("ttyUSB5", held.slave_path(), "10c4", cp210x, bridge);

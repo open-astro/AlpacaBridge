@@ -86,6 +86,17 @@ std::unique_ptr<ObservingConditionsDriver> create_weewx_observingconditions(int 
 void set_poll_spawn_for_testing(ObservingConditionsDriver& driver,
                                 std::function<std::thread(std::function<void()>)> spawn);
 
+/// Test seam: the thread the connection task runs on (AsyncConnectable::set_connection_spawn_for_testing). A spawn
+/// that holds the task before it runs lets a case queue a Disconnect against a Connect still in flight. Set it before
+/// the first connect or disconnect. `driver` must come from the factories above (std::bad_cast otherwise).
+void set_connection_spawn_for_testing(ObservingConditionsDriver& driver,
+                                      std::function<std::thread(std::function<void()>)> spawn);
+
+/// Test seam (#3025): the observation time the driver stamps a reading of `payload` with, when the bridge's clock
+/// reads `fetched` at the fetch. Throws AlpacaException as a Connect does when the payload has no current block.
+std::chrono::system_clock::time_point parse_weewx_timestamp_for_testing(std::string_view payload,
+                                                                        std::chrono::system_clock::time_point fetched);
+
 /// Test seam: reads and clears the loss stamp (decision 0009 rule 3); nullopt when no loss was stamped. `driver` must
 /// come from the factories above (anything else throws std::bad_cast).
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(ObservingConditionsDriver& driver);

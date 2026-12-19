@@ -2097,6 +2097,39 @@ TEST_CASE("SynScan GOTO landing - a residual beyond a timed move's reach gets on
     driver->set_connected(false);
 }
 
+// Cancel at the first wire turn after the initial GOTO. The claim is gone and the handset says idle, so only
+// the start hold can keep a pulse out and prevent the RA stop from sampling tracking during the transition.
+TEST_CASE("SynScan hold window - a cancelled refinement still guards the axes until the stop",
+          "[synscan][telescope][goto-landing][hold-window]") {
+    namespace sc = alpacacore::vendor::synscan;
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts.store(1300);  // outside the timed move's reach
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    sc::set_status_poll_paused_for_testing(*driver, true);
+    sc::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (st->goto_count.load() == 1) sc::cancel_motion_for_testing(*driver);
+    });
+    alpacacore::test::require_alpaca_error(
+        [&] { run_virtual_on_own_thread(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }); },
+        alpacacore::AlpacaError::InvalidOperation);
+    sc::set_wire_turn_wait_hook_for_testing(*driver, {});
+    REQUIRE(st->goto_count.load() == 1);
+    sc::poll_status_now_for_testing(*driver);
+    CHECK(driver->get_slewing());
+    const int reads = st->status_reads.load();
+    alpacacore::test::require_alpaca_error([&] { driver->pulse_guide(0, 100); },
+                                           alpacacore::AlpacaError::InvalidOperation);
+    driver->move_axis(0, 0.0);
+    CHECK(st->status_reads.load() == reads);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
 // Decision 0022 rule 3 (#3330): the first GOTO lands on the handset's stopped status, about 0.3 s in, and the
 // refinement still runs: its re-GOTO goes out before the 8 s Slewing hold of the first GOTO would have ended.
 TEST_CASE("SynScan GOTO landing - an early landing still sends its refinement re-GOTO before the 8 s hold ends",
@@ -4210,15 +4243,13 @@ struct BlockingLandingRig {
         REQUIRE(alpacacore::test::wait_until([&] { return slewer_id.load() != std::thread::id{}; },
                                              std::chrono::seconds(5)));
     }
-    // Steps the clock, only while the slew sleeps on it, until `pred` holds (or 60 s of real time pass).
+    // step_until() on the slew's thread; also ends when the slew returns.
     bool run_until(const std::function<bool()>& pred) {
-        const auto deadline = Clock::now() + kRealLimit;
-        while (!pred() && !done.load() && Clock::now() < deadline) {
-            if (clock.wait_for_waiter_thread(slewer_id.load(), std::chrono::milliseconds(20))) {
-                clock.advance(kVirtualStep);
-                clock.wait_for_woken_settled(std::chrono::milliseconds(100));
-            }
-        }
+        (void)alpacacore::test::step_until(clock, [&] { return pred() || done.load(); },
+                                           {.step = kVirtualStep,
+                                            .limit = std::chrono::minutes(30),
+                                            .rendezvous = kRealLimit,
+                                            .on_thread = slewer_id.load()});
         return pred();
     }
 };
@@ -4281,4 +4312,53 @@ TEST_CASE("SynScan GOTO landing - a blocking slew overtaken during its final pos
     held.release();
     REQUIRE(alpacacore::test::wait_until([&] { return rig.done.load(); }, std::chrono::seconds(5)));
     CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra_before));
+}
+
+TEST_CASE("SynScan GOTO landing - a correction drops a poll held across the previous nudge",
+          "[synscan][telescope][goto-landing][landing]") {
+    namespace sc = alpacacore::vendor::synscan;
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts = 0;
+    st->dec_offset_script[0] = 150;  // 11.6 arcsec, inside a timed Dec correction's reach
+    st->dec_scripted = true;
+    st->ignore_nudges = true;  // force a second correction
+    alpacacore::test::FakeMountServer server(responder(st));
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    sc::set_status_poll_paused_for_testing(*driver, true);
+
+    alpacacore::test::Latch sampled;
+    std::thread tick;
+    ScopedJoin join{tick, [&] { sampled.release(); }};
+    bool held = false;
+    std::optional<double> before, after;
+    sc::set_status_poll_after_sample_hook_for_testing(*driver, [&] { sampled.block(); });
+    sc::set_wire_turn_wait_hook_for_testing(*driver, [&] {
+        if (!st->goto_count.load()) return;
+        if (!before) {
+            before = driver->get_declination();
+            // The first correction has taken its turn. Give just this poll a distinguishable Dec.
+            st->dec_raw.fetch_add(100);
+            tick = std::thread([&] { sc::poll_status_now_for_testing(*driver); });
+            held = sampled.wait_entered();
+            st->dec_raw.fetch_sub(100);
+        } else if (tick.joinable()) {
+            // The second hunt outwaited its bound. Its correction must fence out the earlier poll.
+            sampled.release();
+            tick.join();
+            after = driver->get_declination();
+        }
+    });
+    run_virtual_on_own_thread(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); });
+    sc::set_wire_turn_wait_hook_for_testing(*driver, nullptr);
+    sc::set_status_poll_after_sample_hook_for_testing(*driver, nullptr);
+    REQUIRE(held);
+    REQUIRE(st->nudge_starts.load() >= 2);
+    REQUIRE(after.has_value());
+    CHECK(*after == *before);
+    driver->set_connected(false);
 }

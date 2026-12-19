@@ -97,6 +97,9 @@
 #include <alpacacore/vendor/jackery/jackery_safetymonitor_driver.h>
 #include <alpacacore/vendor/jackery/jackery_switch_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+#include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
 #include <alpacacore/vendor/remotealpaca/remotealpaca_covercalibrator_driver.h>
@@ -539,6 +542,23 @@ inline ContractEntry contract_entry_jackery_switch() {
         "JackerySwitchDriver kGauges: MaxSwitch is the 6-gauge table and answers disconnected; CanWrite and CanAsync "
         "check the connection first; every gauge is read-only, so id 0 stands in for the writable id (the sweep's "
         "write probes need only NotConnected while disconnected)");
+}
+#endif
+
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+// The conditions safety monitor (issue #3631) measures nothing: it reads other ObservingConditions devices of the
+// same bridge. Disconnected it touches none of them, so the sweep needs no source registered.
+inline ContractEntry contract_entry_conditions_safetymonitor() {
+    auto e = make_entry(
+        "conditions_safetymonitor", "conditions", "safetymonitor", DeviceType::SafetyMonitor,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            vendor::conditions::ConditionsSafetyConfig cfg;
+            cfg.weather_device = 0;
+            return vendor::conditions::create_conditions_safetymonitor(n, cfg);
+        },
+        kSrcAgents);
+    e.actions = {"status"};  // conditions_safetymonitor_driver.cpp get_supported_actions()
+    return e;
 }
 #endif
 
@@ -1218,6 +1238,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #else
 #define CS_JACKERY(X)
 #endif
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+#define CS_CONDITIONS(X) X(conditions_safetymonitor)
+#else
+#define CS_CONDITIONS(X)
+#endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 #define CS_PLAYERONE(X) X(playerone_camera) X(playerone_filterwheel) X(playerone_switch) X(ioptron_camera)
 #else
@@ -1353,6 +1378,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_IOPTRON(X) \
     CS_IOPTRON_POWERBOX(X) \
     CS_JACKERY(X) \
+    CS_CONDITIONS(X) \
     CS_PLAYERONE(X) \
     CS_SYNSCAN(X) \
     CS_SKYWATCHER(X) \

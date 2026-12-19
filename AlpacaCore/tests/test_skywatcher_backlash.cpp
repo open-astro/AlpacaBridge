@@ -140,31 +140,8 @@ using alpacacore::test::wait_until;
 
 double counts_deg(uint32_t counts, const FakeMountProfile& profile) { return counts * 360.0 / profile.cpr; }
 
-// For a driver on the fake's own clock (open-astro#1221): steps virtual time
-// 250 ms at a time until pred() holds, each step once the driver's task (a
-// slew body or a pulse) and its status poll are both parked on the clock, so
-// the landing settle, the hold for the sky, the post-slew rate check and a
-// pulse's hold all pass in virtual time. False when `limit` of clock time
-// passes first, or when no task parks within 2 s of real time and pred() has
-// not turned true meanwhile.
-bool step_until(FakeTaskClock& clock, const std::function<bool()>& pred,
-                std::chrono::seconds limit = std::chrono::seconds(60)) {
-    constexpr std::size_t kParked = 2;
-    constexpr std::chrono::milliseconds kStep{250};
-    constexpr std::chrono::milliseconds kRendezvous{2000};
-    for (std::chrono::milliseconds t{0}; t < limit; t += kStep) {
-        // A parked task, or pred() turning true while the woken one reacts.
-        const auto give_up = std::chrono::steady_clock::now() + kRendezvous;
-        while (!clock.wait_for_waiters(kParked, std::chrono::milliseconds(20))) {
-            if (pred()) return true;
-            if (std::chrono::steady_clock::now() >= give_up) return pred();
-        }
-        if (pred()) return true;
-        clock.advance(kStep);
-        if (!clock.wait_for_woken_settled(kRendezvous)) return pred();
-    }
-    return pred();
-}
+// Stepping a driver on the fake's own clock: skywatcher_fake_clock.h (#3274).
+using alpacacore::test::step_until;
 
 // A sky goto with the driver on the fake's own clock, stepped until Slewing
 // clears.
@@ -204,15 +181,16 @@ struct HomeRun {
 };
 
 // One fresh mount and driver: the axes jumped to `start_deg`, then FindHome
-// (no index sensors on this profile: a goto to the count origin).
+// (no index sensors on this profile: a goto to the count origin). The driver
+// is on the fake's clock and stepped until Slewing clears (#3274).
 HomeRun home_run(const FakeMountProfile& profile, const sw::BacklashSettings& backlash, Site site,
                  const double (&start_deg)[2]) {
-    Rig rig(backlash, profile, site);
+    Rig rig(backlash, profile, site, /*shared_clock=*/true);
     rig.mount.jump_axis_degrees(1, start_deg[0]);
     rig.mount.jump_axis_degrees(2, start_deg[1]);
     rig.mount.clear_motion_log();
     rig.driver->find_home();
-    pump_until_landed(rig.clock, *rig.driver, rig.mount);
+    REQUIRE(step_until(rig.clock, [&] { return !rig.driver->get_slewing(); }));
     HomeRun r;
     for (int axis = 1; axis <= 2; ++axis) {
         r.frames[axis - 1] = axis_frames(rig.mount.motion_log(), axis);
@@ -418,9 +396,9 @@ TEST_CASE("SkyWatcher backlash - without a site the RA axis is not compensated (
         FakeTaskClock clock;
         FakeSkyWatcherMount mount(profile, clock);
         REQUIRE(mount.ok());
+        // On the fake's clock, stepped until Slewing clears (#3274).
         auto driver = sw::create_skywatcher_telescope(0, endpoint(mount), std::nullopt, std::nullopt, std::nullopt, {},
-                                                      {}, alpacacore::util::default_task_clock(),
-                                                      sw::DecAxisSenseSetting::Auto, backlash);
+                                                      {}, clock, sw::DecAxisSenseSetting::Auto, backlash);
         driver->set_connected(true);
         // Both axes start at +4 degrees: the goto home moves against the north
         // approach side (counts up) that an unset latitude would pick for RA.
@@ -428,7 +406,7 @@ TEST_CASE("SkyWatcher backlash - without a site the RA axis is not compensated (
         mount.jump_axis_degrees(2, 4.0);
         mount.clear_motion_log();
         driver->find_home();
-        pump_until_landed(clock, *driver, mount);
+        REQUIRE(step_until(clock, [&] { return !driver->get_slewing(); }));
         HomeRun r;
         for (int axis = 1; axis <= 2; ++axis) {
             r.frames[axis - 1] = axis_frames(mount.motion_log(), axis);
@@ -595,7 +573,8 @@ TEST_CASE("SkyWatcher backlash - Dec landings after guide pulses stay within one
             const double before = mount.axis_degrees(2);
             const double shaft_before = mount.shaft_degrees(2);
             driver->pulse_guide(direction, 1500);
-            REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(10)));
+            REQUIRE(step_until(clock, [&] { return !driver->get_is_pulse_guiding(); },
+                               {.limit = std::chrono::seconds(10)}));
             *pulse_moved_shaft = std::max(*pulse_moved_shaft, std::abs(mount.shaft_degrees(2) - shaft_before));
             return mount.axis_degrees(2) - before;
         };

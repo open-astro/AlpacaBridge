@@ -44,6 +44,9 @@ std::unique_ptr<TelescopeDriver> create_onstep_telescope_deferred(
     std::optional<double> site_latitude_deg = std::nullopt, std::optional<double> site_longitude_deg = std::nullopt,
     std::optional<double> site_elevation_m = std::nullopt, std::optional<bool> sync_time_on_connect = std::nullopt);
 
+/// Replace the resolver's whole scan. Install and clear only while no connect is running.
+void set_onstep_scan_for_testing(std::function<std::vector<OnStepPortInfo>()> scan);
+
 /// The serial scan behind create_onstep_telescope_auto(); throws when nothing answers.
 ConnectionInfo resolve_onstep_serial_auto(int mount_index);
 

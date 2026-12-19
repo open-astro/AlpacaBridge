@@ -321,6 +321,7 @@ std::vector<Probe> invalid_value_probes(AlpacaDriver& d, DeviceType type) {
         case DeviceType::Switch: {
             auto& s = dynamic_cast<alpacacore::SwitchDriver&>(d);
             p.push_back({"get_switch_name(-1)", [&] { (void)s.get_switch_name(-1); }});
+            p.push_back({"cancel_async(-1)", [&] { s.cancel_async(-1); }});
             break;
         }
         case DeviceType::FilterWheel: {
@@ -1052,6 +1053,7 @@ std::vector<Probe> not_implemented_probes(AlpacaDriver& d, const ContractEntry& 
                 p.push_back({"set_async" + at, [&s, id] { s.set_async(id, false); }});
                 p.push_back({"set_switch_value" + at, [&s, id] { s.set_switch_value(id, 0.0); }});
                 p.push_back({"set_async_value" + at, [&s, id] { s.set_async_value(id, 0.0); }});
+                p.push_back({"cancel_async" + at, [&s, id] { s.cancel_async(id); }});
             }
             break;
         }
@@ -1532,6 +1534,9 @@ Hosted connected_host(const Tier2Host& h) { return connected(h.connectable(false
 // Case 1. Connect returns at once; Connecting reads true, then false; Connected reads true only
 // after. A connect that fails leaves Connected false and keeps the driver's reason.
 [[maybe_unused]] void case_t2_connecting(const Tier2Host& h) {
+    // The first connected case of a host in declaration order: a connect that never returns (a driver loop that never
+    // ends, #3274) fails here in 120 s instead of hanging the run. A passing host ends in about a second.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     INFO(h.id << " over " << h.fake_header);
     {
         Hosted hosted = h.connectable(h.can_hold_connect);
@@ -1589,6 +1594,9 @@ Hosted connected_host(const Tier2Host& h) { return connected(h.connectable(false
 // their disconnect() joined the connect thread and tore down before returning, so it blocked for the rest of the hold
 // and Connecting already read false on return.
 [[maybe_unused]] void case_t2_disconnect_during_connect(const Tier2Host& h) {
+    // A driver worker that never ends (a stream loop that never sees its stop, #3149) leaves the Disconnect's join
+    // blocked: the case fails in 120 s instead of hanging the run. A passing host ends in seconds.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     INFO(h.id << " over " << h.fake_header);
     if (!h.can_hold_connect) {
         INFO(h.id << " cannot hold a connect open: "
@@ -1642,6 +1650,9 @@ Hosted connected_host(const Tier2Host& h) { return connected(h.connectable(false
 
 // Case 3. The out-of-range inputs tier 1 probes while disconnected are still InvalidValue when connected.
 [[maybe_unused]] void case_t2_invalid_value_connected(const Tier2Host& h) {
+    // A probe a driver accepts can start a motion that never returns (an out-of-range axis indexing past a driver's
+    // per-axis state, #3274): the case fails in 120 s instead of hanging the run. A passing host ends in seconds.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
     Hosted hosted = connected_host(h);
     // Registered only over hosts whose type has probes (kinds TEL, PRB and CAM below); a type without a static
     // out-of-range input states why through invalid_probe_reason_for() in contract_sweep.h, checked by the guard.
@@ -2586,11 +2597,19 @@ Tier2Host tier2_host_onstep_telescope() {
     return mount_server_host_on_clock<onstep_telescope_over>("onstep_telescope", "onstep", idle_onstep);
 }
 
+// What a garbled OnStepX fake answers to every command: '#'-terminated, so the read ends at once, and no reply any
+// focuser, rotator or feature read parses, so every poll fails. A silent fake costs each poll the wrapper's 1 s ack
+// timeout (kSetAckTimeoutMs, no test seam) where a garbled one fails it at once (#3274); both leave the socket open,
+// and the drivers' poll latch and link-loss rule count either failure the same (util::PolledState).
+constexpr const char* kOnStepGarbledReply = "?#";
+
 // An OnStepX with focuser 1 (OnStepX Focuser.command.cpp, af1d26bf; the controller of test_onstep_focuser.cpp, cut
 // down): 0..50000 steps from a minimum of 100, at rest at 1100. `moving` makes :F1T# report a move that never ends
-// once :F1s is accepted (tier 3). `silent` answers nothing (the tier-3 fault and the snapshot rig's held frame).
+// once :F1s is accepted (tier 3). `silent` answers nothing (the snapshot rig's held frame); `garbled` answers
+// kOnStepGarbledReply (the tier-3 fault and the snapshot rig's lost link).
 struct OnStepFocuserFake {
     std::shared_ptr<std::atomic<bool>> silent = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<bool>> garbled = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> moving = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> endless = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<alpacacore::test::FakeMountServer> server;
@@ -2598,8 +2617,10 @@ struct OnStepFocuserFake {
 
 alpacacore::test::FakeMountServer::Responder onstep_focuser_responder(const OnStepFocuserFake& fake, bool hold) {
     auto first = std::make_shared<std::atomic<bool>>(hold);
-    return [first, silent = fake.silent, moving = fake.moving, endless = fake.endless](const std::string& c) {
+    return [first, silent = fake.silent, garbled = fake.garbled, moving = fake.moving,
+            endless = fake.endless](const std::string& c) {
         if (silent->load()) return std::string();
+        if (garbled->load()) return std::string(kOnStepGarbledReply);
         if (first->exchange(false)) alpacacore::test::connect_hold(kHold);
         if (c.rfind(":GVP", 0) == 0) return std::string("On-Step#");
         if (c.rfind(":GVN", 0) == 0) return std::string("10.23a#");
@@ -2673,10 +2694,11 @@ Tier2Host tier2_host_onstep_focuser() {
 
 // An OnStepX with a rotate-only rotator (OnStepX Rotator.command.cpp, af1d26bf; the controller of
 // test_onstep_rotator.cpp, cut down): travel -180..180, at rest at 30 degrees. `moving` makes :rT# report a move that
-// never ends once :rS is accepted (tier 3). `silent` answers nothing (the tier-3 fault and the snapshot rig's held
-// frame).
+// never ends once :rS is accepted (tier 3). `silent` answers nothing (the snapshot rig's held frame); `garbled`
+// answers kOnStepGarbledReply (the tier-3 fault and the snapshot rig's lost link).
 struct OnStepRotatorFake {
     std::shared_ptr<std::atomic<bool>> silent = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<bool>> garbled = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> moving = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> endless = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<alpacacore::test::FakeMountServer> server;
@@ -2684,8 +2706,10 @@ struct OnStepRotatorFake {
 
 alpacacore::test::FakeMountServer::Responder onstep_rotator_responder(const OnStepRotatorFake& fake, bool hold) {
     auto first = std::make_shared<std::atomic<bool>>(hold);
-    return [first, silent = fake.silent, moving = fake.moving, endless = fake.endless](const std::string& c) {
+    return [first, silent = fake.silent, garbled = fake.garbled, moving = fake.moving,
+            endless = fake.endless](const std::string& c) {
         if (silent->load()) return std::string();
+        if (garbled->load()) return std::string(kOnStepGarbledReply);
         if (first->exchange(false)) alpacacore::test::connect_hold(kHold);
         if (c.rfind(":GVP", 0) == 0) return std::string("On-Step#");
         if (c.rfind(":GVN", 0) == 0) return std::string("10.23a#");
@@ -2758,16 +2782,18 @@ Tier2Host tier2_host_onstep_rotator() {
 
 // An OnStepX with two auxiliary features (OnStepX Features.command.cpp, af1d26bf; the controller of
 // test_onstep_switch.cpp, cut down): slot 1 a switch, off, slot 2 an analog output at 128. `silent` answers nothing
-// (the snapshot rig's held frame).
+// (the snapshot rig's held frame); `garbled` answers kOnStepGarbledReply (the snapshot rig's lost link).
 struct OnStepSwitchFake {
     std::shared_ptr<std::atomic<bool>> silent = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<bool>> garbled = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<alpacacore::test::FakeMountServer> server;
 };
 
 alpacacore::test::FakeMountServer::Responder onstep_switch_responder(const OnStepSwitchFake& fake, bool hold) {
     auto first = std::make_shared<std::atomic<bool>>(hold);
-    return [first, silent = fake.silent](const std::string& c) {
+    return [first, silent = fake.silent, garbled = fake.garbled](const std::string& c) {
         if (silent->load()) return std::string();
+        if (garbled->load()) return std::string(kOnStepGarbledReply);
         if (first->exchange(false)) alpacacore::test::connect_hold(kHold);
         if (c.rfind(":GVP", 0) == 0) return std::string("On-Step#");
         if (c.rfind(":GVN", 0) == 0) return std::string("10.23a#");
@@ -4760,6 +4786,10 @@ struct Tier3Recipe {
     // The driver over a fake that can run the operation, when the tier-2 host's fake cannot (its responder does not
     // model it); empty to use the tier-2 host's connectable. Same contract as Tier2Host::connectable.
     std::function<Hosted(bool hold)> connectable = {};
+    // The real-time control and recover windows of the case; zero for kTier3Control and kTier3RecoverWindow. Only a
+    // recipe from t3_on_clock whose driver has no real-time timer may shorten them (t3_on_clock_windows).
+    std::chrono::milliseconds control_window{0};
+    std::chrono::milliseconds recover_window{0};
 };
 
 bool is_tier3_type(DeviceType t) {
@@ -4846,7 +4876,8 @@ constexpr std::chrono::seconds kTier3RecoverWindow{3};
     // Control: on the healthy fake the operation keeps running, neither raising nor finishing, so the raise below is
     // the fault's. A fake that finished (or failed) the operation by itself would let a driver that ignores every
     // failure pass.
-    for (const auto until = Clock::now() + kTier3Control; Clock::now() < until;) {
+    const std::chrono::milliseconds control = r.control_window.count() > 0 ? r.control_window : kTier3Control;
+    for (const auto until = Clock::now() + control; Clock::now() < until;) {
         const T3Read rd = t3_read(*hosted.driver, h.type);
         INFO("completion property before the fault: " << t3_outcome(rd) << " (code " << rd.code << ", '" << rd.message
                                                       << "')");
@@ -4877,7 +4908,8 @@ constexpr std::chrono::seconds kTier3RecoverWindow{3};
     // error", ascom-contract.instructions.md).
     r.recover(hosted);
     T3Read recovered;
-    for (const auto until = Clock::now() + kTier3RecoverWindow; Clock::now() < until;) {
+    const std::chrono::milliseconds window = r.recover_window.count() > 0 ? r.recover_window : kTier3RecoverWindow;
+    for (const auto until = Clock::now() + window; Clock::now() < until;) {
         recovered = t3_read(*hosted.driver, h.type);
         if (recovered.done) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -4985,6 +5017,19 @@ constexpr std::chrono::milliseconds kT3Step{250};
     return r;
 }
 
+// The real-time windows of a recipe on the task clock whose driver waits on no real-time timer, only on wire reads
+// (decision 0005 rules 1 and 6), applied to what t3_on_clock returned. Its `start` and `recover` have already stepped
+// 3 s of polls, each step waiting for the woken polls to settle, and nothing moves the clock after them: the full
+// windows of kTier3Control and kTier3RecoverWindow, kept for drivers whose status poll runs in real time, would read
+// the same state for 4 s more (#3274). 250 ms still reads the property about 25 times in each.
+constexpr std::chrono::milliseconds kTier3OnClockWindow{250};
+
+[[maybe_unused]] Tier3Recipe t3_on_clock_windows(Tier3Recipe r) {
+    r.control_window = kTier3OnClockWindow;
+    r.recover_window = kTier3OnClockWindow;
+    return r;
+}
+
 #if defined(ALPACACORE_ENABLE_ZWO) || defined(ALPACACORE_ENABLE_CELESTRON) || defined(ALPACACORE_ENABLE_SYNSCAN) || \
     defined(ALPACACORE_ENABLE_ONSTEP)
 // FakeMountServer rows: the tier-2 responders answer a fixed reply and model no goto, so each row's recipe brings a
@@ -5021,6 +5066,8 @@ Tier3Recipe tier3_recipe_celestron_telescope() {
     auto responder = [started](const std::string& chunk) -> std::string {
         if (chunk.empty()) return "0#";
         switch (chunk[0]) {
+            case 'K':  // echo: the check after a reply timeout (#3710)
+                return chunk.substr(1, 1) + "#";
             case 'm':
                 return std::string(1, static_cast<char>(24)) + "#";
             case 'V':
@@ -5405,36 +5452,38 @@ Tier3Recipe tier3_recipe_onstep_telescope() {
         if (cmd.rfind(":S", 0) == 0 || cmd.rfind(":GXEE", 0) == 0) return "1";
         return "0#";
     };
-    return tier3_mount_server_recipe("onstep_telescope", "onstep", started, responder, onstep_telescope_over);
+    return t3_on_clock_windows(
+        tier3_mount_server_recipe("onstep_telescope", "onstep", started, responder, onstep_telescope_over));
 }
 
-// A focuser move that never ends (:F1T# keeps answering 'M'), then the controller goes silent with the socket open.
+// A focuser move that never ends (:F1T# keeps answering 'M'), then the controller answers garbage with the socket open.
 // Falsified by: onstep_focuser_driver.cpp get_is_moving() answering from the frame while the poll's fault is latched.
 Tier3Recipe tier3_recipe_onstep_focuser() {
     auto clock = std::make_shared<alpacacore::test::FakeTaskClock>();
     auto fake = std::make_shared<OnStepFocuserFake>();
     fake->endless->store(true);
-    return t3_on_clock({[](Hosted& hosted) { t3_start_focuser_move(hosted, 500); },
-                        [](Hosted& hosted) { t3_fake<OnStepFocuserFake>(hosted).silent->store(true); },
-                        [](Hosted& hosted) { t3_fake<OnStepFocuserFake>(hosted).silent->store(false); },
-                        "FakeMountServer responder silent mid-move",
-                        [clock, fake](bool hold) { return onstep_focuser_hosted(hold, *clock, fake); }},
-                       DeviceType::Focuser, clock);
+    return t3_on_clock_windows(
+        t3_on_clock({[](Hosted& hosted) { t3_start_focuser_move(hosted, 500); },
+                     [](Hosted& hosted) { t3_fake<OnStepFocuserFake>(hosted).garbled->store(true); },
+                     [](Hosted& hosted) { t3_fake<OnStepFocuserFake>(hosted).garbled->store(false); },
+                     "FakeMountServer responder garbled mid-move",
+                     [clock, fake](bool hold) { return onstep_focuser_hosted(hold, *clock, fake); }},
+                    DeviceType::Focuser, clock));
 }
 
-// A rotator move that never ends (:rT# keeps answering 'M'), then the controller goes silent with the socket open.
+// A rotator move that never ends (:rT# keeps answering 'M'), then the controller answers garbage with the socket open.
 // Falsified by: onstep_rotator_driver.cpp get_is_moving() answering from the frame while the poll's fault is latched.
 Tier3Recipe tier3_recipe_onstep_rotator() {
     auto clock = std::make_shared<alpacacore::test::FakeTaskClock>();
     auto fake = std::make_shared<OnStepRotatorFake>();
     fake->endless->store(true);
-    return t3_on_clock(
+    return t3_on_clock_windows(t3_on_clock(
         {[](Hosted& hosted) { dynamic_cast<alpacacore::RotatorDriver&>(*hosted.driver).move_absolute(90.0); },
-         [](Hosted& hosted) { t3_fake<OnStepRotatorFake>(hosted).silent->store(true); },
-         [](Hosted& hosted) { t3_fake<OnStepRotatorFake>(hosted).silent->store(false); },
-         "FakeMountServer responder silent mid-move",
+         [](Hosted& hosted) { t3_fake<OnStepRotatorFake>(hosted).garbled->store(true); },
+         [](Hosted& hosted) { t3_fake<OnStepRotatorFake>(hosted).garbled->store(false); },
+         "FakeMountServer responder garbled mid-move",
          [clock, fake](bool hold) { return onstep_rotator_hosted(hold, *clock, fake); }},
-        DeviceType::Rotator, clock);
+        DeviceType::Rotator, clock));
 }
 #endif
 
@@ -6254,6 +6303,7 @@ const std::vector<std::string>& name_brands_of(const std::string& vendor) {
         {"iguider", {"iOptron"}},
         {"ioptron", {"iOptron", "Player One"}},  // the ioptron/camera (iCAM) entry is the Player One camera driver
         {"jackery", {"Jackery"}},
+        {"conditions", {"AlpacaBridge"}},
         {"onstep", {"OnStep", "On-Step"}},
         {"openweather", {"OpenWeather"}},
         {"playerone", {"Player One"}},
@@ -6855,6 +6905,9 @@ TEST_CASE("Contract sweep - registry is not vacuous", "[contract][contract-sweep
 #ifdef ALPACACORE_ENABLE_JACKERY
     CS_EXPECT_VENDOR("JACKERY", "jackery");
 #endif
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+    CS_EXPECT_VENDOR("CONDITIONS", "conditions");
+#endif
 #ifdef ALPACACORE_ENABLE_SYNSCAN
     CS_EXPECT_VENDOR("SYNSCAN", "synscan");
 #endif
@@ -7311,8 +7364,8 @@ std::unique_ptr<SnapshotRig> snapshot_rig_onstep_telescope() {
     return rig_owner;
 }
 
-// The OnStepX focuser over the tier-2 fake (test_onstep_focuser.cpp): a silent controller holds the frame, and the
-// poll on the rig's clock runs on into the loss.
+// The OnStepX focuser over the tier-2 fake (test_onstep_focuser.cpp): a silent controller holds the frame. For the loss
+// it answers garbage (kOnStepGarbledReply), and the poll on the rig's clock runs on into the loss.
 std::unique_ptr<SnapshotRig> snapshot_rig_onstep_focuser() {
     auto rig_owner = std::make_unique<SnapshotRig>();
     SnapshotRig& rig = *rig_owner;
@@ -7323,11 +7376,12 @@ std::unique_ptr<SnapshotRig> snapshot_rig_onstep_focuser() {
     rig.driver->set_connected(true);
     rig.await_poll();
     rig.hold_frame = [fake] { fake->silent->store(true); };
+    rig.lose_link = [fake] { fake->garbled->store(true); };
     return rig_owner;
 }
 
-// The OnStepX switch over the tier-2 fake (test_onstep_switch.cpp): a silent controller holds the frame, and the poll
-// on the rig's clock runs on into the loss.
+// The OnStepX switch over the tier-2 fake (test_onstep_switch.cpp): a silent controller holds the frame. For the loss
+// it answers garbage (kOnStepGarbledReply), and the poll on the rig's clock runs on into the loss.
 std::unique_ptr<SnapshotRig> snapshot_rig_onstep_switch() {
     auto rig_owner = std::make_unique<SnapshotRig>();
     SnapshotRig& rig = *rig_owner;
@@ -7338,11 +7392,12 @@ std::unique_ptr<SnapshotRig> snapshot_rig_onstep_switch() {
     rig.driver->set_connected(true);
     rig.await_poll();
     rig.hold_frame = [fake] { fake->silent->store(true); };
+    rig.lose_link = [fake] { fake->garbled->store(true); };
     return rig_owner;
 }
 
-// The OnStepX rotator over the tier-2 fake (test_onstep_rotator.cpp): a silent controller holds the frame, and the
-// poll on the rig's clock runs on into the loss.
+// The OnStepX rotator over the tier-2 fake (test_onstep_rotator.cpp): a silent controller holds the frame. For the loss
+// it answers garbage (kOnStepGarbledReply), and the poll on the rig's clock runs on into the loss.
 std::unique_ptr<SnapshotRig> snapshot_rig_onstep_rotator() {
     auto rig_owner = std::make_unique<SnapshotRig>();
     SnapshotRig& rig = *rig_owner;
@@ -7353,6 +7408,7 @@ std::unique_ptr<SnapshotRig> snapshot_rig_onstep_rotator() {
     rig.driver->set_connected(true);
     rig.await_poll();
     rig.hold_frame = [fake] { fake->silent->store(true); };
+    rig.lose_link = [fake] { fake->garbled->store(true); };
     return rig_owner;
 }
 #endif
@@ -7367,6 +7423,8 @@ std::string snapshot_celestron_reply(SnapshotNexStar& st, const std::string& chu
     if (chunk.empty()) return "0#";
     if (st.mute.load()) return "";
     switch (chunk[0]) {
+        case 'K':  // echo: the check after a reply timeout (#3710)
+            return chunk.substr(1, 1) + "#";
         case 'm':
             return std::string(1, static_cast<char>(24)) + "#";
         case 'V':

@@ -56,7 +56,9 @@ set(TEST_SOURCES
     test_zwo_shared_open_table.cpp
     test_state_snapshot.cpp
     test_task_clock.cpp
+    test_clock_stepper.cpp
     test_ttl_status_cache.cpp
+    test_stale_fault_loss.cpp
     test_filterwheel_slots.cpp
     test_utc_offset.cpp
     test_hold_window.cpp
@@ -80,6 +82,7 @@ set(TEST_SOURCES
     test_serial_by_id_scan.cpp
     test_serial_link.cpp
     test_serial_read.cpp
+    test_serial_scan.cpp
     test_mount_read_until_hangup.cpp
     test_mount_tcp_hangup.cpp
     # A Disconnect cancels a pending mount TCP connect (#2712); vendor cases compile in with their vendor.
@@ -106,6 +109,10 @@ if(TARGET alpacacore_zwo)
     list(APPEND TEST_SOURCES test_zwo_rotator_reverse_stall.cpp)
     list(APPEND TEST_SOURCES test_zwo_efw_caa_link.cpp)
     list(APPEND TEST_SOURCES test_zwo_switch.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mutation_zd.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mutation_zd_devices.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mutation_zd_switch.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mutation_zd_camera.cpp)
     list(APPEND TEST_SOURCES test_zwo_asiair_switch.cpp)
     list(APPEND TEST_SOURCES test_zwo_asiair_plus_switch.cpp)
     # The libgpiod and ioctl() stubs both ASIAIR test files use; they define C symbols, so one TU only (#1862).
@@ -113,6 +120,7 @@ if(TARGET alpacacore_zwo)
     list(APPEND TEST_SOURCES test_zwo_asiair_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_zwo_telescope.cpp)
     list(APPEND TEST_SOURCES test_zwo_fake_mount.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mount_sequences.cpp)
     list(APPEND TEST_SOURCES test_zwo_telescope_clock.cpp)
     list(APPEND TEST_SOURCES test_zwo_telemetry_concurrency_stress.cpp)
     # Async slew failure surfaces through Slewing (issue #575).
@@ -125,6 +133,9 @@ if(TARGET alpacacore_zwo)
     list(APPEND TEST_SOURCES test_zwo_mount_identity.cpp)
     list(APPEND TEST_SOURCES test_zwo_mount_identity_claim.cpp)
     list(APPEND TEST_SOURCES test_zwo_mount_clock_trust.cpp)
+    # Mull survivors of the AM telescope driver and mount wrapper (#3274).
+    list(APPEND TEST_SOURCES test_zwo_mutation_zt_wrapper.cpp)
+    list(APPEND TEST_SOURCES test_zwo_mutation_zt.cpp)
 endif()
 
 if(TARGET alpacacore_qhy)
@@ -160,6 +171,7 @@ if(TARGET alpacacore_synscan)
     # destruction; run under the sanitizers-tsan CI job (issue #101).
     list(APPEND TEST_SOURCES test_synscan_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_synscan_async_park.cpp)
+    list(APPEND TEST_SOURCES test_synscan_mount_sequences.cpp)
     # Async slew failure surfaces through Slewing (issue #575).
     list(APPEND TEST_SOURCES test_synscan_async_slew_failure.cpp)
     # Refused operation-slot starts leave the mount stopped and the state consistent.
@@ -186,6 +198,7 @@ if(TARGET alpacacore_skywatcher)
     # Altitude floor / meridian limit: goto target check over the fake mount
     # (open-astro#436).
     list(APPEND TEST_SOURCES test_skywatcher_motion_limits.cpp)
+    list(APPEND TEST_SOURCES test_skywatcher_mount_sequences.cpp)
     # Goto backlash compensation over the fake mount (open-astro#437).
     list(APPEND TEST_SOURCES test_skywatcher_backlash.cpp)
     # Telescope [stress] coverage over the loopback UDP fake (issue #271).
@@ -198,6 +211,9 @@ if(TARGET alpacacore_skywatcher)
     # Auto-detect resolves at connect time (issue #659).
     list(APPEND TEST_SOURCES test_skywatcher_telescope_deferred_connect.cpp)
     list(APPEND TEST_SOURCES test_skywatcher_motion_owner.cpp)
+    # Mull survivors in the Sky-Watcher telescope (sa, sb), wrapper and catalog (sc) (#3673).
+    list(APPEND TEST_SOURCES test_skywatcher_mutation_sa.cpp test_skywatcher_mutation_sb.cpp
+        test_skywatcher_mutation_sc.cpp)
 endif()
 if(TARGET alpacacore_ioptron)
     list(APPEND TEST_SOURCES test_ioptron_telescope.cpp test_ioptron_ieaf_focuser.cpp
@@ -213,6 +229,7 @@ if(TARGET alpacacore_ioptron)
     list(APPEND TEST_SOURCES test_ioptron_site_writes.cpp)
     # The fake mount's ConformU mode answers from the shared motion model (#2614).
     list(APPEND TEST_SOURCES test_ioptron_fake_motion_mode.cpp)
+    list(APPEND TEST_SOURCES test_ioptron_mount_sequences.cpp)
     # Clock-sync body runs on an operation slot (issue #1368).
     list(APPEND TEST_SOURCES test_ioptron_clock_sync_slot.cpp)
     # Connected takes no lock the connect holds (issue #910).
@@ -221,6 +238,12 @@ if(TARGET alpacacore_ioptron)
     list(APPEND TEST_SOURCES test_ioptron_polled_state.cpp)
     # AbortSlew fences the async dispatch thread (issue #768).
     list(APPEND TEST_SOURCES test_ioptron_abort_slew.cpp)
+    # Mull survivors of the telescope driver, lines 387-2181 (issue #3149, group T1).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_t1.cpp)
+    # Mull survivors of the telescope driver's MoveAxis cap, clock sync and conversions (issue #3149, group T3).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_t3.cpp)
+    # Mull survivors of the telescope driver, lines 2187-3834 (issue #3149).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_t2.cpp)
     # Auto-detect resolves at connect time (issue #659): mount and iEAF.
     list(APPEND TEST_SOURCES test_ioptron_telescope_deferred_connect.cpp
         test_ioptron_ieaf_focuser_deferred_connect.cpp)
@@ -229,6 +252,16 @@ if(TARGET alpacacore_ioptron)
     # iGuider guide camera (UVC over V4L2) and its [stress] registration, over
     # FakeIGuiderV4L2.
     list(APPEND TEST_SOURCES test_ioptron_iguider_camera.cpp test_ioptron_iguider_concurrency_stress.cpp)
+    # Mutation-survivor cases for the mount protocol wrapper (#3149).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_w.cpp)
+    # The iGuider frame handoff between the stream worker and the exposure body (#3149 group X).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_x.cpp)
+    # iOptron Mull survivors that only flaky cases had killed (#3149 group F).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_f.cpp)
+    # Mull survivors of the final full telescope driver run (#3149 group H).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_h.cpp)
+    # Mull survivors of the final full run on the merged head: wrapper parsers and the iEFW connect gate (#3149 group I).
+    list(APPEND TEST_SOURCES test_ioptron_mutation_i.cpp)
     # The PowerBox Switch test only builds when its driver was compiled in
     # (i.e. libgpiod >= 2.0 was available).
     if(ALPACACORE_IOPTRON_POWERBOX)
@@ -240,7 +273,10 @@ if(TARGET alpacacore_ioptron)
 endif()
 if(TARGET alpacacore_onstep)
     list(APPEND TEST_SOURCES test_onstep_telescope.cpp)
+    # The OnStep TCP read slice of the whole binary (#3274): onstep_read_slice.h.
+    list(APPEND TEST_SOURCES onstep_read_slice.cpp)
     list(APPEND TEST_SOURCES test_onstep_fake_motion_mode.cpp)
+    list(APPEND TEST_SOURCES test_onstep_mount_sequences.cpp)
     list(APPEND TEST_SOURCES test_onstep_clock_trust.cpp)
     # Same telescope [stress] coverage as SynScan/iOptron (audit 3.0.1 follow-up).
     list(APPEND TEST_SOURCES test_onstep_concurrency_stress.cpp)
@@ -347,6 +383,9 @@ if(TARGET alpacacore_jackery)
     list(APPEND TEST_SOURCES test_jackery_protocol.cpp test_jackery_link.cpp test_jackery_safetymonitor.cpp
          test_jackery_switch.cpp test_jackery_concurrency_stress.cpp)
 endif()
+if(TARGET alpacacore_conditions)
+    list(APPEND TEST_SOURCES test_conditions_safetymonitor.cpp test_conditions_concurrency_stress.cpp)
+endif()
 if(TARGET alpacacore_svbony)
     list(APPEND TEST_SOURCES test_svbony_camera.cpp test_svbony_fake_sdk.cpp)
     # Camera lifecycle storm for the issue-#116 close-order/held-mutex fixes;
@@ -382,6 +421,7 @@ if(TARGET alpacacore_celestron)
     # Same telescope [stress] coverage as SynScan (audit 3.0.1 follow-up).
     list(APPEND TEST_SOURCES test_celestron_concurrency_stress.cpp)
     list(APPEND TEST_SOURCES test_celestron_async_park.cpp)
+    list(APPEND TEST_SOURCES test_celestron_mount_sequences.cpp)
     # Auto-detect resolves at connect time (issue #659).
     list(APPEND TEST_SOURCES test_celestron_telescope_deferred_connect.cpp)
     # Async slew failure surfaces through Slewing (issue #575).
@@ -399,12 +439,20 @@ if(TARGET alpacacore_celestron)
     list(APPEND TEST_SOURCES test_celestron_aux_beacon.cpp)
     list(APPEND TEST_SOURCES test_celestron_nexstar_motion_owner.cpp)
     list(APPEND TEST_SOURCES test_celestron_cgx_motion_owner.cpp)
+    list(APPEND TEST_SOURCES test_celestron_mutation_ca.cpp
+         test_celestron_mutation_cb.cpp
+         test_celestron_mutation_cc_cgx.cpp
+         test_celestron_mutation_cc_nexstar.cpp
+         test_celestron_mutation_cd.cpp
+         test_celestron_mutation_cd_dewheater.cpp
+         test_celestron_mutation_cd_focuser.cpp)
 endif()
 if(TARGET alpacacore_bisque)
     list(APPEND TEST_SOURCES test_bisque_telescope.cpp)
     list(APPEND TEST_SOURCES test_bisque_telescope_snapshot.cpp)
     # FakeBisqueMount's ConformU mode on the shared motion model (#2697).
     list(APPEND TEST_SOURCES test_bisque_fake_motion_mode.cpp)
+    list(APPEND TEST_SOURCES test_bisque_mount_sequences.cpp)
     # Connected takes no lock the connect holds (issue #910).
     list(APPEND TEST_SOURCES test_bisque_getter_locks.cpp)
     # In the [stress] pool for the connect/disconnect lifecycle (PR #115
@@ -487,6 +535,8 @@ if(TARGET alpacacore_ioptron)
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZNK10alpacacore6vendor7ioptron7IfrLink10link_aliveEv")
     # The AbortSlew test pauses the caller just after it releases its operation lock.
     target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZN10alpacacore4util9StateLockD1Ev")
+    # It also holds a FindHome counted as a waiting initiator just before it takes the operation lock (#3149).
+    target_link_options(alpacacore_tests PRIVATE "LINKER:--wrap=_ZN10alpacacore4util9StateLockC1ERKNS0_8LockGateENS1_4ModeE")
 endif()
 if(TARGET alpacacore_onstep)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_onstep)
@@ -574,6 +624,10 @@ if(TARGET alpacacore_jackery)
     target_link_libraries(alpacacore_tests PRIVATE alpacacore_jackery)
     target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_JACKERY)
 endif()
+if(TARGET alpacacore_conditions)
+    target_link_libraries(alpacacore_tests PRIVATE alpacacore_conditions)
+    target_compile_definitions(alpacacore_tests PRIVATE ALPACACORE_ENABLE_CONDITIONS)
+endif()
 
 # Driver-level build flags the registry also keys on (same names the router
 # uses; AlpacaHTTP/CMakeLists.txt defines them for the router the same way).
@@ -617,7 +671,7 @@ if(TARGET alpacacore_primalucelab)
     add_executable(alpacacore_primalucelab_tests
         test_primalucelab_focuser.cpp test_primalucelab_rotator.cpp test_primalucelab_link.cpp
         test_primalucelab_json.cpp test_primalucelab_ecco.cpp test_primalucelab_alto.cpp
-        test_primalucelab_giotto.cpp)
+        test_primalucelab_giotto.cpp test_primalucelab_units.cpp)
     target_link_libraries(alpacacore_primalucelab_tests PRIVATE alpacacore alpacacore_primalucelab
         ${CATCH2_MAIN_TARGET})
     target_compile_definitions(alpacacore_primalucelab_tests PRIVATE ALPACACORE_ENABLE_PRIMALUCELAB)

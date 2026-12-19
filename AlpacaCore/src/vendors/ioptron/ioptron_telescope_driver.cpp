@@ -834,8 +834,7 @@ public:
         sync_offset_ra_hours_ = 0.0;
         sync_offset_dec_degrees_ = 0.0;
         fast_cache_until_ = std::chrono::steady_clock::time_point{};
-        axis_move_active_primary_ = false;
-        axis_move_active_secondary_ = false;
+        clear_jogs_locked();
         tracking_state_before_move_.reset();
         park_override_until_ = std::chrono::steady_clock::time_point{};
         park_finalize_pending_ = false;
@@ -1545,22 +1544,20 @@ public:
         // gets here, and leaves the cap that was running.
         move_axis_cap_.cancel(axis);
         std::optional<util::MoveAxisCap::Ticket> cap;
+        // The operation lock keeps pulses out until the rate command has succeeded (#2522, #2503).
         if (rate == 0.0) {
-            if (axis == 0) {
-                axis_move_active_primary_ = false;
-            } else {
-                axis_move_active_secondary_ = false;
-            }
+            motion_owner_.set_jogging(axis, false);
+            (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = false;
             restore_tracking_when_axes_idle_locked();
+            motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         } else {
+            util::MotionOwner::JogStart jog;
+            jog.claim(motion_owner_, axis);
+            jog.confirm();
             // #2770: a new jog starts the floor afresh; a renewal keeps its baseline.
             if (!axis_move_active_locked(axis)) jog_floor_[axis] = JogFloor{clock_.now(), std::nullopt};
             jog_floor_[axis].direction = rate > 0.0 ? 1 : -1;
-            if (axis == 0) {
-                axis_move_active_primary_ = true;
-            } else {
-                axis_move_active_secondary_ = true;
-            }
+            (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = true;
             if (!was_any_axis_active && !tracking_state_before_move_.has_value()) {
                 tracking_state_before_move_ = known_status_locked().value_or(MountStatus{}).is_tracking;
             }
@@ -1571,13 +1568,6 @@ public:
         // goto failed.
         // A GOTO a status refresh already saw stopped is finished (issue #2063), not driver motion.
         const DriverMotion motion = (slew_in_progress_ && !goto_seen_stopped_) ? DriverMotion::Goto : driver_motion_;
-        // Issue #2522: a moving MoveAxis claims its own axis and a stop cancels it, so a slew, Park or FindHome body,
-        // which owns both axes, stands down either way; a PulseGuide claims nothing (see motion_owner_).
-        if (rate == 0.0) {
-            motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
-        } else {
-            motion_owner_.claim(util::MotionCommand::MoveAxis, axis);
-        }
         supersede_slew_dispatch_locked();
         clear_slew_hold_locked();  // MoveAxis starts no GOTO: Slewing follows the axis flags and the mount
         // open-astro#843: :qR#/:qD# stop arrow motion only ("other slewing and tracking are not affected",
@@ -1964,6 +1954,7 @@ public:
                 return;
             }
 
+            stop_jogs_before_motion_locked();
             const Wire protocol = wire();
             // ASCOM FindHome locates home with sensors: :MSH# on the verified zero-search models, otherwise :MH#
             // (go to zero by the position model).
@@ -2013,6 +2004,7 @@ public:
             return false;
         }
 
+        stop_jogs_before_motion_locked();
         const Wire protocol = wire();
         try {
             send_with_slew_hold_locked(std::chrono::seconds(5), [&] { protocol.park(hae29c_quirks_active()); });
@@ -2076,7 +2068,7 @@ public:
         // slew failure -- the client acted on the error, so the next Slewing
         // read must answer normally again. Clear unconditionally (a
         // soft-failed goto never set is_slewing).
-        motion_owner_.cancel(util::MotionOwner::kBothAxes);
+        motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
         move_axis_cap_.cancel_all();
         invalidate_slew_error_locked();
         end_fast_cache_grace_locked();
@@ -2101,8 +2093,7 @@ public:
         reset_landing_sample_locked();
         note_unlanded_zero_search_locked();
         driver_motion_ = DriverMotion::None;
-        axis_move_active_primary_ = false;
-        axis_move_active_secondary_ = false;
+        clear_jogs_locked();
         tracking_state_before_move_.reset();
         clear_slew_hold_locked();
         // The stop took: a frame sampled before it must not keep saying slewing (a read right after sends nothing).
@@ -2150,12 +2141,7 @@ public:
         }
         const bool is_dec = (direction == 0 || direction == 1);
         const bool is_ra = (direction == 2 || direction == 3);
-        // Issue #2503: the pulse and a jog on its axis would drive one motor at once. The jog keeps running, and a
-        // pulse on the other axis is still accepted.
-        if (is_dec ? axis_move_active_secondary_ : axis_move_active_primary_) {
-            throw AlpacaException("PulseGuide is not allowed on an axis MoveAxis is moving",
-                                  AlpacaError::InvalidOperation);
-        }
+        motion_owner_.check_pulse_axis(is_dec ? 1 : 0);
 
         const Wire protocol = wire();
         // The pulse's baselines come from the frame the poll holds (0 when it holds no position yet).
@@ -2418,6 +2404,7 @@ public:
             phys_dec = physical_goto_dec_locked(dec_degrees, "SlewToAltAzAsync");
             refuse_goto_on_altitude_limit_locked("SlewToAltAzAsync");  // the same :MS1# as an equatorial GOTO
             previous_slew_error = last_slew_error_;
+            stop_jogs_before_motion_locked();
             claim_slew_locked();
             claim = slew_claim_;
             slew_in_progress_ = true;
@@ -2490,7 +2477,7 @@ public:
             throw AlpacaException(std::string("Failed to unpark mount: ") + e.what(),
                                   AlpacaError::DriverException);
         }
-        motion_owner_.cancel(util::MotionOwner::kBothAxes);  // ends a Park's claim, as a stop
+        motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);  // ends a Park's claim, as a stop
         supersede_slew_dispatch_locked();
         write_motion_started_locked();
         park_override_until_ = clock_.now() + kUnparkGrace;
@@ -3030,6 +3017,7 @@ private:
         check_connected();
         ensure_not_parked_locked(label);
         if (supersede) {
+            stop_jogs_before_motion_locked();
             claim_slew_locked();
             slew_budget_ = goto_time_budget_locked(phys_ra, phys_dec);
         }
@@ -3092,12 +3080,24 @@ private:
     }
 
     // A slew, Park or FindHome (#2263, #2522): claims both axes before the command sets its flags (decision 0006
-    // rule 3), so every older slew body and waiter stands down, and clears the GOTO state it supersedes. The MoveAxis
-    // caps stay: a slew leaves the jog flags set, and the cap's :qR#/:qD# stops arrow motion only, so a jog under a
-    // GOTO still ends at its 60 s.
+    // rule 3), so every older slew body and waiter stands down, and clears the GOTO state it supersedes.
     void claim_slew_locked() {
         slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
         supersede_slew_dispatch_locked();
+    }
+
+    // #3700: the firmware starts a GOTO, Park or FindHome without ending arrow motion, so a running MoveAxis is
+    // stopped first. A stop that cannot be sent throws: the command is refused and the jog keeps its flag and cap.
+    // Tracking is left as it is: :qR#/:qD# do not change it, and the new motion decides it.
+    void stop_jogs_before_motion_locked() {
+        for (int axis = 0; axis < 2; ++axis) {
+            if (axis_move_active_locked(axis)) wire().send_command_blind(axis == 0 ? ":qR#" : ":qD#");
+        }
+        if (axis_move_active_primary_ || axis_move_active_secondary_) {
+            move_axis_cap_.cancel_all();
+            clear_jogs_locked();
+            tracking_state_before_move_.reset();
+        }
     }
 
     void invalidate_slew_error_locked() { last_slew_error_.clear(); }
@@ -3727,8 +3727,7 @@ private:
         const std::optional<bool> restore_tracking = tracking_to_restore_after_stop_locked();
         slew_in_progress_ = false;
         equatorial_slew_ = false;
-        axis_move_active_primary_ = false;
-        axis_move_active_secondary_ = false;
+        clear_jogs_locked();
         move_axis_cap_.cancel_all();
         tracking_state_before_move_.reset();
         driver_motion_ = DriverMotion::None;
@@ -3990,6 +3989,13 @@ private:
         return std::nullopt;
     }
 
+    void clear_jogs_locked() const {
+        motion_owner_.set_jogging(0, false);
+        motion_owner_.set_jogging(1, false);
+        axis_move_active_primary_ = false;
+        axis_move_active_secondary_ = false;
+    }
+
     bool axis_move_active_locked(int axis) const {
         return axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_;
     }
@@ -4048,6 +4054,7 @@ private:
             return;
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
+        motion_owner_.cancel_jog(axis);              // the cap ends only arrow motion, even under a newer GOTO
         (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = false;
         try {
             restore_tracking_when_axes_idle_locked();
@@ -5174,7 +5181,7 @@ private:
     // (claim_slew_locked(), kept in slew_claim_), a moving MoveAxis its own axis; MoveAxis(axis, 0) cancels its axis,
     // and AbortSlew, Unpark, a connect and a disconnect cancel both. The mount runs every motion itself, so no body
     // calls finished() and a PulseGuide claims nothing (the "Motion claims" bullet in ioptron.instructions.md).
-    util::MotionOwner motion_owner_;
+    mutable util::MotionOwner motion_owner_;
     util::MotionClaim slew_claim_;
     // Motion initiators waiting for the operation lock (InitiatorWaiting); the stop check holds a resend while any is.
     mutable std::atomic<int> motion_initiators_waiting_{0};

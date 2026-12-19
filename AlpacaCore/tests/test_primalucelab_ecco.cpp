@@ -986,12 +986,12 @@ TEST_CASE("PrimaLuceLab ECCO scan - finds the ECCO among FTDI ports and never pr
 TEST_CASE("PrimaLuceLab ECCO scan - skips held and silent ports, counts a connected ECCO, finds raw nodes",
           "[primalucelab][ecco][autodetect][fake]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    FakePrimaLuceLabEcco raw;      // no by-id name: found through /dev/ttyUSB1
+    FakePrimaLuceLabEcco raw;      // no by-id name: found through /dev/ttyACM15
     FakePrimaLuceLabEcco held;     // another device's link: never opened
     FakePrimaLuceLabEcco mute;     // never answers
     FakePrimaLuceLabEcco session;  // a connected ECCO holds it: counted, never probed
     mute.set_muted(true);
-    tree.add_linked_port("ttyUSB1", raw.slave_path(), "0403", "FTDI", "FT230X Basic UART");
+    tree.add_linked_port("ttyACM15", raw.slave_path(), "0403", "FTDI", "FT230X Basic UART");
     tree.add_by_id_link("usb-FTDI_FT230X_Basic_UART_D30HELD1-if00-port0", held.slave_path());
     tree.add_by_id_link("usb-FTDI_FT230X_Basic_UART_D30MUTE1-if00-port0", mute.slave_path());
     tree.add_by_id_link("usb-FTDI_FT230X_Basic_UART_D30SESS1-if00-port0", session.slave_path());

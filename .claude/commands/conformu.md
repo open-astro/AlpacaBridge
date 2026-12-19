@@ -461,7 +461,7 @@ The text log alone is sufficient: it carries the `Congratulations, no errors, wa
 
 If a file with the same name already exists, show the user the new pass message and any timing lines vs the old, and ask whether to overwrite. Overwriting a passing result with another passing result is usually fine (e.g. re-validating against a newer ConformU); overwriting a passing result for a different transport is a mistake.
 
-## Step 7 — Update SUPPORTED-DRIVERS.md
+## Step 7 — Update SUPPORTED-DRIVERS.md (and the lines that described a replaced report)
 
 Read `SUPPORTED-DRIVERS.md` and locate the section for this device type (`## Camera Drivers`, `## Telescope Drivers`, etc.).
 
@@ -521,6 +521,40 @@ above (single `Validated models` line, no per-model lines) is for a Driver Notes
 created for the first time, where there is no existing provenance to preserve — ask the user for
 SDK/protocol version details in that case if you don't already have them from the session.
 
+### 7b2. A replaced report: rewrite every line that described the old one
+
+When 6b overwrote an existing report, every line that names that file as a particular run now
+describes a file that is gone. Find them all before writing anything. Search for the model name
+and for the report's path segment, since prose can use the series name or the URL-encoded path
+(`Ceres%20462M`) instead of the directory name:
+
+```bash
+git grep -n -F -e "<Model>" -e "conformu/<Vendor>/<Model>" -e "<Model with spaces as %20>" -- \
+  SUPPORTED-DRIVERS.md .github/instructions/ docs/adoption/ docs/decisions/ \
+  AlpacaCore/src/vendors/<vendor>/ AlpacaCore/include/alpacacore/vendor/<vendor>/ AlpacaCore/tests/
+```
+
+and read each hit that mentions ConformU, a version, a run date or a figure taken from a report.
+Then, in the same change (except `docs/decisions/`, below):
+
+- **Only the new run is "the committed report".** Rewrite an older claim ("The committed report is
+  from ConformU 4.6.0-rc.1 ... 2026-12-05", "the linked report is this run") as history, keeping
+  its provenance: "A 6.0 run with ConformU 4.6.0-rc.1 (... 2026-12-05) was also 0 errors, 0 issues,
+  0 timing issues." Appending the new run after the old sentence leaves the line naming two
+  different files as the committed one.
+- **Re-read every figure quoted from the old report out of the new one**: the slowest move or slew,
+  a timing, a count, a firmware or driver version. A comment in driver code can quote one too (a
+  timeout justified by "the slowest move of the report took 5.2 s").
+- **Do not edit a hit in `docs/decisions/`.** A change to a decision record needs an
+  `ADR authorized <sha>` comment and a code-owner approval (`docs/decisions/README.md`, "Changing a
+  record"), which would hold a routine validation PR. List each stale decision-record line in the
+  Step 9 hand-off for the user to change in a separate PR. Adoption rows in `docs/adoption/` need no
+  authorization: rewrite those here.
+
+All five 7.0 validation PRs on 2026-12-13 (#3646, #3647, #3648, #3650 and #3651) each lost one or
+more review rounds to exactly this: an older line still claimed the replaced report, or a code
+comment still quoted the old report's slowest move.
+
 ### 7c. Updated date
 
 Leave the `## Updated YYYY-MM-DD` line near the top of the file alone: `/bump-release` sets it at
@@ -528,7 +562,7 @@ each release (its Step 2.5). A date line every validation PR moved made open PRs
 
 ### 7d. Confirm before writing
 
-Show the user the exact diff that will be applied (added row, added Driver Notes lines) and confirm before saving.
+Show the user the exact diff that will be applied (added row, added Driver Notes lines, and every line 7b2 rewrote) and confirm before saving.
 
 ## Step 8 — Restore the original AB log level (MANDATORY — every exit path)
 
@@ -551,6 +585,10 @@ This restore step runs at the end of every Step 5 failure path AND at the end of
 After files are saved and `SUPPORTED-DRIVERS.md` is updated, tell the user:
 
 > "ConformU validated — 0 errors, 0 issues, 0 timing issues. Saved to `AlpacaCore/conformu/<Vendor>/<Model>/`. SUPPORTED-DRIVERS.md updated. AB log level restored to `<original-level>`. Run `/commit` to stage and commit these changes — the hard-block in `/commit` Step 3 will re-verify the report counts as a final safety net before the commit lands."
+
+When Step 7b2 rewrote lines outside `SUPPORTED-DRIVERS.md`, add to that message the files it changed
+(instruction files, adoption rows, driver or test comments), so `/commit` groups them with the
+report, and any stale `docs/decisions/` lines it left for a separate PR.
 
 Do NOT run `git add` or `git commit` from this skill. Leave staging and commit message authoring to `/commit`, which has the proper component grouping, changelog fragment handling, and the redundant ConformU validation gate.
 

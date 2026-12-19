@@ -553,8 +553,8 @@ std::unique_ptr<FocuserDriver> create_gemini_focuser_deferred(int device_number,
     return std::make_unique<GeminiFocuserDriver>(device_number, ConnectionConfig{}, std::move(resolver));
 }
 
-ConnectionConfig resolve_gemini_focuser_by_index(int focuser_index) {
-    auto ports = enumerate_gemini_ports();
+ConnectionConfig resolve_gemini_focuser_by_index(int focuser_index, const catalog::AttachedDeviceRoots& roots) {
+    auto ports = enumerate_gemini_ports(roots);
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("Gemini/MyFocuserPro2 focuser"),
                               AlpacaError::NotConnected);

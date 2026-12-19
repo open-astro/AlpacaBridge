@@ -16,6 +16,7 @@
 #include <alpacacore/util/hold_window.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/ttl_status_cache.h>
 #include <alpacacore/vendor/ioptron/ioptron_ifr_focuser_driver.h>
@@ -280,9 +281,7 @@ private:
         // The text first: a stale fault was latched at least the bound ago, so it is already set here.
         const std::string fault = status_cache_.fault();
         if (link.lose_link_if([this] { return status_cache_.fault_stale(); },
-                              "iFR focuser status fault stood for " +
-                                  std::to_string(util::kLinkStalenessBound.count()) +
-                                  " s with no good reply: " + fault)) {
+                              util::stale_fault_reason(kCacheLabel, fault))) {
             throw AlpacaException("iFR link lost; Connect again once the unit is back", AlpacaError::NotConnected);
         }
     }

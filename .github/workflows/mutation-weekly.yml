@@ -20,7 +20,7 @@
 # the baseline's run time), `minutes` the job bound, the optional `workers`
 # how many mutants run at once (default: `nproc`, 4 on this runner) and the
 # optional `memory_max` each test run's memory cap (default 3G; workers times
-# the cap stays under the runner's 16 GB). A driver whose run does not fit one 360-minute job
+# the cap stays under the runner's 16 GB, which the "Check the row's memory use" step enforces). A driver whose run does not fit one 360-minute job
 # (#3166) has several rows with the same `vendor`, each with a distinct `shard` value and
 # `ranges`: space-separated `<file>:<first>-<last>` (or a bare `<file>`) under
 # vendors/<vendor>/, written to a Mull `mutationRanges` file. The ranges of a
@@ -84,16 +84,263 @@ jobs:
             packages: libhidapi-dev
             mutant_timeout_ms: 30000
             minutes: 150
+          # GPhoto and Player One (#3577): the C API suite owns the SDK wrappers and the camera
+          # listing, because only that binary replaces the vendor library with a fake.
           - vendor: gphoto
+            shard: main
+            scope: 'vendors/gphoto/gphoto_(camera_driver|catalog|schema|fields)[.](cpp|h)$'
             option: GPHOTO
             packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev libomp-18-dev
             mutant_timeout_ms: 30000
             minutes: 150
+          - vendor: gphoto
+            shard: sdk
+            scope: 'vendors/gphoto/gphoto_sdk_wrapper[.]cpp$'
+            option: GPHOTO
+            packages: libraw-dev libltdl-dev libexif-dev libjpeg-dev libomp-18-dev
+            test_target: alpacacore_gphoto_c_api_tests
+            mutant_timeout_ms: 30000
+            minutes: 60
           - vendor: svbony
             option: SVBONY
             packages: ""
             mutant_timeout_ms: 190000
             minutes: 330
+          # Celestron (#3672) uses 17 rows of 16 workers and six of 8 workers, each worker with a 768 MiB limit.
+          # The ranges account for measured arm64 run times and a timeout starting last.
+          - vendor: celestron
+            shard: part-1
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_protocol.cpp celestron_aux_beacon.cpp:1-67"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-2
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_aux_beacon.cpp:68-999999 celestron_schema.cpp celestron_fields.h celestron_telescope_driver.cpp:1-846"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-3
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_telescope_driver.cpp:847-1460"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-4
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_telescope_driver.cpp:1461-2307"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          # Run 49766611875: part-5 lost its runner after 141 minutes with 16 workers; two shards with 8 workers each.
+          - vendor: celestron
+            shard: part-5a
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_telescope_driver.cpp:2308-2675"
+            workers: 8
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-5b
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_telescope_driver.cpp:2676-3103"
+            workers: 8
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-6
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_telescope_driver.cpp:3104-3833"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-7
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_telescope_driver.cpp:3834-4655"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-8
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_telescope_driver.cpp:4656-999999 celestron_cgx_telescope_driver.cpp:1-572"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-9
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:573-1316"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-10
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:1317-1720"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-11
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:1721-2216"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          # Run 49766611875: part-12 lost its runner after 121 minutes with 16 workers; two shards with 8 workers each.
+          - vendor: celestron
+            shard: part-12a
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:2217-2430"
+            workers: 8
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-12b
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:2431-2605"
+            workers: 8
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-13
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:2606-3124"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-14
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_telescope_driver.cpp:3125-999999 celestron_cgx_protocol_wrapper.cpp:1-447"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-15
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_protocol_wrapper.cpp:448-855"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-16
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_protocol_wrapper.cpp:856-999999 celestron_cgx_geometry.cpp:1-107"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-17
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_cgx_geometry.cpp:108-999999 celestron_dew_heater_scan.cpp celestron_dew_heater_protocol.cpp celestron_catalog.cpp celestron_focuser_driver.cpp:1-340"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-18
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_focuser_driver.cpp:341-999999 celestron_protocol_wrapper.cpp:1-871"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          # Run 49766611875: part-19 lost its runner after 264 minutes with 16 workers; two shards with 8 workers each.
+          - vendor: celestron
+            shard: part-19a
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_protocol_wrapper.cpp:872-1196"
+            workers: 8
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-19b
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_protocol_wrapper.cpp:1197-999999 celestron_dew_heater_switch_driver.cpp:1-277"
+            workers: 8
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
+          - vendor: celestron
+            shard: part-20
+            option: CELESTRON
+            packages: ""
+            ranges: "celestron_dew_heater_switch_driver.cpp:278-999999"
+            workers: 16
+            memory_max: 768M
+            libstdcxx_assertions: true
+            mutant_timeout_ms: 1200000
+            minutes: 360
           # Run 47633472569: 163 of 366 mutants in 340 minutes, 0.48 per minute; three shards of about 122, estimated at 4.2 to 4.4 hours.
           - vendor: gemini
             shard: pdh-wire-1
@@ -226,20 +473,38 @@ jobs:
             mutant_timeout_ms: 205000
             minutes: 360
           - vendor: playerone
+            shard: main
+            scope: 'vendors/playerone/playerone_(camera_driver|filterwheel_driver|switch_driver|catalog|schema|fields)[.](cpp|h)$'
             option: PLAYERONE
             packages: ""
             mutant_timeout_ms: 156600
             minutes: 350
+          - vendor: playerone
+            shard: sdk
+            scope: 'vendors/playerone/playerone_(sdk_wrapper|pw_wrapper|camera_listing)[.]cpp$'
+            option: PLAYERONE
+            packages: ""
+            test_target: alpacacore_playerone_c_api_tests
+            mutant_timeout_ms: 30000
+            minutes: 60
           # Bisque: 888 mutants, 598 minutes on a loaded 12-core x86_64 host (2-shard
           # trial, #3166), so an estimated 150 to 200 minutes per shard on x86_64
           # and up to x1.5 of that on the arm64 runner. Its hung mutants hold a worker for ten times the
-          # warm-up, and the protocol wrapper had 13% timeouts, so the wrapper and the
-          # small files share a shard and the 3036-line driver splits into thirds.
+          # warm-up, and the protocol wrapper had 13% timeouts, so it shares its shards (1a and 1b) with
+          # the small files only, and the 3036-line driver splits into thirds (2, 3a with 3b, and 4).
+          # Run 49766611875: 207 mutants, 21 of them timeouts, in 335 minutes; two shards of about 104, half of the timeouts each, estimated at 3 hours.
           - vendor: bisque
-            shard: 1
+            shard: 1a
             option: BISQUE
             packages: ""
-            ranges: "bisque_catalog.cpp bisque_schema.cpp bisque_protocol_wrapper.cpp bisque_fields.h"
+            ranges: "bisque_protocol_wrapper.cpp:1-390"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: bisque
+            shard: 1b
+            option: BISQUE
+            packages: ""
+            ranges: "bisque_catalog.cpp bisque_schema.cpp bisque_protocol_wrapper.cpp:391-999999 bisque_fields.h"
             mutant_timeout_ms: 475000
             minutes: 360
           - vendor: bisque
@@ -249,11 +514,19 @@ jobs:
             ranges: "bisque_telescope_driver.cpp:1-1000"
             mutant_timeout_ms: 475000
             minutes: 360
+          # Run 49766611875: 250 of 284 mutants in 349 minutes, cancelled at the 360-minute limit; two shards of about 142, estimated at 3.3 hours.
           - vendor: bisque
-            shard: 3
+            shard: 3a
             option: BISQUE
             packages: ""
-            ranges: "bisque_telescope_driver.cpp:1001-2000"
+            ranges: "bisque_telescope_driver.cpp:1001-1473"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: bisque
+            shard: 3b
+            option: BISQUE
+            packages: ""
+            ranges: "bisque_telescope_driver.cpp:1474-2000"
             mutant_timeout_ms: 475000
             minutes: 360
           - vendor: bisque
@@ -453,13 +726,23 @@ jobs:
             ranges: "qhy_camera_driver.cpp:1985-2163"
             mutant_timeout_ms: 600000
             minutes: 360
+          # Run 49766611875: camera-4b reached 141 of 143 mutants in 332 minutes and hit the 360-minute limit on the last two; two shards of about 70, estimated at 3 hours.
           - vendor: qhy
             shard: camera-4b
             scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
             option: QHY
             libstdcxx_assertions: true
             packages: ""
-            ranges: "qhy_camera_driver.cpp:2164-999999"
+            ranges: "qhy_camera_driver.cpp:2164-2367"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: camera-4c
+            scope: 'vendors/qhy/qhy_camera_driver[.]cpp$'
+            option: QHY
+            libstdcxx_assertions: true
+            packages: ""
+            ranges: "qhy_camera_driver.cpp:2368-999999"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
@@ -469,12 +752,23 @@ jobs:
             packages: ""
             mutant_timeout_ms: 600000
             minutes: 360
+          # Run 49766611875: 222 of 231 mutants in 344 minutes, cancelled at the 360-minute limit; two shards of about 115, estimated at 3 hours.
           - vendor: qhy
-            shard: cfw3-wire
+            shard: cfw3-wire-1
             scope: 'vendors/qhy/qhy_cfw3_protocol_wrapper[.]cpp$'
             option: QHY
             libstdcxx_assertions: true
             packages: ""
+            ranges: "qhy_cfw3_protocol_wrapper.cpp:1-351"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: cfw3-wire-2
+            scope: 'vendors/qhy/qhy_cfw3_protocol_wrapper[.]cpp$'
+            option: QHY
+            libstdcxx_assertions: true
+            packages: ""
+            ranges: "qhy_cfw3_protocol_wrapper.cpp:352-999999"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
@@ -546,10 +840,409 @@ jobs:
             test_target: alpacacore_iguider_v4l2_tests
             mutant_timeout_ms: 30000
             minutes: 30
-          # SynScan (#3274): 2286 mutants; its binary runs about 385 s, so 16 workers with a 768M cap per test run
-          # (16 x 3G starved the 16 GB runner, which lost contact). Fork run at 16 workers: wire 394 mutants in
-          # 238 minutes; six driver shards of about 315 in 230 to 291 minutes. Nine driver shards of about 210,
-          # split on the measured cost (a timed-out mutant costs ten runs), estimated at 2.5 to 3.5 hours.
+          # iOptron (#3149): 3861 mutants outside the catalog and iGuider V4L2 shards. A full run on two arm64 boards
+          # at 64 workers took 337 min (telescope driver, 1753) and 438 min (the rest, 2108), about 12 to 13 board
+          # worker-minutes a mutant, or about 17 on the runner by SynScan's ratio: about 230 minutes for a row of 220
+          # at 16 workers. The driver is split in eight line spans of about 220. The wrapper's spans 800-1139 and
+          # 1140-1499 are smaller because they hold its five timeouts (each runs to Mull's ten-times bound).
+          - vendor: ioptron
+            shard: driver-1
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:1-846"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-2
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:847-1514"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-3
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:1515-2140"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-4
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:2141-2791"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-5
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:2792-3370"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-6
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:3371-4061"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-7
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:4062-4585"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: driver-8
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_telescope_driver.cpp:4586-999999"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wrapper-1
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_protocol_wrapper.cpp:1-399"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wrapper-2
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_protocol_wrapper.cpp:400-799"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wrapper-3
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_protocol_wrapper.cpp:800-1139"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wrapper-4
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_protocol_wrapper.cpp:1140-1499"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wrapper-5
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_protocol_wrapper.cpp:1500-999999"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: iguider-camera
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_iguider_camera_driver.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: ifr-wire
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_ifr_protocol_wrapper.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: ifr-devices
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_ifr_session.h ioptron_ifr_focuser_driver.cpp ioptron_ifr_rotator_driver.cpp ioptron_switch_driver.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: iefw-wire
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_iefw_protocol_wrapper.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: wheel-ieaf
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_filterwheel_driver.cpp ioptron_ieaf_focuser_driver.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: ioptron
+            shard: ieaf-wire
+            option: IOPTRON
+            packages: ""
+            ranges: "ioptron_ieaf_protocol_wrapper.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          # OnStep (#3546). The measured split reserves ten clean runs of wall time in each row with
+          # a timeout (telescope-5 and controller-3). Library assertions check array and string indices.
+          - vendor: onstep
+            shard: telescope-1
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_telescope_driver.cpp:1-1193"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: telescope-2
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_telescope_driver.cpp:1194-2728"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: telescope-3
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_telescope_driver.cpp:2729-3937"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: telescope-4
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_telescope_driver.cpp:3938-5170"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: telescope-5
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_telescope_driver.cpp:5171-999999"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: controller-1
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_protocol_wrapper.cpp:1-691"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: controller-2
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_protocol_wrapper.cpp:692-1422"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: controller-3
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_protocol_wrapper.cpp:1423-1844"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: controller-4
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_protocol_wrapper.cpp:1845-999999 onstep_catalog.cpp onstep_schema.cpp onstep_focuser_driver.cpp onstep_rotator_driver.cpp:1-103 onstep_fields.h"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          - vendor: onstep
+            shard: controller-5
+            option: ONSTEP
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "onstep_rotator_driver.cpp:104-999999 onstep_switch_driver.cpp"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 330
+          # Sky-Watcher (#3673): 3,236 distinct mutants. Clean arm64 runs took 556 to 582 s.
+          # Split by elapsed time on 16 workers. With two clean runs, the longest mutant starting
+          # last and 34% extra for runner differences, the largest row needs about 307 min before setup.
+          - vendor: skywatcher
+            shard: part-1
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:1-1699"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-2
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:1700-2740"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-3
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:2741-4065"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-4
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:4066-5197"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-5
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:5198-5980"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-6
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:5981-6829"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-7
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:6830-7564"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-8
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_telescope_driver.cpp:7565-999999 skywatcher_protocol_wrapper.cpp:1-390"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-9
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_protocol_wrapper.cpp:391-1268"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: skywatcher
+            shard: part-10
+            option: SKYWATCHER
+            packages: ""
+            libstdcxx_assertions: true
+            ranges: "skywatcher_protocol_wrapper.cpp:1269-999999 skywatcher_catalog.cpp skywatcher_schema.cpp skywatcher_fields.h"
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          # SynScan (#3274) ran 2,223 mutants in run 49563371239 with 16 workers and 768M per test.
+          # Wire took 218m06s. Driver shards 1 to 9 took 180m12s, 155m05s, 200m59s, 157m24s,
+          # 218m09s, 227m06s, 170m56s, 200m30s and 221m05s. At 3G per worker the 16 GB runner lost contact.
           - vendor: synscan
             shard: wire
             option: SYNSCAN
@@ -640,6 +1333,139 @@ jobs:
             memory_max: 768M
             mutant_timeout_ms: 900000
             minutes: 360
+          # ZWO (#3674). Assign each mutation to one binary. Only the C API suite replaces
+          # the SDK calls in these wrappers. The main suite owns the camera and switch drivers.
+          - vendor: zwo
+            shard: sdk
+            scope: 'vendors/zwo/zwo_(sdk|caa|eaf|efw)_wrapper[.]cpp$'
+            option: ZWO
+            packages: ""
+            test_target: alpacacore_zwo_c_api_tests
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 60000
+            minutes: 90
+          - vendor: zwo
+            shard: telescope-1
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:1-789"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: telescope-2
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:790-1811"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: telescope-3
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:1812-2808"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: telescope-4
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:2809-3365"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: telescope-5
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:3366-4079"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: mount-1
+            option: ZWO
+            packages: ""
+            ranges: "zwo_telescope_driver.cpp:4080-999999 zwo_mount_protocol_wrapper.cpp:1-570"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: mount-2
+            option: ZWO
+            packages: ""
+            ranges: "zwo_mount_protocol_wrapper.cpp:571-985"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: mount-3
+            option: ZWO
+            packages: ""
+            ranges: "zwo_mount_protocol_wrapper.cpp:986-1341"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: mount-4
+            option: ZWO
+            packages: ""
+            ranges: "zwo_mount_protocol_wrapper.cpp:1342-999999 zwo_camera_driver.cpp:1-577"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: camera-1
+            option: ZWO
+            packages: ""
+            ranges: "zwo_camera_driver.cpp:578-1868"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: devices-1
+            option: ZWO
+            packages: ""
+            ranges: "zwo_camera_driver.cpp:1869-999999 zwo_camera_identity.cpp zwo_thermal_listing.cpp zwo_switch_driver.cpp zwo_fields.h zwo_schema.cpp zwo_catalog.cpp pwm_gpio.h pwm_gpio_misc_backend.h pwm_gpio_misc_backend.cpp zwo_asiair_plus_switch_driver.cpp:1-91"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
+          - vendor: zwo
+            shard: devices-2
+            option: ZWO
+            packages: ""
+            ranges: "zwo_asiair_plus_switch_driver.cpp:92-999999 zwo_asiair_switch_driver.cpp zwo_filterwheel_driver.cpp zwo_focuser_driver.cpp zwo_rotator_driver.cpp"
+            libstdcxx_assertions: true
+            workers: 16
+            memory_max: 768M
+            mutant_timeout_ms: 900000
+            minutes: 360
     env:
       MULL_VERSION: "0.39.1"
       # The signing key of the Mull project's Cloudsmith repository.
@@ -663,6 +1489,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check the row's memory use
+        if: steps.select.outputs.run == 'true'
+        # workers times memory_max against the runner's memory (#3516): a row over it loses its runner hours in.
+        # Right after checkout, so a bad row fails before the tool setup and the instrumented build.
+        env:
+          ROW: ${{ matrix.vendor }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }}
+          WORKERS: ${{ matrix.workers }}
+          MEMORY_MAX: ${{ matrix.memory_max }}
+        run: .github/scripts/mull-memory-check.sh
+
       - name: Install clang 18, Mull and the build dependencies
         if: steps.select.outputs.run == 'true'
         env:
@@ -680,7 +1516,7 @@ jobs:
           sudo apt-get update
           # shellcheck disable=SC2086 # PACKAGES is a word list
           sudo apt-get install -y --no-install-recommends \
-            "mull=${MULL_VERSION}" "mull-18=${MULL_VERSION}" clang-18 \
+            "mull=${MULL_VERSION}" "mull-18=${MULL_VERSION}" clang-18 llvm-18-dev \
             cmake ninja-build pkg-config catch2 \
             libusb-1.0-0-dev libudev-dev libsystemd-dev libgpiod-dev \
             nlohmann-json3-dev zlib1g-dev libcurl4-openssl-dev ${PACKAGES}
@@ -691,10 +1527,10 @@ jobs:
         run: sudo scripts/build_bundled_gphoto.sh --build-dir "${RUNNER_TEMP}/gphoto-src" --jobs "$(nproc)"
 
       - name: Build libgpiod v2
-        # The catalog exercises iMate PowerBox registration, which requires libgpiod >= 2.0, so
-        # build the vendored tarball into /usr/local, ahead of the apt copy, as
-        # nightly-build.yml does. The pin is read from ci.yml, the one place it lives.
-        if: steps.select.outputs.run == 'true' && matrix.vendor == 'ioptron' && matrix.shard == 'catalog'
+        # ZWO's ASIAIR switches and the iOptron catalog's iMate PowerBox require libgpiod >= 2.0.
+        # Every iOptron row needs it: without the PowerBox, the contract sweep fails in the clean run (run 49766611875).
+        # Install the vendored version pinned in ci.yml ahead of the apt copy, as nightly-build.yml does.
+        if: steps.select.outputs.run == 'true' && (matrix.vendor == 'zwo' || matrix.vendor == 'ioptron')
         run: |
           set -euo pipefail
           gpiod_ver="$(sed -n 's/^  LIBGPIOD_VER: "\(.*\)"$/\1/p' .github/workflows/ci.yml)"
@@ -728,6 +1564,12 @@ jobs:
         # driver's sources, and only the shard's ranges when it has some.
         # The -Wno-error flags: clang 18 with the other vendors off flags unused constants under -Werror.
         run: |
+          # Both passes run at pipeline start. Mark shared cleanup locations before Mull.
+          cleanup="${RUNNER_TEMP}/mull-cleanup.so"
+          clang++-18 -std=c++17 -fPIC -shared -fno-rtti -I/usr/lib/llvm-18/include \
+            .github/scripts/mull-cleanup.cpp -o "${cleanup}"
+          plugins=("-fpass-plugin=${cleanup}" -fpass-plugin=/usr/lib/mull-ir-frontend-18)
+          .github/scripts/test-mull-cleanup.sh "${plugins[@]}"
           scope="${SCOPE:-vendors/${VENDOR}/}"
           printf 'mutators: [cxx_all]\nincludePaths: ["%s"]\ntimeout: %s\n' "${scope}" "${MUTANT_TIMEOUT_MS}" > "${RUNNER_TEMP}/mull.yml"
           if [ -n "${RANGES}" ]; then
@@ -752,7 +1594,7 @@ jobs:
           CC=clang-18 CXX=clang++-18 cmake -S AlpacaCore -B AlpacaCore/build-mull -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug -DALPACACORE_ENABLE_ALL_VENDORS=OFF "${vendor_options[@]}" \
             -DALPACACORE_BUILD_TESTS=ON \
-            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line -fpass-plugin=/usr/lib/mull-ir-frontend-18 -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field${stdlib_test_flags}"
+            "-DCMAKE_CXX_FLAGS=-O0 -g -grecord-command-line ${plugins[*]} -Wno-error=unused-const-variable -Wno-error=unused-function -Wno-error=unused-private-field${stdlib_test_flags}"
           ninja -C AlpacaCore/build-mull "${TEST_TARGET:-alpacacore_tests}"
 
       - name: Run Mull
@@ -774,7 +1616,10 @@ jobs:
         # capped at the row's `memory_max` (3 GB by default: 4 workers, 12 GB at
         # most; a 16-worker row sets 768M, #3274). The runaway mutant dies alone
         # with 137, which Mull counts as killed, and Mull runs outside any limit
-        # (it is small). One scope around Mull and the mutants took Mull down
+        # (it is small as long as it does not keep the mutants' output: --no-mutant-output).
+        # A mutant that makes the CGX driver's stop loop endless logs over 1 GB in two
+        # minutes, and Mull would hold all of it (#3716).
+        # One scope around Mull and the mutants took Mull down
         # with them on Ubuntu 24.04's systemd 255. Not `ulimit -d`: it counts
         # reserved address space, and Bisque's binary reserves about 7 GB with
         # under 60 MB resident.
@@ -782,6 +1627,7 @@ jobs:
         run: |
           export MULL_TEST_BINARY="${PWD}/${TEST_TARGET:-alpacacore_tests}"
           mull-runner-18 --workers "${WORKERS:-$(nproc)}" --timeout "${MUTANT_TIMEOUT_MS}" --allow-surviving \
+            --no-mutant-output \
             --test-program "${GITHUB_WORKSPACE}/.github/scripts/mull-test-scope.sh" \
             --reporters IDE --reporters Elements \
             --report-dir "${GITHUB_WORKSPACE}/mull-report" --report-name "${REPORT_NAME}" \

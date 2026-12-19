@@ -513,6 +513,24 @@ TEST_CASE("TaskClock fake - wait_for_woken_settled waits until each woken thread
         task.join();
     }
 
+    SECTION("a woken body that returns on a clock not tracking task starts is settled only at its thread's exit") {
+        // A test's spawn hook may run more on the thread after the body, as the iOptron relink case does (#3772).
+        std::promise<void> returned;
+        std::thread task([&] {
+            wait_once();
+            clock.task_returned();
+            returned.set_value();
+            between.wait();
+        });
+        REQUIRE(fake.wait_for_waiters(1, kBound));
+        CHECK(fake.advance(100ms) == 1);
+        returned.get_future().wait();
+        CHECK_FALSE(fake.wait_for_woken_settled(50ms));
+        release.set_value();
+        CHECK(fake.wait_for_woken_settled(kBound));
+        task.join();
+    }
+
     SECTION("a woken thread that exits") {
         std::thread task([&] {
             wait_once();

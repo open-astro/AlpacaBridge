@@ -11,8 +11,8 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 // Socket-level tests for the Server request-read path (read_request) and the
-// keep-alive connection loop, which the Router-level test_routing.cpp cannot
-// reach because it feeds Router::route directly. Covers the header-size (431)
+// keep-alive connection loop, which the Router-level test_routing cases cannot
+// reach because they feed Router::route directly. Covers the header-size (431)
 // boundary fixed in #128 (the cap must be enforced on the recv chunk that
 // contains the \r\n\r\n terminator, not only on earlier chunks; see issue
 // #129), HTTP/1.1 persistence and its bounds, the framing gate that decides
@@ -3418,11 +3418,11 @@ int main() {
         Watchdog watchdog(std::chrono::seconds(20), "interrupted select");
         LogWaiter logs;
         std::atomic<bool> interrupt{false};
-        std::atomic<int> interrupted{0};
+        Gate interrupted;
         alpacahttp::Server::SystemCalls calls;
         calls.select = [&](int fd, fd_set* read_fds, fd_set* write_fds, fd_set* except_fds, timeval* timeout) {
             if (interrupt.exchange(false)) {
-                ++interrupted;
+                interrupted.open();
                 errno = EINTR;
                 return -1;
             }
@@ -3434,8 +3434,10 @@ int main() {
         EXPECT(eintr_port != 0);
         if (eintr_port != 0) {
             interrupt = true;
+            // The connection ends the running select, so the next one is interrupted. A worker can answer before that.
             EXPECT(is_ok(request_once(eintr_port, kApiVersionsRequest)));
-            EXPECT(interrupted.load() == 1);
+            EXPECT(interrupted.wait());
+            EXPECT(is_ok(request_once(eintr_port, kApiVersionsRequest)));
             EXPECT(logs.count("Server select error") == 0);
             EXPECT(eintr_server.is_running());
         }

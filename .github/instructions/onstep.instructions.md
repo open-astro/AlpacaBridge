@@ -12,7 +12,7 @@ No vendor SDK — OnStep is open-source LX200-protocol firmware (Arduino Mega/Du
 ESP32, STM32) for DIY/retrofit mounts. The protocol reference is the firmware's own OnStepX
 command reference, kept unmodified in [`AlpacaCore/external/OnStep/`](../../AlpacaCore/external/OnStep/README.md)
 (GPL-3.0, with its license; upstream
-[at the same commit](https://github.com/hjd1964/OnStepX/blob/181e26dae21b7693122e745ec1f138301cf170c5/docs/reference/COMMAND_REFERENCE.md),
+[at the same commit](https://github.com/hjd1964/OnStepX/blob/8ec2ed3e39bb9b322924a6ecbb17158ec2fab79b/docs/reference/commands.md),
 the one read for the table below), then the firmware source itself
 ([OnStepX](https://github.com/hjd1964/OnStepX), and [OnStep](https://github.com/hjd1964/OnStep)
 `Command.ino` for the older firmware). Check a reply format there before a driver change or a
@@ -335,10 +335,9 @@ command channel. Nothing scans the network; the host is typed in.
   against a loopback `FakeMountServer` (`hang_up_on()` hangs up mid-exchange, `drop_connections()` at
   once).
 
-- **Auto-detection**: probes `/dev/serial/by-id/` (Prolific/FTDI/CP210x/Silicon Labs/CH340/
-  CH341 substrings, plus `Arduino`/`Teensy`) falling back to `/dev/ttyUSB0-9` **and**
-  `/dev/ttyACM0-9` — OnStep boards commonly enumerate as ttyACM (native USB-CDC) rather than
-  ttyUSB, unlike the RS-232-based mounts (iOptron/Celestron) this project supported first.
+- **Auto-detection** uses the [shared serial scan](serial-autodetect.instructions.md#serial-auto-detect-scan-utilserial_scanh).
+  OnStep boards often use ttyACM (native USB-CDC). Keep the extra `USB-Serial` spelling for by-id
+  names only. The raw probe requires a match against `onstep_usb_tokens()`.
 - **Identity probe**: `:GVP#` (get product name) must return `"OnStep"` or `"On-Step"` (both
   firmwares); `:GVN#` is read for the firmware string only. Which firmware it is matters in one
   place, see "OnStep 4.x and OnStepX" below.
@@ -383,7 +382,9 @@ command channel. Nothing scans the network; the host is typed in.
   it (a GOTO with no GOTO; a park with no GOTO and no `I`; a home with no GOTO, no `h` and no `g`, so an OnStep 4.x
   switch home, which shows only `g`, holds it), or until an `AbortSlew` whose stops went out, a disconnect or a
   relink. A command the mount never took (refused, a no-op, given up before it was sent) gives its claim up at once.
-  While it is held a `PulseGuide` is refused by its own claim (the #2504 text), after the jog check. A `MoveAxis`
+  The pulse claim checks the jog first (#3305) and then the slew, Park or FindHome claim (#2504).
+  `JogStart` confirms the move after the rate goes out. A failed stop leaves the jog recorded until a stop goes
+  out or the controller reports the end. The cap cancels the jog only on a successful stop. A `MoveAxis`
   during a GOTO supersedes the claim, and the frame's GOTO letter still refuses the pulse. The re-send and
   `park_home_` slots keep their own generations (decision 0006). Tests: `[motion-owner]` in
   `test_onstep_telescope.cpp`, and the #2503 and #2504 cases.
@@ -620,7 +621,7 @@ command channel. Nothing scans the network; the host is typed in.
   every command waits behind it (#1449), and before the cap a byte inside every slice could hold it for hours. After an aborted GOTO, `AbortSlew` also reads
   `:GU#` once to decide the tracking restore (#1230): 0.59s in total on the TeSeek HM-17. The fd is
   non-blocking (`util::SerialLink`), so a port another program retunes to `VMIN=1` can no longer park
-  the drain after a blind command (the TeSeek HM-17 hang reported on #1202).
+  the drain after a blind command (the TeSeek HM-17 hang reported on #1202). The test binary shortens the TCP slice to 50 ms at static init (`AlpacaCore/tests/onstep_read_slice.cpp`, through `set_tcp_read_slice_for_testing`, #3274), because it connects thousands of times and Mull runs it once per mutant; production never calls the setter and keeps 200 ms, and a case that times the 200 ms slice puts it back with `ProductionOnStepReadSlice` (`onstep_read_slice.h`).
 - **A pulled adapter is a lost link, not a stuck one** (#1241, decision 0009): the wrapper records
   the node the configured path reached at connect, and `link_alive()` (no I/O) reports the link
   lost when that path is gone or points elsewhere, or when a read or write on the fd fails with

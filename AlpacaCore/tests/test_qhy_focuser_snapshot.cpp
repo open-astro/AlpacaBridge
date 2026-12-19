@@ -539,6 +539,18 @@ TEST_CASE("QHY Q-Focuser Snapshot - a lost link while applying connect settings 
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(rig.fake().slave_path()));
 }
 
+// The poll is parked on the fake clock: only the Move has met the pulled port, and it must be enough.
+TEST_CASE("QHY Q-Focuser Snapshot - a command that meets a pulled port drops Connected before the next poll",
+          "[qhy][focuser][snapshot][unit][fake][link-lost]") {
+    QhyRig rig;
+    REQUIRE(rig.connect());
+    rig.fake().sever();
+    require_alpaca_error([&] { rig.driver().move(1200); }, static_cast<int>(alpacacore::AlpacaError::NotConnected));
+    CHECK_FALSE(rig.driver().get_connected());
+    require_alpaca_error([&] { (void)rig.driver().get_position(); },
+                         static_cast<int>(alpacacore::AlpacaError::NotConnected));
+}
+
 // Decision 0009 rule 2a: a lost telemetry write is not a telemetry miss (the position poll would go on) but a
 // pulled cable, and it ends the poll in that tick like a lost position exchange does.
 // Falsified by: qhy_focuser_driver.cpp probe() without state_.lose_link() (the poll stays parked on the clock and,
@@ -755,6 +767,10 @@ TEST_CASE("QHY Q-Focuser Snapshot - a poll read sends no kick once a command is 
     rig.fake().set_state_muted(false);
     const auto halt_took = alpacacore::test::timed([&] { rig.driver().halt(); });
     CHECK(halt_took < 1s);
+    // The read that gave way left its reply held by the firmware, so the Halt reads on for its own (#2042).
+    CHECK(halt_took >= 50ms);
+    // The poll asks again at once, in the same tick: giving way is not a failed poll.
+    CHECK(alpacacore::test::wait_until([&] { return rig.fake().count("\"cmd_id\":5}") == positions + 2; }, 2s));
 
     const auto wire = rig.fake().wire();
     std::size_t halt_at = wire.size();
@@ -773,6 +789,54 @@ TEST_CASE("QHY Q-Focuser Snapshot - a poll read sends no kick once a command is 
     REQUIRE(rig.clock().wait_for_woken_settled(kBound));
     REQUIRE(rig.clock().wait_for_waiters(1, kBound));
     CHECK(rig.driver().get_link_fault().empty());
+}
+
+// Best of five: a loaded host slows some runs, never all, and the slower paths take 200 ms every time.
+TEST_CASE("QHY Q-Focuser Snapshot - a Halt behind a waiting poll read does not sit out the read's slice",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    REQUIRE(rig.connect());
+    auto best = std::chrono::steady_clock::duration::max();
+    for (int run = 0; run < 5; ++run) {
+        rig.fake().set_state_muted(true);
+        const int positions = rig.fake().count("\"cmd_id\":5}");
+        rig.clock().advance(kTick);
+        REQUIRE(alpacacore::test::wait_until([&] { return rig.fake().count("\"cmd_id\":5}") == positions + 1; }, 2s));
+        rig.fake().set_state_muted(false);
+        const auto started = std::chrono::steady_clock::now();
+        rig.driver().halt();
+        best = std::min(best, std::chrono::steady_clock::now() - started);
+        REQUIRE(rig.clock().wait_for_woken_settled(kBound));
+        REQUIRE(rig.clock().wait_for_waiters(1, kBound));
+    }
+    CHECK(best < 150ms);
+}
+
+// Only another command's reply comes back to the Halt: the wrapper skips it, kicks again after 50 ms, then falls
+// back to one kick per 200 ms slice until the 3 s timeout.
+TEST_CASE("QHY Q-Focuser Snapshot - a skipped reply is kicked after once soon, then once per slice",
+          "[qhy][focuser][snapshot][unit][fake]") {
+    QhyRig rig;
+    REQUIRE(rig.connect());
+    rig.fake().set_reply(3, "{\"idx\":7}");
+
+    auto best = std::chrono::steady_clock::duration::max();
+    for (int run = 0; run < 3; ++run) {
+        const int kicks = rig.fake().kicks();
+        const auto started = std::chrono::steady_clock::now();
+        std::thread halt([&] { rig.driver().halt(); });
+        // The kick behind the command, then the first fallback kick.
+        const bool kicked = alpacacore::test::wait_until([&] { return rig.fake().kicks() >= kicks + 2; }, 2s);
+        best = std::min(best, std::chrono::steady_clock::now() - started);
+        rig.fake().send_raw("{\"idx\":3}");
+        halt.join();
+        REQUIRE(kicked);
+    }
+    CHECK(best < 150ms);
+
+    const int kicks = rig.fake().kicks();
+    require_alpaca_error([&] { rig.driver().halt(); }, static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(rig.fake().kicks() - kicks <= 20);  // about 16 in 3 s; one every 50 ms would be about 60
 }
 
 TEST_CASE("QHY Q-Focuser Snapshot - Temperature before the first telemetry reading is a DriverException",

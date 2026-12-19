@@ -141,6 +141,9 @@ std::unique_ptr<TelescopeDriver> create_celestron_telescope_deferred(
     CelestronAlignmentSetting alignment = CelestronAlignmentSetting::Auto,
     util::TaskClock& clock = util::default_task_clock());
 
+/// Replace the resolver's whole scan. Install and clear only while no connect is running.
+void set_celestron_scan_for_testing(std::function<std::vector<CelestronPortInfo>()> scan);
+
 /// The serial scan behind create_celestron_telescope_auto(); throws when nothing answers.
 ConnectionInfo resolve_celestron_serial_auto(int mount_index);
 

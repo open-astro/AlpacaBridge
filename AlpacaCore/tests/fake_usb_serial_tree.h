@@ -14,7 +14,7 @@
 
 // A fake /dev, /dev/serial/by-id and /sys/class/tty tree for the
 // attacheddevices listing (#2312), shared by test_attached_devices.cpp and
-// AlpacaHTTP's test_routing.cpp. Each port is a regular file standing in for
+// AlpacaHTTP's test_routing_catalog_and_attached_devices.cpp. Each port is a regular file standing in for
 // the tty node (never a real tty, so nothing can talk to it), with the sysfs
 // layout a USB-serial adapter has: /sys/class/tty/<node>/device links to the
 // port directory under the USB interface, and the USB device two levels up
@@ -28,6 +28,7 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+#include <utility>
 
 namespace alpacacore::test {
 
@@ -108,6 +109,22 @@ private:
 
     std::filesystem::path root_;
     int ports_ = 0;
+};
+
+// Install a complete scan for the driver's connection resolver. Direct probe tests pass tree.roots() instead.
+template <typename Setter>
+class ScopedSerialScan {
+public:
+    template <typename Scan>
+    ScopedSerialScan(Setter set, Scan scan) : set_(set) {
+        set_(std::move(scan));
+    }
+    ~ScopedSerialScan() { set_({}); }
+    ScopedSerialScan(const ScopedSerialScan&) = delete;
+    ScopedSerialScan& operator=(const ScopedSerialScan&) = delete;
+
+private:
+    Setter set_;
 };
 
 }  // namespace alpacacore::test

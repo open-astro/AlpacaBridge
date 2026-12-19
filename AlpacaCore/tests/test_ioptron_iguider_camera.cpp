@@ -63,6 +63,9 @@ thread_local alpacacore::test::Latch* pending_image_allocation = nullptr;
 // The fake behind the locked decorator, and a driver over them. The camera is
 // declared last, so it is destroyed (and its stream worker joined) first.
 struct Rig {
+    // A stream worker that never ends or never hands its frame over blocks the case's getter or the camera's join,
+    // where no wait in the case can bound it (#3149). First, so it outlives the camera's teardown.
+    alpacacore::test::CaseWatchdog watchdog{std::chrono::seconds(60)};
     FakeIGuiderV4L2 fake;
     alpacacore::test::LockedIGuiderV4L2 v4l2{fake};
     std::unique_ptr<alpacacore::CameraDriver> camera;
