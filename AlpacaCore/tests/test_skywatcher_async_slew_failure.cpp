@@ -367,8 +367,21 @@ TEST_CASE("SkyWatcher async - AbortSlew's own cancellation is not reported as a 
 }
 
 // #2824: the park deadline is the shared slew budget (util::park_time_budget(), 300 s), and its stop is verified.
+// #3371: with both axes' first stops refused, the next round stops both and the log names the first refusal.
+// Falsified by: skywatcher_telescope_driver.cpp stop_both() dropping `if (!failure)`, (the log blames Dec's stop for a
+// stop that RA refused first).
 TEST_CASE("SkyWatcher async - a park still running at the 300 s slew budget gets a verified stop",
           "[skywatcher][async][parkfailure][goto-safety]") {
+    const bool both_refused = GENERATE(false, true);
+    CAPTURE(both_refused);
+    std::mutex log_mutex;
+    std::vector<std::string> refused_stops;
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Warn,
+                                       [&](alpacacore::logging::LogLevel, std::string_view line) {
+                                           if (line.find("the stop failed") == std::string_view::npos) return;
+                                           std::lock_guard<std::mutex> lock(log_mutex);
+                                           refused_stops.emplace_back(line);
+                                       });
     alpacacore::test::FakeTaskClock clock;
     FakeSkyWatcherMount mount(alpacacore::test::FakeMountProfile::wave_100i(), clock);
     REQUIRE(mount.ok());
@@ -381,17 +394,23 @@ TEST_CASE("SkyWatcher async - a park still running at the 300 s slew budget gets
     // Dec stalls, running in goto mode without moving until a stop clears it.
     mount.set_axis_running(2, true, /*speed_mode=*/false);
     mount.reject_instant_stop(1, 1);
+    if (both_refused) mount.reject_instant_stop(2, 1);
     const int stops = mount.frames_seen('L');
     REQUIRE(run_clock_until(clock, [&] { return mount.frames_seen('L') > stops; }, std::chrono::milliseconds(320000)));
     // No clock advance here: observe the first stop attempt before the verifier can retry.
     REQUIRE(mount.wait_for_frames('L', stops + 2, kRendezvous));
-    CHECK_FALSE(mount.axis_running(2));
+    CHECK(mount.axis_running(2) == both_refused);
     std::string message;
     REQUIRE(run_clock_until(
         clock, [&] { return read_slewing(*driver, &message) == SlewingRead::Threw; },
         std::chrono::milliseconds(320000)));
     CHECK(clock.now() - parked_at >= std::chrono::seconds(300));
     CHECK(message.find("the park did not end within 300 s; the driver stopped the mount") != std::string::npos);
+    {
+        std::lock_guard<std::mutex> lock(log_mutex);
+        REQUIRE(refused_stops.size() == 1);
+        CHECK(refused_stops[0].find("'L1'") != std::string::npos);
+    }
     CHECK_FALSE(driver->get_at_park());
     CHECK_FALSE(mount.axis_running(1));
     CHECK_FALSE(mount.axis_running(2));

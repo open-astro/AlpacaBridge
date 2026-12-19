@@ -6966,3 +6966,132 @@ TEST_CASE("SynScan V3 - a Disconnect during the landing wait ends a blocking sle
     rig.run_until_done();
     CHECK(rig.code.load() == alpacacore::AlpacaError::NotConnected);
 }
+
+// #3371: the same end of AbortSlew's stop check on its slew slot, which the disconnect has not cancelled yet: the check
+// wakes while the driver closes and reads nothing more.
+// Falsified by: synscan_telescope_driver.cpp verify_stop_locked() dropping `if (closing_.load())`, (the check goes on
+// reading, and a disconnect waits on a slow handset's replies).
+TEST_CASE("SynScan AbortSlew - a stop check that wakes while the driver closes reads nothing more",
+          "[synscan][telescope][abort][goto-safety]") {
+    namespace sc = alpacacore::vendor::synscan;
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    std::atomic<bool> closing{false};
+    std::atomic<int> late_reads{0};
+    auto driver = start_hanging_goto(*st, server, clock);
+    sc::set_status_poll_paused_for_testing(*driver, true);
+    const auto verify = abort_slew_named(*driver);
+    REQUIRE(clock.wait_for_waiter_thread(verify, 5s));
+    SynScanSendFault observe(EHOSTUNREACH, [&](const std::string& command) {
+        if (closing && std::this_thread::get_id() == verify) ++late_reads;
+        static_cast<void>(command);
+        return false;
+    });
+    observe.arm();
+    bool settled = false;
+    sc::set_closing_hook_for_testing(*driver, [&] {
+        closing = true;
+        clock.advance(250ms);
+        settled = clock.wait_for_thread_settled(verify, 5s);
+    });
+    driver->set_connected(false);
+    sc::set_closing_hook_for_testing(*driver, {});
+    CHECK(settled);
+    CHECK(late_reads.load() == 0);
+}
+
+// #3371: a MoveAxis that lands during the read that would verify AbortSlew's stop takes the axes: the check ends there
+// and publishes no stopped mount over the jog.
+// Falsified by: synscan_telescope_driver.cpp verify_stop_locked() dropping `|| !owns() || slot_stopped(ctx)`, (Slewing
+// reads false while the client's jog runs).
+TEST_CASE("SynScan AbortSlew - a jog during a stop check's read ends the check and keeps Slewing true",
+          "[synscan][telescope][abort][goto-safety]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    alpacacore::test::Latch read;
+    // The check reads once per interval, and the read a still sample after the first one verifies the stop.
+    constexpr int kVerifyingRead =
+        static_cast<int>(alpacacore::util::kStillSampleSpacing / alpacacore::util::kStopVerifyPollInterval) + 1;
+    std::atomic<int> reads{0};
+    auto driver = start_hanging_goto(*st, server, clock);
+    const alpacacore::test::ReleaseLatchOnExit release_read{read};
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    const auto verify = abort_slew_named(*driver);
+    REQUIRE(clock.wait_for_waiter_thread(verify, 5s));
+    {
+        std::lock_guard<std::mutex> lock(st->before_reply_mutex);
+        st->before_reply = [&](const std::string& command) {
+            if (command == "L" && ++reads == kVerifyingRead) read.block();
+        };
+    }
+    std::atomic<bool> queued{false};
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, [&] { queued = true; });
+    for (int i = 1; i < kVerifyingRead; ++i) {
+        clock.advance(alpacacore::util::kStopVerifyPollInterval);
+        REQUIRE(clock.wait_for_thread_settled(verify, 5s));
+    }
+    REQUIRE(reads == kVerifyingRead - 1);
+    clock.advance(alpacacore::util::kStopVerifyPollInterval);
+    REQUIRE(read.wait_entered());
+    std::thread jog([&] { CHECK_NOTHROW(driver->move_axis(1, 1.0)); });  // its claim is taken before its send
+    const bool claimed = wait_until([&] { return queued.load(); }, 5s);
+    read.release();
+    jog.join();
+    alpacacore::vendor::synscan::set_wire_turn_wait_hook_for_testing(*driver, {});
+    REQUIRE(claimed);
+    for (int i = 0; i < 20; ++i) {  // 5 s: past the check's rounds
+        clock.advance(250ms);
+        REQUIRE(clock.wait_for_woken_settled(5s));
+    }
+    CHECK(read_slewing(*driver) == SlewingRead::True);
+    driver->move_axis(1, 0.0);
+    driver->set_connected(false);
+}
+
+// #3371: the check of an AbortSlew that a new GOTO and a second AbortSlew overtook ends late: the second stop is still
+// being verified, and only its own check ends that.
+// Falsified by: synscan_telescope_driver.cpp ~EndVerify() dropping the comparison of `marker` with `claim`, (Slewing
+// reads false before the second stop is verified).
+TEST_CASE("SynScan AbortSlew - a stop check that ends late leaves the newer AbortSlew's check under way",
+          "[synscan][telescope][abort][goto-safety]") {
+    namespace sc = alpacacore::vendor::synscan;
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    alpacacore::test::Latch held;
+    std::atomic<bool> late_check_ended{false};
+    auto driver = start_hanging_goto(*st, server, clock);
+    const alpacacore::test::ReleaseLatchOnExit release_held{held};
+    sc::set_status_poll_paused_for_testing(*driver, true);
+    sc::set_slew_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            held.block();
+            body();
+            late_check_ended = true;
+        });
+    });
+    REQUIRE_NOTHROW(driver->abort_slew());
+    REQUIRE(held.wait_entered());
+    static_cast<void>(name_next_slew_body(*driver));  // the slew body's thread is not held
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+    REQUIRE(wait_until([&] { return st->goto_count.load() == 2; }, 5s));
+    for (int second = 0; second < 9; ++second) {  // past the 8 s GOTO window
+        REQUIRE(clock.wait_for_waiters(2, 5s));   // the paused poll and the slew body
+        clock.advance(1s);
+        REQUIRE(clock.wait_for_woken_settled(5s));
+    }
+    const auto verify = abort_slew_named(*driver);
+    REQUIRE(clock.wait_for_waiter_thread(verify, 5s));
+    held.release();
+    REQUIRE(wait_until([&] { return late_check_ended.load(); }, 5s));
+    sc::poll_status_now_for_testing(*driver);  // the frame: no GOTO in progress
+    CHECK(read_slewing(*driver) == SlewingRead::True);
+    REQUIRE(advance_body_until(clock, verify, [&] { return read_slewing(*driver) != SlewingRead::True; }));
+    CHECK(read_slewing(*driver) == SlewingRead::False);
+    driver->set_connected(false);
+}

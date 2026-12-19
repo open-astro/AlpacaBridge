@@ -2044,6 +2044,7 @@ void set_link_loss_hook(std::function<void(LinkLossHookPoint)> hook) {
 }
 
 void run_connection_check_hook() { run_link_loss_hook(LinkLossHookPoint::AfterConnectionCheck); }
+void run_link_read_hook() { run_link_loss_hook(LinkLossHookPoint::BeforeLinkRead); }
 
 void set_tcp_read_slice_for_testing(std::chrono::milliseconds slice) {
     tcp_read_slice_override_ms().store(slice.count() > 0 ? static_cast<int>(slice.count()) : 0,

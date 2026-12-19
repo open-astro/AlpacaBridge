@@ -425,6 +425,16 @@ TEST_CASE("Celestron Telescope Driver - the two target properties are independen
     require_alpaca_error([&]() { connected.slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
     require_alpaca_error([&]() { connected.slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
     require_alpaca_error([&]() { connected.sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    // The other half: Dec alone, on a mount whose RA was never written.
+    // Falsified by: celestron_telescope_driver.cpp slew_to_target_async() dropping `!target_ra_set_ ||`, (the client's
+    // half-set target starts a slew to RA 0).
+    {
+        ConnectedFakeCelestron dec_only;
+        dec_only.driver->set_target_declination(-30.25);
+        require_alpaca_error([&]() { dec_only.driver->slew_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+        require_alpaca_error([&]() { dec_only.driver->slew_to_target_async(); }, alpacacore::AlpacaError::ValueNotSet);
+        require_alpaca_error([&]() { dec_only.driver->sync_to_target(); }, alpacacore::AlpacaError::ValueNotSet);
+    }
 
     // Once Dec is written too, both read back.
     connected.set_target_declination(-30.25);

@@ -1629,3 +1629,80 @@ TEST_CASE("SkyWatcher limits - Tracking on during a duty worker join still start
     sw::set_duty_before_exit_stop_hook_for_testing(*driver, nullptr);
     driver->set_connected(false);
 }
+
+// #3371: a jog on RA supersedes the guard body inside the last stop it owes, after that stop has gone out. The position
+// of the crossing is then no baseline for the body that guards the new jog: it would read as a start below the floor.
+// Falsified by: skywatcher_telescope_driver.cpp run_limit_guard() dropping `ctx.stop_reason() == None &&` where the
+// stops have landed, (a jog that starts as the guard stops the mount runs on below the floor).
+TEST_CASE("SkyWatcher limits - a guard body superseded in its last stop leaves the baseline to the new jog's guard",
+          "[skywatcher][telescope][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg);
+    alpacacore::test::Latch dec_stop;
+    alpacacore::test::Latch new_guard;
+    auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
+    const alpacacore::test::ReleaseLatchOnExit release_stop{dec_stop};
+    const alpacacore::test::ReleaseLatchOnExit release_guard{new_guard};
+    driver->move_axis(1, -kMaxMoveAxisRate);
+    std::atomic<bool> held{false};
+    sw::set_move_axis_stop_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        if (!held.exchange(true)) dec_stop.block();  // on the guard's own thread, its ":K2" sent
+        return std::thread(std::move(body));
+    });
+    sw::set_limit_guard_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            new_guard.block();
+            body();
+        });
+    });
+    REQUIRE(pump_until(clock, mount, [&] { return held.load(); }, std::chrono::seconds(10)));
+    driver->move_axis(0, kMaxMoveAxisRate / 10.0);
+    REQUIRE(mount.axis_running(1));
+    dec_stop.release();
+    REQUIRE(pump_until(
+        clock, mount, [&] { return sw::detail::limit_guard_bodies_running() == 0; }, std::chrono::seconds(10)));
+    new_guard.release();
+    CHECK(pump_until(clock, mount, [&] { return !mount.axis_running(1); }, std::chrono::seconds(10)));
+    sw::set_limit_guard_spawn_for_testing(*driver, nullptr);
+    sw::set_move_axis_stop_spawn_for_testing(*driver, nullptr);
+    pumped(clock, mount, [&] { driver->set_connected(false); });
+}
+
+// #3371: a MoveAxis accepted after a disconnect joined the guard starts a guard body that the disconnect does not join.
+// That body finds the connection closed and ends.
+// Falsified by: skywatcher_telescope_driver.cpp run_limit_guard() without its `!connected_ || (!manual && !tracking_)`
+// return, (a guard polls on for a mount the client has disconnected).
+TEST_CASE("SkyWatcher limits - a guard body that starts after the disconnect closed ends at once",
+          "[skywatcher][telescope][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg);
+    alpacacore::test::Latch guard;
+    std::promise<void> guard_ended;
+    auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
+    const alpacacore::test::ReleaseLatchOnExit release_guard{guard};
+    sw::set_limit_guard_spawn_for_testing(*driver, [&](std::function<void()> body) {
+        return std::thread([&, body = std::move(body)] {
+            guard.block();
+            body();
+            guard_ended.set_value();
+        });
+    });
+    bool jogged = false;
+    sw::set_slots_joined_hook_for_testing(*driver, [&] {
+        driver->move_axis(1, kMaxMoveAxisRate / 10.0);
+        jogged = mount.axis_running(2);
+    });
+    driver->set_connected(false);
+    sw::set_slots_joined_hook_for_testing(*driver, {});
+    REQUIRE(jogged);
+    CHECK_FALSE(mount.axis_running(2));
+    const int frames = mount.frames_seen();
+    auto ended = guard_ended.get_future();
+    guard.release();
+    CHECK(ended.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    CHECK(mount.frames_seen() == frames);
+}

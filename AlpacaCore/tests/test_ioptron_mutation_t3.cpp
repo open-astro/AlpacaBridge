@@ -1299,6 +1299,34 @@ TEST_CASE("iOptron telescope - a re-sync that gives up inside a write ends with 
     rig.driver->move_axis(0, 0.0);
 }
 
+// A host clock re-sync that a newer one supersedes after its motion wait reads nothing more from the mount.
+// Falsified by: ioptron_telescope_driver.cpp run_clock_sync drop "|| ctx.stop_reason() != util::StopReason::None" from
+// the `exchange` lambda (the superseded body still sends its :GUT#).
+TEST_CASE("iOptron telescope - a re-sync superseded after its motion wait does not read the mount clock",
+          "[ioptron][telescope][unit][fake][taskclock][utcdate][mutation]") {
+    alpacacore::test::HostClockTrustGuard untrusted(false);
+    alpacacore::test::MotionWorker first;
+    SyncRig rig;
+    rig.connect();
+    io::set_clock_sync_spawn_for_testing(*rig.driver, [&, held = false](std::function<void()> body) mutable {
+        return std::exchange(held, true) ? std::thread(std::move(body)) : first.spawn()(std::move(body));
+    });
+    std::atomic<bool> superseded{false};
+    io::set_clock_sync_resync_hook_for_testing(*rig.driver, [&] {
+        if (superseded.exchange(true)) return;
+        std::async(std::launch::async, [&] { rig.driver->on_host_clock_changed(kStepped); }).get();
+    });
+    rig.set_host(kRealHost);
+    alpacacore::util::HostClockTrust::mark_set("test step");
+    const int clock_reads = rig.mount.count(":GUT#");
+    rig.host_clock_changed();
+    // The newer body still waits out its start delay on the task clock, so any read here is the older one's.
+    REQUIRE(wait_until([&] { return first.state->exited.load(); }));
+    REQUIRE(superseded.load());
+    CHECK(rig.mount.count(":GUT#") == clock_reads);
+    CHECK(rig.mount.count(":SUT") == 0);
+}
+
 // A re-sync that gives up in its first motion wait ends there: it does not read the mount clock.
 // Falsified by: ioptron_telescope_driver.cpp:4506 the first motion wait taken as done: the body then calls the
 // re-sync hook and reads :GUT# after giving up.

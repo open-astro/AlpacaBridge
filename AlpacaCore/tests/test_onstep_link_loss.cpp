@@ -634,6 +634,30 @@ TEST_CASE("OnStep link loss - a Disconnect still closing the port records no los
     CHECK_FALSE(protocol.consume_last_alive_before_loss().has_value());
 }
 
+// A client's Disconnect that lands after the loss is recorded and before the liveness check closes the port takes the
+// loss with it. Falsified by: onstep_protocol_wrapper.cpp disconnect() drop clear_loss() (the reason outlives the
+// Disconnect). Dropping link_alive()'s own "connected_ &&" changes nothing: disconnect_locked() checks it again.
+TEST_CASE("OnStep link loss - a Disconnect after the loss is recorded leaves no loss behind",
+          "[onstep][serial][connected]") {
+    LossHookReset hook_reset;
+    OnStepProtocolWrapper protocol;  // a link of its own, outside the registry (#2223)
+    FakeOnStepSerialMount mount;
+    PortLink link(mount.slave_path());
+    REQUIRE(protocol.connect(serial_info(link)));
+    REQUIRE(protocol.link_alive());
+    link.remove();
+
+    bool recorded = false;
+    alpacacore::vendor::onstep::detail::set_link_loss_hook([&](LinkLossHookPoint point) {
+        if (point != LinkLossHookPoint::AliveBeforeClose) return;
+        recorded = !protocol.link_lost_reason().empty();
+        protocol.disconnect();
+    });
+    CHECK_FALSE(protocol.link_alive());
+    CHECK(recorded);
+    CHECK(protocol.link_lost_reason().empty());
+}
+
 // #1289 item 3, the relink half: a reconnect to the replugged adapter that
 // lands in the same window must not see its new link marked lost and closed.
 TEST_CASE("OnStep link loss - a reconnect during the node check keeps the new link", "[onstep][serial][connected]") {
@@ -2536,6 +2560,32 @@ TEST_CASE("OnStep network - a send that times out fails the command, one the con
         CHECK(t.code == alpacacore::AlpacaError::NotConnected);
         CHECK(t.message.find("closed the connection") != std::string::npos);
         CHECK_FALSE(wrapper.link_alive());
+    }
+    // A poll() of the socket can still show nothing when the send names the loss: the errno alone decides. Falsified
+    // by: onstep_protocol_wrapper.cpp is_socket_loss_errno() returning false (a DriverException, and Connected stays
+    // true).
+    SECTION("a send whose errno names a dead connection loses the link, whatever poll() shows") {
+        static std::atomic<int> send_errno{0};
+        for (const int err : {EPIPE, ECONNRESET, ENOTCONN, ENOTSOCK, EBADF}) {
+            CAPTURE(err);
+            WireFake fake;
+            REQUIRE(fake.server.ok());
+            OnStepProtocolWrapper wrapper;
+            REQUIRE(wrapper.connect(fake.info()));
+            DisconnectOnExit disconnect{wrapper};
+            struct RestoreSend {
+                ~RestoreSend() { alpacacore::util::send_syscall_for_testing().store(nullptr); }
+            } restore_send;
+            send_errno = err;
+            alpacacore::util::send_syscall_for_testing().store([](int, const void*, std::size_t, int) -> ssize_t {
+                errno = send_errno.load();
+                return -1;
+            });
+            const auto t = thrown_by([&] { (void)wrapper.send_command(":GVP#"); });
+            CHECK(t.code == alpacacore::AlpacaError::NotConnected);
+            CHECK(t.message.find("closed the connection") != std::string::npos);
+            CHECK_FALSE(wrapper.link_alive());
+        }
     }
 }
 

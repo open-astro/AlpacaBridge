@@ -4362,3 +4362,34 @@ TEST_CASE("SynScan GOTO landing - a correction drops a poll held across the prev
     CHECK(*after == *before);
     driver->set_connected(false);
 }
+
+// The handset leaves the status read unanswered that publishes where a refined landing ended. The GOTO stands, and the
+// position of before the landing moves is not served as the place it ended.
+// Falsified by: synscan_telescope_driver.cpp publish_measurement_released() dropping `frame.equatorial_known = false`,
+// (RightAscension answers with a reading older than the landing).
+TEST_CASE("SynScan GOTO landing - a failed read after the refinement leaves the position unknown until the next poll",
+          "[synscan][telescope][goto-landing]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_counts.store(0);  // on target: no landing move, so the next `L` is the publishing read's
+    std::atomic<bool> landed_frame_read{false};
+    std::atomic<int> refused{0};
+    alpacacore::test::FakeMountServer server([&, answer = responder(st)](const std::string& command) {
+        if (command[0] == 'z' && st->goto_count.load() > 0) landed_frame_read = true;
+        if (command[0] == 'L' && landed_frame_read && refused.fetch_add(1) == 0) return std::string{};
+        return answer(command);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, 300);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+
+    CHECK_NOTHROW(run_virtual_on_own_thread(clock, [&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }));
+
+    CHECK(refused == 1);
+    CHECK(st->goto_count.load() == 1);
+    CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_right_ascension(); }) != 0);
+    CHECK(ra_error_arcsec(*driver, kTargetRa) < 3.0);  // polls first
+    driver->set_connected(false);
+}

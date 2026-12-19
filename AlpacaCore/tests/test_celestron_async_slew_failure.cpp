@@ -710,6 +710,37 @@ TEST_CASE("Celestron async - AbortSlew fences a pending GOTO", "[celestron][tele
     driver->set_connected(false);
 }
 
+// One motor leaves its rate 0 unanswered while the GOTO cancel and the other motor's stop are answered.
+// Falsified by: util/park_slew.h stop_goto_and_axes() dropping `first_error = ex.what()`, (AbortSlew succeeds while one
+// axis may still be moving).
+TEST_CASE("Celestron AbortSlew - one axis that leaves its stop unanswered fails the AbortSlew",
+          "[celestron][telescope][async][abort]") {
+    const char motor = GENERATE(char{0x10}, char{0x11});
+    CAPTURE(static_cast<int>(motor));
+    std::atomic<bool> mute_motor{true};
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    st->goto_never_ends.store(true);
+    alpacacore::test::FakeMountServer server([&, answer = st->responder()](const std::string& command) {
+        const bool fixed_rate = command.size() >= 5 && command[0] == 'P' && (command[3] == 0x24 || command[3] == 0x25);
+        return fixed_rate && command[2] == motor && mute_motor ? std::string{} : answer(command);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock, kUnansweredTimeoutMs);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(no_flip_ra_hours(), 20.0));
+    REQUIRE(wait_until([&] { return st->goto_count.load() == 1; }, 5s));
+
+    require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);
+    CHECK(st->cancel_goto_count.load() == 1);
+    std::string message;
+    CHECK(read_slewing(*driver, &message) == SlewingRead::Threw);
+    CHECK(message.find("AbortSlew stop failed") != std::string::npos);
+    mute_motor = false;
+    CHECK_NOTHROW(driver->abort_slew());
+    driver->set_connected(false);
+}
+
 TEST_CASE("Celestron AbortSlew - a stop failure still reaps the cancelled slew task",
           "[celestron][telescope][async][abort]") {
     auto st = make_handset();

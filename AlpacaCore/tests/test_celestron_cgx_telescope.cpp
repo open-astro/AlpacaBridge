@@ -5209,12 +5209,16 @@ TEST_CASE("Celestron CGX USB Telescope Driver - a home whose second search also 
     require_alpaca_error([&] { driver->set_tracking(true); }, alpacacore::AlpacaError::InvalidOperation);
 }
 
+// Falsified by: celestron_cgx_telescope_driver.cpp supervise_home_search() dropping the still-wait's two stop checks
+// and run_motion_stage() its own, (the second home starts after the AbortSlew).
 TEST_CASE("Celestron CGX USB Telescope Driver - AbortSlew during a re-home sends no further home",
           "[celestron][cgx][telescope][home-search]") {
     using namespace std::chrono_literals;
     bool before_rehome = false;
     bool confirming = false;
+    bool reading = false;
     SECTION("while the stopped axis comes to rest") { before_rehome = true; }
+    SECTION("while the read that asks for the axis's rest is on the wire") { before_rehome = reading = true; }
     SECTION("during the second search") {}
     SECTION("while an acknowledged second home has yet to start searching") { confirming = true; }
 
@@ -5253,6 +5257,12 @@ TEST_CASE("Celestron CGX USB Telescope Driver - AbortSlew during a re-home sends
         REQUIRE(mount.count_command(0x10, 0x0b) == 2);
     }
     REQUIRE(clock.now() - start < 120s);  // the bound's stop, not the 180 s deadline's
+    if (reading) {
+        REQUIRE(clock.wait_for_waiters(1, 10s));
+        mount.fragment_next_reply(std::pair<std::uint8_t, std::uint8_t>{0x10, 0x13});
+        clock.advance(20ms);
+        REQUIRE(mount.wait_for_reply_fragment(10s));
+    }
     if (confirming) REQUIRE(step_body_until(clock, [&] { return abort_accepted.load(); }, 20ms));
     const int home_sends = mount.count_command(0x10, 0x0b);
     // Async with the clock driven: an AbortSlew that met a body stopping the mount would wait for that stop.
@@ -5264,6 +5274,7 @@ TEST_CASE("Celestron CGX USB Telescope Driver - AbortSlew during a re-home sends
     // waits only for motion_start_mutex_, which the body holds for one exchange and never across a clock wait, so
     // wait for it to return instead of a fixed real-time grace (#2466).
     REQUIRE(abort.wait_for(10s) == std::future_status::ready);
+    if (reading) mount.release_reply_tail();
     if (confirming) {
         // The home body sent this AbortSlew itself and now sleeps on the clock, and the stop's body waits off the clock
         // for it to return: wake it by hand, since the clock is not quiet until then.

@@ -137,6 +137,17 @@ void set_jog_floor_check_hook_for_testing(TelescopeDriver& driver, std::function
 /// factories.
 bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver);
 
+/// Test seam (#3371): `hook` runs on the thread that starts an async GOTO, a Park or a FindHome, after the motion went
+/// out (or its body started) and before the motion bound watchdog starts, with no driver lock held, so a case can land
+/// a Disconnect there. Set it before the motion. A driver not from the factories is ignored.
+void set_motion_bound_watchdog_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
+/// Test seams (#3371): whether the async slew dispatch runs and was not told to stop, and whether a Disconnect has told
+/// the state poll to stop, so a case can hold an exchange until the stop is in. False for a driver not from the
+/// factories.
+bool slew_dispatch_live_for_testing(TelescopeDriver& driver);
+bool state_poll_stopping_for_testing(TelescopeDriver& driver);
+
 /// Test seam (decision 0010, #2491): pauses or resumes the state poll. A paused poll keeps waiting its ticks on the
 /// task clock and probes nothing, so a case that scripts the mount's replies, or advances the clock while it counts the
 /// commands sent, does not have the poll consume them. A driver not from the factories is ignored.
