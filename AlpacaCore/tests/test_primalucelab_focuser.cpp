@@ -325,6 +325,25 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
         CHECK(driver->get_is_moving() == false);  // arrived: no halt wait left over
         CHECK(driver->get_position() == 3500);
     }
+
+    SECTION("braking frames after a Halt keep IsMoving true and the 500 ms counts from the first stopped frame") {
+        // Falsified by: get_is_moving() taking a braking frame after a Halt (MST "dec") as stopped.
+        fake.set_braking_polls(2);
+        driver->move(9000);
+        next_poll(clock);
+        REQUIRE(driver->get_is_moving() == true);
+        const auto at_halt = driver->get_position();
+        driver->halt();
+        CHECK(driver->get_is_moving() == true);  // MST "dec"
+        clock.advance(std::chrono::milliseconds(600));
+        CHECK(driver->get_is_moving() == true);  // MST "dec", 600 ms after the Halt
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);  // the first stopped frame: the ABS_POS get, then 500 ms to hold
+        CHECK(fake.count("\"ABS_POS\"") == 1);
+        clock.advance(std::chrono::milliseconds(600));
+        CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == at_halt);
+    }
 }
 
 // An ESATTO 2" LP and an ESATTO 2 (firmware 3.05.28) halted mid-move: every position key (ABS_POS_STEP,
@@ -389,6 +408,10 @@ TEST_CASE("PrimaLuceLab Focuser Driver - Position after a Halt is the real stop"
     }
 }
 
+// A SESTO SENSO 3 SC took a GOTO sent 14 ms after the frame that showed it at the last target, and ran the whole
+// move at its final-approach creep speed (about 14 steps/s; fork rig 2026-12-12, ConformU "Moving back to starting
+// position", #3600). A move that follows an arrival waits until kArrivalQuiet (250 ms) has passed since it.
+// Falsified by: primalucelab_focuser_driver.cpp move() sending the GOTO without waiting out the rest of the window.
 TEST_CASE("PrimaLuceLab Focuser Driver - a move right after an arrival waits out the quiet window",
           "[primalucelab][focuser][unit]") {
     FakePrimaLuceLab fake;
