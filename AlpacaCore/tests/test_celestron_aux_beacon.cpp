@@ -88,11 +88,13 @@ int bound_port(int fd) {
     return ntohs(local.sin_port);
 }
 
-// A free UDP port, held by `holder` with SO_REUSEADDR (as another beacon listener would hold it).
+// A free UDP port, held by `holder` with SO_REUSEADDR (as another beacon listener would hold it). The option is set
+// after the bind: with it set before, the kernel can give the same free port to the holder of a parallel test process,
+// and each case then hears the other's beacons.
 int hold_free_port(Socket& holder) {
     const int on = 1;
-    ::setsockopt(holder.fd(), SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
     if (!bind_to(holder.fd(), "0.0.0.0", 0)) return -1;
+    if (::setsockopt(holder.fd(), SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) != 0) return -1;
     return bound_port(holder.fd());
 }
 

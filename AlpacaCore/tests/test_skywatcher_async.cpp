@@ -8451,10 +8451,19 @@ std::string refused_start_after_wait(FakeTaskClock& clock, FakeSkyWatcherMount& 
     for (int i = 0; i < 3; ++i) {
         driver.slew_to_coordinates_async(std::fmod(driver.get_sidereal_time() - 1.0 - i + 24.0, 24.0), 30.0 + i);
     }
-    sw::set_slew_spawn_for_testing(driver, [](std::function<void()> f) { return std::thread(std::move(f)); });
+    std::thread::id goto_thread;
+    sw::set_slew_spawn_for_testing(driver, [&goto_thread](std::function<void()> f) {
+        std::thread body(std::move(f));
+        goto_thread = body.get_id();
+        return body;
+    });
     driver.slew_to_coordinates_async(std::fmod(driver.get_sidereal_time() - 3.0 + 24.0, 24.0), 20.0);
     REQUIRE(run_clock_until(
         clock, [&] { return mount.axis_running(1) || mount.axis_running(2); }, std::chrono::milliseconds(5000)));
+    // Parked on the clock, the GoTo stays in the slot when `second` supersedes it. Between two waits it would see that
+    // and return, and `second` would find room without a wait.
+    REQUIRE(clock.wait_for_woken_settled(kRendezvous));
+    REQUIRE(clock.wait_for_waiter_thread(goto_thread, kRendezvous));
 
     sw::set_slew_spawn_for_testing(driver, [](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
