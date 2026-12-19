@@ -206,6 +206,7 @@ public:
         bool parked = false;
         bool at_home = false;
         bool axis_moving[2] = {false, false};  // indexed by Axis
+        double axis_rate[2] = {0.0, 0.0};      // degrees per second, of those moves
         bool pulse_active = false;
     };
     State state() const {
@@ -222,6 +223,8 @@ public:
         s.at_home = at_home_locked();
         s.axis_moving[0] = axis_rate_[0] != 0.0;
         s.axis_moving[1] = axis_rate_[1] != 0.0;
+        s.axis_rate[0] = axis_rate_[0];
+        s.axis_rate[1] = axis_rate_[1];
         s.pulse_active = pulse_[0].until > stamp_ || pulse_[1].until > stamp_;
         return s;
     }

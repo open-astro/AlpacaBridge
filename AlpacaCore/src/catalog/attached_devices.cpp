@@ -14,7 +14,6 @@
 #include <alpacacore/util/serial_by_id_scan.h>
 
 #include <algorithm>
-#include <cctype>
 #include <exception>
 #include <optional>
 #include <set>
@@ -33,39 +32,6 @@ std::string canonical_or_empty(const fs::path& path) {
     std::error_code ec;
     auto resolved = fs::canonical(path, ec);
     return ec ? std::string() : resolved.string();
-}
-
-// ttyUSB<digits> or ttyACM<digits>: the raw nodes every serial wrapper's
-// fallback scan reads.
-bool is_raw_tty_name(std::string_view name) {
-    for (std::string_view prefix : {std::string_view("ttyUSB"), std::string_view("ttyACM")}) {
-        if (name.size() > prefix.size() && name.substr(0, prefix.size()) == prefix &&
-            std::all_of(name.begin() + static_cast<std::ptrdiff_t>(prefix.size()), name.end(),
-                        [](unsigned char c) { return std::isdigit(c) != 0; })) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// The raw nodes in `dev`, by name. error_code overloads only, so an unplug
-// mid-scan ends the scan with what it found.
-// The result is a by-value parameter its callers leave at its default: a local returned by NRVO leaves its exception
-// cleanup alone on the closing brace, which gcov counts as a line no test runs (#2896).
-std::vector<fs::path> raw_tty_nodes(const fs::path& dev, std::vector<fs::path> nodes = {}) {
-    std::error_code ec;
-    for (auto it = fs::directory_iterator(dev, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-        if (is_raw_tty_name(it->path().filename().string())) nodes.push_back(it->path());
-    }
-    std::sort(nodes.begin(), nodes.end());
-    return nodes;
-}
-
-// A by-id name carries udev's spelling of the descriptor strings, so a token
-// is a substring match, as each wrapper's by-id filter reads it.
-bool by_id_name_matches(const std::string& name, const std::vector<std::string>& tokens) {
-    return std::any_of(tokens.begin(), tokens.end(),
-                       [&name](const std::string& token) { return name.find(token) != std::string::npos; });
 }
 
 // By value: a FieldRef is small, and a pointer into the borrowed span reads to
@@ -154,7 +120,7 @@ void add_serial_port(const DeviceCatalog& catalog, const std::vector<ConfiguredD
     device.node = node;
     for (const UsbSerialIdentity& identity : catalog.usb_serial_identities()) {
         const bool matches = (descriptor && util::usb_tty_descriptor_matches(*descriptor, identity.tokens)) ||
-                             (!by_id_name.empty() && by_id_name_matches(by_id_name, identity.tokens));
+                             (!by_id_name.empty() && util::by_id_name_matches(by_id_name, identity.tokens));
         if (!matches) continue;
         const bool listed = std::any_of(device.candidates.begin(), device.candidates.end(),
                                         [&identity](const AttachedCandidate& c) { return c.key == identity.key; });
@@ -191,7 +157,9 @@ void list_serial_ports(const DeviceCatalog& catalog, const std::vector<Configure
     // A second adapter with the same descriptor strings gets no by-id link
     // (udev's names collide), so the raw nodes are read too, filtered by the
     // sysfs descriptor alone.
-    for (const auto& raw : raw_tty_nodes(roots.dev)) {
+    auto nodes = util::raw_tty_nodes(roots.dev);
+    std::sort(nodes.begin(), nodes.end());
+    for (const auto& raw : nodes) {
         if (list.devices.size() >= kMaxAttachedDevices) return;
         const std::string node = canonical_or_empty(raw);
         if (node.empty() || !seen.insert(node).second) continue;

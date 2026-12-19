@@ -58,9 +58,10 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_protocol_wrapper.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_rotator_protocol_wrapper.h>
 
+#include "../src/catalog/builtin_descriptors.h"
 #include "fake_serial_streamer.h"
+#include "fake_usb_serial_tree.h"
 #include "fake_wandererastro_rotator.h"
-#include "wandererastro_serial_ownership_helpers.h"
 #endif
 
 #ifdef ALPACACORE_ENABLE_IOPTRON
@@ -69,6 +70,7 @@
 #include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
 #include <termios.h>
 
+#include "device_location_test_dir.h"
 #include "fake_ioptron_ieaf.h"
 #include "fake_ioptron_mount.h"
 #endif
@@ -455,6 +457,80 @@ TEST_CASE(
 #else
     CHECK_FALSE(v->available);
     CHECK_THROWS_AS(catalog.create(kOpenWeatherKey, DeviceConfig{}, 0), std::runtime_error);
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// Allsky camera (issue #3761): the ranges live in the schema, so normalize refuses an API config out of range; the
+// factory refuses an empty imageUrl, and the driver a URL that is not http or https.
+
+namespace {
+
+const DeviceKey kAllskyKey{"allsky", DeviceType::ObservingConditions};
+
+}  // namespace
+
+TEST_CASE("Builtin catalog - register_builtin_schemas describes the allsky observing conditions in every build",
+          "[catalog][allsky][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kAllskyKey);
+    REQUIRE(v != nullptr);
+    CHECK(v->display_name == "Allsky camera (cloud cover)");
+    CHECK(v->build_option == "ALPACACORE_ENABLE_ALLSKY");
+    CHECK_FALSE(v->available);
+    REQUIRE(v->fields.size() == 9);
+    CHECK(std::string_view(v->fields[0].key) == "imageUrl");
+    CHECK(v->fields[0].required);
+
+    DeviceConfig good;
+    good.set("imageUrl", std::string{"https://example.org/allsky/image.jpg"});
+    CHECK_FALSE(catalog.normalize(kAllskyKey, good, Source::Api).rejection.has_value());
+    CHECK(catalog.normalize(kAllskyKey, DeviceConfig{}, Source::Api).rejection.has_value());
+    for (const auto& [key, value] :
+         std::vector<std::pair<const char*, ConfigValue>>{{"latitude", 90.5},
+                                                          {"longitude", -180.5},
+                                                          {"clearSkyStars", std::int64_t{9}},
+                                                          {"roiRadius", 0.01},
+                                                          {"pollIntervalSeconds", std::int64_t{29}},
+                                                          {"timeoutSeconds", std::int64_t{601}}}) {
+        INFO(key);
+        DeviceConfig bad = good;
+        bad.set(key, value);
+        CHECK(catalog.normalize(kAllskyKey, bad, Source::Api).rejection.has_value());
+    }
+}
+
+TEST_CASE(
+    "Builtin catalog - register_builtin_factories makes the allsky observing conditions available only when built",
+    "[catalog][allsky][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto views = catalog.describe();
+    const DescriptorView* v = find_view(views, kAllskyKey);
+    REQUIRE(v != nullptr);
+#ifdef ALPACACORE_ENABLE_ALLSKY
+    CHECK(v->available);
+    DeviceConfig config;
+    config.set("imageUrl", std::string{"https://example.org/allsky/image.jpg"});
+    config.set("clearSkyStars", std::int64_t{220});
+    const auto driver = catalog.create(kAllskyKey, catalog.normalize(kAllskyKey, config, Source::Api).config, 4);
+    REQUIRE(driver);
+    CHECK(driver->get_device_number() == 4);
+    CHECK(driver->get_connected() == false);
+    CHECK(driver->get_name() == "Allsky Camera");
+
+    config.set("imageUrl", std::string{});
+    try {
+        (void)catalog.create(kAllskyKey, config, 0);
+        FAIL("an empty imageUrl was accepted");
+    } catch (const alpacacore::AlpacaException& e) {
+        CHECK(e.error_code() == alpacacore::AlpacaError::InvalidValue);
+        CHECK(std::string(e.what()) == "Allsky observing conditions requires imageUrl");
+    }
+#else
+    CHECK_FALSE(v->available);
+    CHECK_THROWS_AS(catalog.create(kAllskyKey, DeviceConfig{}, 0), std::runtime_error);
 #endif
 }
 
@@ -3730,10 +3806,13 @@ TEST_CASE("Builtin catalog - Gemini focuser connects to the configured serial pa
     CAPTURE(route);
     alpacacore::test::FakeGeminiFocuser first;
     alpacacore::test::FakeGeminiFocuser second;
-    alpacacore::test::FakeUsbSerialTree tree;
-    tree.add_by_id_link("usb-1a86_USB_Serial_A-if00-port0", first.slave_path());
-    if (route == 1) tree.add_by_id_link("usb-1a86_USB_Serial_B-if00-port0", second.slave_path());
-    gemini::set_gemini_focuser_scan_hooks_for_testing({tree.roots()});
+    gemini::GeminiFocuserScanHooks hooks;
+    hooks.enumerate = [&] {
+        std::vector<gemini::GeminiPortInfo> ports{{first.slave_path(), ""}};
+        if (route == 1) ports.push_back({second.slave_path(), ""});
+        return ports;
+    };
+    gemini::set_gemini_focuser_scan_hooks_for_testing(std::move(hooks));
     struct ResetScan {
         ~ResetScan() { gemini::set_gemini_focuser_scan_hooks_for_testing({}); }
     } reset_scan;
@@ -3993,15 +4072,11 @@ TEST_CASE("Builtin catalog - register_builtin_factories makes the WandererAstro 
 TEST_CASE("Builtin catalog - WandererAstro serial factories connect on the configured ports",
           "[catalog][wandererastro][unit][fake]") {
     using alpacacore::test::FakeSerialStreamer;
-    using alpacacore::test::wanderer::ScopedScanRoots;
-    namespace wanderer = alpacacore::vendor::wandererastro;
     // If the factory accidentally auto-detects, its scan stays in this empty tree.
     const alpacacore::test::FakeUsbSerialTree tree;
-    const ScopedScanRoots cover_roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
-    const ScopedScanRoots rotator_roots(wanderer::set_wanderer_rotator_scan_roots_for_testing, tree);
-    const ScopedScanRoots wheel_roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing, tree);
-    const ScopedScanRoots box_roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
-    const DeviceCatalog catalog = builtin_catalog();
+    DeviceCatalog catalog;
+    register_wandererastro_schema(catalog);
+    register_wandererastro_factory(catalog, tree.roots());
     const auto check_port = [&](const DeviceKey& key, const std::string& port) {
         CAPTURE(key.type, port);
         DeviceConfig serial;
@@ -4039,14 +4114,10 @@ TEST_CASE("Builtin catalog - WandererAstro serial factories connect on the confi
 TEST_CASE("Builtin catalog - WandererAstro auto factories keep the selected index",
           "[catalog][wandererastro][unit][fake]") {
     using alpacacore::test::FakeSerialStreamer;
-    using alpacacore::test::wanderer::ScopedScanRoots;
-    namespace wanderer = alpacacore::vendor::wandererastro;
     alpacacore::test::FakeUsbSerialTree tree;
-    const ScopedScanRoots cover_roots(wanderer::set_wanderer_cover_scan_roots_for_testing, tree);
-    const ScopedScanRoots rotator_roots(wanderer::set_wanderer_rotator_scan_roots_for_testing, tree);
-    const ScopedScanRoots wheel_roots(wanderer::set_wanderer_filterwheel_scan_roots_for_testing, tree);
-    const ScopedScanRoots box_roots(wanderer::set_wandererbox_scan_roots_for_testing, tree);
-    const DeviceCatalog catalog = builtin_catalog();
+    DeviceCatalog catalog;
+    register_wandererastro_schema(catalog);
+    register_wandererastro_factory(catalog, tree.roots());
     const auto check_index = [&](const DeviceKey& key, std::string_view field, const auto& first, const auto& second) {
         tree.add_linked_port("ttyUSB0", first.slave_path(), "1a86", "", "USB Serial", "usb-CH340-first");
         tree.add_linked_port("ttyUSB1", second.slave_path(), "1a86", "", "USB Serial", "usb-CH340-second");
@@ -4568,6 +4639,17 @@ TEST_CASE("Builtin catalog - ZWO sanitize keeps the declared fields per device t
     CHECK_FALSE((*kept_ports)[0].has("secretish"));
 }
 
+#ifdef ALPACACORE_ENABLE_ZWO
+TEST_CASE("Builtin catalog - ZWO mount lists its USB serial identity", "[catalog][zwo][unit]") {
+    const DeviceCatalog catalog = builtin_catalog();
+    const auto& identities = catalog.usb_serial_identities();
+    const auto identity = std::find_if(identities.begin(), identities.end(),
+                                       [](const UsbSerialIdentity& row) { return row.key == kZwoTelescopeKey; });
+    REQUIRE(identity != identities.end());
+    CHECK(identity->tokens == std::vector<std::string>{"ZWO", "03c3"});
+}
+#endif
+
 TEST_CASE("Builtin catalog - ZWO camera identity strings and selector rule", "[catalog][zwo][unit]") {
     DeviceCatalog catalog;
     register_builtin_schemas(catalog);
@@ -5082,6 +5164,9 @@ bool ioptron_discovery_bus_is_empty() {
 }  // namespace
 
 TEST_CASE("Builtin catalog - iOptron iEAF defers an empty serial path to discovery", "[catalog][ioptron][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     if (!ioptron_discovery_bus_is_empty()) {
         WARN("An empty USB serial bus is required for this discovery test");
         return;
@@ -5101,6 +5186,9 @@ TEST_CASE("Builtin catalog - iOptron iEAF defers an empty serial path to discove
 // Falsified by: ioptron_filterwheel_driver.cpp treating an empty path as a serial device.
 TEST_CASE("iOptron iEFW Filter Wheel Driver - an empty serial path falls back to discovery",
           "[catalog][ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     if (!ioptron_discovery_bus_is_empty()) {
         WARN("An empty USB serial bus is required for this discovery test");
         return;
@@ -5188,6 +5276,10 @@ TEST_CASE("Builtin catalog - iOptron telescope connects through its configured s
 TEST_CASE("Builtin catalog - iOptron telescope discovers an omitted serial or network endpoint",
           "[catalog][ioptron][unit]") {
     namespace ioptron = alpacacore::vendor::ioptron;
+    // A connect saves the found endpoint (#1452), and the next connect tries it before the scan. The default store is
+    // config/device_locations.json in the working directory, shared by every test binary started there: another
+    // copy's saved fake port then answered this connect, and that fake went away under it (#3149).
+    alpacacore::test::TempLocationDir store;
     const DeviceCatalog catalog = builtin_catalog();
     DeviceConfig config;
     config.set("mountIndex", std::int64_t{1});

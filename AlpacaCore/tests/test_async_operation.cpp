@@ -282,6 +282,24 @@ ProbePtr probe() { return std::make_shared<Probe>(); }
 
 }  // namespace
 
+TEST_CASE("AsyncOperation - waiting for return does not cancel the body", "[util][async_operation][unit][3621]") {
+    Harness h;
+    auto p = probe();
+    auto gate = h.gate();
+    CHECK(h.op->wait_for_return(0ms));
+    REQUIRE(h.start_within(gated_body(p, gate)));
+    auto result = h.on_helper([&] { return h.op->wait_for_return(100ms); });
+    REQUIRE(h.clock.wait_for_waiters(1, kBound));
+    h.clock.advance(100ms);
+    REQUIRE(result.wait_for(kBound) == std::future_status::ready);
+    CHECK_FALSE(result.get());
+    CHECK(h.op->running());
+    gate->open();
+    REQUIRE(wait_until([&] { return !h.op->running(); }, kBound));
+    CHECK(h.op->wait_for_return(0ms));
+    CHECK(p->reason.load() == StopReason::None);
+}
+
 // Case 1: the three task_wait_for bodies' contract, through the slot.
 TEST_CASE("AsyncOperation - wait contract", "[util][async_operation][unit]") {
     Harness h;
@@ -885,6 +903,74 @@ TEST_CASE("AsyncOperation - a start() waiting at the stale bound is refused by c
     CHECK_FALSE(h.op->running());
     CHECK(h.op->stale_count() == 0);
     CHECK_FALSE(p[4]->entered);
+}
+
+TEST_CASE("AsyncOperation - a body on a tracking fake clock counts as woken until its first wait",
+          "[util][async_operation][unit]") {
+    using namespace std::chrono_literals;
+    FakeTaskClock clock;
+    clock.set_track_task_starts(true);
+    OperationGeneration generation;
+    AsyncOperation op("test", generation, clock);
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    // A body that is busy (real time) before its first wait, as a stop check on its first exchanges.
+    op.start([released](OperationContext& ctx) {
+        released.wait();
+        (void)ctx.wait_for(1s);
+    });
+    REQUIRE_FALSE(clock.wait_for_woken_settled(50ms));
+    release.set_value();
+    REQUIRE(clock.wait_for_woken_settled(20s));
+    REQUIRE(clock.waiter_count() == 1);
+    clock.advance(1s);
+    REQUIRE(clock.wait_for_woken_settled(20s));
+
+    // A body that returns without a wait is settled once it returns.
+    std::promise<void> release_quick;
+    auto quick = release_quick.get_future().share();
+    op.start([quick](OperationContext&) { quick.wait(); });
+    REQUIRE_FALSE(clock.wait_for_woken_settled(50ms));
+    release_quick.set_value();
+    REQUIRE(clock.wait_for_woken_settled(20s));
+    op.cancel_all_and_join();
+}
+
+// #3779: the clock settles a body only once the slot reads it as returned; before that a step could still see it run.
+TEST_CASE("AsyncOperation - a tracking fake clock settles a body only after the slot has marked it returned",
+          "[util][async_operation][unit]") {
+    using namespace std::chrono_literals;
+    FakeTaskClock clock;
+    clock.set_track_task_starts(true);
+    OperationGeneration generation;
+    AsyncOperation op("test", generation, clock);
+    std::promise<void> fail_old, logging, release_log;
+    std::atomic<bool> logged_once{false};
+    auto fail = fail_old.get_future().share();
+    auto released = release_log.get_future().share();
+    // A replaced body that throws logs it before it is marked returned: the sink holds it there.
+    const auto previous_sink = alpacacore::logging::get_log_sink();
+    alpacacore::logging::set_log_sink([&](alpacacore::logging::LogLevel, std::string_view, std::string_view) {
+        if (!logged_once.exchange(true)) logging.set_value();
+        released.wait();
+    });
+    op.start([fail](OperationContext&) {
+        fail.wait();
+        throw std::runtime_error("stale");
+    });
+    op.start([](OperationContext& ctx) { (void)ctx.wait_for(1s); });
+    const bool parked = clock.wait_for_waiters(1, 20s);  // from here only the old body can hold the clock
+    fail_old.set_value();
+    const bool logged = logging.get_future().wait_for(20s) == std::future_status::ready;
+    const bool settled_early = clock.wait_for_woken_settled(50ms);
+    release_log.set_value();
+    const bool settled = clock.wait_for_woken_settled(20s);
+    op.cancel_all_and_join();
+    alpacacore::logging::set_log_sink(previous_sink);
+    REQUIRE(parked);
+    REQUIRE(logged);
+    CHECK_FALSE(settled_early);
+    CHECK(settled);
 }
 
 // Case 8: check, spawn and assign under one mutex (rule 1), with every public

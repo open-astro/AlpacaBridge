@@ -1,0 +1,1 @@
+{"lcd_datasheet":{"current":{"outTemp":{"value":50.0,"units":"\u00b0F"},"outHumidity":{"value":40.0},"dewpoint":{"value":32.0},"wind_speed":{"value":10.0},"barometer":{"value":30.0},"sqm":{"value":21.3},"sqmTemp":{"value":41.0},"dateTime":{"value":1700000000}},"daily_captures":{"rows":[[1,2,,4]]}}}

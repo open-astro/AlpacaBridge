@@ -29,6 +29,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -881,6 +882,28 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a Disconnect during a 
     CHECK_FALSE(driver->get_connected());
 }
 
+// Falsified by: primalucelab_ecco_driver.cpp set_connected() without its record_disconnect_if_connect_in_flight()
+// check (the queued connect task runs after the client's Disconnect and connects).
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - Connected = false while a connect task is queued cancels it",
+          "[primalucelab][ecco][observingconditions][fake]") {
+    alpacacore::test::Latch held;
+    EccoRig rig;
+    REQUIRE(rig.fake().ok());
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&held](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "run_connection_task: entry connect=true") held.block();
+                                             });
+    const alpacacore::test::ReleaseLatchOnExit release{held};
+    rig.driver().connect();
+    REQUIRE(held.wait_entered());
+    rig.driver().set_connected(false);
+    CHECK(rig.driver().get_connecting());  // it returned with the connect task still held
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver().get_connecting(); }, kBound));
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK(rig.fake().count("#GW") == 0);
+}
+
 TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - destruction while connected releases the port",
           "[primalucelab][ecco][observingconditions][fake]") {
     FakeTaskClock clock;
@@ -986,12 +1009,12 @@ TEST_CASE("PrimaLuceLab ECCO scan - finds the ECCO among FTDI ports and never pr
 TEST_CASE("PrimaLuceLab ECCO scan - skips held and silent ports, counts a connected ECCO, finds raw nodes",
           "[primalucelab][ecco][autodetect][fake]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    FakePrimaLuceLabEcco raw;      // no by-id name: found through /dev/ttyUSB1
+    FakePrimaLuceLabEcco raw;      // no by-id name: found through /dev/ttyACM15
     FakePrimaLuceLabEcco held;     // another device's link: never opened
     FakePrimaLuceLabEcco mute;     // never answers
     FakePrimaLuceLabEcco session;  // a connected ECCO holds it: counted, never probed
     mute.set_muted(true);
-    tree.add_linked_port("ttyUSB1", raw.slave_path(), "0403", "FTDI", "FT230X Basic UART");
+    tree.add_linked_port("ttyACM15", raw.slave_path(), "0403", "FTDI", "FT230X Basic UART");
     tree.add_by_id_link("usb-FTDI_FT230X_Basic_UART_D30HELD1-if00-port0", held.slave_path());
     tree.add_by_id_link("usb-FTDI_FT230X_Basic_UART_D30MUTE1-if00-port0", mute.slave_path());
     tree.add_by_id_link("usb-FTDI_FT230X_Basic_UART_D30SESS1-if00-port0", session.slave_path());

@@ -32,13 +32,16 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -51,6 +54,26 @@
 #include "fake_task_clock.h"
 
 namespace alpacacore::test {
+
+// Sets TZ for one case and restores it after.
+struct TimeZoneGuard {
+    explicit TimeZoneGuard(const char* zone) {
+        if (const char* old = std::getenv("TZ")) previous = old;
+        ::setenv("TZ", zone, 1);
+        ::tzset();
+    }
+    ~TimeZoneGuard() {
+        if (previous) {
+            ::setenv("TZ", previous->c_str(), 1);
+        } else {
+            ::unsetenv("TZ");
+        }
+        ::tzset();
+    }
+    TimeZoneGuard(const TimeZoneGuard&) = delete;
+    TimeZoneGuard& operator=(const TimeZoneGuard&) = delete;
+    std::optional<std::string> previous;
+};
 
 // Issue #2419: pins whether the host clock is trusted for a mount's own clock (util::HostClockTrust): the kernel
 // probe answers `synchronized` and the latch starts clear; both are restored on exit. A case whose mount sets its clock
@@ -154,6 +177,23 @@ struct Latch {
     }
 };
 
+// Declare the latch before the rig and the guard after it. On assertion unwind, the held worker
+// can then return before the rig joins it, with the latch alive for the whole join.
+struct ReleaseLatchOnExit {
+    Latch& latch;
+    ~ReleaseLatchOnExit() { latch.release(); }
+};
+
+// A thread factory whose bodies wait on `latch` before they run.
+inline auto spawn_held_by(Latch& latch) {
+    return [&latch](std::function<void()> body) {
+        return std::thread([&latch, body = std::move(body)] {
+            latch.block();
+            body();
+        });
+    };
+}
+
 // Fails the test case unless fn throws an AlpacaException with expected_code.
 // A bare CHECK_THROWS_AS(..., AlpacaException) passes for any code.
 inline void require_alpaca_error(const std::function<void()>& fn, int expected_code) {
@@ -231,6 +271,132 @@ bool wait_until(Pred&& pred, std::chrono::milliseconds bound = std::chrono::seco
     return static_cast<bool>(pred());
 }
 
+// Aborts the run when the case that holds it has not ended within `bound` of real time. For a hang no wait in the
+// case can bound: a driver thread that deadlocks or loops while it holds the state lock that the case's next getter or
+// Disconnect needs, so the test thread itself blocks in a driver call. A mutant that does that fails in `bound`
+// instead of at Mull's timeout (#3274). Catch2's SIGABRT handler names the case. Give a bound far above the case's run
+// time under load: it never fires on a passing run.
+class CaseWatchdog {
+public:
+    explicit CaseWatchdog(std::chrono::seconds bound)
+        : thread_([this, bound] {
+              std::unique_lock<std::mutex> lock(mutex_);
+              if (!cv_.wait_for(lock, bound, [this] { return ended_; })) {
+                  std::fprintf(stderr, "CaseWatchdog: the case ran past its %lld s bound; aborting\n",
+                               static_cast<long long>(bound.count()));
+                  std::abort();
+              }
+          }) {}
+    CaseWatchdog(const CaseWatchdog&) = delete;
+    CaseWatchdog& operator=(const CaseWatchdog&) = delete;
+    ~CaseWatchdog() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            ended_ = true;
+        }
+        cv_.notify_all();
+        thread_.join();
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool ended_ = false;
+    std::thread thread_;  // last: it starts once the members it reads exist
+};
+
+struct StepOptions {
+    std::chrono::nanoseconds step = std::chrono::milliseconds(250);
+    std::chrono::nanoseconds limit = std::chrono::seconds(60);       // of virtual time
+    std::chrono::milliseconds rendezvous = std::chrono::seconds(2);  // of real time, for each step's waits
+    std::optional<std::thread::id> on_thread = std::nullopt;         // step while this thread is parked
+    // Moves every clock the case models by a step, this one last (it wakes the bodies); null moves only this one.
+    std::function<void(std::chrono::nanoseconds)> advance = nullptr;
+};
+
+// The one way a case steps virtual time until something observable holds (open-astro#3777). Each step waits for the
+// clock to be quiet (FakeTaskClock::wait_for_quiescent()), moves it, and waits for what that woke to park again, so a
+// case names no count of the driver's parked threads. `on_thread` replaces the quiet rule with "this thread is
+// parked": for a thread the test itself started, which the clock does not know before its first wait, or to step one
+// body while another thread stays off the clock on purpose. A case that pins an interleaving uses the clock's own
+// rendezvous calls instead.
+//
+// Returns done(): true as soon as it holds; false after `limit`, or when the clock does not go quiet within
+// `rendezvous` and done() has not turned true meanwhile (nothing waits on the clock, or a thread is blocked off it).
+inline bool step_until(FakeTaskClock& clock, const std::function<bool()>& done, const StepOptions& options = {}) {
+    // Waits for `ready`, or for done(): a thread may block off the clock right where done() holds.
+    const auto ready_or_done = [&](const auto& ready) {
+        const auto give_up = std::chrono::steady_clock::now() + options.rendezvous;
+        constexpr std::chrono::milliseconds kSlice{20};
+        while (!ready(kSlice)) {
+            if (done()) return true;
+            if (std::chrono::steady_clock::now() >= give_up) return false;
+        }
+        return true;
+    };
+    const auto parked = [&](std::chrono::milliseconds bound) {
+        return options.on_thread ? clock.wait_for_waiter_thread(*options.on_thread, bound)
+                                 : clock.wait_for_quiescent(bound);
+    };
+    const auto settled = [&](std::chrono::milliseconds bound) {
+        return options.on_thread ? clock.wait_for_thread_settled(*options.on_thread, bound)
+                                 : clock.wait_for_woken_settled(bound);
+    };
+    for (std::chrono::nanoseconds spent{0}; spent < options.limit; spent += options.step) {
+        if (done()) return true;
+        if (!ready_or_done(parked) || done()) return done();
+        if (options.advance) {
+            options.advance(options.step);
+        } else {
+            clock.advance(options.step);
+        }
+        if (!ready_or_done(settled)) return done();
+    }
+    if (!done()) static_cast<void>(ready_or_done(parked));  // what the last step woke may still be on its way to `done`
+    return done();
+}
+
+// Waits until `caller`, a thread the test started, is parked on `clock` or `returned()` holds. The clock does not know
+// such a thread before its first wait there, so step_until() could otherwise spend its whole limit before a loaded host
+// runs the thread at all. Not for a call that first blocks off the clock: that costs `bound`. False when the caller
+// neither parked nor returned within `bound`: check it, since stepping on would run time ahead of the caller (#3784).
+[[nodiscard]] inline bool wait_for_caller(FakeTaskClock& clock, std::thread::id caller,
+                                          const std::function<bool()>& returned,
+                                          std::chrono::milliseconds bound = std::chrono::seconds(10)) {
+    return wait_until([&] { return returned() || clock.wait_for_waiter_thread(caller, std::chrono::milliseconds(0)); },
+                      bound);
+}
+
+// std::async() for a blocking driver call that step_until() then steps to its end: returns after wait_for_caller(),
+// and fails the case when the call did not reach the clock within `bound`.
+template <typename Fn>
+auto async_on_clock(FakeTaskClock& clock, Fn fn, std::chrono::milliseconds bound = std::chrono::seconds(10)) {
+    auto id = std::make_shared<std::promise<std::thread::id>>();
+    auto started = id->get_future();
+    auto call = std::async(std::launch::async, [id, fn = std::move(fn)]() mutable {
+        id->set_value(std::this_thread::get_id());
+        return fn();
+    });
+    const bool on_clock = wait_for_caller(
+        clock, started.get(), [&] { return call.wait_for(std::chrono::seconds(0)) == std::future_status::ready; },
+        bound);
+    if (!on_clock) FAIL_CHECK("async_on_clock: the call neither waited on the clock nor returned");
+    return call;
+}
+
+// Joins `worker` once `done()` holds, stepping `clock` by `step` for up to `grace` of real time so a late worker
+// still gets its wakes. A worker that has not returned by then is stuck (a deadlock a mutant made, say): the case
+// fails and the binary aborts, since the thread holds the case's fixtures and can be neither joined nor abandoned
+// (as drain_cgx_clock_task does). A run that would hang until Mull's timeout fails in seconds instead (#3274).
+inline void join_or_abort(std::thread& worker, const std::function<bool()>& done, FakeTaskClock& clock,
+                          std::chrono::nanoseconds step, std::chrono::milliseconds grace = std::chrono::seconds(10)) {
+    if (!clock.drain_until(done, step, grace)) {
+        FAIL_CHECK("a worker thread did not return; aborting instead of hanging in join()");
+        std::abort();
+    }
+    worker.join();
+}
+
 // Finish a call already in flight. Ignore waiters that predate it (for example, a paused status poll).
 // Keep stepping on a timeout so the caller can unwind before its thread is joined and the case fails.
 inline void join_stepping(FakeTaskClock& clock, std::thread& caller, const std::atomic<bool>& done,
@@ -293,6 +459,55 @@ inline void abort_slew_stepping(FakeTaskClock& clock, alpacacore::TelescopeDrive
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     });
+}
+
+// A stop check can start on a poll or watchdog thread. Keep its identity and completion flag alive
+// with the slot's spawn hook even if an assertion unwinds the test before the driver is destroyed.
+struct MotionWorker {
+    struct State {
+        std::atomic<std::thread::id> id{};
+        std::atomic<bool> exited{false};
+    };
+    std::shared_ptr<State> state = std::make_shared<State>();
+
+    auto spawn() const {
+        return [state = state](std::function<void()> body) {
+            state->exited = false;
+            std::thread thread([state, body = std::move(body)] {
+                body();
+                state->exited = true;
+            });
+            state->id = thread.get_id();
+            return thread;
+        };
+    }
+
+    // Every spawn shares `id` and `exited`: a later spawn overwrites them, and a superseded body that exits after it
+    // sets `exited` for the newer one, so read `exited` only once the older body is reaped. parked() waits for the
+    // newest spawn, so call it when the spawn you mean is that one: it ran synchronously in AsyncOperation::start on
+    // this thread, or the case reset `id` first. Otherwise it can read an earlier, exited body's id and time out.
+    bool parked(FakeTaskClock& clock) const {
+        using namespace std::chrono_literals;
+        return wait_until([&] { return state->id.load() != std::thread::id{}; }, 5s) &&
+               clock.wait_for_waiter_thread(state->id.load(), 5s);
+    }
+};
+
+// Once the stop check is parked, each tick wakes it and waits for it to park again or exit. The poll
+// and watchdog also use this clock, so a change in the total wait count cannot identify the check (#3617).
+inline bool advance_verify_until(FakeTaskClock& clock, const std::function<bool()>& done,
+                                 std::chrono::milliseconds limit = std::chrono::seconds(8)) {
+    for (auto spent = std::chrono::milliseconds(0); spent < limit; spent += std::chrono::milliseconds(250)) {
+        if (done()) return true;
+        clock.advance(std::chrono::milliseconds(250));
+        if (!clock.wait_for_woken_settled(std::chrono::seconds(5))) return false;
+    }
+    return done();
+}
+
+inline void advance_verify_for(FakeTaskClock& clock, std::chrono::seconds total) {
+    const auto end = clock.now() + total;
+    REQUIRE(advance_verify_until(clock, [&] { return clock.now() >= end; }, total));
 }
 
 // Advances the fake clock one poll period, then waits (up to `bound` of real time) until the woken poll
@@ -502,6 +717,12 @@ public:
                                                                        std::string_view,
                                                                        std::string_view m) { fn(l, m); });
     }
+    /// As above, and @p on_tagged also sees each message's tag (the component it is logged under).
+    CaseLogSink(alpacacore::logging::LogLevel level, alpacacore::logging::LogSink on_tagged)
+        : previous_sink_(alpacacore::logging::get_log_sink()), previous_level_(alpacacore::logging::get_log_level()) {
+        alpacacore::logging::set_log_level(level);
+        alpacacore::logging::set_log_sink(std::move(on_tagged));
+    }
     ~CaseLogSink() {
         alpacacore::logging::set_log_sink(previous_sink_);
         alpacacore::logging::set_log_level(previous_level_);
@@ -512,6 +733,43 @@ public:
 private:
     alpacacore::logging::LogSink previous_sink_;
     alpacacore::logging::LogLevel previous_level_;
+};
+
+// Record a case's log messages, optionally restricted to one component.
+class CaseLog {
+public:
+    explicit CaseLog(std::string component = {})
+        : sink_(logging::LogLevel::Debug, [state = state_, component = std::move(component)](
+                                              logging::LogLevel level, std::string_view tag, std::string_view message) {
+              if (!component.empty() && tag != component) return;
+              std::lock_guard<std::mutex> lock(state->mutex);
+              state->lines.emplace_back(level, message);
+          }) {}
+
+    int count(std::string_view text, std::optional<logging::LogLevel> level = {}) const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        return static_cast<int>(std::count_if(state_->lines.begin(), state_->lines.end(), [&](const auto& line) {
+            return (!level || line.first == *level) && line.second.find(text) != std::string::npos;
+        }));
+    }
+
+    std::vector<std::string> lines(std::string_view prefix) const {
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        std::vector<std::string> out;
+        for (const auto& line : state_->lines) {
+            if (line.second.starts_with(prefix)) out.push_back(line.second);
+        }
+        return out;
+    }
+
+private:
+    // A worker can still hold a copy of the sink after the case restores the previous one.
+    struct State {
+        std::mutex mutex;
+        std::vector<std::pair<logging::LogLevel, std::string>> lines;
+    };
+    std::shared_ptr<State> state_ = std::make_shared<State>();
+    CaseLogSink sink_;
 };
 
 }  // namespace alpacacore::test

@@ -117,7 +117,7 @@ constexpr auto kStopSettleTimeout = std::chrono::seconds(6);
 constexpr auto kStopSettlePoll = std::chrono::milliseconds(100);
 constexpr auto kInMotionRetryWindow = std::chrono::seconds(3);
 constexpr auto kInMotionRetryPoll = std::chrono::milliseconds(200);
-// OnStepX :GE# codes (docs/reference/COMMAND_REFERENCE.md, "Command Error Codes").
+// OnStepX :GE# codes (docs/reference/commands.md, "Command Error Codes").
 constexpr int kCeNone = 0;
 // The longest PulseGuide the :Mg[nsew]#### command can carry (#1478).
 constexpr int kMaxPulseGuideMs = 9999;
@@ -1051,6 +1051,8 @@ public:
             // onstepx_ and firmware_identified_ set, so FindHome sends no bare-digit read of its own. A reply that
             // is neither digit or a failed read leaves them unknown (FindHome reads them again); a lost link is
             // not decided here either, as for the reads above: the link check after the seed fails the connect.
+            // The helper logs any other failure at INFO and returns, so this catch sees only a lost link, logged
+            // once at WARN.
             try {
                 read_home_geometry_locked();
             } catch (const std::exception& ex) {
@@ -1971,15 +1973,8 @@ public:
         util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
         refuse_pulse_during_slew_locked();        // #2504: after the parked and fault checks, before anything is sent
         const int axis = direction >= 2 ? 0 : 1;  // East/West is axis 0, North/South axis 1
-        // #2503 (the #2467 rule): a pulse on the axis a non-zero MoveAxis drives would run into the jog, so it is
-        // refused and the jog runs on. The other axis is not checked. MoveAxis sets the flag under the operation lock
-        // this call holds, so no jog lands between the check and the send.
-        if (manual_axis_slewing_[axis]) {
-            throw AlpacaException("PulseGuide is not allowed on an axis MoveAxis is moving",
-                                  AlpacaError::InvalidOperation);
-        }
-        // #2522: the pulse claims its axis, after the jog check (motion_owner.h). The owner refuses it while the
-        // driver's own slew, Park or FindHome holds its claim, with the #2504 text; nothing has been sent.
+        // The owner refuses the pulse during a jog on this axis or a slew, Park or FindHome (#2503, #2522).
+        // The operation lock keeps a new jog out through the send.
         (void)motion_owner_.claim(util::MotionCommand::PulseGuide, axis);
         // Hardware pulse guide: the mount times the pulse internally
         // (:Mgn####/:Mgs####/:Mge####/:Mgw####), so unlike a software-timed
@@ -2191,8 +2186,9 @@ public:
         util::check_move_axis_state(kCommandLimits, /*stop=*/!moving, GateChecks{*this, "MoveAxis"});
         // #2522: a move claims its axis, which supersedes a slew, Park or FindHome (they own both); a stop cancels
         // its axis. Either ends a Park or FindHome still to be sent (#1430).
+        util::MotionOwner::JogStart jog;
         if (moving) {
-            (void)claim_motion_locked(util::MotionCommand::MoveAxis, axis);
+            claim_motion_locked(&jog, axis);
         } else {
             cancel_motion_locked(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         }
@@ -2209,6 +2205,7 @@ public:
             if (!stop_error.empty()) {
                 throw AlpacaException("MoveAxis stop failed: " + stop_error, AlpacaError::DriverException);
             }
+            motion_owner_.set_jogging(axis, false);
             move_axis_cap_.cancel(axis);  // the stop went out: nothing is left for the cap to stop
             // :Qe#/:Qw# and :Qn#/:Qs# end every guide on that axis, a pulse
             // guide included (OnStepX Guide.command.cpp stopAxis1/stopAxis2).
@@ -2226,6 +2223,7 @@ public:
             const int dir = rate > 0.0 ? positive_dir : negative_dir;
             run_move_axis_send_hook();
             protocol.move_axis_start(dir, std::abs(rate));
+            jog.confirm();
             // This axis's cap sends no stop from here on (decision 0006 rules 3 and 6; #2651): its stop runs under
             // the operation lock this call holds and checks its stop reason there. A move command that threw never
             // gets here, and leaves the cap that was running.
@@ -2258,6 +2256,7 @@ public:
         // found nothing to re-send may still read as running while it exits.
         // The new one supersedes it.
         lock.unlock();  // start() without mutex_: decision 0006 rule 4, async_operation.h rule 10
+        run_move_axis_resend_before_start_hook();
         try {
             start_move_axis_resend();
         } catch (const AlpacaException& ex) {
@@ -2358,6 +2357,7 @@ public:
         }
         std::string stop_error = stop_axis_locked(axis);
         if (stop_error.empty()) {
+            motion_owner_.cancel_jog(axis);
             manual_axis_slewing_[axis] = false;
             move_axis_cap_.cancel(axis);
         }
@@ -2568,6 +2568,11 @@ public:
         move_axis_cap_before_outcome_hook_ = std::move(hook);
     }
 
+    void set_move_axis_resend_before_start_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
+        move_axis_resend_before_start_hook_ = std::move(hook);
+    }
+
     void set_move_axis_cap_before_start_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
         move_axis_cap_before_start_hook_ = std::move(hook);
@@ -2654,6 +2659,8 @@ public:
 
     // False once the pulse-end body has returned (or none was started).
     bool pulse_measurement_running_for_testing() const { return pulse_measurement_.running(); }
+    // False too once it was told to stop, even while it is still sampling.
+    bool pulse_measurement_live_for_testing() const { return pulse_measurement_.live(); }
 
     void set_pulse_guide_gap_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
@@ -2692,6 +2699,17 @@ private:
         {
             std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
             hook = move_axis_cap_before_outcome_hook_;
+        }
+        if (hook) {
+            hook();
+        }
+    }
+
+    void run_move_axis_resend_before_start_hook() const {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
+            hook = move_axis_resend_before_start_hook_;
         }
         if (hook) {
             hook();
@@ -2810,10 +2828,11 @@ private:
     }
 
     void clear_manual_motion_locked() const {
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
-        manual_axis_resend_[0] = false;
-        manual_axis_resend_[1] = false;
+        for (int axis = 0; axis < 2; ++axis) {
+            motion_owner_.set_jogging(axis, false);
+            manual_axis_slewing_[axis] = false;
+            manual_axis_resend_[axis] = false;
+        }
         move_axis_resend_.cancel();
         move_axis_cap_.cancel_all();
     }
@@ -3060,6 +3079,7 @@ private:
             return;
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
+        motion_owner_.cancel_jog(axis);
         manual_axis_slewing_[axis] = false;
         ALPACA_LOG_INFO("OnStep", bound_error_);
         if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
@@ -3146,7 +3166,7 @@ private:
     void start_park_or_home_locked(StateLock& lock, const char* who, bool home) {
         // #2522: both axes, superseding whatever ran on them (an earlier Park or FindHome too, #1430). Given up on
         // the way out unless the mount took it or the body below was handed it.
-        const util::MotionClaim claim = claim_motion_locked(util::MotionCommand::Slew);
+        const util::MotionClaim claim = claim_motion_locked();
         slew_claim_ = SlewClaim{claim, home ? MotionKind::Home : MotionKind::Park, false};
         UntakenSlewClaim give_up{this, claim};
         const bool stopped = stop_motion_before_park_or_home_locked(who);
@@ -3471,14 +3491,16 @@ private:
     // finishing ends without sending anything, and its kept failure is dropped, as is the watch on a motion the
     // driver started (#1430, #2296). Each call ends the Park or FindHome: a slew, Park or FindHome owns both axes, so
     // any claim or stop reaches it. cancel() never blocks, so mutex_ may be held (rule 10).
-    util::MotionClaim claim_motion_locked(util::MotionCommand command, int axis = 0) {
-        const util::MotionClaim claim = motion_owner_.claim(command, axis);
+    util::MotionClaim claim_motion_locked(util::MotionOwner::JogStart* jog = nullptr, int axis = 0) {
+        // A refused slew leaves any jog running. Clear it with the manual flags once the mount takes over.
+        const util::MotionClaim claim = jog ? jog->claim(motion_owner_, axis) : motion_owner_.claim_slew_keep_jogs();
         end_park_or_home_locked();
         return claim;
     }
 
     void cancel_motion_locked(std::uint8_t axes) {
-        motion_owner_.cancel(axes);
+        // A failed stop and an Unpark leave the jog running. Clear it only once the stop goes out.
+        motion_owner_.cancel_keep_jogs(axes);
         end_park_or_home_locked();
     }
 
@@ -4348,7 +4370,7 @@ private:
         refuse_while_goto_running_locked(context);  // before anything is cancelled or sent (#1379)
         // #2522: the GOTO claims both axes, superseding whatever ran on them (a Park or FindHome too, #1430); a GOTO
         // the mount does not take gives the claim up on the way out.
-        slew_claim_ = SlewClaim{claim_motion_locked(util::MotionCommand::Slew), MotionKind::Slew, false};
+        slew_claim_ = SlewClaim{claim_motion_locked(), MotionKind::Slew, false};
         const UntakenSlewClaim give_up{this, slew_claim_->claim};
         begin_motion_command_locked();
         const Wire protocol = wire();
@@ -4841,10 +4863,10 @@ private:
     // command's, so they never land inside a command's sequence (:hC# then :GE#), and mutex_ is dropped for each one
     // (decision 0016); the frame is published under mutex_ alone through PolledState::publish(), so a client write
     // between the sample and the publish drops it (decision 0010 point 4), and the status note takes only a frame
-    // whose publish took. The tick ends at its first failed exchange, which it throws; a lost link, one its own stops
-    // found included (lose_link_if_gone_locked()), is reported to the module first (PolledState::lose_link(), decision
-    // 0009 rule 2a). It returns with nothing done when the connection is gone or `stopped()` (a cancel, decision 0006
-    // rule 6).
+    // whose publish took. The tick ends at its first failed exchange, which it throws; a lost link, one its own
+    // stops found included (lose_link_if_gone_locked()), is reported to the module first (PolledState::lose_link(),
+    // decision 0009 rule 2a). It returns with nothing done when the connection is gone or `stopped()` (a cancel,
+    // decision 0006 rule 6).
     template <typename Stopped>
     void poll_tick(const Stopped& stopped, int tick) {
         // A stop a GOTO bound or a far miss sent here is checked (#2698).
@@ -5600,7 +5622,7 @@ private:
 
     // Decision 0022: Slewing reads true while it is active, kSlewForceGrace from the :MS#. Under mutex_.
     mutable util::HoldWindow slew_hold_;
-    mutable bool manual_axis_slewing_[2] = {false, false};
+    mutable std::array<bool, 2> manual_axis_slewing_{};
     // The running MoveAxis per axis, for the re-send (#1378). Under mutex_.
     int manual_axis_dir_[2] = {0, 0};
     double manual_axis_rate_[2] = {0.0, 0.0};
@@ -5680,7 +5702,7 @@ private:
 
     // Per axis (0 East/West, 1 North/South): a pulse is pending, and its hold window for the pulse's duration
     // (decision 0022). IsPulseGuiding is true while either axis's pulse runs or is not yet measured. Under mutex_.
-    mutable bool pulse_guiding_active_[2] = {false, false};
+    mutable std::array<bool, 2> pulse_guiding_active_{};
     mutable std::array<util::HoldWindow, 2> pulse_hold_;
     // Numbers each sample (PolledFrame::sample_seq); under mutex_, taken with the operation lock held.
     mutable std::uint64_t sample_seq_ = 0;
@@ -5793,6 +5815,7 @@ private:
     std::function<void()> pulse_guide_gap_hook_;
     std::function<bool()> move_axis_resend_before_send_hook_;
     std::function<void()> move_axis_send_hook_;
+    std::function<void()> move_axis_resend_before_start_hook_;
     std::function<void()> move_axis_cap_before_start_hook_;
     std::function<void()> move_axis_cap_before_outcome_hook_;
     std::function<void(const char*)> abort_verify_hook_;  // under disconnect_hook_mutex_ (#2698)
@@ -5873,8 +5896,16 @@ std::unique_ptr<TelescopeDriver> create_onstep_telescope_deferred(
                                                    std::move(connection_resolver));
 }
 
+namespace {
+std::function<std::vector<OnStepPortInfo>()> scan_for_testing;
+}  // namespace
+
+void set_onstep_scan_for_testing(std::function<std::vector<OnStepPortInfo>()> scan) {
+    scan_for_testing = std::move(scan);
+}
+
 ConnectionInfo resolve_onstep_serial_auto(int mount_index) {
-    auto ports = enumerate_onstep_ports();
+    auto ports = scan_for_testing ? scan_for_testing() : enumerate_onstep_ports();
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("OnStep mount"));
     }
@@ -5924,6 +5955,12 @@ void set_move_axis_send_hook_for_testing(TelescopeDriver& driver, std::function<
 void set_move_axis_cap_before_outcome_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
         onstep->set_move_axis_cap_before_outcome_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_move_axis_resend_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
+        onstep->set_move_axis_resend_before_start_hook_for_testing(std::move(hook));
     }
 }
 
@@ -6007,6 +6044,11 @@ void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std:
 bool pulse_measurement_running_for_testing(const TelescopeDriver& driver) {
     const auto* onstep = dynamic_cast<const OnStepTelescopeDriver*>(&driver);
     return onstep != nullptr && onstep->pulse_measurement_running_for_testing();
+}
+
+bool pulse_measurement_live_for_testing(const TelescopeDriver& driver) {
+    const auto* onstep = dynamic_cast<const OnStepTelescopeDriver*>(&driver);
+    return onstep != nullptr && onstep->pulse_measurement_live_for_testing();
 }
 
 void set_pulse_guide_gap_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {

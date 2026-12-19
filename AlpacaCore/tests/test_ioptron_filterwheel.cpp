@@ -355,6 +355,40 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a move that never arrives fails af
     CHECK(wheel.driver->get_position() == 3);
 }
 
+// A client that polls rarely can read Position for the first time after the 30 s bound. The wheel has arrived by then,
+// so that read is the slot, not a failed move. Slot 0 is the target: it is the one a "> 0" test would miss.
+// Falsified by: ioptron_filterwheel_driver.cpp:254 get_position() with arrived false for the target slot (the read
+// throws "did not arrive within 30 s")
+TEST_CASE("iOptron iEFW Filter Wheel Driver - an arrived move first read after 30 s is not a failed move",
+          "[ioptron][filterwheel][unit][issue3469]") {
+    ConnectedIefw wheel;
+    REQUIRE(wheel.driver->get_connected());
+    wheel.fake.set_wheel_slot(3);
+    REQUIRE(wheel.driver->get_position() == 3);
+
+    wheel.driver->set_position(0);
+    wheel.clock.advance(31s);
+    CHECK(wheel.driver->get_position() == 0);
+    CHECK(wheel.driver->get_link_fault().empty());
+}
+
+// Falsified by: ioptron_filterwheel_driver.cpp:600 fail_move_locked() with wire > 0 (the text says "still reports
+// moving" for a wheel that stands at its first slot)
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a failed move names the first slot the wheel is stuck at",
+          "[ioptron][filterwheel][unit][issue3469]") {
+    ConnectedIefw wheel;
+    REQUIRE(wheel.driver->get_connected());
+    wheel.fake.set_wheel_slot(0);
+    wheel.fake.set_wheel_ignores_moves(true);
+
+    wheel.driver->set_position(1);
+    wheel.clock.advance(31s);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)wheel.driver->get_position(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message.find("the wheel still reports position 0") != std::string::npos);
+}
+
 // Falsified by: ioptron_filterwheel_driver.cpp set_position() without status_cache_.invalidate() after
 // :WM (the read after the move is served from the pre-move frame: one :WP#, and the latch reads -1 over the cached
 // old slot instead of the target 4).
@@ -762,7 +796,7 @@ struct FaultedIefw {
     }
 };
 
-const std::string kStaleReasonStart = "iEFW Position fault stood for 30 s with no good reply: ";
+const std::string kStaleReasonStart = "iOptron iEFW gave no good status reply for 30 s (";
 
 }  // namespace
 
@@ -1010,6 +1044,9 @@ TEST_CASE("iEFW Link - a Connect over a lost link mid-move reopens without a Dis
 // handshake's hangup keeps a loss reason after the failed Connect).
 TEST_CASE("iEFW Link - a cable pulled during the connect handshake fails the Connect and latches nothing",
           "[ioptron][filterwheel][unit][fake][link-lost]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeIoptronIeaf fake;
     fake.set_model(99);
     alpacacore::test::FakeIoptronIeaf replugged;
@@ -1171,6 +1208,40 @@ TEST_CASE("iEFW Link - a node gone during the connect handshake fails the Connec
     CHECK(message == alpacacore::util::serial_link_unplugged_text());
     CHECK_FALSE(wrapper.is_connected());
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+}
+
+// Issue #3481: a node check that finds the pull while an exchange holds the port must leave the port to it: closing
+// the fd under another thread's read could hand that fd number to another open. The next check releases it.
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp:386 lose_unplugged_link() without its owns_lock() return (the check
+// releases the port while the exchange still holds it)
+TEST_CASE("iEFW Link - a pull found during an exchange leaves the port to that exchange",
+          "[ioptron][filterwheel][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    fake.set_wheel_slot(2);
+    const std::string pts = fake.slave_path();
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = pts;
+    wrapper.connect(config);
+    alpacacore::test::Latch exchange;
+    std::atomic<bool> held{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view text) {
+        // The :WP# reply has been read: hold the exchange there, inside the wrapper's I/O lock.
+        if (text.starts_with("iEFW response: ") && !held.exchange(true)) exchange.block();
+    });
+    auto reading = std::async(std::launch::async, [&] { return wrapper.get_position(); });
+    REQUIRE(exchange.wait_entered());
+
+    fake.unplug();
+    REQUIRE(wait_until([&] { return !wrapper.link_alive(); }, milliseconds(2000)));
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));
+    exchange.release();
+    CHECK(reading.get() == 2);  // its reply was already in: it ends without touching the dead fd
+
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK_FALSE(wrapper.is_connected());
 }
 
 // Issue #3481: the node check's release is noexcept and runs from a Connected getter. A throw inside it (here the
@@ -1634,6 +1705,9 @@ TEST_CASE("iOptron iEFW identity retry sends the exact request after settling an
 
 TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and skips focusers and other adapters",
           "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::FakeIoptronIeaf by_id_wheel;
     by_id_wheel.set_model(99);
@@ -1677,30 +1751,37 @@ TEST_CASE("iOptron iEFW scan - finds wheels by by-id name and by raw node and sk
     CHECK(other.commands().empty());
 }
 
-// Falsified by: ioptron_iefw_protocol_wrapper.cpp scanning ttyUSB10 or probing a raw node without a USB descriptor.
-TEST_CASE("iOptron iEFW scan - raw nodes require a descriptor and stop at ttyUSB9", "[ioptron][filterwheel][unit]") {
+// Falsified by: dropping high raw ports or probing a node without a USB descriptor.
+TEST_CASE("iOptron iEFW scan requires raw descriptors on ttyUSB10 and ttyACM0", "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
-    alpacacore::test::FakeIoptronIeaf last_supported;
-    alpacacore::test::FakeIoptronIeaf beyond_limit;
+    alpacacore::test::FakeIoptronIeaf acm;
+    alpacacore::test::FakeIoptronIeaf usb;
     alpacacore::test::FakeIoptronIeaf missing_descriptor;
-    last_supported.set_model(99);
-    beyond_limit.set_model(98);
+    acm.set_model(99);
+    usb.set_model(98);
     missing_descriptor.set_model(99);
-    add_iefw_port(tree, "ttyUSB9", last_supported);
-    add_iefw_port(tree, "ttyUSB10", beyond_limit);
+    add_iefw_port(tree, "ttyACM0", acm);
+    add_iefw_port(tree, "ttyUSB10", usb);
     std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB0");
 
     const auto ports = alpacacore::vendor::ioptron::enumerate_iefw_ports(tree.roots());
 
-    REQUIRE(ports.size() == 1);
-    CHECK(ports.front().port_path == canonical_path(last_supported.slave_path()));
-    CHECK(last_supported.connects() == 1);
-    CHECK(beyond_limit.commands().empty());
+    REQUIRE(ports.size() == 2);
+    CHECK(ports.front().port_path == canonical_path(usb.slave_path()));
+    CHECK(ports.back().port_path == canonical_path(acm.slave_path()));
+    CHECK(acm.connects() == 1);
+    CHECK(usb.connects() == 1);
     CHECK(missing_descriptor.commands().empty());
 }
 
 // Falsified by: ioptron_iefw_protocol_wrapper.cpp probing when canonicalizing a raw node failed.
 TEST_CASE("iOptron iEFW scan - a vanished raw node never becomes a probe candidate", "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     const auto gone = tree.dev() / "gone";
     struct OpenFile {
@@ -1734,6 +1815,9 @@ TEST_CASE("iOptron iEFW scan - a vanished raw node never becomes a probe candida
 
 // Falsified by: ioptron_iefw_protocol_wrapper.cpp sizing either probe-result vector to a fixed 42 entries.
 TEST_CASE("iOptron iEFW scan - probes the wheel after 42 held ports", "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     std::vector<alpacacore::util::SerialPortClaim> claims;
     // Held siblings are counted without opening them. Keep them distinct so the last probe uses index 42.
@@ -1761,6 +1845,9 @@ TEST_CASE("iOptron iEFW scan - probes the wheel after 42 held ports", "[ioptron]
 
 TEST_CASE("iOptron iEFW scan - a held port and a plain file are skipped and a sibling wheel's port is counted unprobed",
           "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::FakeIoptronIeaf sibling;  // a connected wheel: counted, never probed
     sibling.set_model(99);
@@ -1792,6 +1879,9 @@ TEST_CASE("iOptron iEFW scan - a held port and a plain file are skipped and a si
 
 TEST_CASE("iOptron iEFW scan - auto mode connects to the wheel at its index and refuses an index or a tree with none",
           "[ioptron][filterwheel][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakeUsbSerialTree tree;
     alpacacore::test::FakeIoptronIeaf wheel;

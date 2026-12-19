@@ -24,10 +24,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <filesystem>
 #include <functional>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -127,7 +125,8 @@ std::optional<BoxState> parse_frame_fields(const std::vector<std::string>& f) {
 }
 
 // Any Pro version whose frame parses (#2204); a Plus or other Box product has another frame layout.
-bool is_box_model_token(const std::string& token) { return token.rfind("ZXWBPro", 0) == 0; }
+constexpr char kBoxModelPrefix[] = "ZXWBPro";
+bool is_box_model_token(const std::string& token) { return token.rfind(kBoxModelPrefix, 0) == 0; }
 
 // Listen on an already-configured fd for one complete status frame: wait for
 // the identity token, then collect the following 22 fields. The controller
@@ -203,7 +202,6 @@ bool probe_box_port(const std::string& port_path, BoxPortInfo& info) {
     probe.close();
 
     if (state.has_value()) {
-        info.port_path = port_path;
         info.model = state->model;
         info.firmware_version = state->firmware_version;
         info.scan_frame = std::move(state);
@@ -213,99 +211,13 @@ bool probe_box_port(const std::string& port_path, BoxPortInfo& info) {
     return false;
 }
 
-// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
-// on, so without this check it would open EVERY serial device on the box --
-// unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
-// ttyUSB namespace -- not just CH340/CH341-class box hardware. Filters the
-// raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_box_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, wandererbox_usb_tokens());
-}
-
-catalog::AttachedDeviceRoots& scan_roots() {
-    static catalog::AttachedDeviceRoots roots;
-    return roots;
-}
-
 }  // namespace
 
-void set_wandererbox_scan_roots_for_testing(catalog::AttachedDeviceRoots roots) { scan_roots() = std::move(roots); }
-
-std::vector<BoxPortInfo> enumerate_wandererbox_ports(std::size_t max_results) {
-    const catalog::AttachedDeviceRoots& roots = scan_roots();
-    std::vector<BoxPortInfo> results;
-
-    // Resolved (canonical) paths already probed via by-id, so the raw-node
-    // pass below never re-opens a port the by-id pass already tried.
-    std::set<std::string> probed;
-
-    const std::filesystem::path& serial_by_id = roots.serial_by_id;
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            if (results.size() >= max_results) break;  // the requested match is listed
-            const std::string& name = sym.name;
-
-            // WandererBox boards use a CH340/CH341 USB-serial adapter (vendor 1a86).
-            bool is_candidate = (name.find("USB_Serial") != std::string::npos) ||
-                                (name.find("CH340") != std::string::npos) ||
-                                (name.find("CH341") != std::string::npos) || (name.find("1a86") != std::string::npos);
-            if (!is_candidate) continue;
-
-            // error_code overload: a device unplugged after the directory scan leaves
-            // a dangling symlink; skip it instead of aborting the enumeration.
-            std::error_code ec;
-            std::string resolved = std::filesystem::canonical(sym.path, ec).string();
-            if (ec) continue;
-            probed.insert(resolved);
-
-            if (!detail::admit_serial_candidate(resolved, name, kSerialOwner, results)) continue;
-            std::string probe_msg = "Probing ";
-            probe_msg.append(resolved).append(" (").append(name).append(") for WandererBox Pro V3...");
-            ALPACA_LOG_INFO("WandererAstro", probe_msg);
-
-            BoxPortInfo info;
-            if (probe_box_port(resolved, info)) {
-                info.device_id = name;
-                ALPACA_LOG_INFO("WandererAstro", "Found " + info.model + " on " + resolved + " (firmware " +
-                                                     std::to_string(info.firmware_version) + ")");
-                results.push_back(info);
-            }
-        }
-    }
-
-    // Always also probe raw /dev/ttyUSB* nodes directly, not only when
-    // /dev/serial/by-id is absent. Generic CH340/CH341 adapters (used by
-    // this box, and commonly also by other devices on the same box) report
-    // identical descriptor strings with no per-device serial number, so when
-    // two such adapters are plugged in at once, udev's by-id naming collides
-    // and only ONE of them gets a symlink -- the other is silently absent
-    // from by-id even though the directory itself exists, so the loop above
-    // never sees it. Deduplicated by resolved canonical path so a port
-    // already tried via by-id isn't opened (and reset) a second time.
-    for (int i = 0; i < 10 && results.size() < max_results; ++i) {
-        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
-        if (!alpacacore::util::path_exists(port)) continue;
-
-        std::error_code ec;
-        std::string resolved = std::filesystem::canonical(port, ec).string();
-        if (ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_box_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-
-        if (!detail::admit_serial_candidate(resolved, std::string(), kSerialOwner, results)) continue;
-        ALPACA_LOG_INFO("WandererAstro", "Probing " + resolved + " for WandererBox Pro V3...");
-        BoxPortInfo info;
-        if (probe_box_port(resolved, info)) {
-            ALPACA_LOG_INFO("WandererAstro", "Found " + info.model + " on " + resolved + " (firmware " +
-                                                 std::to_string(info.firmware_version) + ")");
-            results.push_back(info);
-        }
-    }
-
-    return results;
+std::vector<BoxPortInfo> enumerate_wandererbox_ports(const catalog::AttachedDeviceRoots& roots) {
+    const auto matches = [](const std::string&, const std::optional<util::UsbTtyDescriptor>& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, wandererbox_usb_tokens());
+    };
+    return detail::scan_ports(roots, kSerialOwner, wandererbox_usb_tokens(), matches, probe_box_port);
 }
 
 class WandererBoxProtocolWrapper::Impl {
@@ -421,6 +333,7 @@ private:
             .unit = "box",
             .fault_note = " and reads will fail",
             .serial_owner = kSerialOwner,
+            .model_prefix = kBoxModelPrefix,
             .terminator = '\n',
             .land =
                 [this] {

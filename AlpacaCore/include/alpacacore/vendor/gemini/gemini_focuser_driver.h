@@ -48,7 +48,7 @@ std::unique_ptr<FocuserDriver> create_gemini_focuser_deferred(int device_number,
                                                               util::ConnectionResolver<ConnectionConfig> resolver);
 
 /// The serial scan behind create_gemini_focuser_by_index(); throws when nothing answers.
-ConnectionConfig resolve_gemini_focuser_by_index(int focuser_index);
+ConnectionConfig resolve_gemini_focuser_by_index(int focuser_index, const catalog::AttachedDeviceRoots& roots = {});
 
 /**
  * @brief Create a Gemini Automatic Astro Focuser Pro driver by auto-detecting the serial port.

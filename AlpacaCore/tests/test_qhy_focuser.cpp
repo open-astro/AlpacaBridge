@@ -51,6 +51,14 @@
 namespace {
 thread_local int* qfocuser_first_read_wait = nullptr;
 
+// Every thread's read waits on the port at `path`; `longest` is the longest of them.
+struct QFocuserPortWaits {
+    std::string path;
+    std::atomic<int> longest{0};
+    std::atomic<int> seen{0};
+};
+std::atomic<QFocuserPortWaits*> qfocuser_port_waits{nullptr};
+
 struct QFocuserReadWaitWatch {
     explicit QFocuserReadWaitWatch(int& wait) : previous(std::exchange(qfocuser_first_read_wait, &wait)) {}
     ~QFocuserReadWaitWatch() { qfocuser_first_read_wait = previous; }
@@ -62,6 +70,16 @@ extern "C" int __real_poll(pollfd*, nfds_t, int);
 extern "C" int __wrap_poll(pollfd* descriptors, nfds_t count, int timeout) {
     if (qfocuser_first_read_wait && count == 1 && (descriptors[0].events & POLLIN) != 0) {
         *std::exchange(qfocuser_first_read_wait, nullptr) = timeout;
+    }
+    if (auto* watch = qfocuser_port_waits.load(); watch && count == 1 && (descriptors[0].events & POLLIN) != 0) {
+        std::error_code ignored;
+        const auto link = "/proc/self/fd/" + std::to_string(descriptors[0].fd);
+        if (std::filesystem::read_symlink(link, ignored) == watch->path) {
+            int longest = watch->longest.load();
+            while (timeout > longest && !watch->longest.compare_exchange_weak(longest, timeout)) {
+            }
+            ++watch->seen;
+        }
     }
     return __real_poll(descriptors, count, timeout);
 }
@@ -593,6 +611,24 @@ TEST_CASE("QHY Q-Focuser Driver - dead link fails fast, no busy-spin", "[qhy][fo
     driver->set_connected(false);
 }
 
+// #3244: a state-poll read looks for a waiting command every 10 ms, so it never waits on the port longer than that.
+TEST_CASE("QHY Q-Focuser Driver - a state-poll read waits on the port in 10 ms steps", "[qhy][focuser][unit]") {
+    alpacacore::test::FakeQhyQFocuser fake;
+    QFocuserPortWaits waits;
+    waits.path = fake.slave_path();
+    auto driver = alpacacore::vendor::qhy::create_qhy_focuser(0, fake.slave_path());
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+
+    fake.set_state_muted(true);  // the poll's position read has nothing to read
+    qfocuser_port_waits = &waits;
+    const bool watched = alpacacore::test::wait_until([&] { return waits.seen.load() > 20; }, std::chrono::seconds(5));
+    qfocuser_port_waits = nullptr;
+    REQUIRE(watched);
+    CHECK(waits.longest.load() <= 10);
+    fake.set_state_muted(false);
+    driver->set_connected(false);
+}
+
 // Issue #527: once the link is gone, Connected must read false without a
 // reconnect (the #445 shape), every operation must throw NotConnected, and
 // Connected=true must reconnect rather than take the idempotency early return.
@@ -616,6 +652,7 @@ TEST_CASE("QHY Q-Focuser Driver - lost link drops Connected and reconnects", "[q
     // no-op: the unplugged port's link is gone, so the open fails and throws.
     require_alpaca_error([&]() { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
     CHECK(driver->get_connected() == false);
+    CHECK_FALSE(driver->get_device_firmware().has_value());  // the reconnect dropped the old session first
 
     // Connected=false still tears down cleanly.
     driver->set_connected(false);
@@ -1121,8 +1158,10 @@ TEST_CASE("QHY Q-Focuser wrapper - a repeated idx with no fresh reply returns th
     fake.set_position(1200);
     CHECK(wrapper.get_position() == 1200);
     CHECK(fake.count("\"cmd_id\":5}") == 2);
-    REQUIRE(alpacacore::test::wait_until([&] { return fake.quiescent(); }));
-    CHECK(fake.kicks() == kicks_before_fallback + 1);
+    // Its own kick and no other: the window's end sends none.
+    CHECK(alpacacore::test::wait_until([&] { return fake.kicks() == kicks_before_fallback + 1; }));
+    CHECK_FALSE(alpacacore::test::wait_until([&] { return fake.kicks() > kicks_before_fallback + 1; },
+                                             std::chrono::milliseconds(300)));
 
     // The fallback's idx still counts as the last reply. Another position
     // query must wait for the fresh match after the previous position.

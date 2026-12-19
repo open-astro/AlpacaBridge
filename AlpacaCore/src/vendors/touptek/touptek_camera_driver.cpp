@@ -331,6 +331,7 @@ public:
                 close_held_handle();
             }
             (void)link_.begin_connect();
+            removed_event_ = false;  // any earlier handle is closed: only this open's events count
             // Enumerate and resolve the target camera.
             auto cameras = sdk.enumerate_cameras();
             if (cameras.empty()) {
@@ -491,6 +492,9 @@ public:
                 // The disconnect closed the session (decision 0020 rule 8).
                 session_.open();
                 link_.publish_open();
+                if (removed_event_) {
+                    note_removed_event();  // the camera left while it was being opened; the poller closes the handle
+                }
             }
             // Started with mutex_ released (never joined here -- see the top of
             // this function); its first tick primes the caches before the
@@ -709,15 +713,14 @@ public:
         // than a pre-lock snapshot. Lock order mutex_ -> readout_mutex_ -> SDK.
         std::lock_guard<std::mutex> lock(mutex_);
         std::lock_guard<std::mutex> rlock(readout_mutex_);
-        if (!handle_) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-        }
-        auto range = sdk.get_gain_range(handle_);
-        if (gain < range.min || gain > range.max) {
-            throw AlpacaException("Gain out of range", AlpacaError::InvalidValue);
-        }
-        ensure_not_exposing();
-        sdk.put_gain(handle_, static_cast<unsigned short>(gain));
+        with_handle_locked([&](HToupcam h) {
+            auto range = sdk.get_gain_range(h);
+            if (gain < range.min || gain > range.max) {
+                throw AlpacaException("Gain out of range", AlpacaError::InvalidValue);
+            }
+            ensure_not_exposing();
+            sdk.put_gain(h, static_cast<unsigned short>(gain));
+        });
     }
     int get_gain_max() const override {
         ensure_connected();
@@ -835,16 +838,15 @@ public:
         // offset_max_value() (which would re-take mutex_).
         std::lock_guard<std::mutex> lock(mutex_);
         std::lock_guard<std::mutex> rlock(readout_mutex_);
-        if (!handle_) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-        }
-        ensure_blacklevel_supported_locked();  // same mutex_ hold as the write
-        const int max = sdk.get_blacklevel_max(handle_, camera_info_.bit_depth_max);
-        if (offset < 0 || offset > max) {
-            throw AlpacaException("Offset out of range", AlpacaError::InvalidValue);
-        }
-        ensure_not_exposing();
-        sdk.put_blacklevel(handle_, offset);
+        with_handle_locked([&](HToupcam h) {
+            ensure_blacklevel_supported_locked();  // same mutex_ hold as the write
+            const int max = sdk.get_blacklevel_max(h, camera_info_.bit_depth_max);
+            if (offset < 0 || offset > max) {
+                throw AlpacaException("Offset out of range", AlpacaError::InvalidValue);
+            }
+            ensure_not_exposing();
+            sdk.put_blacklevel(h, offset);
+        });
     }
     int get_offset_max() const override {
         ensure_connected();
@@ -902,17 +904,16 @@ public:
             // w.r.t. set_readout_mode's two-step CG+HFW apply.
             std::lock_guard<std::mutex> lock(mutex_);
             std::lock_guard<std::mutex> rlock(readout_mutex_);
-            if (!handle_) {
-                throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-            }
             specs = readout_mode_specs_locked();
             const bool has_cg = camera_info_valid_ && camera_info_.supports_cg;
             const bool has_hfw = camera_info_valid_ && camera_info_.supports_high_fullwell;
             // Normal-only camera: neither axis exists, so no SDK register read is
             // issued (cur_cg/cur_hfw stay at their defaults) — the size==1 shortcut
             // below then reports mode 0 without a wasted round-trip.
-            cur_cg = has_cg ? sdk.get_cg(handle_) : 0;
-            cur_hfw = has_hfw && sdk.get_high_fullwell(handle_) != 0;
+            with_handle_locked([&](HToupcam h) {
+                cur_cg = has_cg ? sdk.get_cg(h) : 0;
+                cur_hfw = has_hfw && sdk.get_high_fullwell(h) != 0;
+            });
         }
         if (specs.size() == 1) {
             return 0;  // Only "Normal".
@@ -954,28 +955,27 @@ public:
         }
         // Then the connection (handle_ and the link change together under mutex_),
         // so a Normal-only camera still throws NotConnected rather than succeeding.
-        if (!handle_) {
-            throw AlpacaException("Camera not connected", AlpacaError::NotConnected);
-        }
-        const auto& s = specs[static_cast<std::size_t>(mode)];
-        ensure_not_exposing();
-        // A single "Normal" mode sets neither axis: no SDK write, but the
-        // ensure_not_exposing() check above still rejects a mid-exposure change.
-        //
-        // Write order matters when LEAVING High Full Well: disable HFW before
-        // writing CG, in case the firmware treats the two as mutually exclusive
-        // and rejects OPTION_CG while OPTION_HIGH_FULLWELL is still enabled —
-        // that would throw with only half the mode applied (camera stuck in
-        // HFW). Entering HFW keeps the CG-first order for the same reason.
-        if (s.set_hfw && !s.hfw) {
-            sdk.put_high_fullwell(handle_, false);
-        }
-        if (s.set_cg) {
-            sdk.put_cg(handle_, s.cg);
-        }
-        if (s.set_hfw && s.hfw) {
-            sdk.put_high_fullwell(handle_, true);
-        }
+        with_handle_locked([&](HToupcam h) {
+            const auto& s = specs[static_cast<std::size_t>(mode)];
+            ensure_not_exposing();
+            // A single "Normal" mode sets neither axis: no SDK write, but the
+            // ensure_not_exposing() check above still rejects a mid-exposure change.
+            //
+            // Write order matters when LEAVING High Full Well: disable HFW before
+            // writing CG, in case the firmware treats the two as mutually exclusive
+            // and rejects OPTION_CG while OPTION_HIGH_FULLWELL is still enabled —
+            // that would throw with only half the mode applied (camera stuck in
+            // HFW). Entering HFW keeps the CG-first order for the same reason.
+            if (s.set_hfw && !s.hfw) {
+                sdk.put_high_fullwell(h, false);
+            }
+            if (s.set_cg) {
+                sdk.put_cg(h, s.cg);
+            }
+            if (s.set_hfw && s.hfw) {
+                sdk.put_high_fullwell(h, true);
+            }
+        });
     }
     std::vector<std::string> get_readout_modes() const override {
         // Deliberately NO connection check: every other camera driver (ZWO, QHY,
@@ -1376,6 +1376,7 @@ public:
                 return false;
             };
             HToupcam handle = nullptr;
+            util::LostLinkLatch::Word captured = 0;
             {
                 // Read here, not in start_exposure: a disconnect stops this body and
                 // joins it before Toupcam_Close, so the handle stays open throughout.
@@ -1386,6 +1387,7 @@ public:
                 // under its reservation).
                 std::lock_guard<std::mutex> lock(mutex_);
                 handle = handle_;
+                captured = link_.load();
             }
             // Track which reconfigure stages actually completed, so the catch
             // re-marks ONLY the stage that failed — re-marking an
@@ -1512,6 +1514,8 @@ public:
             } catch (const std::exception& e) {
                 failure = std::current_exception();
                 failure_text = e.what();
+                // Every NotConnected here comes from the SDK: a lost link (decision 0009 rule 2a).
+                if (util::is_link_loss(e)) note_loss(captured, failure_text);
                 // Re-mark only the stage that did NOT complete, so the next
                 // exposure re-applies the failed reconfigure without needlessly
                 // restarting the stream for one that already succeeded.
@@ -1519,7 +1523,10 @@ public:
                 if (dirty_format && !format_applied) format_dirty_ = true;
                 if (dirty_roi && !roi_applied) roi_dirty_ = true;
             }
-            if (published) return;
+            if (published) {
+                if (frame_published_hook_) frame_published_hook_();  // test seam: the body returns after the frame
+                return;
+            }
             const bool stopped_by_driver = stop_own_stream();
             if (!failure) return;
             if (stopped_by_driver || cancelled()) {
@@ -1600,6 +1607,8 @@ public:
         disconnect_gap_hook_ = std::move(hook);
     }
 
+    void set_frame_published_hook_for_testing(std::function<void()> hook) { frame_published_hook_ = std::move(hook); }
+
     void set_pulse_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
         pulse_slot_.set_spawn_for_testing(std::move(spawn));
     }
@@ -1630,6 +1639,11 @@ private:
 
     // Connected, the loss reason and the loss stamp as one value (decision 0009, issue #3254).
     mutable util::LostLinkLatch link_;
+    // The SDK raised its disconnected event since the last Connect began (issue #3689). Store-then-load on both sides
+    // (on_event_static() stores this, then reads link_; Connect publishes link_, then reads this) needs the default
+    // seq_cst ordering on both atomics: with acquire/release each side could miss the other's store and no side
+    // would latch the loss.
+    std::atomic<bool> removed_event_{false};
     // Bumped with every stream stop (stop_unclean_stream_locked, under mutex_). The
     // exposure body compares it under mutex_ before restarting the stream, before
     // the trigger and before publishing, so an abort, a disconnect or a later
@@ -1675,6 +1689,7 @@ private:
     // disconnecting thread after closing_ is set and before disconnect_and_join(),
     // with no driver lock held; empty in production.
     std::function<void()> disconnect_gap_hook_;
+    std::function<void()> frame_published_hook_;  // set by a test before any exposure; empty in production
 
     // Thermal cache fed by thermal_poll_loop (all guarded by mutex_).
     static constexpr std::chrono::milliseconds kThermalPollInterval{1000};
@@ -1720,7 +1735,10 @@ private:
             // The SDK says the camera left the bus (decision 0009 rule 2a). Only the leaf latch and the session are
             // touched here; the poller, or the next Connect or Disconnect, closes the handle.
             auto* self = static_cast<ToupTekCameraDriver*>(ctx);
-            self->note_loss(self->link_.load(), self->branding_.label + " camera disconnected (SDK event)");
+            // Set before the link is read: a Connect still opening the camera has no open link to lose yet and reads
+            // this after it publishes one, so one of the two sides always latches the loss.
+            self->removed_event_ = true;
+            self->note_removed_event();
         }
     }
 
@@ -1740,6 +1758,8 @@ private:
         }
     }
 
+    void note_removed_event() const { note_loss(link_.load(), branding_.label + " camera disconnected (SDK event)"); }
+
     // Runs fn(handle_) with mutex_ HELD across the SDK call. set_connected(false)
     // nulls handle_ under mutex_ before it closes the handle, so holding it here
     // means a concurrent disconnect cannot Toupcam_Close the handle mid-call — closing the
@@ -1748,15 +1768,22 @@ private:
     // read/write. Do NOT use it for a frame pull (Toupcam_PullImageV4) or
     // the exposure body, which must not hold mutex_ across them. Callers that also need
     // readout_mutex_ (set_gain/set_offset/get/set_readout_mode) take both locks
-    // directly instead, to stay atomic against the two-step readout-mode apply.
+    // and call with_handle_locked(), to stay atomic against the two-step readout-mode apply.
     // Trailing return type (not bare `auto`) so the type is known at the call
     // sites above this definition — a deduced `auto` return can't be used before
     // the function's definition is seen.
     template <typename Fn>
     auto with_handle(Fn&& fn) const -> decltype(fn(handle_)) {
         std::lock_guard<std::mutex> lock(mutex_);
+        return with_handle_locked(std::forward<Fn>(fn));
+    }
+
+    // with_handle() for a caller that already holds mutex_: refuses a closed or lost link, and a NotConnected from
+    // the SDK is a lost link (decision 0009 rule 2a).
+    template <typename Fn>
+    auto with_handle_locked(Fn&& fn) const -> decltype(fn(handle_)) {
         if (!handle_ || !link_.is_open()) {
-            link_.throw_not_connected("Camera handle is null");
+            link_.throw_not_connected("Camera not connected");
         }
         const auto captured = link_.load();
         try {
@@ -1893,7 +1920,8 @@ private:
         if (handle_) {
             try {
                 sdk_.stop(handle_);
-            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): treated as stopped
+            } catch (const std::exception& e) {  // treated as stopped
+                if (util::is_link_loss(e)) note_loss(link_.load(), e.what());
             }
         }
         return true;
@@ -2041,6 +2069,12 @@ std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, in
 void set_disconnect_gap_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
     if (auto* camera = dynamic_cast<ToupTekCameraDriver*>(&driver)) {
         camera->set_disconnect_gap_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_frame_published_hook_for_testing(CameraDriver& driver, std::function<void()> hook) {
+    if (auto* camera = dynamic_cast<ToupTekCameraDriver*>(&driver)) {
+        camera->set_frame_published_hook_for_testing(std::move(hook));
     }
 }
 

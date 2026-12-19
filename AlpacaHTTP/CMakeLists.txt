@@ -201,6 +201,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore/CMakeLists.txt")
     if(TARGET alpacacore_jackery)
         add_definitions(-DALPACACORE_ENABLE_JACKERY)
     endif()
+    if(TARGET alpacacore_conditions)
+        add_definitions(-DALPACACORE_ENABLE_CONDITIONS)
+    endif()
+    if(TARGET alpacacore_allsky)
+        add_definitions(-DALPACACORE_ENABLE_ALLSKY)
+    endif()
 else()
     # AlpacaCore is installed system-wide
     find_package(AlpacaCore REQUIRED)
@@ -285,6 +291,12 @@ else()
     if(TARGET alpacacore_jackery)
         add_definitions(-DALPACACORE_ENABLE_JACKERY)
     endif()
+    if(TARGET alpacacore_conditions)
+        add_definitions(-DALPACACORE_ENABLE_CONDITIONS)
+    endif()
+    if(TARGET alpacacore_allsky)
+        add_definitions(-DALPACACORE_ENABLE_ALLSKY)
+    endif()
 endif()
 
 # Include directories
@@ -293,9 +305,39 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
 if(ALPACAHTTP_BUILD_FUZZERS)
     # Compile the parser into the fuzz executable so coverage and the sanitizers
     # apply to the code under test as well as the entry point.
-    add_executable(fuzz_request_parse fuzz/fuzz_request_parse.cpp src/core/request.cpp)
-    target_compile_options(fuzz_request_parse PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
-    target_link_options(fuzz_request_parse PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+    # `fuzzers` builds them all. A vendor target lives in AlpacaCore/fuzz, because AlpacaHTTP includes no vendor
+    # header, and compiles its wrapper rather than linking the vendor library, so no vendor SDK is needed.
+    set(ALPACACORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../AlpacaCore)
+    add_custom_target(fuzzers)
+    function(add_fuzzer name)
+        add_executable(${name} ${ARGN})
+        target_compile_options(${name} PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+        target_link_options(${name} PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+        target_link_libraries(${name} PRIVATE alpacacore)
+        add_dependencies(fuzzers ${name})
+    endfunction()
+    function(add_vendor_fuzzer name wrapper)
+        add_fuzzer(${name} ${ALPACACORE_DIR}/fuzz/${name}.cpp ${ALPACACORE_DIR}/src/vendors/${wrapper})
+    endfunction()
+    add_fuzzer(fuzz_request_parse fuzz/fuzz_request_parse.cpp src/core/request.cpp)
+    add_fuzzer(fuzz_discovery_probe fuzz/fuzz_discovery_probe.cpp
+        src/discovery/discovery.cpp src/core/config.cpp src/util/logging_adapter.cpp)
+    add_vendor_fuzzer(fuzz_celestron_aux_beacon celestron/celestron_aux_beacon.cpp)
+    add_vendor_fuzzer(fuzz_remote_alpaca_reply remotealpaca/remote_alpaca_client.cpp)
+    add_vendor_fuzzer(fuzz_skywatcher_udp_reply skywatcher/skywatcher_protocol_wrapper.cpp)
+    add_vendor_fuzzer(fuzz_ioptron_reply ioptron/ioptron_protocol_wrapper.cpp)
+    add_vendor_fuzzer(fuzz_zwo_mount_reply zwo/zwo_mount_protocol_wrapper.cpp)
+    add_vendor_fuzzer(fuzz_jackery_message jackery/jackery_protocol.cpp)
+    add_vendor_fuzzer(fuzz_celestron_frame celestron/celestron_cgx_protocol.cpp)
+    # The weather parsers live in their driver files, which build the curl client and report the version.
+    foreach(weather weewx openweather)
+        add_vendor_fuzzer(fuzz_${weather}_reply ${weather}/${weather}_observingconditions_driver.cpp)
+        target_link_libraries(fuzz_${weather}_reply PRIVATE alpacacore_http_client)
+        target_compile_definitions(fuzz_${weather}_reply PRIVATE ALPACACORE_VERSION="${ALPACABRIDGE_VERSION}")
+    endforeach()
+    # The allsky frame decode (the vendored stb_image, JPEG only) and the star count (issue #3761).
+    add_vendor_fuzzer(fuzz_allsky_image allsky/allsky_image_analysis.cpp)
+    target_include_directories(fuzz_allsky_image PRIVATE ${ALPACACORE_DIR}/external/stb)
 endif()
 
 
@@ -432,7 +474,29 @@ if(ALPACAHTTP_BUILD_TESTS)
     endif()
     
     # Test executables
-    add_executable(test_routing tests/test_routing.cpp)
+    # test_routing's main() calls one runner per file, in order. GCC's optimizer is superlinear in
+    # function size: as one ~12,900-line main() the file took 42 to over 69 min on the arm64
+    # nightly (#3715), so keep each runner to about 1,000 lines (#3751).
+    add_executable(test_routing tests/test_routing.cpp
+        tests/test_routing_host_time_zone.cpp
+        tests/test_routing_paths_and_camera_images.cpp
+        tests/test_routing_requests_and_telescope_motion.cpp
+        tests/test_routing_vendor_config_switches_and_serial.cpp
+        tests/test_routing_zwo_config.cpp
+        tests/test_routing_vendor_config_round_trips.cpp
+        tests/test_routing_remote_and_serial_vendor_config.cpp
+        tests/test_routing_skywatcher_config_and_site.cpp
+        tests/test_routing_persisted_config_validation.cpp
+        tests/test_routing_config_roundtrip_table.cpp
+        tests/test_routing_configureddevices_and_static_files.cpp
+        tests/test_routing_host_clock.cpp
+        tests/test_routing_clock_check_wifi_and_responses.cpp
+        tests/test_routing_connect_and_device_numbers.cpp
+        tests/test_routing_catalog_and_attached_devices.cpp
+        tests/test_routing_startup_guids_and_description.cpp
+        tests/test_routing_config_file_comments_and_refusals.cpp
+        tests/test_routing_http_errors_and_logs.cpp
+        tests/test_routing_client_limits_and_setters.cpp)
     target_link_libraries(test_routing alpacahttp)
     # Own working directory (open-astro#274 review): the router resolves its
     # state file as the relative path config/registered_devices.json, so every
@@ -626,7 +690,7 @@ if(ALPACAHTTP_BUILD_TESTS)
     add_test(NAME test_client_connection_ledger COMMAND test_client_connection_ledger)
     
     # Socket-level tests for the Server request-read path (read_request), which
-    # test_routing.cpp bypasses. Covers the header-size (431) boundary (#129).
+    # the test_routing cases bypass. Covers the header-size (431) boundary (#129).
     # Both this target and test_thread_join need src/ on the include path
     # because http/thread_join.h is an internal seam, not public API under
     # include/.

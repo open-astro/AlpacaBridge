@@ -92,10 +92,16 @@
 #ifdef ALPACACORE_ENABLE_OPENWEATHER
 #include <alpacacore/vendor/openweather/openweather_observingconditions_driver.h>
 #endif
+#ifdef ALPACACORE_ENABLE_ALLSKY
+#include <alpacacore/vendor/allsky/allsky_observingconditions_driver.h>
+#endif
 #ifdef ALPACACORE_ENABLE_JACKERY
 #include <alpacacore/vendor/jackery/jackery_config.h>
 #include <alpacacore/vendor/jackery/jackery_safetymonitor_driver.h>
 #include <alpacacore/vendor/jackery/jackery_switch_driver.h>
+#endif
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+#include <alpacacore/vendor/conditions/conditions_safetymonitor_driver.h>
 #endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #include <alpacacore/vendor/remotealpaca/remotealpaca_camera_driver.h>
@@ -542,6 +548,23 @@ inline ContractEntry contract_entry_jackery_switch() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+// The conditions safety monitor (issue #3631) measures nothing: it reads other ObservingConditions devices of the
+// same bridge. Disconnected it touches none of them, so the sweep needs no source registered.
+inline ContractEntry contract_entry_conditions_safetymonitor() {
+    auto e = make_entry(
+        "conditions_safetymonitor", "conditions", "safetymonitor", DeviceType::SafetyMonitor,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            vendor::conditions::ConditionsSafetyConfig cfg;
+            cfg.weather_device = 0;
+            return vendor::conditions::create_conditions_safetymonitor(n, cfg);
+        },
+        kSrcAgents);
+    e.actions = {"status"};  // conditions_safetymonitor_driver.cpp get_supported_actions()
+    return e;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 // The router builds ioptron/camera from the Player One camera driver (iCAM
 // cameras are rebadged Player One), so it is guarded by the Player One flag.
@@ -776,6 +799,20 @@ inline ContractEntry contract_entry_openweather_observingconditions() {
             vendor::openweather::OpenWeatherConfig config;
             config.api_key = "0123456789abcdef0123456789abcdef";
             return vendor::openweather::create_openweather_observingconditions(n, config);
+        },
+        kSrcAgents);
+}
+#endif
+
+#ifdef ALPACACORE_ENABLE_ALLSKY
+// No tier-1 probe reaches the camera: the placeholder URL is never requested.
+inline ContractEntry contract_entry_allsky_observingconditions() {
+    return make_entry(
+        "allsky_observingconditions", "allsky", "observingconditions", DeviceType::ObservingConditions,
+        [](int n) -> std::unique_ptr<AlpacaDriver> {
+            vendor::allsky::AllskyCameraConfig config;
+            config.image_url = "http://allsky.invalid/image.jpg";
+            return vendor::allsky::create_allsky_observingconditions(n, config);
         },
         kSrcAgents);
 }
@@ -1218,6 +1255,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #else
 #define CS_JACKERY(X)
 #endif
+#ifdef ALPACACORE_ENABLE_CONDITIONS
+#define CS_CONDITIONS(X) X(conditions_safetymonitor)
+#else
+#define CS_CONDITIONS(X)
+#endif
 #ifdef ALPACACORE_ENABLE_PLAYERONE
 #define CS_PLAYERONE(X) X(playerone_camera) X(playerone_filterwheel) X(playerone_switch) X(ioptron_camera)
 #else
@@ -1259,6 +1301,11 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #define CS_OPENWEATHER(X) X(openweather_observingconditions)
 #else
 #define CS_OPENWEATHER(X)
+#endif
+#ifdef ALPACACORE_ENABLE_ALLSKY
+#define CS_ALLSKY(X) X(allsky_observingconditions)
+#else
+#define CS_ALLSKY(X)
 #endif
 #ifdef ALPACACORE_ENABLE_REMOTEALPACA
 #define CS_REMOTEALPACA(X)              \
@@ -1353,6 +1400,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_IOPTRON(X) \
     CS_IOPTRON_POWERBOX(X) \
     CS_JACKERY(X) \
+    CS_CONDITIONS(X) \
     CS_PLAYERONE(X) \
     CS_SYNSCAN(X) \
     CS_SKYWATCHER(X) \
@@ -1361,6 +1409,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
     CS_BISQUE(X) \
     CS_WEEWX(X) \
     CS_OPENWEATHER(X) \
+    CS_ALLSKY(X) \
     CS_REMOTEALPACA(X) \
     CS_GEMINI(X) \
     CS_SVBONY(X) \
@@ -1459,6 +1508,7 @@ inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"remotealpaca", "covercalibrator", "fake_http_client.h"},      // the same, as a CoverCalibrator
     {"weewx", "observingconditions", "fake_http_client.h"},         // a scripted WeeWX JSON feed
     {"openweather", "observingconditions", "fake_http_client.h"},   // a scripted OpenWeather reply
+    {"allsky", "observingconditions", "fake_http_client.h"},        // a scripted camera server (HEAD, then the frame)
     {"deepskydad", "covercalibrator", "fake_deepskydad_flatpanel.h"},
     {"gemini", "focuser", "fake_gemini_focuser.h"},
     {"gemini", "covercalibrator", "fake_gemini_flatpanel.h"},       // the Pro firmware: gemini_covercalibrator_pro

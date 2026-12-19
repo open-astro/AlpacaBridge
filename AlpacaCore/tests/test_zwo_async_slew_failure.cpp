@@ -31,6 +31,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -68,10 +69,30 @@ using namespace std::chrono_literals;
 struct Rig {
     FakeTaskClock clock;
     FakeZwoMount mount{clock, "AM5"};
+    std::atomic<int> live_caps{0};  // MoveAxis cap bodies started and not yet returned (cap_spawn())
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     explicit Rig(int response_timeout_ms = 250) {
         driver = alpacacore::vendor::zwo::create_zwo_telescope(0, endpoint(mount.port(), response_timeout_ms), clock);
+        // Every case runs on cap_spawn(), installed before the connect as the seam requires. A case that swaps in
+        // another factory must restore cap_spawn() afterwards, or tick() silently loses its live-cap count.
+        alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*driver, cap_spawn());
+    }
+    // The cap's thread factory: a plain std::thread that counts its body in live_caps from before the thread starts
+    // until the body has returned, so tick() knows when a cap body has ended (#3274).
+    std::function<std::thread(std::function<void()>)> cap_spawn() {
+        return [this](std::function<void()> body) {
+            live_caps.fetch_add(1);
+            try {
+                return std::thread([this, body = std::move(body)] {
+                    body();
+                    live_caps.fetch_sub(1);
+                });
+            } catch (...) {
+                live_caps.fetch_sub(1);
+                throw;
+            }
+        };
     }
     ~Rig() {
         mount.release();
@@ -84,8 +105,10 @@ struct Rig {
     // One poll step: wait for the poll loop to park on the clock, advance, let the woken waiters finish.
     // A running jog adds the clock waiter of its cap body (#2651), so the poll loop is parked once that many waiters
     // are there; a jog the fake still holds with no cap body (its start failed) falls back to the one waiter.
+    // A jog whose cap body has returned (its stop failed, and the fake runs on) adds none: waiting for it cost 2 s a
+    // step (#3274).
     void tick(std::chrono::nanoseconds duration = std::chrono::milliseconds(250)) {
-        const auto parked = static_cast<std::size_t>(1 + mount.jogging_axes());
+        const auto parked = static_cast<std::size_t>(1 + std::min(mount.jogging_axes(), live_caps.load()));
         if (!clock.wait_for_waiters(parked, std::chrono::seconds(2))) {
             REQUIRE(clock.wait_for_waiters(1, std::chrono::seconds(5)));
         }
@@ -596,7 +619,10 @@ TEST_CASE("ZWO slow setup retries complete after an accepted GOTO", "[zwo][teles
     CHECK(alpacacore::test::settle_connected(*rig.driver, false));
 }
 
-TEST_CASE("ZWO slow setup keeps startup protection after MS acceptance", "[zwo][telescope][async][goto-setup]") {
+// #3693: a setup that outlasts the initiator's 5 s window keeps Slewing true, and the accepted GOTO then lands on the
+// mount's own stopped status after its 1 s move, not at the end of the window re-armed at ":MS" acceptance.
+TEST_CASE("ZWO slow setup keeps Slewing and lands the GOTO on the mount's status (#3693)",
+          "[zwo][telescope][async][goto-setup]") {
     Rig rig;
     rig.connect();
     REQUIRE(rig.clock.wait_for_waiters(1, std::chrono::seconds(5)));
@@ -605,22 +631,19 @@ TEST_CASE("ZWO slow setup keeps startup protection after MS acceptance", "[zwo][
     rig.driver->slew_to_coordinates_async(6.0, 25.0);
     REQUIRE(rig.mount.wait_until_held(std::chrono::seconds(5)));
     rig.tick(std::chrono::milliseconds(5500));  // the initiator's original force window expires during setup
+    CHECK(rig.driver->get_slewing());
     rig.mount.release();
     REQUIRE(rig.mount.wait_for_count(":MS", 1, std::chrono::seconds(5)));
     REQUIRE_NOTHROW(rig.driver->command_string(":GVP", false));
 
-    // Model one stopped status reply before the mount reports its accepted GOTO as moving.
     const int pairs_before = rig.mount.count(":GD");
-    rig.mount.override_reply(":GU", "NG", 1);
     rig.await_poll_resumed();
     REQUIRE(rig.mount.count(":GD") > pairs_before);
     CHECK(rig.driver->get_slewing());
 
-    rig.tick(std::chrono::milliseconds(4500));
-    CHECK_FALSE(rig.mount.slewing());  // even a fast arrival stays protected until the new five-second deadline
-    CHECK(rig.driver->get_slewing());
-    rig.tick(std::chrono::milliseconds(500));
-    CHECK_FALSE(rig.driver->get_slewing());
+    rig.tick(std::chrono::milliseconds(1500));
+    CHECK_FALSE(rig.mount.slewing());
+    CHECK_FALSE(rig.driver->get_slewing());  // well inside the 5 s window re-armed at ":MS" acceptance
     CHECK(std::abs(rig.driver->get_right_ascension() - 6.0) < 1e-9);
     CHECK(std::abs(rig.driver->get_declination() - 25.0) < 1e-9);
     CHECK(alpacacore::test::settle_connected(*rig.driver, false));
@@ -1794,6 +1817,9 @@ void start_held_goto(Rig& rig) {
 // Steps the poll loop through @p total in steps of at most 4 s, so every step keeps the telemetry fresh (a longer
 // silence than util::kLinkStalenessBound loses the link).
 void run_polls(Rig& rig, std::chrono::nanoseconds total, std::chrono::nanoseconds step = std::chrono::seconds(4)) {
+    // A step also waits for a body the driver just started (a bound's stop check), so its rounds do not run out before
+    // its first read (#3783, #3787). Not in Rig: a case that holds a reply steps past a body blocked off the clock.
+    rig.clock.set_track_task_starts(true);
     for (auto left = total; left > std::chrono::nanoseconds::zero(); left -= step) rig.tick(std::min(step, left));
 }
 
@@ -2024,8 +2050,7 @@ TEST_CASE("ZWO goto-safety - a refused MoveAxis cap start on one axis leaves Tra
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again), "no thread");
     });
     CHECK_THROWS(rig.driver->move_axis(0, 1.0));  // the renewal's cap cannot start: RA is stopped, Dec still jogs
-    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(
-        *rig.driver, [](std::function<void()> body) { return std::thread(std::move(body)); });
+    alpacacore::vendor::zwo::set_move_axis_cap_spawn_for_testing(*rig.driver, rig.cap_spawn());
     const int enables = rig.mount.count(":Te");
     REQUIRE_NOTHROW(rig.driver->move_axis(1, 0.0));
     CHECK(rig.mount.count(":Te") == enables + 1);
@@ -2378,11 +2403,20 @@ namespace {
 
 // Steps the poll loop and the stop check (#2966) together in 250 ms steps. Each step waits for both to park on the
 // clock (the check's slot is a clock waiter too); once the check has ended only the poll is left.
+// A settled step leaves each thread that was parked before it parked again or gone, so after a step no thread left,
+// the threads parked now are all there are: the next step waits for that many, not 500 ms for a check that has ended
+// (#3274). The first step, and the step after one a thread left (a newer check may start as the old one ends), still
+// wait for both.
 void run_stop_check(Rig& rig, std::chrono::nanoseconds total) {
+    std::size_t parked = 2;
     for (auto left = total; left > std::chrono::nanoseconds::zero(); left -= std::chrono::milliseconds(250)) {
-        if (!rig.clock.wait_for_waiters(2, 500ms)) REQUIRE(rig.clock.wait_for_waiters(1, 5s));
+        if (!rig.clock.wait_for_waiters(parked, 500ms)) REQUIRE(rig.clock.wait_for_waiters(1, 5s));
+        const auto before = rig.clock.waiter_threads();
         rig.clock.advance(std::chrono::milliseconds(250));
         REQUIRE(rig.clock.wait_for_woken_settled(5s));
+        const auto after = rig.clock.waiter_threads();
+        const bool none_left = std::includes(after.begin(), after.end(), before.begin(), before.end());
+        parked = none_left ? std::clamp<std::size_t>(after.size(), 1, 2) : 2;
     }
 }
 
@@ -3164,8 +3198,8 @@ TEST_CASE("ZWO GOTO - cancelling before an unknown site is read leaves the mount
     CHECK(rig.mount.count(":GMGE") == site_reads);
     CHECK(rig.mount.count(":Sr") == 0);
     CHECK(rig.mount.count(":MS") == 0);
-    rig.await_poll_resumed();
-    rig.tick();  // Slewing now reads a complete controller sample after the abort.
+    // AbortSlew's stop check reads ":GU" too, so a ":GU" does not show that the poll has published a complete sample.
+    for (int i = 0; i < 8 && rig.driver->get_slewing(); ++i) rig.tick();
     CHECK_FALSE(rig.driver->get_slewing());
 }
 

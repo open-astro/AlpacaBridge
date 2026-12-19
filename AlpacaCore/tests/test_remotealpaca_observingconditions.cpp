@@ -1056,3 +1056,27 @@ TEST_CASE(
     rig.connect();
     CHECK_FALSE(consume_link_lost_at_for_testing(*rig.driver).has_value());  // the Connect consumed it
 }
+
+// Falsified by: remotealpaca_observingconditions_driver.cpp:330 the "any sensor" read's RemoteTransportError caught and
+// dropped (Refresh answers success for a measurement the upstream never finished).
+TEST_CASE("Remote Alpaca ObservingConditions Driver - a Refresh whose last-update read gets no reply keeps the frame",
+          "[remotealpaca][observingconditions][unit]") {
+    Rig rig;
+    rig.connect();
+    std::atomic<bool> silent{true};
+    rig.http.set_responder([&](const alpacacore::test::FakeHttpClient::Request& request) {
+        if (silent.load() && request.url.find("SensorName=&") != std::string::npos) {
+            return alpacacore::util::HttpResponse{500, "", {}};
+        }
+        return rig.upstream.answer(request);
+    });
+    const double before = rig.driver->get_temperature();
+    rig.upstream.set_sensor("Temperature", before + 5.0);
+    require_alpaca_error([&] { rig.driver->refresh(); }, AlpacaError::DriverException);
+    CHECK(rig.driver->get_temperature() == before);  // no part of the failed measurement is served
+    CHECK(rig.driver->get_time_since_last_update("") == 1.5);
+    CHECK(rig.driver->get_link_fault().empty());
+    silent.store(false);
+    rig.driver->refresh();
+    CHECK(rig.driver->get_temperature() == before + 5.0);
+}

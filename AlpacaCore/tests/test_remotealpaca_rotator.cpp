@@ -29,11 +29,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -789,4 +791,71 @@ TEST_CASE("Remote Alpaca Rotator Driver - a write checked before a Disconnect ch
         CHECK(outcome.frame_reads == 1);  // one frame, not two
     }
     CHECK(inside);
+}
+
+namespace {
+
+struct Command {
+    const char* name;
+    std::function<void(RotatorDriver&)> run;
+};
+
+// One command per write-through in the driver.
+const std::vector<Command>& commands() {
+    static const std::vector<Command> all = {
+        {"Move", [](RotatorDriver& d) { d.move(10.0); }},
+        {"Sync", [](RotatorDriver& d) { d.sync(30.0); }},
+        {"Reverse", [](RotatorDriver& d) { d.set_reverse(true); }},
+        {"Halt", [](RotatorDriver& d) { d.halt(); }},
+    };
+    return all;
+}
+
+}  // namespace
+
+// The frame passes the loss bound while the upstream holds a command's PUT, and a getter finds the loss: the command
+// the upstream took still succeeds, and the link stays lost. The poll is paused, so only the getter's latch says so.
+// Falsified by: remotealpaca_rotator_driver.cpp:119 get_connected()'s `&& !proxy_.link_lost()` removed (the client
+// still reads Connected true on the lost link).
+TEST_CASE("Remote Alpaca Rotator Driver - a link lost during a command's PUT stays lost after it",
+          "[remotealpaca][rotator][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        remote::set_poll_paused_for_testing(*rig.driver, true);
+        std::atomic<bool> armed{true};
+        rig.upstream.set_call_hook([&] {
+            if (!armed.exchange(false)) return;
+            rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+            CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_position(); }) ==
+                  AlpacaError::NotConnected);
+        });
+        CHECK(alpacacore::test::error_code_of([&] { command.run(*rig.driver); }) == 0);
+        CHECK_FALSE(armed.load());
+        CHECK_FALSE(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault() == "no answer for 30 s");
+        require_alpaca_error([&] { (void)rig.driver->get_position(); }, AlpacaError::NotConnected);
+    }
+}
+
+// Falsified by: remotealpaca_rotator_driver.cpp:248 the synced Position written through before the PUT (the client
+// reads a Position the rotator was never synced to).
+TEST_CASE("Remote Alpaca Rotator Driver - a command with no reply is a DriverException and writes nothing through",
+          "[remotealpaca][rotator][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        const auto state = [&rig] {
+            const auto& d = *rig.driver;
+            return std::make_tuple(d.get_is_moving(), d.get_position(), d.get_target_position(), d.get_reverse());
+        };
+        const auto before = state();
+        rig.http.fail_next(1);
+        require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
+        CHECK(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault().empty());
+        CHECK(state() == before);
+    }
 }

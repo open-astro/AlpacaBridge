@@ -85,6 +85,8 @@ Each line is a summary; the linked topic file holds the rule and its history.
 - Every new driver ships the 8+1 required test cases (cases 3 and 4, and part of case 6, come from its `contract_sweep.h` entry) and a `[stress]` registration;
   every new test case is listed under `## Falsified by` in the PR body
   ([testing](.github/instructions/testing.instructions.md)).
+- A fixed mount ordering or timing bug adds its regression case to the shared mount scenarios
+  ([testing](.github/instructions/testing.instructions.md#mount-motion-scenarios-one-case-set-over-every-mount-3555)).
 - Every PR adds a `changelog.d/<branch-slug>.md` fragment and never edits
   `CHANGELOG.md` or `debian/changelog`
   ([packaging-release](.github/instructions/packaging-release.instructions.md#changelog-fragments-one-file-per-pr)).

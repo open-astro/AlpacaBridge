@@ -832,7 +832,8 @@ TEST_CASE("Gemini PDH Switch Driver - A fault that stands past the staleness bou
     CHECK(driver->get_device_state().empty());
     CHECK_FALSE(driver->get_device_firmware().has_value());
     CHECK(wait_until([&] { return !alpacacore::util::is_serial_port_in_use(port); }, std::chrono::milliseconds(1000)));
-    // The fault text the bound ended is the loss reason.
+    // The loss reason is the shared wording, with the fault text the bound ended in it (#3776).
+    CHECK(driver->get_link_fault().rfind("Gemini PDH gave no good status reply for 30 s (", 0) == 0);
     CHECK(driver->get_link_fault().find("no status frame after a >G# poll (3 consecutive failures)") !=
           std::string::npos);
     driver->set_connected(false);
@@ -1878,10 +1879,6 @@ TEST_CASE("Gemini PDH wire - opening the hub flushes only its own tty input", "[
 
 TEST_CASE("Gemini PDH scan - counts every held hub in a large by-id list", "[gemini][switch][unit][fake][scan]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    gemini::GeminiPdhScanHooks hooks;
-    hooks.roots = tree.roots();
-    gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
-    PdhScanReset reset;
 
     std::vector<alpacacore::util::SerialPortClaim> claims;
     std::set<std::string> expected;
@@ -1895,7 +1892,7 @@ TEST_CASE("Gemini PDH scan - counts every held hub in a large by-id list", "[gem
         expected.insert(path);
     }
 
-    const auto ports = gemini::enumerate_gemini_pdh_ports();
+    const auto ports = gemini::enumerate_gemini_pdh_ports(tree.roots());
     REQUIRE(ports.size() == expected.size());
     for (const auto& port : ports) {
         CHECK(expected.erase(port.port_path) == 1);
@@ -1913,11 +1910,18 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     FakeGeminiPdh other;          // another kind of device holds it
     FakeGeminiPdh pulled;         // unplugged while the probe waits for its reply
     FakeGeminiPdh not_candidate;  // a raw node with no USB descriptor
-    FakeGeminiPdh out_of_range;
+    FakeGeminiPdh other_vendor;
+    FakeGeminiPdh high_port;
     std::atomic<int> rejected_box_warnings{0};
+    std::atomic<bool> wrong_tag{false};
+    std::atomic<int> logged_devices{0};
     std::atomic<bool> probed_dangling_link{false};
     using alpacacore::logging::LogLevel;
-    CaseLogSink sink(LogLevel::Info, [&](LogLevel level, std::string_view message) {
+    CaseLogSink sink(LogLevel::Info, [&](LogLevel level, std::string_view tag, std::string_view message) {
+        if (message.starts_with("Found ")) {
+            if (tag != "Gemini") wrong_tag = true;
+            ++logged_devices;
+        }
         if (level == LogLevel::Warn && message.find("not the Advanced 3") != std::string_view::npos) {
             ++rejected_box_warnings;
         }
@@ -1940,11 +1944,8 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     tree.add_linked_port("ttyUSB0", found_raw.slave_path(), "1a86", "", "USB Serial");
     tree.add_linked_port("ttyUSB1", found_by_id.slave_path(), "1a86", "", "USB Serial");
     std::filesystem::create_symlink(not_candidate.slave_path(), tree.dev() / "ttyUSB2");
-    tree.add_linked_port("ttyUSB10", out_of_range.slave_path(), "1a86", "", "USB Serial");
-    gemini::GeminiPdhScanHooks hooks;
-    hooks.roots = tree.roots();
-    gemini::set_gemini_pdh_scan_hooks_for_testing(std::move(hooks));
-    PdhScanReset reset;
+    tree.add_linked_port("ttyACM1", other_vendor.slave_path(), "2341", "Arduino", "Mega 2560");
+    tree.add_linked_port("ttyUSB10", high_port.slave_path(), "1a86", "", "USB Serial");
 
     gemini::GeminiPdhProtocolWrapper holder(alpacacore::util::default_task_clock());
     REQUIRE(holder.connect(hub_config(sibling)) == 308);
@@ -1956,11 +1957,13 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
         // The probe's >H# reached the muted hub and it reads for the reply: the hangup ends each read at once.
         if (wait_until([&] { return pulled.received(">H#"); }, std::chrono::seconds(10))) pulled.sever_link();
     });
-    const auto ports = gemini::enumerate_gemini_pdh_ports();
+    const auto ports = gemini::enumerate_gemini_pdh_ports(tree.roots());
     pull.join();
 
+    CHECK_FALSE(wrong_tag.load());
+    CHECK(logged_devices.load() == 3);
     CHECK_FALSE(probed_dangling_link.load());
-    REQUIRE(ports.size() == 3);
+    REQUIRE(ports.size() == 4);
     CHECK(ports[0].port_path == found_by_id.slave_path());
     CHECK(ports[0].device_id == "usb-1a86_USB_Serial_A-if00-port0");
     CHECK(ports[1].port_path == sibling.slave_path());  // counted, never probed
@@ -1969,11 +1972,13 @@ TEST_CASE("Gemini PDH scan - by-id and raw nodes in order, a held port counted o
     CHECK(found_by_id.count(">H#") == 1);  // the raw node of the same port was not probed again
     CHECK(found_raw.count(">H#") == 1);    // not through its FTDI-named by-id link
     CHECK(other_box.count(">H#") == 2);    // two attempts, each refused as another power box
-    CHECK(out_of_range.count(">H#") == 0);
+    CHECK(ports[3].port_path == high_port.slave_path());
+    CHECK(high_port.count(">H#") == 1);
     CHECK(rejected_box_warnings.load() == 2);
     CHECK(sibling.count(">H#") == 1);      // the holder's own handshake only
     CHECK(other.count(">H#") == 0);
     CHECK(not_candidate.count(">H#") == 0);
+    CHECK(other_vendor.count(">H#") == 0);
     holder.disconnect();
 }
 
@@ -2288,4 +2293,37 @@ TEST_CASE("Gemini PDH Switch Driver - a lost link is stamped once on the task cl
     REQUIRE(driver->get_connected());
     CHECK_FALSE(alpacacore::vendor::gemini::consume_link_lost_at_for_testing(*driver).has_value());
     driver->set_connected(false);
+}
+
+// Decision 0009 rule 5: after a loss, a Disconnect that meets a held reconnect is recorded against it and still tears
+// down, because the raw connected_ stays true over a lost link; the reconnect then finds it at entry and stays down.
+// Falsified by: gemini_pdh_switch_driver.cpp set_connected passing `false` instead of `connected_.load()` to
+//   record_disconnect_if_connect_in_flight, so the recorded Disconnect returns before the teardown.
+TEST_CASE("Gemini PDH Switch Driver - A Disconnect recorded against a reconnect ends the kept fault",
+          "[gemini][switch][unit][fake][link-lost]") {
+    FakeTaskClock clock;
+    FakeGeminiPdh hub;
+    alpacacore::test::Latch held;  // before the driver: its task blocks on it
+    auto driver = alpacacore::vendor::gemini::create_gemini_pdh_switch(0, hub.slave_path(), 19200, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    hub.sever_link();
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, std::chrono::milliseconds(1000)));
+    REQUIRE_FALSE(driver->get_link_fault().empty());
+
+    alpacacore::vendor::gemini::set_connection_spawn_for_testing(*driver, [&held](std::function<void()> body) {
+        return std::thread([&held, body = std::move(body)] {
+            held.block();
+            body();
+        });
+    });
+    driver->connect();
+    REQUIRE(held.wait_entered());  // the injected spawn runs the task, not the base's own thread
+    driver->set_connected(false);
+    CHECK(driver->get_link_fault().empty());
+    held.release();
+    REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::milliseconds(5000)));
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
 }
