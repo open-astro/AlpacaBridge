@@ -1380,19 +1380,19 @@ jobs:
           ${{ !cancelled() && github.event_name == 'pull_request'
           && github.event.pull_request.user.login != 'dependabot[bot]' }}
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_REF: ${{ github.head_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
-          git fetch --no-tags origin "$GITHUB_BASE_REF"
           if [[ "$SAME_REPO" == true && "$HEAD_REF" == release/* ]]; then
             echo "release PR: exempt"
           elif python3 scripts/merge_down.py --exempt --head-ref "$HEAD_REF" --base-ref "$GITHUB_BASE_REF" \
-                 --base-rev "origin/$GITHUB_BASE_REF" --head-rev "$HEAD_SHA" --same-repo "$SAME_REPO"; then
+                 --base-rev "$BASE_SHA" --head-rev "$HEAD_SHA" --same-repo "$SAME_REPO"; then
             echo "merge down: exempt"
           else
-            python3 scripts/changelog_fragments.py --check-pr "origin/$GITHUB_BASE_REF"
+            python3 scripts/changelog_fragments.py --check-pr "$BASE_SHA"
           fi
 
       - name: Docs drift - Self-test the debian/changelog generator
