@@ -618,9 +618,10 @@ public:
                 if (!present) {
                     reason = "the adapter at " + link_path_ + " was removed or re-enumerated";
                 }
-            } else if (link_socket_fd_ >= 0) {
+            } else {
                 // The fd is recorded under this lock and cleared under it before the close (disconnect_locked()),
-                // so it is still open here. A hangup is a lost link at once, as a removed node is (#2220).
+                // so it is still open here. A hangup is a lost link at once, as a removed node is (#2220). With no
+                // fd (-1, a Disconnect got in first) poll() reports no hangup.
                 present = !socket_hung_up(link_socket_fd_);
                 if (!present) {
                     reason = "the controller at " + link_endpoint_ + " closed the connection";
