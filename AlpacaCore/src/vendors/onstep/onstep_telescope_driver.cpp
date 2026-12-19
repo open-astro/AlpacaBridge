@@ -256,6 +256,38 @@ bool firmware_answers_product_description(const std::string& version) {
     return patch >= 'b' && patch <= 'z';
 }
 
+// Whether the firmware takes a client-set RA/Dec rate offset (:SXTR/:SXTD) and applies it at once (#3815). OnStepX
+// before the fix eased a small change in over about 20 s (hjd1964/OnStepX#159), so a write could not be verified and
+// the driver left the offsets read-only (#3734). OnStepX 79d8e42de makes :SXTR/:SXTD call update(), and a changed
+// offset skips the easing. That commit sat for 10 minutes in builds still numbered 10.30c (the patch-level bump to
+// 10.30d came 10 minutes later), so those builds stay read-only, which is safe. The rule: 10.30 with a patch letter
+// from 'd' on, 10.31 and later, and a major above 10. Not 10.30 with no letter, 10.30c and older, OnStep 4.x, or a
+// version that does not parse. No OnStepX command reports the fix, so the version is the only signal.
+bool rate_offsets_settable_version(const std::string& version) {
+    std::size_t pos = 0;
+    const auto number = [&](int& out) {
+        std::size_t digits = 0;
+        while (pos + digits < version.size() && std::isdigit(static_cast<unsigned char>(version[pos + digits]))) {
+            ++digits;
+        }
+        if (digits == 0 || digits > 4) return false;
+        out = std::stoi(version.substr(pos, digits));
+        pos += digits;
+        return true;
+    };
+    int major = 0;
+    int minor = 0;
+    if (!number(major) || major < 10) return false;
+    if (major > 10) return true;
+    if (pos >= version.size() || version[pos] != '.') return false;
+    ++pos;
+    if (!number(minor)) return false;
+    if (minor > 30) return true;
+    if (minor != 30 || pos >= version.size()) return false;
+    const char patch = version[pos];
+    return patch >= 'd' && patch <= 'z';
+}
+
 // GuideRate until the mount has answered :GX90# (and for firmware that never does): half the sidereal rate, OnStep's
 // default pulse-guide rate. CanSetGuideRates is false, so the driver never writes a rate; once :GX90# answers, the
 // mount's own pulse-guide rate (a multiple of sidereal) replaces this on both axes.
@@ -1029,6 +1061,7 @@ public:
             pier_settings_.reset();
             reset_rate_state_locked();
             onstepx_ = is_onstepx_version(firmware_version);
+            rate_offsets_settable_ = rate_offsets_settable_version(firmware_version);
             firmware_identified_ = !firmware_version.empty();
             if (onstepx_) {
                 try {
@@ -3922,6 +3955,7 @@ private:
         refraction_from_firmware_.reset();
         pier_settings_.reset();
         onstepx_ = false;
+        rate_offsets_settable_ = false;
         firmware_identified_ = false;
         reset_rate_state_locked();
         {
@@ -5698,6 +5732,10 @@ private:
     // whether :GVN# numbered the firmware 10 or later. Both under mutex_, cleared with the session state.
     std::optional<PierSettings> pier_settings_;
     bool onstepx_ = false;
+    // Whether :GVN# at connect named a firmware that applies a client-set rate offset at once
+    // (rate_offsets_settable_version()); false while disconnected, on OnStep 4.x and on unknown firmware. Under
+    // mutex_, cleared with the session state.
+    bool rate_offsets_settable_ = false;
     // Whether :GVN# gave a version at connect, so a false onstepx_ means OnStep 4.x rather than unknown firmware.
     bool firmware_identified_ = false;
     // The rate state (see tracking_rate_served_locked()), under mutex_, cleared with the session state: the last
