@@ -282,11 +282,17 @@ public:
         const detail::PrimaLuceSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
         lose_link_if_fault_stale(*link);
-        bool in_flight = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            in_flight = has_target_ || halt_settling_;
+            const bool in_flight = has_target_ || halt_settling_;
             end_move_locked();
+            if (in_flight) {
+                // A move of ours is stopped: wait for the position the motor really stopped at (#3599). Armed in
+                // the same lock that ends the move, before MOT_STOP goes out: a Move() after this point always ends
+                // this wait, never the reverse.
+                halt_settling_ = true;
+                halt_limit_.arm(clock_.now(), kHaltSettleLimit);
+            }
         }
         // Sent even while a fault stands: a stop is never withheld. A latched fault still fails the call below.
         try {
@@ -296,14 +302,6 @@ public:
             throw;
         }
         status_cache_.invalidate();
-        if (in_flight) {
-            // A move of ours was stopped: wait for the position the motor really stopped at (#3599).
-            std::lock_guard<std::mutex> lock(mutex_);
-            halt_settling_ = true;
-            halt_refreshed_ = false;
-            halt_stop_seen_.reset();
-            halt_limit_.arm(clock_.now(), kHaltSettleLimit);
-        }
         throw_if_faulted();
     }
 
