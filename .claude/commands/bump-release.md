@@ -156,7 +156,7 @@ exists, with a link to the CHANGELOG section appended; the CHANGELOG stays the t
 Read the whole, now dated, `## [X.Y.Z]` CHANGELOG section (`python3 scripts/changelog_section.py X.Y.Z`) and
 translate it. Rules for the file:
 
-- **Audience**: an amateur astronomer deciding whether to `apt upgrade` tonight. No issue numbers,
+- **Audience**: an amateur astronomer deciding whether to update AlpacaBridge tonight. No issue numbers,
   no PR numbers, no class, function, file, mutex or flag names, no "AlpacaCore"/"AlpacaHTTP".
   Say what the user sees and what to do, not how it was fixed.
 - **Shape** (skip a section that would be empty):
@@ -169,7 +169,7 @@ translate it. Rules for the file:
      one sentence listing them.
   5. **Things that just work better** — user-visible improvements.
   6. **Fixes worth knowing about** — bugs a user could have hit, one line each.
-  7. **Upgrading** — the `apt update && apt upgrade alpacabridge` block, plus any post-upgrade
+  7. **Upgrading** — the `sudo apt update && sudo apt install --only-upgrade alpacabridge` block, plus any post-upgrade
      step the breaking changes require.
 - Style: short sentences, bold the first words of each bullet, no em dashes (use commas or
   periods), no headers deeper than `##`. Internal-only entries (CI gates, test seams, skills,
