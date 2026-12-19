@@ -324,9 +324,10 @@ public:
         if (status.closed) {
             throw_closed();
         }
-        // The SDK returns -1 while the wheel is in motion, which is exactly the
-        // ASCOM "moving" sentinel — pass it through unchanged, and never hold it:
-        // the next poll sees the move end at once.
+        // The SDK returns -1 while the wheel is in motion, the ASCOM "moving" sentinel. A -1 read is never cached, so
+        // the next poll reads the wheel again. The driver adds its own -1 on top (#3420): a move held inside the open
+        // settle reads -1 until it is sent, and a move that has reached its slot reads -1 for kMoveSettle while the
+        // wheel centres (judge_move_locked()).
         if (status.position == kMovingPosition) {
             status_cache_.invalidate();
         }
