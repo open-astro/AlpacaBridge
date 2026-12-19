@@ -3070,28 +3070,38 @@ int main() {
             std::string parked_carry;
             send_all(parked, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n");
             EXPECT(is_ok(read_one_response(parked, parked_carry)));
-            // The one worker parks `parked` before it takes the next request,
-            // so once this one is answered `parked` belongs to the reactor.
+            // A second idle client that sends nothing at the last look: closed
+            // unanswered, never handed to the worker, which would wait on it.
+            const int quiet = connect_local(look_port);
+            EXPECT(quiet >= 0);
+            std::string quiet_carry;
+            send_all(quiet, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            EXPECT(is_ok(read_one_response(quiet, quiet_carry)));
+            // The one worker parks both before it takes the next request, so
+            // once this one is answered they belong to the reactor.
             EXPECT(is_ok(request_once(look_port, kApiVersionsRequest)));
             std::size_t idle_at_last_look = 0;
             {
                 alpacahttp::detail::ScopedReactorLastLookHookForTest hook([&](const std::vector<int>& idle_fds) {
                     idle_at_last_look = idle_fds.size();
                     send_all(parked, "GET /management/apiversions HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                    std::vector<struct pollfd> pfds;
                     for (const int fd : idle_fds) {
-                        struct pollfd pfd = {fd, POLLIN, 0};
-                        EXPECT(::poll(&pfd, 1, 10000 * kSlowRunnerFactor) == 1);
+                        pfds.push_back({fd, POLLIN, 0});
                     }
+                    EXPECT(::poll(pfds.data(), pfds.size(), 10000 * kSlowRunnerFactor) == 1);  // only `parked`'s
                 });
                 look_server.stop();
             }
-            EXPECT(idle_at_last_look == 1);
+            EXPECT(idle_at_last_look == 2);
             std::string late = read_one_response(parked, parked_carry);
             EXPECT(is_ok(late));
             std::transform(late.begin(), late.end(), late.begin(),
                            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
             EXPECT(late.find("connection: close") != std::string::npos);
             ::close(parked);
+            EXPECT(peer_closed(quiet, 2000));
+            ::close(quiet);
         }
     }
 
@@ -4119,6 +4129,93 @@ int main() {
             EXPECT(logs.wait_for_count("Reactor poll error: Input/output error", 1));
             // One 50 ms pause so a persistent error cannot spin the reactor.
             EXPECT(sleeps.count(std::chrono::milliseconds(50)) == 1);
+        }
+    }
+
+    {
+        // case: a reactor poll that times out leaves an idle connection parked and the worker free
+        Watchdog watchdog(std::chrono::seconds(20), "reactor poll timeout");
+        LogWaiter logs;
+        std::atomic<bool> time_out{false};
+        Gate timed_out;
+        alpacahttp::Server::SystemCalls calls;
+        calls.poll = [&](pollfd* fds, nfds_t count, int timeout) {
+            // Only the reactor polls a set of two: the wake pipe and the silent client.
+            if (count > 1 && time_out.exchange(false)) {
+                timed_out.open();
+                return 0;
+            }
+            return ::poll(fds, count, timeout);
+        };
+        alpacahttp::Config timeout_config = lifecycle_config("TestServerReactorTimeout");
+        timeout_config.set_thread_pool_size(1);
+        alpacahttp::Server timeout_server(timeout_config, calls);
+        timeout_server.start_async();
+        const std::uint16_t timeout_port = logs.wait_listening_port(1);
+        EXPECT(timeout_port != 0);
+        if (timeout_port != 0) {
+            time_out = true;
+            const int silent = connect_local(timeout_port);
+            EXPECT(silent >= 0);
+            EXPECT(timed_out.wait());
+            // The only worker is not waiting on the silent client.
+            EXPECT(is_ok(request_once(timeout_port, kApiVersionsRequest)));
+            std::string carry;
+            send_all(silent, kApiVersionsRequest);
+            EXPECT(is_ok(read_one_response(silent, carry)));
+            ::close(silent);
+        }
+    }
+
+    {
+        // case: refusals over the per-address cap are logged once a minute with their count
+        Watchdog watchdog(std::chrono::seconds(20), "refusal log interval");
+        LogWaiter logs;
+        ManualClock clock;
+        clock.advance(std::chrono::minutes(1));  // the first refusal logs even on a host that has just booted
+        std::atomic<std::thread::id> accept_thread{};
+        std::atomic<int> passes{0};
+        alpacahttp::Server::SystemCalls calls;
+        calls.select = [&](alpacahttp::util::SocketHandle fd, fd_set* reads, fd_set* writes, fd_set* errors,
+                           timeval* timeout) {
+            accept_thread = std::this_thread::get_id();
+            ++passes;
+            return alpacahttp::util::socket_select(fd, reads, writes, errors, timeout);
+        };
+        // Only the accept loop's clock is moved: the held connection must not expire on the reactor.
+        calls.now = [&] {
+            return std::this_thread::get_id() == accept_thread.load() ? clock.now() : std::chrono::steady_clock::now();
+        };
+        alpacahttp::Config refusal_config = lifecycle_config("TestServerRefusalLog");
+        refusal_config.set_max_connections_per_ip(1);
+        alpacahttp::Server refusal_server(refusal_config, calls);
+        refusal_server.start_async();
+        const std::uint16_t refusal_port = logs.wait_listening_port(1);
+        EXPECT(refusal_port != 0);
+        if (refusal_port != 0) {
+            const int held = connect_local(refusal_port);
+            EXPECT(held >= 0);
+            std::string carry;
+            send_all(held, kGet11);
+            EXPECT(is_ok(read_one_response(held, carry)));  // counted against the cap of 1
+            const auto refused_once = [&] {
+                const int refused = connect_local(refusal_port);
+                EXPECT(refused >= 0);
+                EXPECT(peer_closed(refused, 5000));
+                ::close(refused);
+                // The next select() follows this refusal's log check.
+                for (const int seen = passes.load(); passes.load() == seen;) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            };
+            refused_once();
+            EXPECT(logs.count("Refused 1 connection(s)") == 1);
+            refused_once();
+            EXPECT(logs.count("Refused ") == 1);  // inside the minute: counted, not logged
+            clock.advance(std::chrono::minutes(1));
+            refused_once();
+            EXPECT(logs.count("Refused 2 connection(s)") == 1);
+            ::close(held);
         }
     }
 

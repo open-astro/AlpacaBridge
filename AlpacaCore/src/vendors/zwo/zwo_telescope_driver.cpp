@@ -361,6 +361,7 @@ public:
         if (!connected) {
             connected_.store(false);
             caches_ready_.store(false);
+            if (stop_verify_hook_) stop_verify_hook_("disconnecting");  // test seam
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 snapshot_.reset();
@@ -3444,6 +3445,7 @@ private:
 
     void stop_poll_thread() {
         poll_stop_.store(true);
+        if (stop_verify_hook_) stop_verify_hook_("poll_stop");  // test seam
         poll_operation_.cancel_all_and_join();
     }
 

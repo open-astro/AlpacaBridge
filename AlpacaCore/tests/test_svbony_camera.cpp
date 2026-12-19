@@ -2586,6 +2586,49 @@ TEST_CASE("SVBONY Camera Driver - a settings write right after a failed AbortExp
           "settings");
 }
 
+// Issue #3371. The body's own capture stop works, but its result lands after an AbortExposure could not confirm its
+// later stop: the newer result stands.
+// Falsified by: svbony_camera_driver.cpp record_body_capture_stop_locked() without its `capture_stop_epoch_ == seen`
+// test (the body's older result clears the unconfirmed stop and the next StartExposure is accepted)
+TEST_CASE("SVBONY Camera Driver - a body's capture stop does not clear a later AbortExposure's unconfirmed stop",
+          "[svbony][camera][unit][fake-sdk][capture-session][issue3371]") {
+    alpacacore::test::FakeSVBSDK sdk;
+    alpacacore::test::Latch body_stop;
+    std::atomic<bool> fail_abort{true};
+    std::atomic<bool> body_ended{false};
+    const auto test_thread = std::this_thread::get_id();
+    sdk.before_call = [&](const std::string& call) {
+        if (call != "stop_video_capture") return;
+        if (std::this_thread::get_id() == test_thread) {
+            if (!fail_abort) return;
+            throw alpacacore::AlpacaException("scripted SVBONY stop failure", alpacacore::AlpacaError::DriverException);
+        }
+        // Thread exit, not the stop's return, proves the body recorded its result.
+        struct ExitSignal {
+            std::atomic<bool>& flag;
+            ~ExitSignal() { flag = true; }
+        };
+        thread_local ExitSignal signal{body_ended};
+        body_stop.block();
+    };
+    auto camera = svbony_connected_camera(sdk);
+    alpacacore::test::ReleaseLatchOnExit release{body_stop};
+    camera->start_exposure(0.001, true);
+    REQUIRE(body_stop.wait_entered());
+
+    require_alpaca_error([&] { camera->abort_exposure(); }, alpacacore::AlpacaError::DriverException);
+    body_stop.release();
+    REQUIRE(wait_until([&] { return body_ended.load(); }));
+    const auto refused = error_of([&] { camera->start_exposure(0.001, true); });
+    CHECK(refused.first == alpacacore::AlpacaError::DriverException);
+    CHECK(refused.second.find("capture stop was not confirmed") != std::string::npos);
+
+    fail_abort = false;
+    camera->abort_exposure();  // retries the stop the camera could not confirm
+    camera->start_exposure(0.001, true);
+    wait_ready(*camera);
+}
+
 // Falsified by: svbony_camera_driver.cpp:984 `duration > kDefaultMaxPulseGuideMs` becomes `>=` (a pulse of exactly the
 // bound is refused).
 TEST_CASE("SVBONY Camera Driver - a PulseGuide of exactly the bound is sent",

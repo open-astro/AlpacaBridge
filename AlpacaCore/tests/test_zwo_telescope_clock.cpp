@@ -17,6 +17,8 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/link_health.h>
+#include <alpacacore/util/motion_policy.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
 
 #include <algorithm>
@@ -27,6 +29,7 @@
 #include <future>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -56,9 +59,49 @@ constexpr auto kReal = 5s;  // real-time bound on a rendezvous, never a driver t
 // whole timeout inside the owed window, as with the default 500 ms.
 constexpr int kSilentTimeoutMs = 200;
 
+// The driver's view of a FakeTaskClock, plus a one-shot hook inside one thread's now(): the driver reads the time under
+// its state lock and between its checks, so the hook runs another client's call exactly there.
+class ReadHookClock final : public alpacacore::util::TaskClock {
+public:
+    explicit ReadHookClock(FakeTaskClock& inner) : inner_(inner) {}
+    // @p hook runs on @p thread inside its @p nth now() from here, before the time is read.
+    void arm(std::thread::id thread, int nth, std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        thread_ = thread;
+        left_ = nth;
+        hook_ = std::move(hook);
+    }
+    clock::time_point now() const override {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (hook_ && thread_ == std::this_thread::get_id() && --left_ == 0) hook = std::exchange(hook_, nullptr);
+        }
+        if (hook) hook();
+        return inner_.now();
+    }
+    bool wait_for(std::unique_lock<std::mutex>& lock, std::condition_variable& cv, std::chrono::nanoseconds timeout,
+                  const std::function<bool()>& pred) override {
+        return inner_.wait_for(lock, cv, timeout, pred);
+    }
+    void sleep_for(std::chrono::nanoseconds duration) override { inner_.sleep_for(duration); }
+    void task_started(std::thread::id thread) override { inner_.task_started(thread); }
+    void task_returned() override { inner_.task_returned(); }
+
+private:
+    FakeTaskClock& inner_;
+    mutable std::mutex mutex_;
+    mutable std::function<void()> hook_;
+    std::thread::id thread_;
+    mutable int left_ = 0;
+};
+
 struct Rig {
     FakeTaskClock clock;
+    ReadHookClock driver_clock{clock};
     FakeZwoMount mount;
+    alpacacore::test::Latch disconnecting;  // holds start_disconnect()'s Disconnect
+    std::atomic<bool> body_returned{false};
     std::unique_ptr<TelescopeDriver> driver;
     std::list<std::future<void>> calls;  // callers started with call(); finished before the driver is destroyed
 
@@ -70,16 +113,17 @@ struct Rig {
         info.tcp_port = mount.port();
         info.response_timeout_ms = response_timeout_ms;
         if (!configured_site) {
-            driver = alpacacore::vendor::zwo::create_zwo_telescope(0, info, clock);
+            driver = alpacacore::vendor::zwo::create_zwo_telescope(0, info, driver_clock);
             return;
         }
         driver = alpacacore::vendor::zwo::create_zwo_telescope_with_site(0, info, -33.856784, 151.215297, 42.0, false,
-                                                                         clock);
+                                                                         driver_clock);
     }
     // A failed case can leave a caller blocked in a clock wait; advance until every caller has returned, so the
     // teardown never hangs on a future that waits for virtual time.
     ~Rig() {
         mount.release();
+        disconnecting.release();
         for (auto& call : calls) {
             for (int i = 0; i < 600 && call.valid() && call.wait_for(10ms) != std::future_status::ready; ++i) {
                 clock.advance(1min);
@@ -115,6 +159,44 @@ struct Rig {
     void advance_until(const std::function<bool()>& done, std::chrono::nanoseconds step,
                        std::chrono::nanoseconds limit) {
         (void)alpacacore::test::step_until(clock, done, {.step = step, .limit = limit, .rendezvous = kReal});
+    }
+    // Another client's call finds the link silent past its bound. Runs on any thread, with no driver state lock held.
+    void lose_link(std::chrono::nanoseconds silence = alpacacore::util::kLinkStalenessBound + 10s) {
+        clock.advance(silence);
+        static_cast<void>(driver->get_link_fault());
+    }
+    // Starts a Disconnect on its own thread and holds it where Connected reads false and the rest is not reset yet,
+    // until finish_disconnect(). Needs hold_disconnects() before the connect.
+    void hold_disconnects() {
+        alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*driver, [this](std::string_view where) {
+            if (where == "disconnecting") disconnecting.block();
+        });
+    }
+    void start_disconnect() {
+        call([this] { driver->set_connected(false); });
+        static_cast<void>(disconnecting.wait_entered());
+    }
+    void finish_disconnect() {
+        disconnecting.release();
+        REQUIRE(calls.back().wait_for(kReal) == std::future_status::ready);
+    }
+    // A slot's thread factory: @p before runs first on the body's thread, @p at_first_now inside the body's first
+    // now(), and body_returned turns true at its end.
+    auto spawn_hooked(std::function<void()> before, std::function<void()> at_first_now = {}) {
+        return [this, before = std::move(before), at_first_now = std::move(at_first_now)](std::function<void()> body) {
+            return std::thread([this, before, at_first_now, body = std::move(body)] {
+                if (before) before();
+                if (at_first_now) driver_clock.arm(std::this_thread::get_id(), 1, at_first_now);
+                body();
+                body_returned.store(true);
+            });
+        };
+    }
+    // The poll loop's thread, the only one parked on an idle connected driver.
+    std::thread::id poll_thread() {
+        const auto parked = clock.waiter_threads();
+        REQUIRE(parked.size() == 1);
+        return *parked.begin();
     }
     // A caller blocked in a clock wait, besides @p others clock waiters (the poll loop; during a pulse also the
     // pulse worker).
@@ -2306,4 +2388,355 @@ TEST_CASE("ZWO telescope - a guide read from before the next pulse cannot publis
     REQUIRE(rig.mount.wait_for_count(":Mg", 2, kReal));
     CHECK(rig.driver->get_is_pulse_guiding());
     CHECK(rig.driver->get_declination() == Catch::Approx(45.0));
+}
+
+// ---- Interleavings CI took only by chance (#3371): each case puts one client call at one point of a driver body ----
+
+// Falsified by: zwo_telescope_driver.cpp refresh_cached_values() without its update_link_state() (a mount silent for
+// 30 s gets one more pass of queries).
+TEST_CASE("ZWO telescope clock - a poll pass that finds the link lost sends nothing",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    Rig rig;
+    rig.connect();
+    const int reads = rig.mount.count(":GU");
+    // The pass's second now() is the guide-pause check, between its two link checks.
+    rig.driver_clock.arm(rig.poll_thread(), 2, [&] { rig.clock.advance(alpacacore::util::kLinkStalenessBound + 1s); });
+    rig.advance(250ms);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.driver->get_link_fault() == "ZWO mount telemetry stalled for 30 s");
+    CHECK(rig.mount.count(":GU") == reads);
+}
+
+// Falsified by: zwo_telescope_driver.cpp refresh_cached_values() not reading poll_stop_ (Connected=true waits for a
+// whole poll pass before its own refresh).
+TEST_CASE("ZWO telescope clock - a redundant Connected=true during a poll pass stops that pass before it sends",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    std::promise<void> stopping;
+    std::atomic<bool> armed{false};
+    Rig rig;
+    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where == "poll_stop" && armed.exchange(false)) stopping.set_value();
+    });
+    rig.connect();
+    const auto before = rig.mount.commands().size();
+    rig.driver_clock.arm(rig.poll_thread(), 2, [&] {
+        armed.store(true);
+        rig.call([&] { rig.driver->set_connected(true); });
+        static_cast<void>(stopping.get_future().wait_for(kReal));
+    });
+    rig.clock.advance(250ms);
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.mount.commands().size() > before; }));
+    CHECK(rig.mount.commands()[before].rfind(":SMGE", 0) == 0);  // the refresh's site write, not the pass's ":GU"
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.calls.empty() && ready(rig.calls.back()); }));
+    CHECK(rig.driver->get_connected());
+}
+
+// Falsified by: zwo_telescope_driver.cpp refresh_cached_values() without the telemetry_paused() return after the
+// position reads (the guide command waits behind the poll's optional queries).
+TEST_CASE("ZWO telescope clock - a PulseGuide right after a poll's position reads ends that poll before its extras",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.override_reply(":GU", "e1", 3);
+    for (int i = 0; i < 3; ++i) rig.advance(250ms);
+    REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+    const int extras = rig.mount.count(":GZ");
+    // The poll logs the recovery after it published the position and before its optional reads.
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Info,
+                                       [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                           if (message == "Mount communications restored")
+                                               rig.driver->pulse_guide(0, 1000);
+                                       });
+    rig.advance(250ms);
+    CHECK(rig.driver->get_is_pulse_guiding());
+    CHECK(rig.mount.count(":GZ") == extras);
+    REQUIRE(rig.mount.wait_for_count(":Mgn", 1, kReal));
+}
+
+// Falsified by: zwo_telescope_driver.cpp refresh_cached_values() without the return before the Park judgement (a
+// lost link is logged as a completed Park).
+TEST_CASE("ZWO telescope clock - a poll whose link is lost during its last query judges no Park",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    alpacacore::test::CaseLog log("ZWO");
+    Rig rig("AM5N", false);
+    rig.mount.override_reply(":GMGE", "e1");  // no site, so the poll's last query is ":Gm"
+    rig.mount.override_reply(":Gps", "e1");   // an AM5N: the driver infers the Park's end from stillness
+    rig.mount.set_slew_duration(0ns);
+    rig.connect();
+    rig.driver->park();
+    rig.mount.hold_reply(":Gm");
+    rig.clock.advance(3s);  // past the 2 s of stillness that end a Park
+    REQUIRE(rig.mount.wait_until_held(kReal));
+    rig.lose_link();
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.mount.release();
+    rig.driver->set_connected(true);  // joins the poll
+    CHECK(log.count("inferring park complete") == 0);
+}
+
+// Falsified by: zwo_telescope_driver.cpp run_pulse_task() without its first pulse_stopped() return (the log shows a
+// pulse that the mount never got).
+TEST_CASE("ZWO telescope clock - a guide pulse popped as the link is lost never runs",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    alpacacore::test::CaseLog log("ZWO");
+    Rig rig;
+    // The drain's first now() stamps the task it just took.
+    alpacacore::vendor::zwo::set_pulse_spawn_for_testing(*rig.driver, rig.spawn_hooked({}, [&] { rig.lose_link(); }));
+    rig.connect();
+    rig.driver->pulse_guide(0, 100);
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }));
+    rig.driver.reset();  // joins the drain
+    CHECK(log.count("PulseGuide exec") == 0);
+    CHECK(rig.mount.count(":Mg") == 0);
+}
+
+// Falsified by: zwo_telescope_driver.cpp run_pulse_task() not reading the other axis's hold.active() (RightAscension
+// jumps 5 s, or Declination 68 arcsec, when the shorter pulse ends).
+TEST_CASE("ZWO telescope clock - a pulse ending while the other axis is still guided counts that guiding once (#2263)",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    const bool ra_ends_first = GENERATE(false, true);
+    CAPTURE(ra_ends_first);
+    Rig rig;
+    rig.connect();
+    rig.driver->pulse_guide(ra_ends_first ? 0 : 2, 9000);  // the longer pulse: North, or East
+    const double ra = rig.driver->get_right_ascension();
+    const double dec = rig.driver->get_declination();
+    rig.driver->pulse_guide(ra_ends_first ? 2 : 0, 1000);
+    REQUIRE(rig.mount.wait_for_count(":Mg", 2, kReal));
+    REQUIRE(rig.clock.wait_for_waiters(3, kReal));  // the poll and both drains
+    rig.mount.set_position(ra, dec);                // the mount has carried out the longer pulse
+    const int pairs = rig.mount.count(":GR");
+    rig.advance(1000ms);
+    REQUIRE(rig.mount.count(":GR") == pairs + 1);  // the shorter pulse's reconciliation
+    // One second of the mount's coordinate format; counted twice, the longer pulse adds 4.5 s of RA or 67 arcsec.
+    if (ra_ends_first) {
+        CHECK(std::abs(rig.driver->get_declination() - dec) < 1.0 / 3600.0);
+    } else {
+        CHECK(std::abs(rig.driver->get_right_ascension() - ra) < 1.0 / 3600.0);
+    }
+}
+
+// Falsified by: zwo_telescope_driver.cpp enforce_motion_bounds() without its connected_ return (a Disconnect stops
+// the home search with a ":Q").
+TEST_CASE("ZWO telescope clock - a motion bound that falls due as a Disconnect lands sends no stop",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    Rig rig;
+    rig.hold_disconnects();
+    rig.connect();
+    rig.mount.hold_running(true);
+    rig.driver->find_home();
+    for (int i = 0; i < 14; ++i) rig.advance(20s);  // 280 s of the search's 300 s
+    rig.mount.override_reply(":GU", "e1");
+    rig.advance(1s);
+    rig.advance(1s);
+    {
+        // The third failed poll logs the fault last, right before it checks the motion bounds.
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Error,
+                                           [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                               if (message.rfind("Mount communications compromised", 0) == 0)
+                                                   rig.start_disconnect();
+                                           });
+        rig.advance(18s);
+    }
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.finish_disconnect();
+    CHECK(rig.mount.count(":Q") == 0);  // a Disconnect leaves the search running
+}
+
+// Falsified by: zwo_telescope_driver.cpp update_link_state() without its second connected_ check (the Disconnect is
+// recorded as a lost link, so the next connect stops the FindHome).
+TEST_CASE("ZWO telescope clock - a Disconnect racing the poll's link check is not taken for a lost link",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    std::atomic<bool> raced{false};
+    Rig rig;
+    rig.hold_disconnects();
+    rig.connect();
+    rig.driver->find_home();
+    const auto poll = rig.poll_thread();
+    rig.mount.hold_reply(":GU");
+    rig.clock.advance(250ms);
+    REQUIRE(rig.mount.wait_until_held(kReal));
+    // After the failed read the poll reads the time for its guide pause, then inside the link check, between that
+    // check's two Connected reads.
+    rig.driver_clock.arm(poll, 2, [&] {
+        rig.start_disconnect();
+        raced.store(true);
+    });
+    rig.mount.drop_link(0ms);
+    rig.mount.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return raced.load(); }));
+    rig.finish_disconnect();
+    rig.connect();
+    CHECK(rig.mount.count(":Q") == 0);  // a Disconnect leaves the FindHome running; only a lost link owes a stop
+}
+
+// Falsified by: zwo_telescope_driver.cpp run_stop_verify() read_status without its owns_locked() return (the log
+// reports a failed read on a closed link).
+TEST_CASE("ZWO telescope clock - a stop check whose link is lost reads nothing more",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    alpacacore::test::CaseLog log("MotionGuards");
+    std::atomic<bool> fired{false};
+    Rig rig;
+    alpacacore::vendor::zwo::set_stop_verify_hook_for_testing(*rig.driver, [&](std::string_view where) {
+        if (where == "read_status" && !fired.exchange(true)) rig.lose_link();
+    });
+    rig.connect();
+    rig.driver->abort_slew();
+    rig.advance_until([&] { return !rig.driver->get_connected(); }, 250ms, 5s);
+    REQUIRE(fired.load());
+    REQUIRE_FALSE(rig.driver->get_connected());
+    rig.driver.reset();  // joins the stop check
+    CHECK(log.count("stop verify: read failed") == 0);
+    CHECK(rig.mount.count(":Q") == 1);
+}
+
+// Falsified by: zwo_telescope_driver.cpp set_utc_date() without its utc_session_ check (the next session starts from
+// the lost session's clock).
+TEST_CASE("ZWO telescope clock - a UTCDate write answered as the link is lost sets no clock for the next session",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    alpacacore::test::Latch answered;
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{answered};
+    rig.connect();
+    {
+        // The wrapper traces the reply after it read it, before the driver publishes the write.
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                           [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                               if (message.rfind("CMD :SMTI", 0) == 0) answered.block();
+                                           });
+        auto& write = rig.call([&] { rig.driver->set_utc_date(std::chrono::system_clock::now()); });
+        REQUIRE(answered.wait_entered());
+        rig.lose_link();
+        REQUIRE_FALSE(rig.driver->get_connected());
+        answered.release();
+        REQUIRE(ready(write, kReal));
+        CHECK_NOTHROW(write.get());
+    }
+    CHECK_FALSE(alpacacore::vendor::zwo::utc_anchor_for_testing(*rig.driver).has_value());
+}
+
+// Falsified by: zwo_telescope_driver.cpp update_link_state() without its protocol_.cancel_pending_io() (the GOTO
+// sends its target on a link already reported lost).
+TEST_CASE("ZWO telescope clock - a GOTO setup whose link is lost sends no target",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    Rig rig;
+    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view label) {
+        if (label == ":Sr") rig.lose_link();
+    });
+    rig.connect();
+    rig.driver->slew_to_coordinates_async(6.0, 20.0);
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_connected(); }));
+    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, nullptr);
+    rig.connect();  // joins the GOTO body
+    CHECK(rig.mount.count(":Sr") == 0);
+    CHECK(rig.mount.count(":MS") == 0);
+    CHECK_NOTHROW(rig.driver->get_slewing());  // the lost link is not a failed slew
+}
+
+// Falsified by: zwo_telescope_driver.cpp send_goto_locked() going on when its owns() check fails (the aborted GOTO
+// sends its other setup calls), and synchronize_mount_time_and_site_for_goto() without its goto_claim_ check
+// (UTCDate moves to the host clock).
+TEST_CASE("ZWO telescope clock - AbortSlew during a GOTO's setup call ends the setup after that call",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    const std::string held = GENERATE(":SMGE", ":SMTI", ":Sr");
+    CAPTURE(held);
+    const alpacacore::test::HostClockTrustGuard trusted(true);
+    alpacacore::test::Latch sending;
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{sending};
+    rig.mount.set_time_reply("01/02/20&03:04:05&+00:00");
+    alpacacore::vendor::zwo::set_goto_send_hook_for_testing(*rig.driver, [&](std::string_view label) {
+        if (label == held) sending.block();
+    });
+    rig.connect();
+    rig.driver->slew_to_coordinates_async(6.0, 20.0);
+    REQUIRE(sending.wait_entered());
+    const int times = rig.mount.count(":SMTI");
+    auto& abort = rig.call([&] { rig.driver->abort_slew(); });
+    // AbortSlew takes the GOTO's claim, then waits for the call in flight; the next poll pass ends Slewing. Steps of
+    // 1 ms keep virtual time far from the link's silence bound however late the abort's thread runs.
+    REQUIRE(alpacacore::test::wait_until([&] {
+        rig.clock.advance(1ms);
+        return !rig.driver->get_slewing();
+    }));
+    sending.release();
+    REQUIRE(ready(abort, kReal));
+    abort.get();
+    CHECK(rig.mount.count(":SMTI") == times + (held == ":SMTI" ? 1 : 0));
+    CHECK(rig.mount.count(":Sr") == (held == ":Sr" ? 1 : 0));
+    CHECK(rig.mount.count(":Sd") == 0);
+    CHECK(rig.mount.count(":MS") == 0);
+    // The aborted setup published no host time: UTCDate is still the mount's clock.
+    if (held != ":Sr") CHECK(rig.driver->get_utc_date() < std::chrono::system_clock::now() - 24h);
+}
+
+// Falsified by: zwo_telescope_driver.cpp send_goto_locked() owns() without connected_ (a GOTO goes out after the
+// client has disconnected).
+TEST_CASE("ZWO telescope clock - a GOTO setup sends nothing once Connected reads false",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    const std::string next = GENERATE(":SMGE", ":SMTI", ":Sr");  // the setup's next call as the Disconnect lands
+    CAPTURE(next);
+    const alpacacore::test::HostClockTrustGuard trusted(true);
+    Rig rig;
+    const auto disconnect = [&] { rig.start_disconnect(); };
+    // The setup's first now() stamps the host time it sent, or reads the client's time it is about to send.
+    alpacacore::vendor::zwo::set_goto_spawn_for_testing(
+        *rig.driver, next == ":SMGE" ? rig.spawn_hooked(disconnect) : rig.spawn_hooked({}, disconnect));
+    rig.hold_disconnects();
+    rig.connect();
+    if (next == ":SMTI") rig.driver->set_utc_date(std::chrono::system_clock::now());
+    const int sites = rig.mount.count(":SMGE");
+    const int times = rig.mount.count(":SMTI");
+    rig.driver->slew_to_coordinates_async(6.0, 20.0);
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.body_returned.load(); }));
+    CHECK_FALSE(rig.driver->get_connected());
+    rig.finish_disconnect();
+    CHECK(rig.mount.count(":SMGE") == sites + (next == ":SMGE" ? 0 : 1));
+    CHECK(rig.mount.count(":SMTI") == times + (next == ":Sr" ? 1 : 0));
+    CHECK(rig.mount.count(":Sr") == 0);
+    CHECK(rig.mount.count(":MS") == 0);
+}
+
+// Falsified by: zwo_telescope_driver.cpp send_goto_locked() going on when its owns() check fails (the GOTO slews
+// after its AbortSlew).
+TEST_CASE("ZWO telescope clock - AbortSlew while a GOTO waits for a client's target write keeps the GOTO's target back",
+          "[zwo][telescope][unit][clock][interleaving]") {
+    const alpacacore::test::HostClockTrustGuard trusted(true);
+    alpacacore::test::Latch synced;
+    std::atomic<bool> fenced{false};
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{synced};
+    rig.mount.set_time_reply("01/02/20&03:04:05&+00:00");
+    alpacacore::vendor::zwo::set_goto_spawn_for_testing(*rig.driver, rig.spawn_hooked({}));
+    alpacacore::vendor::zwo::set_initiator_hook_for_testing(*rig.driver, [&](std::string_view name) {
+        if (name == "AbortSlew") fenced.store(true);  // it has taken the GOTO's claim
+    });
+    rig.connect();
+    {
+        // Holds the setup after the mount answered its time write, still on the I/O lock.
+        alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                           [&](alpacacore::logging::LogLevel, std::string_view message) {
+                                               if (message.rfind("CMD :SMTI", 0) == 0) synced.block();
+                                           });
+        rig.driver->slew_to_coordinates_async(6.0, 20.0);
+        REQUIRE(synced.wait_entered());
+        // The client's write takes the target registers, then waits for the I/O lock.
+        rig.mount.hold_reply(":Sd");
+        auto& target = rig.call([&] { rig.driver->set_target_declination(33.0); });
+        REQUIRE(alpacacore::test::wait_until([&] { return rig.driver->get_target_declination() == 33.0; }));
+        synced.release();
+        REQUIRE(rig.mount.wait_until_held(kReal));
+        // UTCDate moves from the mount's clock to the host's: the setup has ended and goes on to its target.
+        REQUIRE(alpacacore::test::wait_until(
+            [&] { return rig.driver->get_utc_date() > std::chrono::system_clock::now() - 24h; }));
+        auto& abort = rig.call([&] { rig.driver->abort_slew(); });
+        REQUIRE(alpacacore::test::wait_until([&] { return fenced.load(); }));
+        rig.mount.release();
+        REQUIRE(ready(target, kReal));
+        REQUIRE(ready(abort, kReal));
+        REQUIRE(alpacacore::test::wait_until([&] { return rig.body_returned.load(); }));
+    }
+    CHECK(rig.mount.count(":Sd") == 1);  // the client's
+    CHECK(rig.mount.count(":Sr") == 0);
+    CHECK(rig.mount.count(":MS") == 0);
 }

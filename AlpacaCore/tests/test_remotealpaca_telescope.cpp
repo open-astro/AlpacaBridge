@@ -46,6 +46,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -2359,6 +2360,8 @@ TEST_CASE("Remote Alpaca Telescope link loss - a cap whose deadline passes on th
     auto& book = t.move_axis_leases();
     t.move_axis(0, 2.0);
     book.note_move_axis("client-1", 0, 2.0, std::chrono::steady_clock::now(), book.generation());
+    // The poll and the cap: once the poll has ended, nothing below would wait for a cap that had not parked yet.
+    REQUIRE(rig.clock.wait_for_waiters(2, kRendezvous));
     rig.lose();
     const auto slewing = rig.upstream.calls("slewing");
     const auto ra = rig.upstream.calls("rightascension");
@@ -2835,5 +2838,97 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - a cap that cannot start logs a WAR
         const std::lock_guard<std::mutex> lock(mutex);
         CHECK(levels == std::vector<alpacacore::logging::LogLevel>{racing ? alpacacore::logging::LogLevel::Info
                                                                           : alpacacore::logging::LogLevel::Warn});
+    }
+}
+
+namespace {
+
+struct Command {
+    const char* name;
+    std::function<void(TelescopeDriver&)> run;
+};
+
+// One command per write-through in the driver.
+const std::vector<Command>& commands() {
+    static const std::vector<Command> all = {
+        {"DoesRefraction", [](TelescopeDriver& d) { d.set_does_refraction(true); }},
+        {"SlewSettleTime", [](TelescopeDriver& d) { d.set_slew_settle_time(3); }},
+        {"SiteLatitude", [](TelescopeDriver& d) { d.set_site_latitude(10.0); }},
+        {"SiteLongitude", [](TelescopeDriver& d) { d.set_site_longitude(10.0); }},
+        {"SiteElevation", [](TelescopeDriver& d) { d.set_site_elevation(10.0); }},
+        {"TrackingRate", [](TelescopeDriver& d) { d.set_tracking_rate(1); }},
+        {"RightAscensionRate", [](TelescopeDriver& d) { d.set_right_ascension_rate(0.1); }},
+        {"DeclinationRate", [](TelescopeDriver& d) { d.set_declination_rate(0.1); }},
+        {"GuideRateRightAscension", [](TelescopeDriver& d) { d.set_guide_rate_right_ascension(0.002); }},
+        {"GuideRateDeclination", [](TelescopeDriver& d) { d.set_guide_rate_declination(0.002); }},
+        {"GuideRate", [](TelescopeDriver& d) { d.set_guide_rate({0.002, 0.002}); }},
+        {"TargetRightAscension", [](TelescopeDriver& d) { d.set_target_right_ascension(3.0); }},
+        {"TargetDeclination", [](TelescopeDriver& d) { d.set_target_declination(3.0); }},
+        {"UTCDate", [](TelescopeDriver& d) { d.set_utc_date(std::chrono::system_clock::time_point{}); }},
+        {"Tracking", [](TelescopeDriver& d) { d.set_tracking(false); }},
+        {"SideOfPier", [](TelescopeDriver& d) { d.set_side_of_pier(1); }},
+        {"DestinationSideOfPier", [](TelescopeDriver& d) { (void)d.get_destination_side_of_pier(3.0, 3.0); }},
+        {"PulseGuide", [](TelescopeDriver& d) { d.pulse_guide(0, 100); }},
+        {"SlewToCoordinatesAsync", [](TelescopeDriver& d) { d.slew_to_coordinates_async(3.0, 3.0); }},
+        {"Unpark", [](TelescopeDriver& d) { d.unpark(); }},
+        {"SyncToCoordinates", [](TelescopeDriver& d) { d.sync_to_coordinates(3.0, 3.0); }},
+        {"SyncToTarget", [](TelescopeDriver& d) { d.sync_to_target(); }},
+        {"SyncToAltAz", [](TelescopeDriver& d) { d.sync_to_alt_az(30.0, 30.0); }},
+    };
+    return all;
+}
+
+}  // namespace
+
+// The frame passes the loss bound while the upstream holds a command's PUT, and a getter finds the loss: the command
+// the upstream took still succeeds, and the link stays lost. The poll is paused, so only the getter's latch says so.
+// Falsified by: remotealpaca_telescope_driver.cpp:248 get_connected()'s `&& !proxy_.link_lost()` removed (the client
+// still reads Connected true on the lost link).
+TEST_CASE("Remote Alpaca Telescope Driver - a link lost during a command's PUT stays lost after it",
+          "[remotealpaca][telescope][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        rig.driver->set_target_right_ascension(5.0);
+        rig.driver->set_target_declination(20.0);
+        remote::set_poll_paused_for_testing(*rig.driver, true);
+        std::atomic<bool> armed{true};
+        rig.upstream.set_call_hook([&] {
+            if (!armed.exchange(false)) return;
+            rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+            CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_tracking(); }) ==
+                  AlpacaError::NotConnected);
+        });
+        CHECK(alpacacore::test::error_code_of([&] { command.run(*rig.driver); }) == 0);
+        CHECK_FALSE(armed.load());
+        CHECK_FALSE(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault() == "no answer for 30 s");
+        require_alpaca_error([&] { (void)rig.driver->get_tracking(); }, AlpacaError::NotConnected);
+    }
+}
+
+// Falsified by: remotealpaca_telescope_driver.cpp:564 Tracking written through before the PUT (the client reads
+// Tracking false on a mount that still tracks).
+TEST_CASE("Remote Alpaca Telescope Driver - a command with no reply is a DriverException and writes nothing through",
+          "[remotealpaca][telescope][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        rig.driver->set_target_right_ascension(5.0);
+        rig.driver->set_target_declination(20.0);
+        const auto state = [&rig] {
+            const auto& d = *rig.driver;
+            return std::make_tuple(d.get_tracking(), d.get_slewing(), d.get_is_pulse_guiding(), d.get_right_ascension(),
+                                   d.get_altitude(), d.get_target_right_ascension(), d.get_target_declination(),
+                                   d.get_tracking_rate(), d.get_site_latitude());
+        };
+        const auto before = state();
+        rig.http.fail_next(1);
+        require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
+        CHECK(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault().empty());
+        CHECK(state() == before);
     }
 }

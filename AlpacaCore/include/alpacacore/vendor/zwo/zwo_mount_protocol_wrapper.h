@@ -157,6 +157,9 @@ public:
     bool link_lost() const;
     void cancel_pending_io();
     void try_disconnect();
+    /// Test-only (#3371): called before an exchange waits for the I/O lock, with false once a client exchange is
+    /// counted as waiting and with true once a background exchange has yielded (set it while no exchange runs).
+    void set_io_wait_hook_for_testing(std::function<void(bool background)> hook);
     /// Why the last connect() returned false, written for the operator (a port
     /// another device holds, a failed open); empty when no reason is known.
     std::string last_connect_error() const;

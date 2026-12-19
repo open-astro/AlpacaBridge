@@ -29,6 +29,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -879,6 +880,28 @@ TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - a Disconnect during a 
     CHECK(connecting_on_return);
     CHECK(alpacacore::test::wait_until([&] { return !driver->get_connecting(); }, kBound));
     CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: primalucelab_ecco_driver.cpp set_connected() without its record_disconnect_if_connect_in_flight()
+// check (the queued connect task runs after the client's Disconnect and connects).
+TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - Connected = false while a connect task is queued cancels it",
+          "[primalucelab][ecco][observingconditions][fake]") {
+    alpacacore::test::Latch held;
+    EccoRig rig;
+    REQUIRE(rig.fake().ok());
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&held](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "run_connection_task: entry connect=true") held.block();
+                                             });
+    const alpacacore::test::ReleaseLatchOnExit release{held};
+    rig.driver().connect();
+    REQUIRE(held.wait_entered());
+    rig.driver().set_connected(false);
+    CHECK(rig.driver().get_connecting());  // it returned with the connect task still held
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver().get_connecting(); }, kBound));
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK(rig.fake().count("#GW") == 0);
 }
 
 TEST_CASE("PrimaLuceLab ECCO ObservingConditions Driver - destruction while connected releases the port",

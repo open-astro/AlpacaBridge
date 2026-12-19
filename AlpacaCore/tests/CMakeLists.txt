@@ -80,6 +80,7 @@ set(TEST_SOURCES
     test_capture_session.cpp
     test_connection_resolver.cpp
     test_serial_by_id_scan.cpp
+    first_use_registries.cpp
     test_serial_link.cpp
     test_serial_read.cpp
     test_serial_scan.cpp
@@ -681,7 +682,7 @@ if(TARGET alpacacore_primalucelab)
     add_executable(alpacacore_primalucelab_tests
         test_primalucelab_focuser.cpp test_primalucelab_rotator.cpp test_primalucelab_link.cpp
         test_primalucelab_json.cpp test_primalucelab_ecco.cpp test_primalucelab_alto.cpp
-        test_primalucelab_giotto.cpp test_primalucelab_units.cpp)
+        test_primalucelab_giotto.cpp test_primalucelab_units.cpp first_use_registries.cpp)
     target_link_libraries(alpacacore_primalucelab_tests PRIVATE alpacacore alpacacore_primalucelab
         ${CATCH2_MAIN_TARGET})
     target_compile_definitions(alpacacore_primalucelab_tests PRIVATE ALPACACORE_ENABLE_PRIMALUCELAB)

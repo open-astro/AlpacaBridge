@@ -4612,6 +4612,14 @@ TEST_CASE("QHY Camera Driver - plain disconnect never requests physical cooler o
     CHECK(driver->get_cooler_on());
 }
 
+// Turns the cooler off once and returns the lifecycle lock that path takes, for a QhyMutexWatch to pause on.
+pthread_mutex_t* cooler_lifecycle_lock(alpacacore::CameraDriver& driver) {
+    // The OFF path takes the lifecycle lock immediately before its second state check.
+    QhyMutexWatch watch(camera_state_lock(driver));
+    driver.set_cooler_on(false);
+    return watch.before_second_state_lock;
+}
+
 TEST_CASE("QHY Camera Driver - a queued cooler off does not retry preparation after disconnect",
           "[qhy][camera][unit][cooler-review]") {
     auto fake = FakeQHYSDK::with_one_cooled_camera();
@@ -4619,13 +4627,7 @@ TEST_CASE("QHY Camera Driver - a queued cooler off does not retry preparation af
     auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
     driver->set_connected(true);
 
-    pthread_mutex_t* cooler_lock = nullptr;
-    {
-        // The OFF path takes the lifecycle lock immediately before its second state check.
-        QhyMutexWatch watch(camera_state_lock(*driver));
-        driver->set_cooler_on(false);
-        cooler_lock = watch.before_second_state_lock;
-    }
+    pthread_mutex_t* cooler_lock = cooler_lifecycle_lock(*driver);
     REQUIRE(cooler_lock != nullptr);
     REQUIRE(wait_until([&] { return sdk.off_running && !sdk.off_running->load(); }));
     fake.fail_from("prepare_cooler_off");
@@ -4644,6 +4646,42 @@ TEST_CASE("QHY Camera Driver - a queued cooler off does not retry preparation af
     CHECK(off.get() == 0);
     CHECK(fake.call_count("prepare_cooler_off") == preparations);
     CHECK_FALSE(driver->get_connected());
+}
+
+// Issue #3371. Falsified by: qhy_camera_driver.cpp set_cooler_on() its second state check without `|| disconnecting_`
+// (the CoolerOn write starts the physical OFF itself while the disconnect tears the camera down)
+TEST_CASE("QHY Camera Driver - a queued cooler off that meets a disconnect under way leaves the OFF to it",
+          "[qhy][camera][unit][cooler-review][issue3371]") {
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    CoolerReviewSDK sdk(fake);
+    alpacacore::test::Latch disconnecting;
+    alpacacore::test::Latch before_cooler_lock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    pthread_mutex_t* cooler_lock = cooler_lifecycle_lock(*driver);
+    REQUIRE(cooler_lock != nullptr);
+    REQUIRE(wait_until([&] { return sdk.off_running && !sdk.off_running->load(); }));
+    REQUIRE(sdk.pwm_off_writes.load() == 1);
+    alpacacore::vendor::qhy::set_disconnect_stop_hook_for_testing(*driver, [&] { disconnecting.block(); });
+
+    auto off = std::async(std::launch::async, [&] {
+        QhyMutexWatch watch(cooler_lock, &before_cooler_lock);
+        return worker_code_of([&] { driver->set_cooler_on(false); });
+    });
+    alpacacore::test::ReleaseLatchOnExit release_off{before_cooler_lock};
+    REQUIRE(before_cooler_lock.wait_entered());
+    auto disconnect = std::async(std::launch::async, [&] { driver->set_connected(false); });
+    alpacacore::test::ReleaseLatchOnExit release_disconnect{disconnecting};
+    REQUIRE(disconnecting.wait_entered());
+    before_cooler_lock.release();
+    CHECK(off.get() == 0);
+    CHECK(fake.call_count("prepare_cooler_off") == 1);  // only the first OFF so far
+
+    disconnecting.release();
+    disconnect.get();
+    CHECK_FALSE(driver->get_connected());
+    CHECK(fake.call_count("prepare_cooler_off") == 2);
+    CHECK(sdk.pwm_writes_at_close.load() == 2);  // the disconnect wrote the accepted OFF before the close
 }
 
 TEST_CASE("QHY Camera Driver - reconnect with cooler off does not enter the regulation start gate",

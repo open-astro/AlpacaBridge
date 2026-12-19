@@ -2440,6 +2440,77 @@ TEST_CASE("ToupTek Camera Driver - an AbortExposure during the frame read drops 
     driver->set_connected(false);
 }
 
+// Issue #3371. ImageReady is true a moment before the body returns, so a client's next StartExposure can meet a body
+// that is only returning. Its stream is clean: the start keeps it, and an AbortExposure recorded while that start waits
+// leaves nothing to set up again.
+// Falsified by: touptek_camera_driver.cpp start_exposure() `session_.busy() && stop_unclean_stream_locked()` becomes
+// `session_.busy()`, or restore_unstarted() setting format_dirty_ or roi_dirty_ true whatever the start had (the next
+// exposure restarts the stream, or writes the ROI, for nothing)
+TEST_CASE("ToupTek Camera Driver - a StartExposure while the last frame's body is returning keeps the stream",
+          "[touptek][camera][unit][capture-session][taskclock][issue3371]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    alpacacore::test::Latch published;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    alpacacore::vendor::touptek::set_frame_published_hook_for_testing(*driver, [&] { published.block(); });
+    driver->set_connected(true);
+    driver->start_exposure(0.01, true);
+    alpacacore::test::ReleaseLatchOnExit release{published};
+    REQUIRE(published.wait_entered());
+    REQUIRE(driver->get_image_ready());
+    const int stops = fake.call_count("stop");
+    const int restarts = fake.call_count("start_pull_mode");
+    const int rois = fake.call_count("put_roi");
+    const int triggers = fake.call_count("trigger");
+
+    // Waits in the session for the returning body, its settings snapshot taken.
+    auto start = alpacacore::test::async_on_clock(
+        clock, [&] { return worker_code_of([&] { driver->start_exposure(0.01, true); }); });
+    driver->abort_exposure();
+    published.release();
+    CHECK(start.get() == 0);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+    CHECK(fake.call_count("trigger") == triggers);  // the aborted start ran no body
+
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    CHECK(fake.call_count("stop") == stops);
+    CHECK(fake.call_count("start_pull_mode") == restarts);
+    CHECK(fake.call_count("put_roi") == rois);
+    driver->set_connected(false);
+}
+
+// Issue #3371. Falsified by: touptek_camera_driver.cpp stop_exposure() `exposing` without its
+// `|| state == CameraState::Download` (AbortExposure returns with CameraState still Download, and the stopped exposure
+// is then kept as a failure that ImageReady raises)
+TEST_CASE("ToupTek Camera Driver - an AbortExposure during the download drops the frame without a failure",
+          "[touptek][camera][unit][capture-session][issue3371]") {
+    alpacacore::test::Latch downloading;
+    // The body logs the frame it read in CameraState Download, before it publishes it.
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message.starts_with("Frame ")) downloading.block();
+    });
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    // The abort's SDK stop runs under the driver lock the body needs to publish, so the stop always comes first.
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "stop") downloading.release();
+    };
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->start_exposure(0.01, true);
+    alpacacore::test::ReleaseLatchOnExit release{downloading};
+    REQUIRE(downloading.wait_entered());
+    REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Download);
+
+    driver->abort_exposure();
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK(error_code_of([&] { CHECK_FALSE(driver->get_image_ready()); }) == 0);
+    driver->set_connected(false);
+}
+
 namespace {
 
 // The text of the NotConnected a call raises; fails the case when it raises anything else.

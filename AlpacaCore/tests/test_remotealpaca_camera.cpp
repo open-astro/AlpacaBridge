@@ -38,6 +38,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -1920,4 +1921,75 @@ TEST_CASE("Remote Alpaca Camera Driver - image_fetch_bounds takes the ceilings f
     const auto too_big = remote::image_fetch_bounds(8192, 8192, 3);
     CHECK(too_big.max_body_bytes == remote::kImageBodyCeiling);
     CHECK(too_big.timeout == remote::kImageFetchTimeoutCeiling);
+}
+
+namespace {
+
+struct Command {
+    const char* name;
+    std::function<void(CameraDriver&)> run;
+};
+
+// One command per write-through in the driver but FastReadout, which the scripted camera lacks.
+const std::vector<Command>& commands() {
+    static const std::vector<Command> all = {
+        {"StartExposure", [](CameraDriver& d) { d.start_exposure(1.0, true); }},
+        {"AbortExposure", [](CameraDriver& d) { d.abort_exposure(); }},
+        {"PulseGuide", [](CameraDriver& d) { d.pulse_guide(0, 100); }},
+        {"BinX", [](CameraDriver& d) { d.set_bin_x(2); }},
+        {"Gain", [](CameraDriver& d) { d.set_gain(20); }},
+        {"CoolerOn", [](CameraDriver& d) { d.set_cooler_on(true); }},
+        {"SetCCDTemperature", [](CameraDriver& d) { d.set_set_ccd_temperature(-5.0); }},
+    };
+    return all;
+}
+
+}  // namespace
+
+// The frame passes the loss bound while the upstream holds a command's PUT, and a getter finds the loss: the command
+// the upstream took still succeeds, and the link stays lost. The poll is paused, so only the getter's latch says so.
+// Falsified by: remotealpaca_camera_driver.cpp:205 get_connected()'s `&& !proxy_.link_lost()` removed (the client still
+// reads Connected true on the lost link).
+TEST_CASE("Remote Alpaca Camera Driver - a link lost during a command's PUT stays lost after it",
+          "[remotealpaca][camera][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        remote::set_poll_paused_for_testing(*rig.driver, true);
+        std::atomic<bool> armed{true};
+        rig.upstream.set_call_hook([&] {
+            if (!armed.exchange(false)) return;
+            rig.clock.advance(alpacacore::util::kLinkStalenessBound);
+            CHECK(alpacacore::test::error_code_of([&] { (void)rig.driver->get_camera_state(); }) ==
+                  AlpacaError::NotConnected);
+        });
+        CHECK(alpacacore::test::error_code_of([&] { command.run(*rig.driver); }) == 0);
+        CHECK_FALSE(armed.load());
+        CHECK_FALSE(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault() == "no answer for 30 s");
+        require_alpaca_error([&] { (void)rig.driver->get_camera_state(); }, AlpacaError::NotConnected);
+    }
+}
+
+// Falsified by: remotealpaca_camera_driver.cpp:658 the Gain written through before the PUT (the client reads a Gain the
+// camera never took).
+TEST_CASE("Remote Alpaca Camera Driver - a command with no reply is a DriverException and writes nothing through",
+          "[remotealpaca][camera][unit]") {
+    for (const Command& command : commands()) {
+        INFO(command.name);
+        Rig rig;
+        rig.connect();
+        const auto state = [&rig] {
+            const auto& d = *rig.driver;
+            return std::make_tuple(d.get_camera_state(), d.get_is_pulse_guiding(), d.get_bin_x(), d.get_gain(),
+                                   d.get_electrons_per_adu(), d.get_cooler_on(), d.get_set_ccd_temperature());
+        };
+        const auto before = state();
+        rig.http.fail_next(1);
+        require_alpaca_error([&] { command.run(*rig.driver); }, AlpacaError::DriverException);
+        CHECK(rig.driver->get_connected());
+        CHECK(rig.driver->get_link_fault().empty());
+        CHECK(state() == before);
+    }
 }
