@@ -479,6 +479,27 @@ TEST_CASE("Jackery SafetyMonitor Driver - BlueZ's loss evidence loses the link a
     }
 }
 
+// #3371: the other holder of the session found the loss first, so this device's poll starts on a link already lost.
+// Falsified by: jackery_safetymonitor_driver.cpp probe() not calling state_.lose_link() when it finds the link down
+// (its poll runs on every period for a lost link).
+TEST_CASE("Jackery SafetyMonitor Driver - a poll that starts on a link already lost sends nothing and ends the poll",
+          "[jackery][safetymonitor][unit][link]") {
+    Rig rig;
+    rig.connect();
+    const auto sibling = jackery::JackeryLink::acquire(
+        {kSerial, alpacacore::test::fake_jackery_ble_factory(rig.unit), fast_timing()}, nullptr);
+    sibling->declare_link_lost("lost by the sibling");
+    const auto queries = rig.unit->queries();
+    rig.poll();
+    CHECK(rig.unit->queries() == queries);
+    CHECK(rig.clock.waiter_count() == 0);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK_FALSE(rig.driver->get_is_safe());
+    CHECK(rig.driver->get_link_fault() == "lost by the sibling");
+    sibling->detach();
+    rig.driver->set_connected(false);
+}
+
 // Decision 0009 rule 4 (#1289): over a lost link Connected already reads false, yet a Disconnect queued against the
 // client's Connect before that Connect runs still reaches the driver. The spawn hook holds the connect task until the
 // Disconnect is recorded, so the task's own entry gate consumes it.

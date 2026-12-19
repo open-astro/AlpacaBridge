@@ -1730,6 +1730,58 @@ TEST_CASE("Remote Alpaca Telescope MoveAxis - a stopped move, an AbortSlew or a 
     CHECK(rig.puts_from(after).empty());
 }
 
+// #3371: a cap that fires while the client's stop is on its way queues behind it, and then has nothing to stop.
+// Falsified by: remotealpaca_telescope_driver.cpp cap_hooks() send_stop without its `stop_reason() ... axis_moving`
+// return (a second MoveAxis(0, 0) goes out after the client's).
+TEST_CASE("Remote Alpaca Telescope MoveAxis - a cap that fires behind the client's stop sends no stop of its own",
+          "[remotealpaca][telescope][goto-safety]") {
+    alpacacore::test::Latch client_stop;
+    std::atomic<bool> cap_waits{false};
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    const alpacacore::test::ReleaseLatchOnExit release{client_stop};
+    const alpacacore::test::MotionWorker cap;
+    remote::set_move_axis_cap_spawn_for_testing(t, cap.spawn());
+    t.move_axis(0, 1.0);
+    REQUIRE(cap.parked(rig.clock));
+    remote::set_poll_paused_for_testing(t, true);
+    remote::set_command_hook_for_testing(t, [&] { client_stop.block(); });
+    remote::set_command_waiting_hook_for_testing(t, [&] { cap_waits = true; });
+    const std::size_t from = rig.upstream.puts().size();
+    std::thread stopper([&] { CHECK(alpacacore::test::worker_code_of([&] { t.move_axis(0, 0.0); }) == 0); });
+    const bool held = client_stop.wait_entered();
+    rig.clock.advance(alpacacore::util::kMaxMoveAxisDuration);
+    const bool queued = alpacacore::test::wait_until([&] { return cap_waits.load(); }, kRendezvous);
+    client_stop.release();
+    stopper.join();
+    REQUIRE(held);
+    REQUIRE(queued);
+    CHECK(alpacacore::test::wait_until([&] { return cap.state->exited.load(); }, kRendezvous));
+    CHECK(rig.puts_from(from) == std::vector<std::string>{"moveaxis 0 0"});
+}
+
+// #3371: a renewed MoveAxis with no reply is stopped at once. The cap of the move before it is still armed, and finds
+// nothing to stop at its deadline.
+// Falsified by: remotealpaca_telescope_driver.cpp run_move_axis_cap() without `if (!axis_moving(axis)) return;`
+// (Slewing raises "MoveAxis ran for 60 s" for a move that was stopped long before).
+TEST_CASE("Remote Alpaca Telescope MoveAxis - the cap of a move whose failed renewal was stopped raises nothing",
+          "[remotealpaca][telescope][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    auto& t = *rig.driver;
+    t.move_axis(0, 1.0);
+    REQUIRE(rig.clock.wait_for_waiters(2, kRendezvous));  // the poll and the cap
+    const std::size_t from = rig.upstream.puts().size();
+    rig.http.fail_next(1);
+    CHECK(error_code_of([&] { t.move_axis(0, 2.0); }) != 0);
+    REQUIRE(rig.puts_from(from) == std::vector<std::string>{"moveaxis 0 0"});
+    run_to_cap(rig);
+    for (int i = 0; i < 16; ++i) rig.poll(alpacacore::util::kStopVerifyPollInterval);  // past the verify budget
+    CHECK(error_code_of([&] { (void)t.get_slewing(); }) == 0);
+    CHECK(rig.puts_from(from).size() == 1);
+}
+
 // Only a stop the upstream took cancels a cap: a MoveAxis(axis, 0) or an AbortSlew with no usable reply leaves the
 // axis's cap armed, so it still stops the move at its deadline.
 TEST_CASE("Remote Alpaca Telescope MoveAxis - a stop or AbortSlew with no reply keeps the cap, which still fires",

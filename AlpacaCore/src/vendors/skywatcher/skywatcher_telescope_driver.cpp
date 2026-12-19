@@ -2977,6 +2977,7 @@ public:
         // without a join (decision 0006 rule 3, #2263).
         if (is_stop) {
             stop_pulse_op(axis == 0 ? kAxisRa : kAxisDec);
+            run_move_axis_stop_hook();
         }
         bool need_stop_task = false;
         bool started = false;
@@ -4410,6 +4411,18 @@ private:
             sample_frame(axis_params_[0].counts_per_revolution, axis_params_[1].counts_per_revolution, sampled_at);
         if (snapshot_.publish(token, frame)) {
             adopt_frame_locked(frame, sampled_at, /*force=*/true);
+        }
+    }
+
+    // Test seam: runs in the unlocked gap of a MoveAxis(axis, 0), before it takes the axis.
+    void run_move_axis_stop_hook() {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
+            hook = move_axis_stop_hook_;
+        }
+        if (hook) {
+            hook();
         }
     }
 
@@ -7520,6 +7533,11 @@ public:
         move_axis_cap_before_start_hook_ = std::move(hook);
     }
 
+    void set_move_axis_stop_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
+        move_axis_stop_hook_ = std::move(hook);
+    }
+
     void set_move_axis_cap_stop_hook_for_testing(std::function<void(bool)> hook) {
         std::lock_guard<std::mutex> lock(status_poll_hook_mutex_);
         move_axis_cap_stop_hook_ = std::move(hook);
@@ -7921,6 +7939,7 @@ private:
     std::function<void()> status_poll_after_sample_hook_;
     std::function<void()> rate_verify_before_start_hook_;
     std::function<void()> move_axis_cap_before_start_hook_;
+    std::function<void()> move_axis_stop_hook_;
     std::function<void(bool)> move_axis_cap_stop_hook_;
     std::function<void()> disconnect_before_close_hook_;
     std::function<void()> duty_before_exit_stop_hook_;
@@ -8239,6 +8258,12 @@ void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std:
 void set_move_axis_cap_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
         sw->set_move_axis_cap_before_start_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_move_axis_stop_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* sw = dynamic_cast<SkyWatcherTelescopeDriver*>(&driver)) {
+        sw->set_move_axis_stop_hook_for_testing(std::move(hook));
     }
 }
 
