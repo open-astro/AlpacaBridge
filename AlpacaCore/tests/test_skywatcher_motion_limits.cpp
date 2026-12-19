@@ -1762,3 +1762,42 @@ TEST_CASE("SkyWatcher limits - a guard cancelled during its position read report
     CHECK(limit_stops == 0);
     CHECK_FALSE(mount.axis_running(2));
 }
+
+// #3371: Park is exempt from the limits from the moment it is accepted, also before its GOTO goes out: the guard of the
+// tracking that still runs then drops its baseline and stops nothing.
+// Falsified by: skywatcher_telescope_driver.cpp run_limit_guard() without `parking_ ||` and `slewing_cached_ ||`, (the
+// guard turns Tracking off below the floor and logs a limit stop during the park).
+TEST_CASE("SkyWatcher limits - a guard poll between Park and its GOTO stops nothing",
+          "[skywatcher][telescope][limits][guard]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg);
+    alpacacore::test::Latch park_body;
+    std::atomic<int> limit_stops{0};
+    const alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn,
+                                            [&](alpacacore::logging::LogLevel, std::string_view line) {
+                                                if (line.find("Minimum altitude limit") != std::string_view::npos)
+                                                    ++limit_stops;
+                                            });
+    const alpacacore::test::MotionWorker guard;
+    auto driver = clocked_driver(mount, clock, floor_deg(kGuardAltitudeDeg - 1.5));
+    const alpacacore::test::ReleaseLatchOnExit release{park_body};
+    sw::set_status_poll_paused_for_testing(*driver, true);  // the guard then reads the position itself
+    sw::set_limit_guard_spawn_for_testing(*driver, guard.spawn());
+    sw::set_slew_spawn_for_testing(*driver, alpacacore::test::spawn_held_by(park_body));
+    step_pumped(clock, mount, [&] { driver->set_tracking(true); });
+    REQUIRE(guard.parked(clock));  // its first sample is inside the floor
+    driver->park();
+    REQUIRE(park_body.wait_entered());
+    mount.jump_axis_degrees(2, kGuardDecAxisDeg + 10.0);  // below the floor
+    for (int poll = 0; poll < 2; ++poll) {
+        REQUIRE(guard.parked(clock));
+        clock.advance(std::chrono::milliseconds(2000));
+        REQUIRE(clock.wait_for_thread_settled(guard.state->id.load(), std::chrono::seconds(5)));
+    }
+    CHECK(limit_stops == 0);
+    CHECK(driver->get_tracking());
+    park_body.release();
+    step_pumped(clock, mount, [&] { driver->set_connected(false); });
+}

@@ -1178,6 +1178,28 @@ TEST_CASE("Celestron Dew Heater scan - a corrupt bus frame cannot hide a valid i
     CHECK(info.firmware == "1.1.1270");
 }
 
+// #3371: the 300 ms of one exchange is over before the first read (a busy host): the probe ends without a read.
+// Falsified by: celestron_dew_heater_scan.cpp probe_exchange() dropping `if (remaining.count() <= 0)` (the probe reads
+// the reply that waits on the port and lists the controller after its deadline).
+TEST_CASE("Celestron Dew Heater scan - a probe past its reply deadline reads nothing and finds no controller",
+          "[celestron][dewheater][autodetect][fake]") {
+    FakeCelestronDewHeater fake;
+    REQUIRE(fake.ok());
+    int clock_reads = 0;
+    celestron::CelestronDewHeaterScanHooks hooks;
+    // The first read of the clock sets the deadline. At the second one the request is answered and the deadline is now.
+    hooks.now = [&] {
+        if (++clock_reads == 2) REQUIRE(alpacacore::test::wait_until([&] { return !fake.requests().empty(); }, kBound));
+        return std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(300) * (clock_reads - 1);
+    };
+    celestron::set_celestron_dew_heater_scan_hooks_for_testing(std::move(hooks));
+    DewScanReset reset;
+    celestron::CelestronDewHeaterInfo info;
+    CHECK_FALSE(celestron::probe_celestron_dew_heater_port(fake.slave_path(), info));
+    CHECK(clock_reads == 2);
+    CHECK(fake.requests().size() == 1);
+}
+
 TEST_CASE("Celestron Dew Heater scan - identity failures release the port",
           "[celestron][dewheater][autodetect][fake]") {
     FakeCelestronDewHeater fake;

@@ -2343,6 +2343,66 @@ TEST_CASE("SynScan hold window - a landing re-GOTO whose send fails leaves Slewi
     driver->set_connected(false);
 }
 
+// #3371: a landing re-GOTO whose send fails after a blocking slew took over leaves that slew's Slewing alone.
+// Falsified by: synscan_telescope_driver.cpp send_goto_in_turn_locked() with `if (true)` for `if (owns())`, (Slewing
+// reads false while the newer GOTO goes out).
+TEST_CASE("SynScan hold window - a landing re-GOTO whose send fails after a newer slew took over keeps Slewing true",
+          "[synscan][telescope][goto-landing][hold-window]") {
+    namespace sc = alpacacore::vendor::synscan;
+    using SynScanSendFault = alpacacore::test::SendFaultGuard<sc::SynScanProtocolWrapper>;
+    alpacacore::test::FakeTaskClock clock;
+    auto st = std::make_shared<LandingOffsetHandset>();
+    st->attach(clock);
+    st->ra_offset_script[0].store(kFarMissCounts);
+    st->ra_scripted.store(true);
+    alpacacore::test::Latch newer_goto;
+    alpacacore::test::FakeMountServer server([&, inner = responder(st)](const std::string& chunk) -> std::string {
+        if (!chunk.empty() && chunk[0] == 'r' && st->goto_count.load() == 1) newer_goto.block();
+        return inner(chunk);
+    });
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    const alpacacore::test::ReleaseLatchOnExit release{newer_goto};
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    use_fast_guide_rate(*driver);
+    sc::set_status_poll_paused_for_testing(*driver, true);
+
+    std::atomic<bool> repeat_reached{false};
+    std::atomic<bool> queued{false};
+    std::atomic<bool> took_over{false};
+    std::atomic<bool> newer_done{false};
+    std::thread newer;
+    SynScanSendFault fault(EHOSTUNREACH, [&](const std::string& command) {
+        if (command.empty() || command[0] != 'r' || st->goto_count.load() != 1 || repeat_reached) return false;
+        // On the older body's thread, inside the send of its repeat: the blocking slew arms its window and queues.
+        sc::set_wire_turn_wait_hook_for_testing(*driver, [&] { queued = true; });
+        repeat_reached = true;
+        newer = std::thread([&] {
+            static_cast<void>(
+                alpacacore::test::worker_code_of([&] { driver->slew_to_coordinates(kTargetRa, kTargetDec); }));
+            newer_done = true;
+        });
+        took_over = alpacacore::test::wait_until([&] { return queued.load(); }, std::chrono::seconds(5));
+        return true;
+    });
+    fault.arm();
+    REQUIRE_NOTHROW(driver->slew_to_coordinates_async(kTargetRa, kTargetDec));
+    clock.drain_until([&] { return repeat_reached.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(60));
+    const bool sent = repeat_reached && newer_goto.wait_entered();  // after the older send failed
+    const bool slewing = sent && driver->get_slewing();
+    newer_goto.release();
+    if (repeat_reached) {
+        clock.drain_until([&] { return newer_done.load(); }, std::chrono::milliseconds(50), std::chrono::seconds(120));
+        newer.join();
+    }
+    sc::set_wire_turn_wait_hook_for_testing(*driver, {});
+    REQUIRE(sent);
+    CHECK(took_over);
+    CHECK(fault.failed() == 1);
+    CHECK(slewing);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan GOTO landing - an async GOTO ending 49 arcmin off is repeated while Slewing stays true (#1105)",
           "[synscan][telescope][goto-landing]") {
     alpacacore::test::FakeTaskClock clock;

@@ -14,6 +14,7 @@
 
 #include <alpacacore/catalog/attached_devices.h>
 
+#include <chrono>
 #include <functional>
 #include <string>
 #include <vector>
@@ -54,10 +55,12 @@ const std::vector<std::string>& celestron_dew_heater_usb_tokens();
 /// The driver calls the whole-scan test hook when set, otherwise it scans @p roots.
 std::vector<std::string> scan_celestron_dew_heater_ports(const catalog::AttachedDeviceRoots& roots = {});
 
-/// Test seams: on_probe sees each port path before its probe opens it; enumerate replaces the driver's scan.
+/// Test seams: on_probe sees each port path before its probe opens it; enumerate replaces the driver's scan; now
+/// replaces the clock of a probe's reply deadline.
 struct CelestronDewHeaterScanHooks {
     std::function<void(const std::string&)> on_probe;
     std::function<std::vector<std::string>()> enumerate;
+    std::function<std::chrono::steady_clock::time_point()> now;
 };
 void set_celestron_dew_heater_scan_hooks_for_testing(CelestronDewHeaterScanHooks hooks);
 
