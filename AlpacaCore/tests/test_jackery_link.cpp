@@ -652,23 +652,17 @@ TEST_CASE("Jackery link - a waiter whose link closes before it attaches opens th
     std::atomic<int> waits{0};
     set_jackery_waiter_hook_for_testing([&] {
         if (waits++ != 0) return;
+        gate.release();
         opener.join();
         opened->detach();
     });
     std::shared_ptr<JackeryLink> waited;
-    std::atomic<bool> started{false};
-    std::thread waiter([&] {
-        started.store(true);
-        waited = rig.acquire();
-    });
-    const bool running = test::wait_until([&] { return started.load(); });
-    std::this_thread::sleep_for(100ms);  // real time: lets the waiter find the link still opening
-    gate.release();
-    waiter.join();
+    const int code = test::worker_code_of([&] { waited = rig.acquire(); });
     set_jackery_waiter_hook_for_testing({});
+    gate.release();
     if (opener.joinable()) opener.join();
     REQUIRE(opening);
-    REQUIRE(running);
+    REQUIRE(code == 0);
     REQUIRE(waits == 1);
     REQUIRE(waited);
     CHECK(waited != opened);

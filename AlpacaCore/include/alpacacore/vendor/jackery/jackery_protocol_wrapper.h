@@ -114,8 +114,8 @@ private:
 /// Drops every registry entry (tests only; call with no link attached).
 void reset_jackery_link_registry_for_testing();
 
-/// Test seam (#3371): runs on the thread of an acquire() that waited for another caller's open, once that open ended
-/// and before it attaches, so a case can close the link in that window. Pass an empty function to clear it.
+/// Test seam (#3371): runs on the thread of an acquire() that found another caller's open under way, before it waits for
+/// that open, so a case can open and close the link in that window. Pass an empty function to clear it.
 void set_jackery_waiter_hook_for_testing(std::function<void()> hook);
 
 }  // namespace alpacacore::vendor::jackery

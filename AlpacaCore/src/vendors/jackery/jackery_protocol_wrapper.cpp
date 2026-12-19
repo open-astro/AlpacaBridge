@@ -536,9 +536,8 @@ std::shared_ptr<JackeryLink> JackeryLink::acquire(const JackeryLinkConfig& confi
         }
         // A waiter: never holds the registry lock, so another unit's Connect, or this unit's Disconnect, is never
         // stuck behind this open.
-        const bool open = link->impl_->wait_open(cancel);
         run_waiter_hook();
-        if (open && link->impl_->attach()) return link;
+        if (link->impl_->wait_open(cancel) && link->impl_->attach()) return link;
         // The opener's client cancelled, or the link closed before this caller attached: try again.
     }
 }
