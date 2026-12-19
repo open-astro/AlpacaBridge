@@ -285,7 +285,7 @@ TEST_CASE("PtyPair - sever closes both ends, forgets the slave path, and is idem
     // let a test reopen a recycled /dev/pts/N.
     CHECK(pty.slave_path().empty());
     if (before >= 0) {
-        // Issue #3355: both numbers stay open on /dev/null until the destructor, so a reader thread
+        // Issue #3355: both numbers stay open until the destructor (the master on /dev/null), so a reader thread
         // still holding one never writes into a reused descriptor. The construct/destroy loop above
         // pins that the destructor releases them.
         CHECK(open_fd_count() == before);
@@ -305,6 +305,23 @@ TEST_CASE("PtyPair - sever closes both ends, forgets the slave path, and is idem
     pty.sever();  // a second sever, and then the destructor, must be no-ops
     CHECK(pty.master_fd() == -1);
     ::close(driver_fd);
+}
+
+// Issue #3802: the kernel gives a freed /dev/pts number to the next pty, in this process or in another one ctest runs
+// beside it. A driver keeps the path it was made with, so after an unplug that path must open no port at all.
+TEST_CASE("PtyPair - a severed pair's old path is not handed to the next pty", "[fakes][pty][unit]") {
+    PtyPair pulled("PtyPair test");
+    const std::string kept = pulled.slave_path();
+    pulled.sever();
+
+    const PtyPair next("PtyPair test");  // takes the lowest free number
+    CHECK(next.slave_path() != kept);
+    errno = 0;
+    const int fd = ::open(kept.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+    const int open_err = errno;
+    if (fd >= 0) ::close(fd);
+    CHECK(fd < 0);
+    CHECK(open_err == ENOENT);
 }
 
 // Issue #3355: a test severs the pty from its own thread while the fake's
