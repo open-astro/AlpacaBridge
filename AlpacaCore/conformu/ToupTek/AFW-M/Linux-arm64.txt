@@ -1,136 +1,136 @@
-05:41:45.542 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
-05:41:45.542                                              
-05:41:45.543 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
-05:41:45.543                                              
-05:41:45.544 Alpaca device:  (localhost:6800 FilterWheel/1)          
-05:41:45.544                                              
-05:41:45.545 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 1
-05:41:45.603 CreateDevice                        INFO     Successfully created driver
-05:41:46.924 CreateDevice                        OK       Found a valid interface version: 3
-05:41:46.924 CreateDevice                        OK       Driver instance created successfully
-05:41:46.924                                              
-05:41:46.924 Connect to device                            
-05:41:47.110 Connected                           OK       Connected to device successfully using Connected = True
-05:41:47.619 Connected                           OK       Disconnected from device successfully using Connected = False
-05:41:47.636 Connect                             OK       Connected to device successfully using Connect()
-05:41:47.636                                              
-05:41:47.640 Common Driver Methods                        
-05:41:47.640 InterfaceVersion                    OK       3
-05:41:47.643 Connected                           OK       True
-05:41:47.656 Description                         OK       ToupTek AFW Filter Wheel Driver
-05:41:47.660 DriverInfo                          OK       AlpacaCore ToupTek AFW Filter Wheel Driver
-05:41:47.664 DriverVersion                       OK       7.0.0~beta2
-05:41:47.667 Name                                OK       ToupTek FILTERWHEEL
-05:41:47.668                                              
-05:41:47.685 SupportedActions                    OK       Driver returned an empty action list
-05:41:47.686 Action                              INFO     Conform cannot test the Action method
-05:41:47.686                                              
-05:41:47.709 DeviceState                         OK       Received 2 operational state properties.
-05:41:47.711 DeviceState                         OK         Position = 3
-05:41:47.712 DeviceState                         OK         TimeStamp = 12/14/2026 5:41:47 AM
-05:41:47.726 DeviceState                         OK       Found all expected operational properties
-05:41:47.726                                              
-05:41:47.726 Pre-run Checks                               
-05:41:49.236 Pre-run Check                       OK       Filter wheel is stationary, ready to start tests
-05:41:49.236                                              
-05:41:49.236 Properties                                   
-05:41:49.289 FocusOffsets Get                    OK       Found 7 filter offset values
-05:41:49.289 FocusOffsets Get                    INFO     Filter 0 Offset: 0
-05:41:49.289 FocusOffsets Get                    INFO     Filter 1 Offset: 0
-05:41:49.289 FocusOffsets Get                    INFO     Filter 2 Offset: 0
-05:41:49.289 FocusOffsets Get                    INFO     Filter 3 Offset: 0
-05:41:49.290 FocusOffsets Get                    INFO     Filter 4 Offset: 0
-05:41:49.290 FocusOffsets Get                    INFO     Filter 5 Offset: 0
-05:41:49.290 FocusOffsets Get                    INFO     Filter 6 Offset: 0
-05:41:49.300 Names Get                           OK       Found 7 filter names
-05:41:49.300 Names Get                           INFO     Filter 0 Name: Filter 1
-05:41:49.300 Names Get                           INFO     Filter 1 Name: Filter 2
-05:41:49.300 Names Get                           INFO     Filter 2 Name: Filter 3
-05:41:49.300 Names Get                           INFO     Filter 3 Name: Filter 4
-05:41:49.300 Names Get                           INFO     Filter 4 Name: Filter 5
-05:41:49.300 Names Get                           INFO     Filter 5 Name: Filter 6
-05:41:49.301 Names Get                           INFO     Filter 6 Name: Filter 7
-05:41:49.301 Names Get                           OK       Number of filter offsets and number of names are the same: 7
-05:41:49.303 Position Get                        OK       Currently at position: 3
-05:41:49.304                                              
-05:41:49.304 Testing ascending sequential movement          
-05:41:52.745 Position Set 0                      OK       Reached position: 0 in: 3.4 seconds
-05:41:54.663 Position Set 1                      OK       Reached position: 1 in: 0.9 seconds
-05:41:56.581 Position Set 2                      OK       Reached position: 2 in: 0.9 seconds
-05:41:59.299 Position Set 3                      OK       Reached position: 3 in: 1.7 seconds
-05:42:01.222 Position Set 4                      OK       Reached position: 4 in: 0.9 seconds
-05:42:03.153 Position Set 5                      OK       Reached position: 5 in: 0.9 seconds
-05:42:04.984 Position Set 6                      OK       Reached position: 6 in: 0.8 seconds
-05:42:05.986                                              
-05:42:05.987 Testing descending sequential movement          
-05:42:06.010 Position Set 6                      OK       Reached position: 6 in: 0.0 seconds
-05:42:13.037 Position Set 5                      OK       Reached position: 5 in: 6.0 seconds
-05:42:20.066 Position Set 4                      OK       Reached position: 4 in: 6.0 seconds
-05:42:27.099 Position Set 3                      OK       Reached position: 3 in: 6.0 seconds
-05:42:33.425 Position Set 2                      OK       Reached position: 2 in: 5.3 seconds
-05:42:36.252 Position Set 1                      OK       Reached position: 1 in: 1.8 seconds
-05:42:42.382 Position Set 0                      OK       Reached position: 0 in: 5.1 seconds
-05:42:43.385                                              
-05:42:43.386 Testing potentially long distance moves          
-05:42:43.401 Position Set 0                      OK       Reached position: 0 in: 0.0 seconds
-05:42:49.628 Position Set 6                      OK       Reached position: 6 in: 5.2 seconds
-05:42:55.759 Position Set 5                      OK       Reached position: 5 in: 5.1 seconds
-05:42:58.486 Position Set 0                      OK       Reached position: 0 in: 1.7 seconds
-05:43:02.117 Position Set 3                      OK       Reached position: 3 in: 2.6 seconds
-05:43:06.646 Position Set 0                      OK       Reached position: 0 in: 3.5 seconds
-05:43:07.648                                              
-05:43:07.650 Testing error conditions                     
-05:43:07.700 Position Set                        OK       Correctly rejected bad position: -1
-05:43:07.703 Position Set                        OK       Correctly rejected bad position: 7
-05:43:07.703                                              
-05:43:07.703 Directionality assessment                    
-05:43:07.703 Directionality                      INFO     The filter wheel is uni-directional.
-05:43:07.703                                              
-05:43:07.703 Disconnect from device                       
-05:43:07.719 Disconnect                          OK       Disconnected from device successfully using Disconnect()
-05:43:07.720                                              
-05:43:07.720 Conformance test has finished                
-05:43:07.720                                              
-05:43:07.720 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
-05:43:07.720                                     
-05:43:07.720 Timing Summary                               See Help for further information.
-05:43:07.720 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
-05:43:07.720 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
-05:43:07.720 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
-05:43:07.720 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
-05:43:07.720                                              
-05:43:07.721 Connect                                      At 05:41:47.625 Connect                  0.004 seconds. ✓ (STANDARD)
-05:43:07.721 InterfaceVersion                             At 05:41:47.640 InterfaceVersion         0.000 seconds. ✓ (FAST)
-05:43:07.721 Connected                                    At 05:41:47.643 Connected                0.003 seconds. ✓ (FAST)
-05:43:07.721 Description                                  At 05:41:47.656 Description              0.010 seconds. ✓ (FAST)
-05:43:07.721 DriverInfo                                   At 05:41:47.660 DriverInfo               0.004 seconds. ✓ (FAST)
-05:43:07.721 DriverVersion                                At 05:41:47.664 DriverVersion            0.003 seconds. ✓ (FAST)
-05:43:07.721 Name                                         At 05:41:47.667 Name                     0.002 seconds. ✓ (FAST)
-05:43:07.721 SupportedActions                             At 05:41:47.685 SupportedActions         0.017 seconds. ✓ (FAST)
-05:43:07.721 DeviceState                                  At 05:41:47.709 DeviceState              0.023 seconds. ✓ (FAST)
-05:43:07.721 FocusOffsets                                 At 05:41:49.289 FocusOffsets             0.052 seconds. ✓ (FAST)
-05:43:07.721 Names                                        At 05:41:49.299 Names                    0.010 seconds. ✓ (FAST)
-05:43:07.721 Position                                     At 05:41:49.303 Position                 0.002 seconds. ✓ (FAST)
-05:43:07.721 Move to position 0                           At 05:41:49.330 Move to position 0       0.026 seconds. ✓ (STANDARD)
-05:43:07.722 Move to position 1                           At 05:41:53.751 Move to position 1       0.003 seconds. ✓ (STANDARD)
-05:43:07.722 Move to position 2                           At 05:41:55.668 Move to position 2       0.004 seconds. ✓ (STANDARD)
-05:43:07.722 Move to position 3                           At 05:41:57.588 Move to position 3       0.005 seconds. ✓ (STANDARD)
-05:43:07.722 Move to position 4                           At 05:42:00.305 Move to position 4       0.005 seconds. ✓ (STANDARD)
-05:43:07.722 Move to position 5                           At 05:42:02.231 Move to position 5       0.008 seconds. ✓ (STANDARD)
-05:43:07.722 Move to position 6                           At 05:42:04.163 Move to position 6       0.009 seconds. ✓ (STANDARD)
-05:43:07.725 Move to position 6                           At 05:42:05.992 Move to position 6       0.005 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 5                           At 05:42:07.018 Move to position 5       0.006 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 4                           At 05:42:14.045 Move to position 4       0.006 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 3                           At 05:42:21.080 Move to position 3       0.013 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 2                           At 05:42:28.105 Move to position 2       0.005 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 1                           At 05:42:34.432 Move to position 1       0.005 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 0                           At 05:42:37.261 Move to position 0       0.008 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 0                           At 05:42:43.391 Move to position 0       0.005 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 6                           At 05:42:44.408 Move to position 6       0.006 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 5                           At 05:42:50.642 Move to position 5       0.012 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 0                           At 05:42:56.768 Move to position 0       0.007 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 3                           At 05:42:59.492 Move to position 3       0.005 seconds. ✓ (STANDARD)
-05:43:07.726 Move to position 0                           At 05:43:03.125 Move to position 0       0.007 seconds. ✓ (STANDARD)
-05:43:07.726 Disconnect                                   At 05:43:07.715 Disconnect               0.002 seconds. ✓ (STANDARD)
-05:43:07.726                                              
-05:43:07.726 Congratulations, all members returned within their target response times!!          
+18:46:30.348 ASCOM Universal Device Conformance Checker Version 4.6.0.56430, Build time: Mon 26 October 2026 14:09:42          
+18:46:30.348                                              
+18:46:30.349 Operating system is Debian GNU/Linux 13 (trixie), Processor is ARM 64bit, Application is 64bit.          
+18:46:30.349                                              
+18:46:30.350 Alpaca device:  (localhost:6800 FilterWheel/0)          
+18:46:30.350                                              
+18:46:30.351 CreateDevice                        INFO     Creating Alpaca device: IP address: localhost, IP Port: 6800, Alpaca device number: 0
+18:46:30.415 CreateDevice                        INFO     Successfully created driver
+18:46:31.715 CreateDevice                        OK       Found a valid interface version: 3
+18:46:31.715 CreateDevice                        OK       Driver instance created successfully
+18:46:31.715                                              
+18:46:31.715 Connect to device                            
+18:46:31.917 Connected                           OK       Connected to device successfully using Connected = True
+18:46:32.425 Connected                           OK       Disconnected from device successfully using Connected = False
+18:46:32.437 Connect                             OK       Connected to device successfully using Connect()
+18:46:32.438                                              
+18:46:32.441 Common Driver Methods                        
+18:46:32.441 InterfaceVersion                    OK       3
+18:46:32.444 Connected                           OK       True
+18:46:32.456 Description                         OK       ToupTek AFW Filter Wheel Driver
+18:46:32.460 DriverInfo                          OK       AlpacaCore ToupTek AFW Filter Wheel Driver
+18:46:32.463 DriverVersion                       OK       7.0.0~beta3
+18:46:32.466 Name                                OK       ToupTek FILTERWHEEL
+18:46:32.466                                              
+18:46:32.479 SupportedActions                    OK       Driver returned an empty action list
+18:46:32.479 Action                              INFO     Conform cannot test the Action method
+18:46:32.480                                              
+18:46:32.500 DeviceState                         OK       Received 2 operational state properties.
+18:46:32.501 DeviceState                         OK         Position = 6
+18:46:32.501 DeviceState                         OK         TimeStamp = 12/19/2026 6:46:32 PM
+18:46:32.514 DeviceState                         OK       Found all expected operational properties
+18:46:32.514                                              
+18:46:32.514 Pre-run Checks                               
+18:46:34.024 Pre-run Check                       OK       Filter wheel is stationary, ready to start tests
+18:46:34.024                                              
+18:46:34.024 Properties                                   
+18:46:34.082 FocusOffsets Get                    OK       Found 7 filter offset values
+18:46:34.082 FocusOffsets Get                    INFO     Filter 0 Offset: 0
+18:46:34.082 FocusOffsets Get                    INFO     Filter 1 Offset: 0
+18:46:34.082 FocusOffsets Get                    INFO     Filter 2 Offset: 0
+18:46:34.082 FocusOffsets Get                    INFO     Filter 3 Offset: 0
+18:46:34.082 FocusOffsets Get                    INFO     Filter 4 Offset: 0
+18:46:34.082 FocusOffsets Get                    INFO     Filter 5 Offset: 0
+18:46:34.083 FocusOffsets Get                    INFO     Filter 6 Offset: 0
+18:46:34.093 Names Get                           OK       Found 7 filter names
+18:46:34.093 Names Get                           INFO     Filter 0 Name: Filter 1
+18:46:34.094 Names Get                           INFO     Filter 1 Name: Filter 2
+18:46:34.094 Names Get                           INFO     Filter 2 Name: Filter 3
+18:46:34.094 Names Get                           INFO     Filter 3 Name: Filter 4
+18:46:34.094 Names Get                           INFO     Filter 4 Name: Filter 5
+18:46:34.094 Names Get                           INFO     Filter 5 Name: Filter 6
+18:46:34.094 Names Get                           INFO     Filter 6 Name: Filter 7
+18:46:34.094 Names Get                           OK       Number of filter offsets and number of names are the same: 7
+18:46:34.124 Position Get                        OK       Currently at position: 6
+18:46:34.125                                              
+18:46:34.125 Testing ascending sequential movement          
+18:46:37.144 Position Set 0                      OK       Reached position: 0 in: 3.0 seconds
+18:46:41.160 Position Set 1                      OK       Reached position: 1 in: 3.0 seconds
+18:46:45.089 Position Set 2                      OK       Reached position: 2 in: 2.9 seconds
+18:46:49.018 Position Set 3                      OK       Reached position: 3 in: 2.9 seconds
+18:46:52.950 Position Set 4                      OK       Reached position: 4 in: 2.9 seconds
+18:46:56.982 Position Set 5                      OK       Reached position: 5 in: 3.0 seconds
+18:47:01.014 Position Set 6                      OK       Reached position: 6 in: 3.0 seconds
+18:47:02.015                                              
+18:47:02.015 Testing descending sequential movement          
+18:47:04.079 Position Set 6                      OK       Reached position: 6 in: 2.1 seconds
+18:47:12.206 Position Set 5                      OK       Reached position: 5 in: 7.1 seconds
+18:47:20.332 Position Set 4                      OK       Reached position: 4 in: 7.1 seconds
+18:47:28.550 Position Set 3                      OK       Reached position: 3 in: 7.2 seconds
+18:47:36.689 Position Set 2                      OK       Reached position: 2 in: 7.1 seconds
+18:47:44.817 Position Set 1                      OK       Reached position: 1 in: 7.1 seconds
+18:47:53.045 Position Set 0                      OK       Reached position: 0 in: 7.2 seconds
+18:47:54.048                                              
+18:47:54.048 Testing potentially long distance moves          
+18:47:56.077 Position Set 0                      OK       Reached position: 0 in: 2.0 seconds
+18:48:04.212 Position Set 6                      OK       Reached position: 6 in: 7.1 seconds
+18:48:12.340 Position Set 5                      OK       Reached position: 5 in: 7.1 seconds
+18:48:17.168 Position Set 0                      OK       Reached position: 0 in: 3.8 seconds
+18:48:22.795 Position Set 3                      OK       Reached position: 3 in: 4.6 seconds
+18:48:29.231 Position Set 0                      OK       Reached position: 0 in: 5.4 seconds
+18:48:30.232                                              
+18:48:30.232 Testing error conditions                     
+18:48:30.285 Position Set                        OK       Correctly rejected bad position: -1
+18:48:30.288 Position Set                        OK       Correctly rejected bad position: 7
+18:48:30.288                                              
+18:48:30.288 Directionality assessment                    
+18:48:30.288 Directionality                      INFO     The filter wheel is uni-directional.
+18:48:30.288                                              
+18:48:30.289 Disconnect from device                       
+18:48:30.304 Disconnect                          OK       Disconnected from device successfully using Disconnect()
+18:48:30.304                                              
+18:48:30.304 Conformance test has finished                
+18:48:30.304                                              
+18:48:30.304 Congratulations, no errors, warnings or issues found: your driver passes ASCOM validation!!          
+18:48:30.304                                     
+18:48:30.304 Timing Summary                               See Help for further information.
+18:48:30.304 Timing Summary                               FAST target response time: 0.1 seconds, (configuration and state reporting members).
+18:48:30.304 Timing Summary                               STANDARD target response time: 1.0 second, (property write and asynchronous initiators).
+18:48:30.305 Timing Summary                               EXTENDED target response time: 600.0 seconds, (synchronous methods, ImageArray and ImageArrayVariant).
+18:48:30.305 Timing Summary                               Conform is configured to report both good and bad timing outcomes.
+18:48:30.305                                              
+18:48:30.305 Connect                                      At 18:46:32.429 Connect                  0.003 seconds. ✓ (STANDARD)
+18:48:30.305 InterfaceVersion                             At 18:46:32.441 InterfaceVersion         0.000 seconds. ✓ (FAST)
+18:48:30.305 Connected                                    At 18:46:32.444 Connected                0.002 seconds. ✓ (FAST)
+18:48:30.305 Description                                  At 18:46:32.456 Description              0.010 seconds. ✓ (FAST)
+18:48:30.305 DriverInfo                                   At 18:46:32.459 DriverInfo               0.003 seconds. ✓ (FAST)
+18:48:30.305 DriverVersion                                At 18:46:32.463 DriverVersion            0.003 seconds. ✓ (FAST)
+18:48:30.305 Name                                         At 18:46:32.466 Name                     0.003 seconds. ✓ (FAST)
+18:48:30.305 SupportedActions                             At 18:46:32.479 SupportedActions         0.012 seconds. ✓ (FAST)
+18:48:30.305 DeviceState                                  At 18:46:32.499 DeviceState              0.020 seconds. ✓ (FAST)
+18:48:30.305 FocusOffsets                                 At 18:46:34.081 FocusOffsets             0.057 seconds. ✓ (FAST)
+18:48:30.305 Names                                        At 18:46:34.093 Names                    0.010 seconds. ✓ (FAST)
+18:48:30.305 Position                                     At 18:46:34.124 Position                 0.030 seconds. ✓ (FAST)
+18:48:30.305 Move to position 0                           At 18:46:34.131 Move to position 0       0.006 seconds. ✓ (STANDARD)
+18:48:30.305 Move to position 1                           At 18:46:38.149 Move to position 1       0.004 seconds. ✓ (STANDARD)
+18:48:30.305 Move to position 2                           At 18:46:42.170 Move to position 2       0.009 seconds. ✓ (STANDARD)
+18:48:30.305 Move to position 3                           At 18:46:46.100 Move to position 3       0.010 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 4                           At 18:46:50.030 Move to position 4       0.011 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 5                           At 18:46:53.961 Move to position 5       0.010 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 6                           At 18:46:57.996 Move to position 6       0.013 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 6                           At 18:47:02.058 Move to position 6       0.042 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 5                           At 18:47:05.089 Move to position 5       0.009 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 4                           At 18:47:13.213 Move to position 4       0.006 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 3                           At 18:47:21.338 Move to position 3       0.006 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 2                           At 18:47:29.569 Move to position 2       0.018 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 1                           At 18:47:37.700 Move to position 1       0.010 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 0                           At 18:47:45.829 Move to position 0       0.011 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 0                           At 18:47:54.054 Move to position 0       0.006 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 6                           At 18:47:57.095 Move to position 6       0.017 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 5                           At 18:48:05.222 Move to position 5       0.009 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 0                           At 18:48:13.351 Move to position 0       0.011 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 3                           At 18:48:18.178 Move to position 3       0.009 seconds. ✓ (STANDARD)
+18:48:30.306 Move to position 0                           At 18:48:23.811 Move to position 0       0.015 seconds. ✓ (STANDARD)
+18:48:30.306 Disconnect                                   At 18:48:30.299 Disconnect               0.002 seconds. ✓ (STANDARD)
+18:48:30.306                                              
+18:48:30.306 Congratulations, all members returned within their target response times!!          

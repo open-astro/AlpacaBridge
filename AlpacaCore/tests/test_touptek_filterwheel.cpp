@@ -168,6 +168,8 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - homing poll sleeps on the task cloc
         clock.advance(1ms);
         REQUIRE(clock.wait_for_woken_settled(5s));
     }
+    // No open settle in the connect (#3420): it returns once the home reads settled.
+    for (int step = 0; step < 100 && connect.wait_for(1ms) != std::future_status::ready; ++step) clock.advance(100ms);
     REQUIRE(connect.wait_for(5s) == std::future_status::ready);
     connect.get();
     CHECK(driver->get_connected());
@@ -183,6 +185,8 @@ namespace {
 
 using namespace std::chrono_literals;
 constexpr auto kPastTtl = 150ms;
+// The driver's settle after a move first reads its slot (#3420): Position reads -1 until it has passed.
+constexpr auto kMoveSettle = 2s;
 constexpr const char* kPositionCall = "get_filter_wheel_position";
 
 struct ConnectedAfw {
@@ -200,11 +204,13 @@ struct ConnectedAfw {
         driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", fake, clock);
         connect();
     }
-    // Connect, stepping the homing polls (100 ms each) on the fake clock until the connect returns.
-    void connect() {
+    // Connect, stepping the homing polls (100 ms each) on the fake clock until the connect returns, then step past
+    // the open settle (#3420) unless @p in_open_settle, so a move is sent at once.
+    void connect(bool in_open_settle = false) {
         auto done = std::async(std::launch::async, [this] { driver->set_connected(true); });
         while (done.wait_for(1ms) != std::future_status::ready) clock.advance(100ms);
         done.get();
+        if (!in_open_settle) clock.advance(6s);
         base = fake.call_count(kPositionCall);
     }
     ~ConnectedAfw() {
@@ -224,6 +230,8 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - two Position reads inside the TTL c
           "[touptek][filterwheel][unit][position-cache]") {
     ConnectedAfw wheel;
     wheel.driver->set_position(3);
+    CHECK(wheel.driver->get_position() == -1);  // landed: the settle starts
+    wheel.clock.advance(kMoveSettle);
     wheel.base = wheel.fake.call_count(kPositionCall);
 
     CHECK(wheel.driver->get_position() == 3);
@@ -258,8 +266,10 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a Position read after set_position 
     CHECK(wheel.driver->get_position() == 0);
 
     wheel.driver->set_position(4);
-    CHECK(wheel.driver->get_position() == 4);
+    CHECK(wheel.driver->get_position() == -1);  // the SDK's 4, held as moving for the settle: not the cached 0
     CHECK(wheel.reads() == 2);
+    wheel.clock.advance(kMoveSettle);
+    CHECK(wheel.driver->get_position() == 4);
 }
 
 // The connect homes the wheel for about 300 ms, longer than the TTL, so a stale frame cannot outlive a
@@ -515,8 +525,31 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - Position reads -1 while moving and 
 
     CHECK(wheel.driver->get_position() == -1);
     CHECK(wheel.driver->get_position() == -1);
-    CHECK(wheel.driver->get_position() == 4);  // no sleep: a moving frame is never held
+    CHECK(wheel.driver->get_position() == -1);  // no sleep: the slot read is seen at once and starts the settle
     CHECK(wheel.reads() == 3);
+    wheel.clock.advance(kMoveSettle);
+    CHECK(wheel.driver->get_position() == 4);
+}
+
+// Falsified by: touptek_filterwheel_driver.cpp judge_move_locked() ending a move at its first slot read (Position
+// reads the slot at once), or timing the settle from set_position() rather than the slot read (Position reads 4
+// 1 s after the slot read), or ending the settle on a -1 read.
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a landed move reads -1 until the wheel has centred",
+          "[touptek][filterwheel][unit][move-settle]") {
+    // The rig AFW-M reports the slot before its back-and-forth centring ends, and a move sent then loses its
+    // position (#3420, 2026-12-18): Position holds -1 (moving) for kMoveSettle from the first slot read.
+    ConnectedAfw wheel;
+    wheel.driver->set_position(4);
+    wheel.fake.wheel_position_script = {-1, -1, 4};
+    CHECK(wheel.driver->get_position() == -1);
+    wheel.clock.advance(1s);
+    CHECK(wheel.driver->get_position() == -1);
+    CHECK(wheel.driver->get_position() == -1);  // the slot read: the settle starts here, not at the move
+    wheel.clock.advance(kMoveSettle - 1ms);
+    CHECK(wheel.driver->get_position() == -1);
+    wheel.clock.advance(1ms);
+    CHECK(wheel.driver->get_position() == 4);
+    CHECK(wheel.driver->get_position() == 4);  // the move is over: no settle again
 }
 
 // --- A move that never lands (#3420) ---
@@ -538,6 +571,47 @@ constexpr const char* kStuckMoveText =
     "Filter wheel move to position 3 did not finish within 15 s; disconnect and connect the wheel, then move it again";
 
 }  // namespace
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a move inside the open settle is held until it ends",
+          "[touptek][filterwheel][unit][stuck-move]") {
+    // The rig AFW-M dropped a move sent within seconds of Toupcam_Open although it read slot 0 and its home read
+    // settled at once (#3420). Connect must stay under ConformU's 5 s, so the driver holds the move instead.
+    ConnectedAfw wheel;
+    wheel.fake.wheel_clock = [&] { return wheel.clock.now(); };
+    wheel.fake.wheel_busy_after_open = 5900ms;
+    wheel.fake.wheel_slot_count = 7;  // the AFW-M; each reconnect below publishes it
+    for (int target : {4, 5, 3, 6}) {
+        wheel.driver->set_connected(false);
+        const auto before = wheel.clock.now();
+        wheel.connect(true);
+        CHECK(wheel.clock.now() - before < 1s);
+        const int sends = wheel.fake.call_count("set_filter_wheel_position");
+        CHECK(wheel.driver->get_position() >= 0);  // no move held: the wheel's slot
+        wheel.driver->set_position(target);
+        CHECK(wheel.fake.call_count("set_filter_wheel_position") == sends);
+        wheel.clock.advance(kPastTtl);
+        CHECK(wheel.driver->get_position() == -1);  // held
+        wheel.clock.advance(6s);
+        CHECK(wheel.driver->get_position() == -1);  // the refill sends it
+        CHECK(wheel.fake.call_count("set_filter_wheel_position") == sends + 1);
+        wheel.clock.advance(kPastTtl);
+        CHECK(wheel.driver->get_position() == -1);  // landed: the move settle
+        wheel.clock.advance(kMoveSettle);
+        CHECK(wheel.driver->get_position() == target);
+    }
+}
+
+TEST_CASE("ToupTek AFW Filter Wheel Driver - a held move the SDK refuses fails Position",
+          "[touptek][filterwheel][unit][stuck-move]") {
+    ConnectedAfw wheel;
+    wheel.driver->set_connected(false);
+    wheel.connect(true);
+    wheel.driver->set_position(3);
+    wheel.fake.throw_from.insert("set_filter_wheel_position");
+    wheel.clock.advance(7s);
+    CHECK(position_failure(*wheel.driver).rfind("Filter wheel move to position 3 failed", 0) == 0);
+    CHECK(wheel.driver->get_connected());
+}
 
 TEST_CASE("ToupTek AFW Filter Wheel Driver - a move that never lands fails Position at its deadline",
           "[touptek][filterwheel][unit][stuck-move]") {
@@ -567,6 +641,8 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - the next accepted move clears a fai
 
     SECTION("another slot lands") {
         wheel.driver->set_position(2);
+        CHECK(wheel.driver->get_position() == -1);  // landed: the move settle
+        wheel.clock.advance(kMoveSettle);
         CHECK(wheel.driver->get_position() == 2);
     }
     SECTION("the same slot is a no-op in the SDK and fails again at its own deadline") {
@@ -614,6 +690,8 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a landed move ends its deadline",
           "[touptek][filterwheel][unit][stuck-move]") {
     ConnectedAfw wheel;
     wheel.driver->set_position(4);
+    CHECK(wheel.driver->get_position() == -1);  // landed: the move settle
+    wheel.clock.advance(kMoveSettle);
     CHECK(wheel.driver->get_position() == 4);
     wheel.clock.advance(20s);
     wheel.fake.wheel_position_script = {-1, 4};  // turned by hand, or by its own button: no move of ours
@@ -751,7 +829,9 @@ alpacacore::test::FakeToupTekSDK::ToupFilterWheelInfo fake_wheel() {
 int connect_stepping(alpacacore::FilterWheelDriver& driver, alpacacore::test::FakeTaskClock& clock) {
     auto done = std::async(std::launch::async, [&] { return worker_code_of([&] { driver.set_connected(true); }); });
     while (done.wait_for(1ms) != std::future_status::ready) clock.advance(100ms);
-    return done.get();
+    const int code = done.get();
+    clock.advance(6s);  // past the open settle (#3420), so a move is sent at once
+    return code;
 }
 
 }  // namespace

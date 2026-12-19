@@ -322,7 +322,7 @@ TEST_CASE("ToupTek camera + thermal switch - one physical open, last holder clos
     CHECK(fake.underflow_closes == 0);
 }
 
-TEST_CASE("ToupTek AFW - connect homes the wheel and waits out a deceleration bounce (r18 #4)",
+TEST_CASE("ToupTek AFW - connect waits out the wheel's own home and a deceleration bounce (r18 #4)",
           "[touptek][filterwheel][unit][fakesdk]") {
     FakeToupTekSDK fake;
     FakeToupTekSDK::ToupFilterWheelInfo wheel;
@@ -340,7 +340,7 @@ TEST_CASE("ToupTek AFW - connect homes the wheel and waits out a deceleration bo
     CHECK(driver->get_connected() == true);
     // Homed: position readable, wheel reports the settled slot.
     CHECK(driver->get_position() == 0);
-    CHECK(fake.calls["reset_filter_wheel"] == 1);
+    CHECK(fake.calls["reset_filter_wheel"] == 0);  // no home at connect: it jingles in place on the AFW-M (#3420)
 
     driver->set_connected(false);
     CHECK(fake.ref_count("fake-afw-0") == 0);

@@ -55,8 +55,12 @@ namespace alpacacore::test {
  *   settle at once by default): the AAF and AFW report a move in progress for a
  *   number of reads after it starts. The ConformU factories set them (#2697).
  * - An AFW move the wheel drops (`wheel_dropped_moves`, #3420): the SDK takes it
- *   and the position reads -1 until a move to another slot or a home. A second
+ *   and the position reads -1 until a move to another slot, a home or an open
+ *   (the wheel homes itself after an open). A second
  *   move to the same slot sends nothing and succeeds, as the SDK's S_FALSE does.
+ * - An AFW still busy after its open (`wheel_busy_after_open` read on `wheel_clock`,
+ *   #3420): a move sent within that time of the open is dropped the same way. The
+ *   rig AFW-M dropped every move sent 0-1.5 s after the open and some sent at 3 s.
  *
  * KNOWN PARITY GAPS: a move lasts a count of reads, not a time, and the AAF
  * position does not sweep: it reads the start position until the move ends,
@@ -200,6 +204,9 @@ public:
     int wheel_moving_reads = 0;
     // The next this many moves are accepted and never land (#3420): the position reads -1 from then on.
     int wheel_dropped_moves = 0;
+    // With wheel_clock set, a move sent less than this long after the wheel's open is dropped as above (#3420).
+    std::chrono::milliseconds wheel_busy_after_open{0};
+    std::function<std::chrono::steady_clock::time_point()> wheel_clock;
     // After an AAF SETPOSITION, this many ISMOVING reads answer 1 and GETPOSITION answers the start position; the next
     // ISMOVING read lands the focuser on the target. A HALT ends the move at the start position. 0 lands at once.
     int aaf_moving_reads = 0;
@@ -726,6 +733,11 @@ public:
     }
     HToupcam open_filter_wheel_by_id(const std::string& id) override {
         hit("open_filter_wheel_by_id");
+        if (wheel_clock) wheel_opened_at_ = wheel_clock();
+        if (wheel_dropped_target_) {  // the wheel homes itself after an open, which recovers a dropped move
+            wheel_dropped_target_.reset();
+            wheel_position_ = 0;
+        }
         return open_shared(id);
     }
     void close_filter_wheel(HToupcam handle) override {
@@ -778,8 +790,9 @@ public:
         if (wheel_dropped_target_ == position) return;  // S_FALSE: the SDK's target already, nothing is sent
         wheel_dropped_target_.reset();
         wheel_position_script.clear();
-        if (wheel_dropped_moves > 0) {
-            --wheel_dropped_moves;
+        const bool busy = wheel_clock && wheel_clock() - wheel_opened_at_ < wheel_busy_after_open;
+        if (busy || wheel_dropped_moves > 0) {
+            if (!busy) --wheel_dropped_moves;
             wheel_dropped_target_ = position;
             wheel_target_.reset();
             wheel_moving_left_ = 0;
@@ -796,6 +809,7 @@ public:
     }
 
 private:
+    std::chrono::steady_clock::time_point wheel_opened_at_{};
     // Sync primitives live behind a unique_ptr so the fake stays movable
     // (tests build it in a helper and return it by value).
     struct Sync {

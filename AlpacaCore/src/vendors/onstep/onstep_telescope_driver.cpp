@@ -1426,7 +1426,13 @@ public:
         // OnStepX starts tracking with :Te#, which keeps the selected rate; :ST would set it back to sidereal.
         // The reply, then :GE# for its code, with no sibling device's exchange between them (#2223).
         const auto sequence = wire().hold_sequence();
-        if (!wire().set_tracking_checked(tracking, onstepx_)) {
+        const bool took = wire().set_tracking_checked(tracking, onstepx_);
+        // Whether the write changes the tracking decides what becomes of a GOTO's landing check below. It is read here,
+        // after the exchange and before refusal_code_locked() can re-read :GU#: the exchange drops mutex_, and a poll
+        // whose :GU# ran before this call took the operation lock publishes its frame meanwhile (decision 0016
+        // rule 6). With the operation lock held, the frame now holds the newest sample from before the write.
+        const bool changes = frame_status_locked().is_tracking != tracking;
+        if (!took) {
             // With no :GE# code, refusal_code_locked() has just re-read :GU#: a
             // mount that now tracks as asked took it (#1379 review).
             if (const auto code = refusal_code_locked("Tracking");
@@ -1440,12 +1446,15 @@ public:
         // override it when the slew ends (#1230), nor the stop an untracked one owes.
         tracking_before_slew_ = false;
         untrack_after_slew_ = false;
-        // A GOTO running now holds its target's hour angle while untracked and its RA while tracked, so after this
-        // write its end lies between the two: its landing is not judged, and its GOTO bound still runs.
+        // A GOTO running now holds its target's hour angle while untracked and its RA while tracked. A write that
+        // changes the tracking leaves its end between the two, so its landing is not judged (its GOTO bound still
+        // runs). A write that changes nothing leaves what the GOTO holds as it was: its landing is still judged.
         // Clearing goto_seen_slewing_ too: judge_landing_locked() returns early without a target, so it would stay
         // set after the mount stops; goto_running_ still covers a GOTO that runs.
-        goto_target_.reset();
-        goto_seen_slewing_ = false;
+        if (changes) {
+            goto_target_.reset();
+            goto_seen_slewing_ = false;
+        }
     }
 
     double get_focal_length() const override {
@@ -2137,15 +2146,26 @@ public:
         // parked" (11) is ASCOM's no-op, not a refusal.
         // The reply, then :GE# for its code, with no sibling device's exchange between them (#2223).
         const auto sequence = wire().hold_sequence();
-        if (!wire().unpark()) {
+        // OnStepX's :hR# restores the park with tracking on (Park.cpp Park::restore(true) -> mount.tracking(true)),
+        // so an unpark the mount took is written through as tracking too: a `1` reply, or a `0` whose :GE# code is
+        // none (00 or 25), which is taken as accepted. Code 11 (nothing was unparked), a `0` with no :GE# code whose
+        // :GU# re-read shows the mount unparked (that frame holds the tracking), and OnStep 4.x write only the park:
+        // the next poll reads the tracking.
+        bool took = wire().unpark();
+        if (!took) {
             // 11 (not parked) is ASCOM's no-op; with no :GE# code, the :GU# that
             // refusal_code_locked() has just re-read decides (#1379 review).
-            if (const auto code = refusal_code_locked("Unpark");
-                code && *code != kCeNotParked && !(*code < 0 && !frame_status_locked().is_parked)) {
+            const auto code = refusal_code_locked("Unpark");
+            took = !code;
+            if (code && *code != kCeNotParked && !(*code < 0 && !frame_status_locked().is_parked)) {
                 throw mount_refused("Unpark", *code);
             }
         }
-        write_status_locked([](MountStatus& status) { status.is_parked = false; });  // decision 0010 write-through
+        const bool tracking_on = took && onstepx_;
+        write_status_locked([tracking_on](MountStatus& status) {  // decision 0010 write-through
+            status.is_parked = false;
+            if (tracking_on) status.is_tracking = true;
+        });
     }
 
     bool get_can_move_axis(int axis) const override {
@@ -5024,8 +5044,8 @@ private:
     // watched_goto_landed_locked() does; otherwise a slew longer than about 40 s reads as a far miss. A frame that
     // shows tracking keeps the RA: OnStepX turns tracking on for the first GOTO after a boot or a home reset
     // (Goto.cpp, firstGoto), and that GOTO lands on its RA; the driver stops that tracking afterwards
-    // (finish_slew_tracking_locked()), so this frame is judged first. A Tracking write during the GOTO leaves it
-    // unjudged (set_tracking()).
+    // (finish_slew_tracking_locked()), so this frame is judged first. A Tracking write that changes the tracking
+    // during the GOTO leaves it unjudged; one that changes nothing keeps the check (set_tracking()).
     // TODO(#2406): check on a rig that :GU# shows no GOTO only once both axes have stopped.
     void judge_landing_locked(const PolledFrame& frame) const {
         if (!goto_target_ || !goto_seen_slewing_ || frame.status.is_slewing || !frame.equatorial_known) {
