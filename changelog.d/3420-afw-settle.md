@@ -1,0 +1,3 @@
+### Fixed
+
+- **ToupTek AFW filter wheel: moves no longer hang or stop off centre**, issue #3420. Connect no longer sends the home command, which on the AFW-M jingles in place instead of turning (ToupTek's own ASCOM driver never sends it at connect either); the wheel homes itself at power-up. Connect stays in Connecting until 6 s after the wheel is opened, because a move sent sooner is dropped. After each move, Position reads -1 (moving) for 2 s more while the wheel centres itself, because a move sent during the centring lands off centre and then hangs. The 6.0 workaround "connect once per session" is no longer needed.
