@@ -3642,8 +3642,8 @@ struct HeldTick {
 // A tick that sampled before a write that sets the offsets to zero, and publishes after it, must not end the hold
 // of the position the old offsets reached: the getters would jump back to the older frame (20 arcsec at 40 arcsec/s
 // and 500 ms). Only a frame measured after the write ends it.
-// Falsified by: adopt_offset_model_frame_locked() dropping the model on a zero offset before the
-// offset_model_floor_ check.
+// Falsified by: adopt_offset_model_frame_locked() dropping the model on a zero offset before its
+// offset_model_.predates(frame.position_at) check.
 TEST_CASE("OnStep rate offsets - a tick sampled before a write that zeroes the offsets does not move the position",
           "[onstep][telescope][rates][offset-model]") {
     Rig rig;

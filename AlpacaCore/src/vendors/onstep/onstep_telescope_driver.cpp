@@ -2371,7 +2371,9 @@ public:
             manual_axis_resend_due_[axis] = clock_.now() + kMoveAxisResendInterval;
             status_read_since_move_ = false;  // a :GU# from before the move must not end it (#1378)
             drop_poll_in_flight_locked();     // nor a poll tick that sampled before it
-            drop_offset_model_locked();       // #2241: a frame measured after the move anchors it again
+            // A backup: the MoveAxis stop's drop and the manual_axis_slewing_ refusal cover the same ground, so no
+            // test fails without this one.
+            drop_offset_model_locked();  // #2241: a frame measured after the move anchors it again
         }
 
         manual_axis_slewing_[axis] = moving;
