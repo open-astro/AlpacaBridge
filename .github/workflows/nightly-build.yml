@@ -203,6 +203,10 @@ jobs:
           ccache --zero-stats
           ./run_all_tests.sh
 
+      - name: Drop the compiler cache entries this build did not use
+        # See the build-test job in ci.yml (issue #3827).
+        run: ccache --evict-older-than 7200s
+
       - name: Compiler cache statistics
         if: always()
         run: ccache --show-stats
@@ -329,6 +333,10 @@ jobs:
         run: |
           ccache --zero-stats
           ./run_all_tests.sh
+
+      - name: Drop the compiler cache entries this build did not use
+        # See the build-test job in ci.yml (issue #3827).
+        run: ccache --evict-older-than 7200s
 
       - name: Compiler cache statistics
         if: always()
