@@ -355,6 +355,40 @@ TEST_CASE("iOptron iEFW Filter Wheel Driver - a move that never arrives fails af
     CHECK(wheel.driver->get_position() == 3);
 }
 
+// A client that polls rarely can read Position for the first time after the 30 s bound. The wheel has arrived by then,
+// so that read is the slot, not a failed move. Slot 0 is the target: it is the one a "> 0" test would miss.
+// Falsified by: ioptron_filterwheel_driver.cpp:254 get_position() with arrived false for the target slot (the read
+// throws "did not arrive within 30 s")
+TEST_CASE("iOptron iEFW Filter Wheel Driver - an arrived move first read after 30 s is not a failed move",
+          "[ioptron][filterwheel][unit][issue3469]") {
+    ConnectedIefw wheel;
+    REQUIRE(wheel.driver->get_connected());
+    wheel.fake.set_wheel_slot(3);
+    REQUIRE(wheel.driver->get_position() == 3);
+
+    wheel.driver->set_position(0);
+    wheel.clock.advance(31s);
+    CHECK(wheel.driver->get_position() == 0);
+    CHECK(wheel.driver->get_link_fault().empty());
+}
+
+// Falsified by: ioptron_filterwheel_driver.cpp:600 fail_move_locked() with wire > 0 (the text says "still reports
+// moving" for a wheel that stands at its first slot)
+TEST_CASE("iOptron iEFW Filter Wheel Driver - a failed move names the first slot the wheel is stuck at",
+          "[ioptron][filterwheel][unit][issue3469]") {
+    ConnectedIefw wheel;
+    REQUIRE(wheel.driver->get_connected());
+    wheel.fake.set_wheel_slot(0);
+    wheel.fake.set_wheel_ignores_moves(true);
+
+    wheel.driver->set_position(1);
+    wheel.clock.advance(31s);
+    std::string message;
+    CHECK(alpacacore::test::error_code_of([&] { (void)wheel.driver->get_position(); }, &message) ==
+          static_cast<int>(alpacacore::AlpacaError::DriverException));
+    CHECK(message.find("the wheel still reports position 0") != std::string::npos);
+}
+
 // Falsified by: ioptron_filterwheel_driver.cpp set_position() without status_cache_.invalidate() after
 // :WM (the read after the move is served from the pre-move frame: one :WP#, and the latch reads -1 over the cached
 // old slot instead of the target 4).
@@ -1174,6 +1208,40 @@ TEST_CASE("iEFW Link - a node gone during the connect handshake fails the Connec
     CHECK(message == alpacacore::util::serial_link_unplugged_text());
     CHECK_FALSE(wrapper.is_connected());
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+}
+
+// Issue #3481: a node check that finds the pull while an exchange holds the port must leave the port to it: closing
+// the fd under another thread's read could hand that fd number to another open. The next check releases it.
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp:386 lose_unplugged_link() without its owns_lock() return (the check
+// releases the port while the exchange still holds it)
+TEST_CASE("iEFW Link - a pull found during an exchange leaves the port to that exchange",
+          "[ioptron][filterwheel][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    fake.set_model(99);
+    fake.set_wheel_slot(2);
+    const std::string pts = fake.slave_path();
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = pts;
+    wrapper.connect(config);
+    alpacacore::test::Latch exchange;
+    std::atomic<bool> held{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view text) {
+        // The :WP# reply has been read: hold the exchange there, inside the wrapper's I/O lock.
+        if (text.starts_with("iEFW response: ") && !held.exchange(true)) exchange.block();
+    });
+    auto reading = std::async(std::launch::async, [&] { return wrapper.get_position(); });
+    REQUIRE(exchange.wait_entered());
+
+    fake.unplug();
+    REQUIRE(wait_until([&] { return !wrapper.link_alive(); }, milliseconds(2000)));
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));
+    exchange.release();
+    CHECK(reading.get() == 2);  // its reply was already in: it ends without touching the dead fd
+
+    CHECK_FALSE(wrapper.link_alive());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK_FALSE(wrapper.is_connected());
 }
 
 // Issue #3481: the node check's release is noexcept and runs from a Connected getter. A throw inside it (here the

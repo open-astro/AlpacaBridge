@@ -203,6 +203,7 @@ author must do. Read the docstring before changing a gate.
   (`.github/scripts/mull-memory-check.sh`, tested by `scripts/tests/test_mull_memory_check.py`, #3516)
   fails a row whose `workers` times `memory_max` is over the runner's memory less a margin the script sets.
   Before each build, `.github/scripts/test-mull-cleanup.sh` verifies that the cleanup filter runs before Mull and leaves genuine void calls mutable (#3578).
+  `max-parallel` caps the rows that run at once; without it a full run starved PR CI and the merge queue (#3716).
   `scheduled-failure.yml` watches the workflow by name.
 - **Daily APT install check** (`.github/workflows/apt-install-check.yml`, issue #1360): in a
   `debian:trixie` container it runs the install commands cut out of README.md's Installation
