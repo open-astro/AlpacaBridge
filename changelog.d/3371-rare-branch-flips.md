@@ -1,0 +1,2 @@
+### Changed (Tests)
+- **Five more driver code paths are tested and take the same branches on every run** (#3371): the new cases cover a Celestron CGX serial port at end of file, a Jackery safety monitor poll that starts on a lost link, two remotealpaca MoveAxis time limits that end after the client's stop, and a SkyWatcher MoveAxis stop that another stop overtakes. The SkyWatcher driver gets one test hook that is empty in production.

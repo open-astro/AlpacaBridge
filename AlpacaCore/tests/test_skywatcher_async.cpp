@@ -10964,3 +10964,29 @@ TEST_CASE("SkyWatcher async - a Dec axis running at a rate the driver did not se
     CHECK(mount.axis_running(2));
     driver->set_connected(false);
 }
+
+// #3371: a MoveAxis(axis, 0) whose axis another stop ends first has nothing left to stop.
+// Falsified by: skywatcher_telescope_driver.cpp move_axis() with `else if (true)` for
+// `else if (manual_axis_slewing_[axis])` (a second stop goes out and Slewing reads true on a mount at rest).
+TEST_CASE("SkyWatcher async - a MoveAxis stop that another stop overtakes sends nothing",
+          "[skywatcher][async][moveaxis]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::wave_100i(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    driver->move_axis(1, 1.0);
+    REQUIRE(mount.axis_running(2));
+    bool ended = false;
+    int stops = 0;
+    sw::set_move_axis_stop_hook_for_testing(*driver, [&] {
+        sw::set_move_axis_stop_hook_for_testing(*driver, {});
+        driver->move_axis(1, 0.0);
+        ended = run_clock_until(clock, [&] { return !driver->get_slewing(); }, std::chrono::seconds(5));
+        stops = mount.frames_seen('K');
+    });
+    driver->move_axis(1, 0.0);
+    REQUIRE(ended);
+    CHECK(mount.frames_seen('K') == stops);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
