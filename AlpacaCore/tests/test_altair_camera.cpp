@@ -388,3 +388,22 @@ TEST_CASE("Altair Camera Driver - an SDK disconnected event is a lost link; the 
     driver->set_connected(false);
     CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
 }
+
+// The Altair camera is the ToupTek driver, so one case proves the guide state read under the Altair label (#3835).
+TEST_CASE("Altair Camera Driver - a failed IsPulseGuiding read raises the SDK error or the loss, not false",
+          "[altair][camera][unit][link][issue3835]") {
+    auto fake = make_fake_with_178m();
+    fake.cameras.front().supports_pulse_guide = true;
+    fake.guiding = true;
+    auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->pulse_guide(0, 60000);
+    REQUIRE(driver->get_is_pulse_guiding());
+
+    fake.fail_from("is_guiding");
+    require_alpaca_error([&] { (void)driver->get_is_pulse_guiding(); }, AlpacaError::DriverException);
+    fake.clear_fail("is_guiding");
+    fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
+    require_alpaca_error([&] { (void)driver->get_is_pulse_guiding(); }, AlpacaError::NotConnected);
+    driver->set_connected(false);
+}

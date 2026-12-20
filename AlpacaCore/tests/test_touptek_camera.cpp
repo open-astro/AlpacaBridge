@@ -43,7 +43,7 @@ using alpacacore::test::error_code_of;
 using alpacacore::test::require_alpaca_error;
 using alpacacore::test::worker_code_of;
 
-} // namespace
+}  // namespace
 
 TEST_CASE("ToupTek Camera Driver - Defaults", "[touptek][camera][unit]") {
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0);
@@ -1632,8 +1632,9 @@ TEST_CASE("ToupTek Camera Driver - the destructor of a connected camera whose cl
     CHECK(fake.call_count("close_camera") == 1);
 }
 
-TEST_CASE("ToupTek Camera Driver - IsPulseGuiding is false when the SDK guide state read throws",
-          "[touptek][camera][unit][taskclock][coverage]") {
+// Issue #3835: a failed guide state read raises the SDK's error, never "finished"; the pulse is still running after it.
+TEST_CASE("ToupTek Camera Driver - a failed IsPulseGuiding read raises the SDK error, not false",
+          "[touptek][camera][unit][taskclock][issue3835]") {
     alpacacore::test::FakeTaskClock clock;
     auto fake = make_fake_camera(true);
     fake.guiding = true;
@@ -1642,8 +1643,14 @@ TEST_CASE("ToupTek Camera Driver - IsPulseGuiding is false when the SDK guide st
     driver->pulse_guide(0, 500);
     REQUIRE(driver->get_is_pulse_guiding());
     fake.fail_from("is_guiding");
-    CHECK_FALSE(driver->get_is_pulse_guiding());
+    std::string text;
+    CHECK(error_code_of([&] { (void)driver->get_is_pulse_guiding(); }, &text) == AlpacaError::DriverException);
+    CHECK(text.find("injected failure in is_guiding") != std::string::npos);
+    CHECK(driver->get_connected());  // a generic SDK error is not a lost link
     fake.clear_fail("is_guiding");
+    CHECK(driver->get_is_pulse_guiding());  // the failed read did not end the pulse
+    fake.guiding = false;
+    CHECK_FALSE(driver->get_is_pulse_guiding());
     driver->set_connected(false);
 }
 
@@ -2525,6 +2532,29 @@ TEST_CASE("ToupTek Camera Driver - a loss during an exposure fails it; the relin
     fake.hold_wait_image(false);
     driver->set_connected(false);
     CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
+}
+
+// Issue #3835: a camera pulled during a pulse. The poll that finds the loss and every later one raise the loss reason;
+// `false` would tell the guiding client that the pulse ended.
+TEST_CASE("ToupTek Camera Driver - IsPulseGuiding on a lost link raises the loss reason, not false",
+          "[touptek][camera][unit][link][issue3835]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera(true);
+    fake.guiding = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    driver->pulse_guide(0, 500);
+    REQUIRE(driver->get_is_pulse_guiding());
+
+    fake.set_device_gone(true);
+    const std::string found = not_connected_text([&] { (void)driver->get_is_pulse_guiding(); });
+    CHECK(found.find("device not found") != std::string::npos);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(found == driver->get_link_fault());
+    CHECK(not_connected_text([&] { (void)driver->get_is_pulse_guiding(); }) == found);  // the next poll too
+
+    fake.set_device_gone(false);
+    driver->set_connected(false);
 }
 
 // The thermal poller's own read meets the pulled camera: an idle camera is found without any client call.
