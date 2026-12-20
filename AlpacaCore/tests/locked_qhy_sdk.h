@@ -90,6 +90,10 @@ public:
         return locked([&] { return inner_.is_camera_listed(camera_id); });
     }
 
+    bool camera_replugged(const std::string& camera_id) override {
+        return locked([&] { return inner_.camera_replugged(camera_id); });
+    }
+
     std::vector<QHYCameraInfo> enumerate_cameras() override {
         return locked([&] { return inner_.enumerate_cameras(); });
     }

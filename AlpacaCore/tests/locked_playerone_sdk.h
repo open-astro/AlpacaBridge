@@ -64,6 +64,9 @@ public:
     void close_camera(int camera_id) override {
         locked([&] { inner_.close_camera(camera_id); });
     }
+    bool camera_replugged(int camera_id) override {
+        return locked([&] { return inner_.camera_replugged(camera_id); });
+    }
     PlayerOneCameraInfo get_camera_properties_by_id(int camera_id) override {
         return locked([&] { return inner_.get_camera_properties_by_id(camera_id); });
     }

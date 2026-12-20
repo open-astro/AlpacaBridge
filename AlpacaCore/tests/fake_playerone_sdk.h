@@ -113,6 +113,10 @@ public:
         }
         open_count_.fetch_add(1);
     }
+    bool camera_replugged(int) override {
+        if (before_call) before_call("camera_replugged");
+        return replugged_.load() || replugged_silently_.load();
+    }
     void init_camera(int camera_id) override {
         if (before_call) before_call("init_camera");
         std::lock_guard<std::mutex> lock(mutex_);
@@ -632,6 +636,13 @@ public:
     // Issue #3639: the SDK re-enumerated after a pull and no longer knows the camera's id. Every per-device call that
     // checks the open fails as POA_ERROR_INVALID_ID does through the wrapper (NotConnected); the close still succeeds.
     void set_id_forgotten(bool forgotten) { id_forgotten_.store(forgotten); }
+    // Issue #3688: a pull and a replug that no call saw. The SDK still knows the id, every per-device call that
+    // checks the open fails with a generic error (DriverException through the wrapper, as POA_ERROR_OPERATION_FAILED
+    // is), and camera_replugged() answers true, as the wrapper's sysfs check does for the renumbered device.
+    void set_replugged(bool replugged) { replugged_.store(replugged); }
+    // Issue #3688, as the rig showed it (Ceres 462M, SDK 3.11.0, 2026-12-20): after the replug the old open answers
+    // every call with success and readiness stays false (set_image_ready(false)); only camera_replugged() tells.
+    void set_replugged_silently(bool replugged) { replugged_silently_.store(replugged); }
     // The temperature read fails as POA_ERROR_DEVICE_NOT_FOUND does through the wrapper (NotConnected).
     void set_device_gone(bool gone) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -739,6 +750,11 @@ private:
             throw alpacacore::AlpacaException(std::string(operation) + ": invalid camera id",
                                               alpacacore::AlpacaError::NotConnected);
         }
+        if (replugged_.load()) {
+            // A generic failure on the old plug's handle (issue #3688).
+            throw alpacacore::AlpacaException(std::string(operation) + ": operation failed",
+                                              alpacacore::AlpacaError::DriverException);
+        }
         if (camera_id.has_value()) {
             if (const auto* listed = find_listed_locked(*camera_id)) {
                 if (listed->open_refs > 0) return;
@@ -818,6 +834,8 @@ private:
     std::atomic<bool> close_during_download_{false};
     std::atomic<bool> operation_after_close_{false};
     std::atomic<bool> id_forgotten_{false};
+    std::atomic<bool> replugged_{false};
+    std::atomic<bool> replugged_silently_{false};
     std::atomic<bool> start_readback_started_{false};
 };
 

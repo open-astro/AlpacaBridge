@@ -198,6 +198,15 @@ public:
         sync_.pulled = pulled;
     }
 
+    /// A pull and a replug with no call in between (issue #3688, rig 2026-12-20): the camera is listed again, but
+    /// every later call on the old handle fails as set_pulled() makes it (the rig's StartExposure answered
+    /// "SetQHYCCDParam failed (code=0xffffffff)"), and camera_replugged() answers true, as the wrapper's sysfs check
+    /// does for the renumbered device.
+    void set_replugged(bool replugged) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.replugged = replugged;
+    }
+
     /// Test-only hook, run at the top of every forward (open-astro#339).
     /// Null in every ordinary case. See hit(). Read by hit() with NO
     /// synchronisation, like every other knob here: assign and clear it only
@@ -426,6 +435,12 @@ public:
             if (sync_.pulled) return false;
         }
         return known_id(camera_id);
+    }
+
+    bool camera_replugged(const std::string&) override {
+        hit("camera_replugged");
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        return sync_.replugged;
     }
 
     bool get_camera_model(const std::string& camera_id, std::string& model) override {
@@ -868,6 +883,7 @@ private:
     struct Sync {
         mutable std::mutex calls_mutex;
         bool pulled = false;
+        bool replugged = false;
         std::string removing_fn;
         std::string failing_fn;  // fail_from(), guarded by calls_mutex
 
@@ -885,9 +901,10 @@ private:
     };
     Sync sync_;
 
+    // The old handle's calls answer the same way after a pull and after a pull and replug (#3688).
     bool pulled_now() {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
-        return sync_.pulled;
+        return sync_.pulled || sync_.replugged;
     }
 
     void hit(const char* fn) {
@@ -909,10 +926,10 @@ private:
         {
             std::lock_guard<std::mutex> lock(sync_.calls_mutex);
             failing = sync_.failing_fn == fn ||
-                      (sync_.pulled && std::string_view(fn) != "enumerate_cameras" &&
-                       std::string_view(fn) != "is_camera_listed" && std::string_view(fn) != "close_camera" &&
-                       std::string_view(fn) != "is_control_available" && std::string_view(fn) != "control_temp" &&
-                       std::string_view(fn) != "get_param_range");
+                      ((sync_.pulled || sync_.replugged) && std::string_view(fn) != "enumerate_cameras" &&
+                       std::string_view(fn) != "camera_replugged" && std::string_view(fn) != "is_camera_listed" &&
+                       std::string_view(fn) != "close_camera" && std::string_view(fn) != "is_control_available" &&
+                       std::string_view(fn) != "control_temp" && std::string_view(fn) != "get_param_range");
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);

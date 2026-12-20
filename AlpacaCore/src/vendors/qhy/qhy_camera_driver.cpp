@@ -1987,6 +1987,21 @@ private:
         }
     }
 
+    // The reason a camera has left the bus since its open, or "": no longer listed, or listed again after a pull
+    // and a replug that no call saw (#3688: the wrapper finds its USB device renumbered). Asked after a failed call.
+    std::string gone_reason(const std::string& id) {
+        if (!camera_listed(id)) {
+            return detail::unlisted_reason(id);
+        }
+        try {
+            if (sdk_.camera_replugged(id)) {
+                return detail::replugged_reason(id);
+            }
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a check that failed is no evidence
+        }
+        return {};
+    }
+
     // Loss evidence from a failed SDK call (decision 0009 point 2): the wrapper's NotConnected (a removal code), or a
     // camera the SDK no longer lists (a bare pull answers a generic error). Latches the loss and returns its reason,
     // or "" when the failure is no evidence. @p e is null for a failure that threw nothing (a false return). No local
@@ -1996,11 +2011,11 @@ private:
             note_loss(captured, e->what());
             return e->what();
         }
-        if (camera_listed(id)) {
-            return {};
+        std::string reason = gone_reason(id);
+        if (!reason.empty()) {
+            note_loss(captured, reason);
         }
-        note_loss(captured, detail::unlisted_reason(id));
-        return detail::unlisted_reason(id);
+        return reason;
     }
 
     // One device call on camera @p id: a failure that is loss evidence (a removal answer, or any failure from a
