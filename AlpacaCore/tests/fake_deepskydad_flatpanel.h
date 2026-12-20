@@ -100,7 +100,7 @@ public:
         raw_replies_[cmd] = bytes;
     }
 
-    /// On @p cmd, both pty ends close before any reply: a port pulled mid-exchange.
+    /// On @p cmd, the pty master closes before any reply: a port pulled mid-exchange.
     void set_unplug_on(const std::string& cmd) {
         std::lock_guard<std::mutex> lock(mutex_);
         unplug_on_ = cmd;
@@ -118,7 +118,7 @@ public:
     /// FP2 encoding: 0 closed, 1 open, 2 part-way.
     int cover() const { return cover_.load(); }
 
-    /// A USB unplug: both pty ends close, so the driver's reads and writes fail. Not reversible.
+    /// A USB unplug: the pty master closes, so the driver's reads and writes fail. Not reversible.
     void unplug() {
         stop_.store(true);
         if (reader_.joinable()) reader_.join();

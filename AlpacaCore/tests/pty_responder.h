@@ -74,7 +74,7 @@ public:
     /// Writes bytes to the host unprompted (a mount that keeps talking).
     void push(const std::string& bytes) { pty_write_bounded(pty_.master_fd(), bytes, stop_); }
 
-    /// A USB unplug while the device is idle: stops answering and closes both pty ends, so the host's next write
+    /// A USB unplug while the device is idle: stops answering and closes the pty master, so the host's next write
     /// fails with EIO. Not reversible; slave_path() is empty afterwards.
     void unplug() {
         stop_.store(true);
@@ -85,7 +85,7 @@ public:
     }
 
     /// A USB unplug in the middle of an exchange: the first chunk `when` accepts is recorded and left unanswered, and
-    /// the reader closes both pty ends at once, so the host's read for the reply hangs up. Set it before the exchange;
+    /// the reader closes the pty master at once, so the host's read for the reply hangs up. Set it before the exchange;
     /// `when` runs on the reader thread. Not reversible.
     void unplug_on(std::function<bool(const std::string& chunk)> when) {
         std::lock_guard<std::mutex> lock(mutex_);

@@ -266,7 +266,9 @@ jobs:
     needs: build-reach
     if: ${{ !cancelled() && needs.build-reach.outputs.build != 'false' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
+    # A run with no compiler cache to restore needs a little over 30 minutes. Keep it
+    # under the 45 minutes claude-review.yml waits for this job and build-vendors.
+    timeout-minutes: 40
     strategy:
       # Every shard runs to the end, so one red shard does not hide another's failures.
       fail-fast: false
