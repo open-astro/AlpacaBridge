@@ -64,7 +64,7 @@ also first drops whatever is already buffered, as `tcflush()` does on serial.
 | `:ST60.164275#` / `:ST0#` | tracking on (OnStep 4.x) / off (both) | `0`/`1` | bare digit for the client's `Tracking` write (`0` throws with the `:GE#` reason, #1379); blind for the driver's own tracking restores |
 | `:Te#` | tracking on (OnStepX; `:ST` sets the rate back to sidereal there) | `0`/`1` | as `:ST` above; `0` is `CE_PARKED` |
 | `:TQ#` / `:TL#` / `:TS#` / `:TK#` | tracking rate sidereal / lunar / solar / King (`TrackingRate` write, OnStepX, #2214) | none | blind; changes neither tracking on/off nor the rate offsets |
-| `:GT#` | tracking rate in Hz (`60.16427` sidereal, `57.90000` lunar, `60.00000` solar, `60.13600` King), `0` when not tracking (OnStepX, #2214) | `n.nnnnn#` | `#`-terminated; read at connect and on the slow tick while compensation hides the `:GU#` letter and the mount tracks; matched within 0.01 Hz, else the last rate stays |
+| `:GT#` | tracking rate in Hz (`60.16427` sidereal, `57.90000` lunar, `60.00000` solar, `60.13600` King), `0` when not tracking (OnStepX, #2214) | `n.nnnnn#` | `#`-terminated; read at connect and on the slow tick while compensation hides the `:GU#` letter, or while the driver's rate is King and the frame shows no letter, and the mount tracks; matched within 0.01 Hz, else the last rate stays |
 | `:SXTR,n.n#` / `:SXTD,n.n#` | RA / Dec rate offset, arcseconds per sidereal second (`RightAscensionRate` x 15, `DeclinationRate` x 0.9972695663): a client write on OnStepX 10.30d and later only (#3815); on any OnStepX the driver also sends `0.000000` before a `TrackingRate` change while a stored offset is non-zero (#2214, #3614) | `0`/`1` | bare digit; `0` throws with the `:GE#` reason; the firmware clamps silently at +/-1800, so the driver refuses a larger request first |
 | `:GXTR#` / `:GXTD#` | RA / Dec rate offset in arcseconds per sidereal second: the mount's actual offsets, which `RightAscensionRate` and `DeclinationRate` report; read back after a write (OnStepX, #2214) | `n.nnnnnnnn#` | `#`-terminated; needs a decimal point (an unknown command answers `0`), else the previous value stays |
 | `:GX90#` | pulse-guide rate as a multiple of sidereal (`GuideRate`, both firmwares, #2214) | `n.nn#` | `#`-terminated; a positive decimal, else `GuideRate` keeps its informational value |
@@ -452,7 +452,7 @@ command channel. Nothing scans the network; the host is typed in.
   the INDI driver's comments implied, and was the single biggest early bug in this driver).
   `H` = at home, `P`/`p` = parked/not parked, `I` = parking in progress, `F` = park failed,
   `h` = homing, `g` = a guide move is running (`guide.active()`: a `:Mn#/:Ms#/:Me#/:Mw#` move, so a `MoveAxis`, and also a home or spiral guide; not a pulse guide),
-  `G` = a pulse guide is running. `(` lunar, `O` solar, `k` King: the tracking rate (sidereal: no letter), written
+  `G` = a pulse guide is running. `(` lunar, `O` solar, `k` King: the tracking rate (sidereal: no letter; OnStepX never shows `k`, see `TrackingRate`), written
   only while tracking compensation is off (`mount.settings.rc == RC_NONE`, OnStepX `Status.command.cpp` at `af1d26bf`);
   with compensation on the frame has `r` (refraction) or `t` (OnTrack) instead and no rate letter, and the letters
   do not depend on Tracking being on (#2214). `N` covers a GOTO only: a `MoveAxis` never clears it. The mount type follows (`E` GEM, `K` fork, `A` alt-az, `L` alt-alt), then the
@@ -1072,7 +1072,12 @@ command channel. Nothing scans the network; the host is typed in.
     compensation is off. The letters are not written with compensation on (`r`/`t` in the frame, see the
     status table), so then the last known rate answers: the driver's own writes, the letter while it last
     showed one, and `:GT#` (sidereal until one of those answers; read at connect, and on the slow tick only while compensation is on and the mount
-    tracks; `0`, or a rate not within 0.01 Hz of one of the four, keeps the last one). On OnStepX, with no `:GU#` answer
+    tracks; `0`, or a rate not within 0.01 Hz of one of the four, keeps the last one). OnStepX never shows the King
+    letter `k` (`Status.command.cpp` emits it only when `fequal(siderealToHz(trackingRate), 60.136F)`, and the float
+    converts back to 60.1359978 Hz, 3.8e-6 off, more than `fequal`'s 0.0000005; 10.23a and 10.30e alike), so a frame
+    with no letter is not proof of sidereal while the last known rate is King: that rate stays until the slow tick's
+    `:GT#` answers a different rate (a hand controller change is seen then, not at once; `0` keeps King). Lunar and
+    solar letters replace King at once. On OnStepX, with no `:GU#` answer
     since the connect, `TrackingRate` (and the two offset getters built on it) throws `DriverException` as `Tracking` does
     (decision 0010 rule 8), never sidereal. Known limitation: with compensation on, after a home reset (it sets the rate
     back to the default) or a connect to a compensated mount that is not tracking, the driver serves its last known or

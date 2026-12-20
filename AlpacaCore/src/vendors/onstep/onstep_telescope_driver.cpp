@@ -4418,8 +4418,8 @@ private:
 
     // One poll tick's rate bookkeeping, from the frame it sampled (the operation lock is held). The pulse-guide rate
     // is read again when its :GU# digit changes. On OnStepX the frame's letter keeps the last known tracking rate
-    // current while it shows one; while tracking compensation hides it, the slow tick asks :GT# once the mount
-    // tracks. The rate offsets are read again when the rate, the compensation or the tracking, parked or at-home
+    // current while it shows one; while tracking compensation hides it, or a known King rate shows none (the firmware
+    // never sends 'k'), the slow tick asks :GT# once the mount tracks. The rate offsets are read again when the rate, the compensation or the tracking, parked or at-home
     // flags differ from the previous frame's. Any failure but a lost link keeps what was known (a read that gets
     // no reply is not tried again until the frame changes again).
     void refresh_rate_state_locked(const MountStatus& status, bool full) {
@@ -4439,7 +4439,10 @@ private:
         }
         // Taken here too, before the watch below compares: this frame publishes only at the end of the tick.
         note_status_seen_locked(status);
-        if (status.tracking_compensation && full && status.is_tracking) {
+        // A frame with no letter while King is known (note_status_seen_locked()) asks :GT# the same way: 60.136 Hz
+        // keeps King, 60.164 is sidereal again (a hand controller).
+        const bool king_unconfirmed = tracking_rate_known_ == 3 && status.tracking_rate == 0;
+        if ((status.tracking_compensation || king_unconfirmed) && full && status.is_tracking) {
             try {
                 read_tracking_rate_hz_locked();
             } catch (const std::exception& ex) {
@@ -4831,9 +4834,14 @@ private:
 
     // Every status the driver learns, from the poll or a control-path read, updates the mount settings it keeps
     // (decision 0010 OnStep row, #2214): the mount type, and on OnStepX the rate letter while compensation shows it.
+    // OnStepX never shows the King letter 'k': Status.command.cpp (10.23a and 10.30e alike) emits it only when
+    // fequal(siderealToHz(trackingRate), 60.136F), a difference under SmallestFloat (0.0000005F), but trackingRate is
+    // a float and converts back to 60.1359978 Hz, 3.8e-6 off. So a frame with no letter can be sidereal or King, and
+    // a known King rate stays until the poll's :GT# says otherwise (refresh_rate_state_locked()). The lunar '(' and
+    // solar 'O' letters do show, and replace it at once.
     void note_status_seen_locked(const MountStatus& status) const {
         mount_type_seen_ = status.mount_type;
-        if (onstepx_ && !status.tracking_compensation) {
+        if (onstepx_ && !status.tracking_compensation && !(status.tracking_rate == 0 && tracking_rate_known_ == 3)) {
             tracking_rate_known_ = status.tracking_rate;
         }
     }

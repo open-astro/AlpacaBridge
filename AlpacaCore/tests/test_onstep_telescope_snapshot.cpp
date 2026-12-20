@@ -231,6 +231,10 @@ struct SnapshotMount {
         std::lock_guard<std::mutex> lock(mutex);
         on_command = std::move(hook);
     }
+    void set_gt(const std::string& hz) {
+        std::lock_guard<std::mutex> lock(mutex);
+        gt = hz;
+    }
     void set_status(const std::string& s) {
         std::lock_guard<std::mutex> lock(mutex);
         status = s;
@@ -2182,6 +2186,9 @@ namespace {
 
 const char* const kLunarStatus = "Np(EW180#";
 const char* const kSolarStatus = "NpOEW180#";
+// The King letter 'k' the parser reads. The firmware never sends it (Status.command.cpp emits it only when
+// fequal(siderealToHz(trackingRate), 60.136F), but the float converts back to 60.1359978 Hz, 3.8e-6 off, on 10.23a
+// and 10.30e alike): a mount on King shows the frame of a sidereal one, kWestStatus, and :GT# says 60.136.
 const char* const kKingStatus = "NpkEW180#";
 const char* const kCompensatedStatus = "NprEW180#";  // refraction compensation: the frame names no rate
 const char* const kCompensatedIdleStatus = "nNprEW180#";
@@ -2257,7 +2264,8 @@ TEST_CASE("OnStepX rates - TrackingRate follows the :GU# rate letter", "[onstep]
     CHECK(rig.driver->get_tracking_rate() == 2);
     show(rig, kKingStatus);
     CHECK(rig.driver->get_tracking_rate() == 3);
-    show(rig, kWestStatus);
+    rig.mount->set_gt("60.16427");  // no letter downgrades King only once :GT# confirms (the next case)
+    show(rig, kWestStatus, /*full=*/true);
     CHECK(rig.driver->get_tracking_rate() == 0);
     show(rig, "nNp(EW180#");  // the letters do not depend on Tracking being on
     CHECK(rig.driver->get_tracking_rate() == 1);
@@ -2353,6 +2361,60 @@ TEST_CASE("OnStepX rates - setting the TrackingRate sends the command and reads 
     rig.driver->set_connected(false);
     CHECK(error_code_of([&] { rig.driver->set_tracking_rate(4); }) == alpacacore::AlpacaError::InvalidValue);
     CHECK(error_code_of([&] { rig.driver->set_tracking_rate(1); }) == alpacacore::AlpacaError::NotConnected);
+}
+
+// The firmware never shows the King letter (see kKingStatus), so a mount on King sends frames with no letter and
+// :GT# answers 60.136 Hz. TrackingRate keeps King through them, the rate offsets stay refused under it (ConformU:
+// "Setting DeclinationRate in King drive rate did not result in an InvalidOperation error"), and the slow tick's
+// :GT# is what sees a change to sidereal, a hand controller's. A letter that does show (lunar, solar) replaces King at
+// once, and a mount that is not tracking answers :GT# 0 and is not asked.
+// Falsified by: note_status_seen_locked() taking a frame with no letter for sidereal while King is known (the rate
+// reads sidereal after the first poll and the offset write goes out); refresh_rate_state_locked() not asking :GT#
+// while King is known (the hand controller's change to sidereal is never seen).
+TEST_CASE("OnStepX rates - King stays while the frame shows no letter and :GT# says 60.136",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig, kSettableVersion);
+    rig.mount->set_gt("60.13600");
+    rig.driver->set_tracking_rate(3);
+    REQUIRE(rig.driver->get_tracking_rate() == 3);
+
+    SECTION("several polls keep King and the offset writes are InvalidOperation") {
+        rig.mount->clear_log();
+        for (int tick = 0; tick < 6; ++tick) {
+            show(rig, kWestStatus, /*full=*/tick % 2 == 0);
+            CHECK(rig.driver->get_tracking_rate() == 3);
+        }
+        CHECK(rig.mount->count(":GT#") == 3);  // the slow ticks only
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(error_code_of([&] { rig.driver->set_declination_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(rig.mount->count(":SXT") == 0);
+    }
+    SECTION("a hand controller back to sidereal is seen on the next slow tick") {
+        show(rig, kWestStatus, /*full=*/true);
+        CHECK(rig.driver->get_tracking_rate() == 3);
+        rig.mount->set_gt("60.16427");
+        show(rig, kWestStatus, /*full=*/false);
+        CHECK(rig.driver->get_tracking_rate() == 3);  // not asked yet
+        show(rig, kWestStatus, /*full=*/true);
+        CHECK(rig.driver->get_tracking_rate() == 0);
+        CHECK_NOTHROW(rig.driver->set_right_ascension_rate(0.5));
+    }
+    SECTION("lunar and solar letters replace King at once") {
+        show(rig, kLunarStatus);
+        CHECK(rig.driver->get_tracking_rate() == 1);
+        rig.driver->set_tracking_rate(3);
+        show(rig, kSolarStatus);
+        CHECK(rig.driver->get_tracking_rate() == 2);
+    }
+    SECTION("a mount that is not tracking is not asked") {
+        rig.mount->clear_log();
+        show(rig, "nNpEW180#", /*full=*/true);
+        CHECK(rig.driver->get_tracking_rate() == 3);
+        CHECK(rig.mount->count(":GT#") == 0);
+    }
 }
 
 // "When tracking is turned on, the mount must use the last selected TrackingRate": :ST60.164275# would set the rate
