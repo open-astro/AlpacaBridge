@@ -2447,6 +2447,21 @@ TEST_CASE("OnStepX rates - a rate offset write confirms the rate with :GT# first
     }
 }
 
+// A mount that is already tracking on King when the bridge connects: compensation off, the seed's :GT# says 60.136
+// and the frames carry no letter. TrackingRate is King after the connect and over the polls.
+// Falsified by: note_status_seen_locked() losing its King exception (the first poll reads sidereal).
+TEST_CASE("OnStepX rates - connecting to a tracking King mount reads King and keeps it", "[onstep][telescope][rates]") {
+    Rig rig(false);
+    rig.mount->set_status(kWestStatus);
+    rig.mount->set_gt("60.13600");
+    connect_rates(rig);
+    CHECK(rig.driver->get_tracking_rate() == 3);
+    for (int tick = 0; tick < 4; ++tick) {
+        show(rig, kWestStatus, /*full=*/tick % 2 == 0);
+        CHECK(rig.driver->get_tracking_rate() == 3);
+    }
+}
+
 // "When tracking is turned on, the mount must use the last selected TrackingRate": :ST60.164275# would set the rate
 // back to sidereal on OnStepX (Mount.command.cpp 173-185), :Te# starts tracking at the selected one.
 // Falsified by: set_tracking_checked() sending :ST60.164275# on OnStepX (the wire would carry it and no :Te#).
