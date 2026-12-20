@@ -13,11 +13,16 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_synlink_switch_driver.h>
 #include <alpacacore/version.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -269,4 +274,139 @@ TEST_CASE("Sky-Watcher SynLink Switch Driver - Unsupported methods", "[skywatche
     require_alpaca_error([&] { rig.driver->set_async_value(0, 50); }, alpacacore::AlpacaError::NotImplemented);
     require_alpaca_error([&] { (void)rig.driver->action("anything", ""); },
                          alpacacore::AlpacaError::ActionNotImplemented);
+}
+
+namespace {
+
+// A SynLink sysfs layout in a temporary directory, for the real file reader and writer. The heaters start at the
+// stock setup (enabled, 2 s period, normal polarity, off), so a connect writes nothing; every value ends in a newline,
+// as the kernel's attributes do.
+class SynlinkSysfsTree {
+public:
+    SynlinkSysfsTree() {
+        static std::atomic<int> counter{0};
+        dir_ = std::filesystem::temp_directory_path() /
+               ("synlink_sysfs_" + std::to_string(::getpid()) + "_" + std::to_string(counter++));
+        for (const char* chip : {"pwmchip0", "pwmchip1"}) {
+            const auto pwm = dir_ / chip / "pwm0";
+            put(pwm / "enable", "1");
+            put(pwm / "period", "2000000000");
+            put(pwm / "duty_cycle", "0");
+            put(pwm / "polarity", "normal");
+        }
+        put(dir_ / "saradc" / "name", "fe720000.saradc");
+        put(dir_ / "saradc" / "in_voltage_scale", "1.757812500");
+        put(dir_ / "saradc" / "in_voltage1_raw", "453");
+        put(dir_ / "saradc" / "in_voltage2_raw", "550");
+        put(dir_ / "thermal" / "type", "cpu-thermal");
+        put(dir_ / "thermal" / "temp", "31875");
+    }
+    ~SynlinkSysfsTree() {
+        std::error_code ec;
+        std::filesystem::remove_all(dir_, ec);
+    }
+    SynlinkSysfsTree(const SynlinkSysfsTree&) = delete;
+    SynlinkSysfsTree& operator=(const SynlinkSysfsTree&) = delete;
+
+    SynlinkSwitchConfig config() const {
+        SynlinkSwitchConfig config;
+        config.pwm_chips = {(dir_ / "pwmchip0").string(), (dir_ / "pwmchip1").string()};
+        config.saradc = (dir_ / "saradc").string();
+        config.thermal_zone = (dir_ / "thermal").string();
+        return config;
+    }
+
+    std::filesystem::path path(const std::string& relative) const { return dir_ / relative; }
+
+    std::string read(const std::string& relative) const {
+        std::ifstream in(dir_ / relative);
+        std::stringstream text;
+        text << in.rdbuf();
+        return text.str();
+    }
+
+private:
+    static void put(const std::filesystem::path& file, const std::string& value) {
+        std::filesystem::create_directories(file.parent_path());
+        std::ofstream(file) << value << "\n";
+    }
+
+    std::filesystem::path dir_;
+};
+
+}  // namespace
+
+// Falsified by: RealSynlinkSysfs::read() keeping the kernel's trailing newline (the SARADC name check fails and the
+// connect is refused), or RealSynlinkSysfs::write() not reaching the file (the duty_cycle file keeps 0).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - the real sysfs reader and writer serve the heaters and sensors",
+          "[skywatcher][switch][unit]") {
+    SynlinkSysfsTree tree;
+    auto driver = create_synlink_switch(0, tree.config());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_switch_value(2) == Approx(453 * 1.7578125 / 1000.0 * 16.0376));
+    CHECK(driver->get_switch_value(4) == Approx(31.875));
+    driver->set_switch_value(0, 50);
+    CHECK(tree.read("pwmchip0/pwm0/duty_cycle") == "1000000000");
+    CHECK(driver->get_switch_value(0) == Approx(50));
+    driver->set_connected(false);
+}
+
+// Falsified by: RealSynlinkSysfs::write() taking a short or failed write(2) as success (the heater reads 50 while the
+// kernel never took the duty), or SynlinkPorts::set_value() not raising the refused write.
+TEST_CASE("Sky-Watcher SynLink Switch Driver - a heater write the kernel fails is a DriverException",
+          "[skywatcher][switch][unit]") {
+    SynlinkSysfsTree tree;
+    auto driver = create_synlink_switch(0, tree.config());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    // /dev/full fails every write(2) with ENOSPC, after the connect has read the channel.
+    const auto duty = tree.path("pwmchip1/pwm0/duty_cycle");
+    std::filesystem::remove(duty);
+    std::filesystem::create_symlink("/dev/full", duty);
+    require_alpaca_error([&] { driver->set_switch_value(1, 50); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_switch_value(1) == Approx(0));
+    driver->set_connected(false);
+}
+
+// Falsified by: SynlinkPorts::claim_heater() going on when the export write cannot even open the file (the connect
+// succeeds over a channel that does not exist).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - a channel that cannot be exported fails the connect",
+          "[skywatcher][switch][unit]") {
+    SynlinkSysfsTree tree;
+    std::filesystem::remove_all(tree.path("pwmchip1/pwm0"));
+    auto driver = create_synlink_switch(0, tree.config());
+    require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: RealSynlinkSysfs::read() answering "" for a path that opens but cannot be read (EISDIR), or
+// claim_all() not checking the thermal zone (the connect succeeds on a board without the SoC zone).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - an unreadable thermal zone fails the connect",
+          "[skywatcher][switch][unit]") {
+    SynlinkSysfsTree tree;
+    std::filesystem::remove(tree.path("thermal/type"));
+    std::filesystem::create_directories(tree.path("thermal/type"));
+    auto driver = create_synlink_switch(0, tree.config());
+    require_alpaca_error([&] { driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: claim_heater() taking an unparsable PWM attribute as 0 (the connect claims a channel it cannot read).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - an unparsable PWM attribute fails the connect",
+          "[skywatcher][switch][unit]") {
+    Rig rig;
+    rig.sysfs.set(kChip0 + "enable", "x");
+    require_alpaca_error([&] { rig.driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
+// Falsified by: probe() taking an unparsable SARADC scale as a reading, or open() connecting when the first sensor
+// read fails.
+TEST_CASE("Sky-Watcher SynLink Switch Driver - an unparsable sensor reading fails the connect",
+          "[skywatcher][switch][unit]") {
+    Rig rig;
+    rig.sysfs.set("/sys/bus/iio/devices/iio:device0/in_voltage_scale", "abc");
+    require_alpaca_error([&] { rig.driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(rig.driver->get_connected());
 }

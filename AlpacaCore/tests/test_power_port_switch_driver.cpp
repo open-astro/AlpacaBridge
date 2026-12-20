@@ -123,6 +123,26 @@ TEST_CASE("PowerPortSwitchDriver - a wrapper whose port count differs from the p
     CHECK(message == profile.name + ": the port wrapper has 2 ports but the profile lists 4");
 }
 
+// Falsified by: power_port_switch_driver.h constructor dropping the sensor-port check (a writable sensor port is
+// accepted, and a write would reach a wrapper that has no output for it).
+TEST_CASE("PowerPortSwitchDriver - a sensor port that is writable is refused", "[util][switch][power-port][unit]") {
+    auto profile = make_profile(2);
+    profile.ports[1].reading = alpacacore::util::PowerPortReadingRange{0.0, 30.0, 0.01};
+    bool thrown = false;
+    std::string message;
+    int code = 0;
+    try {
+        ScriptedDriver driver(0, profile, std::size_t{2});
+    } catch (const AlpacaException& ex) {
+        thrown = true;
+        message = ex.what();
+        code = ex.error_code();
+    }
+    REQUIRE(thrown);
+    CHECK(code == AlpacaError::InvalidValue);
+    CHECK(message == profile.name + ": sensor port Port 2 must be read-only");
+}
+
 // A pin against the comparison written with the wrong sense; it passes on the code before the check too.
 // Falsified by: power_port_switch_driver.h constructor comparing with == instead of != (a matching wrapper is
 // refused).

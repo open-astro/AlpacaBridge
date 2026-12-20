@@ -32,11 +32,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <fstream>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <utility>
 
@@ -63,12 +61,15 @@ constexpr std::size_t kAmbient = static_cast<std::size_t>(SynlinkPort::AmbientTe
 class RealSynlinkSysfs final : public SynlinkSysfs {
 public:
     std::optional<std::string> read(const std::string& path) override {
-        std::ifstream in(path);
-        if (!in) return std::nullopt;
-        std::stringstream text;
-        text << in.rdbuf();
-        if (in.bad()) return std::nullopt;
-        std::string s = text.str();
+        // read(2), as write() below: a path that opens but cannot be read (EISDIR, EIO) is a failure, not "".
+        const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return std::nullopt;
+        std::string s;
+        std::array<char, 256> buf{};
+        ssize_t n = 0;
+        while ((n = ::read(fd, buf.data(), buf.size())) > 0) s.append(buf.data(), static_cast<std::size_t>(n));
+        ::close(fd);
+        if (n < 0) return std::nullopt;
         while (!s.empty() && (s.back() == '\n' || s.back() == ' ' || s.back() == '\r')) s.pop_back();
         return s;
     }
@@ -216,11 +217,9 @@ public:
         }
     }
 
+    // Only a heater reaches here: util::PowerPortSwitchDriver answers a write to a read-only (sensor) port
+    // NotImplemented before it calls the wrapper.
     void set_value(std::size_t index, int value) {
-        if (index >= kHeaterCount) {
-            throw AlpacaException("SynLink switch " + std::to_string(index) + " is read-only",
-                                  AlpacaError::NotImplemented);
-        }
         {
             std::lock_guard<std::mutex> io(io_mutex_);
             if (!sysfs_.write(pwm(index, "duty_cycle"), std::to_string(duty_ns(value)))) {
