@@ -62,9 +62,9 @@ FakeToupTekSDK make_fake_with_wheel() {
     wheel.name = "FakeAFW";
     wheel.model_name = "AFW-M";
     fake.wheels.push_back(wheel);
-    // Home settles after one in-motion read; the trailing 0 repeats, so every
-    // reconnect's homing poll completes quickly and the stress loop gets many
-    // full connect cycles (including mid-homing disconnects) per window.
+    // The slot settles after one in-motion read; the trailing 0 repeats, so every
+    // reconnect's slot poll completes quickly and the stress loop gets many
+    // full connect cycles (including mid-connect disconnects) per window.
     fake.wheel_position_script = {-1, 0, 0, 0};
     return fake;
 }
@@ -181,9 +181,9 @@ TEST_CASE("ToupTek AFW - concurrent connect/disconnect/operate stress", "[toupte
     LockedToupTekSDK sdk(fake);
     auto driver = alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", sdk);
 
-    // The AFW's homing poll releases the driver mutex mid-connect — the widest
+    // The AFW's slot poll releases the driver mutex mid-connect — the widest
     // sync-connect window in the codebase and the home of PR #99's worst bugs.
-    // Give it a longer window so many full home cycles interleave the storm.
+    // Give it a longer window so many full connect cycles interleave the storm.
     StressOptions opt;
     opt.duration = std::chrono::milliseconds(1500);
     alpacacore::test::StressCallGuard guard;
@@ -217,7 +217,7 @@ TEST_CASE("ToupTek AFW - destruction races an in-flight connect", "[touptek][fil
     LockedToupTekSDK sdk(fake);
     alpacacore::test::run_destruction_during_connect_stress(
         [&]() { return alpacacore::vendor::touptek::create_touptek_filterwheel_by_id(0, "fake-afw-0", sdk); },
-        // Each iteration can ride out a full homing poll; keep the count low
+        // Each iteration can ride out a full slot poll; keep the count low
         // enough that the case stays in CI-friendly territory under TSan.
         30);
     CHECK(fake.ref_count("fake-afw-0") == 0);

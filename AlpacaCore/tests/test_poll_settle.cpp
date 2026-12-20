@@ -12,7 +12,7 @@
 
 // Deterministic tests for the poll-until-settled decision logic (issue #105).
 // Each sequence runs in microseconds — no sleeps, no hardware, no clock. The
-// AFW parameters (3 stable reads, 60-poll budget) mirror wait_for_home.
+// AFW parameters (3 stable reads, 60-poll budget) mirror wait_for_slot.
 
 #include <alpacacore/util/poll_settle.h>
 
