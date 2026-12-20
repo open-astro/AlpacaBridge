@@ -11,7 +11,7 @@ Pick the section that matches your hardware.
 | [ZWO ASIair Plus (RK3568)](#zwo-asiair-plus-rockchip-rk3568) | Available — ConformU pending | Rockchip RK3568 | `/dev/pwm-gpio-misc` ioctl (ZWO `pwm_gpio.ko` or `pwm_gpio_compat`) |
 | [ToupTek StellaVita](#touptek-stellavita-raspberry-pi-cm4) | Available — ConformU pending | Raspberry Pi CM4 (BCM2711) | libgpiod v2 |
 | [iOptron iMate](#ioptron-imate) | Available — ConformU pending | OrangePi 3 LTS (Allwinner H6) | libgpiod v2 |
-| [Sky-Watcher SynLink](#sky-watcher-synlink-rk3566) | Available — ConformU pending | Rockchip RK3566 | kernel PWM (sysfs) |
+| [Sky-Watcher SynLink](#sky-watcher-synlink-rk3566) | Available | Rockchip RK3566 | kernel PWM (sysfs) |
 
 ## What the ports do when AlpacaBridge starts
 

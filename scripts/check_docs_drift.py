@@ -2105,6 +2105,7 @@ SUPPORTED_HEADING_TO_README_BRAND = {
     "Player One": "Player One Astronomy",
     "PrimaLuceLab": "PrimaLuceLab",
     "QHY": "QHY",
+    "Sky-Watcher": "Sky-Watcher",
     "Sky-Watcher (EQMOD direct)": "Sky-Watcher",
     "Sky-Watcher (SynScan hand controller)": "Sky-Watcher",
     "SVBONY": "SVBONY",
