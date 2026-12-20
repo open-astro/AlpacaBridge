@@ -2390,6 +2390,46 @@ TEST_CASE("ZWO telescope - a guide read from before the next pulse cannot publis
     CHECK(rig.driver->get_declination() == Catch::Approx(45.0));
 }
 
+// #3832: the fake mount ignores a Sync, so each Sync sets the Dec offset to its target minus the raw Dec of -45. Four
+// Syncs, each inside a 30 degree bound of the last, pin the offset at +90 (reported +45).
+namespace {
+void pin_dec_offset_at_90(Rig& rig) {
+    rig.mount.set_position(12.0, -45.0);
+    rig.connect();
+    rig.driver->set_max_sync_offset_degrees(30.0);
+    for (const double dec : {-16.0, 13.0, 42.0}) rig.driver->sync_to_coordinates(12.0, dec);  // offsets 29, 58, 87
+    rig.driver->sync_to_coordinates(12.0, 70.0);  // offset 115, bounded to 90
+    REQUIRE(rig.driver->get_declination() == Catch::Approx(45.0).margin(1e-9));
+}
+}  // namespace
+
+// Falsified by: zwo_telescope_driver.cpp pulse_guide() bounding the Dec offset to +/-180 again (the reported Dec moves
+// by the pulse's arcseconds).
+TEST_CASE("ZWO telescope - a pulse toward the pole keeps a Dec offset pinned at 90 degrees (#3832)",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    pin_dec_offset_at_90(rig);
+    rig.driver->pulse_guide(0, 1000);  // North: about 7.5 arcseconds at the fake's 0.5x guide rate
+    REQUIRE(rig.mount.wait_for_count(":Mgn", 1, kReal));
+    CHECK(rig.driver->get_declination() == Catch::Approx(45.0).margin(1e-4));
+}
+
+// Falsified by: zwo_telescope_driver.cpp the pulse reconciliation setting dec_offset_deg_ to target_dec -
+// eq.dec_degrees with no bound (the reported Dec reads 45, not 40).
+TEST_CASE("ZWO telescope - a pulse reconciliation bounds the Dec offset at 90 degrees (#3832)",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    pin_dec_offset_at_90(rig);
+    rig.driver->pulse_guide(1, 250);  // South
+    REQUIRE(rig.mount.wait_for_count(":Mgs", 1, kReal));
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the drain's step wait
+    // The mount lands 5 degrees past the pulse's prediction.
+    rig.mount.set_position(12.0, -50.0);
+    rig.advance(250ms);
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.driver->get_declination() < 44.0; }));
+    CHECK(rig.driver->get_declination() == Catch::Approx(40.0).margin(1e-2));
+}
+
 // ---- Interleavings CI took only by chance (#3371): each case puts one client call at one point of a driver body ----
 
 // Falsified by: zwo_telescope_driver.cpp refresh_cached_values() without its update_link_state() (a mount silent for
