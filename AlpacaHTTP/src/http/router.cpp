@@ -2641,20 +2641,16 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                     // one client's disconnect must not take the mount away
                     // from the imaging app still using it.
                     device->disconnect();
-                    auto deadline = std::chrono::steady_clock::now()
-                                  + std::chrono::seconds(8);
-                    // Wait on get_connecting() alone, not get_connected(): some
-                    // drivers clear their connected flag at the START of teardown
-                    // (driver-lifecycle.instructions.md: state must be cleared before a throwing SDK
-                    // call), so get_connected() can flip false while the
-                    // disconnect task is still in flight. Gating on it here let
-                    // this handler return "done" before the task actually
-                    // finished, letting the next Connect() race the still-running
-                    // task and get silently dropped by AsyncConnectable's
-                    // connect-vs-in-flight-disconnect rule (QHY ConformU failure).
-                    while (device->get_connecting() && std::chrono::steady_clock::now() < deadline) {
-                        std::this_thread::sleep_for(
-                            std::chrono::milliseconds(50));
+                    const auto limit =
+                        std::chrono::milliseconds(disconnect_wait_limit_ms_.load(std::memory_order_relaxed));
+                    const auto deadline = std::chrono::steady_clock::now() + limit;
+                    // Connected can clear at the start of teardown. Only Connecting tracks the whole task.
+                    while (device->get_connecting() && !stopping() && std::chrono::steady_clock::now() < deadline) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    }
+                    if (device->get_connecting()) {
+                        throw alpacacore::AlpacaException(device->get_name() + " was still disconnecting",
+                                                          alpacacore::AlpacaError::DriverException);
                     }
                 }
                 return call.ok_void();

@@ -240,6 +240,10 @@ public:
         return std::chrono::milliseconds(connect_wait_limit_ms_.load(std::memory_order_relaxed));
     }
 
+    void set_disconnect_wait_limit_for_test(std::chrono::milliseconds limit) {
+        disconnect_wait_limit_ms_.store(limit.count(), std::memory_order_relaxed);
+    }
+
     // open-astro#1660: how long PUT SlewToCoordinates / SlewToTarget wait for
     // Slewing to clear. Kept under 100 s, the ASCOM Alpaca client's long-call
     // timeout, so the client sees our answer and not its own timeout.
@@ -251,7 +255,7 @@ public:
     }
 
     // open-astro#1705: Server::stop() sets this before it joins the workers so
-    // a worker in the sync-slew or connect wait leaves it at once; start()
+    // a worker in the sync-slew, connect or disconnect wait leaves it at once; start()
     // clears it, so a restart waits as before.
     void set_stopping(bool stopping) { stopping_.store(stopping, std::memory_order_relaxed); }
     bool stopping() const { return stopping_.load(std::memory_order_relaxed); }
@@ -398,6 +402,7 @@ private:
     // open-astro#776.
     std::atomic<bool> stopping_{false};
     std::atomic<std::chrono::milliseconds::rep> connect_wait_limit_ms_{60000};
+    std::atomic<std::chrono::milliseconds::rep> disconnect_wait_limit_ms_{8000};
     std::atomic<std::chrono::milliseconds::rep> sync_slew_wait_limit_ms_{90000};
 
     // True while a networkadapters search runs: it holds one of the shared workers for the finder's whole
