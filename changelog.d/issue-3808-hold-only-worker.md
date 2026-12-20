@@ -1,0 +1,2 @@
+### Changed (tests)
+- **Link-loss gap helper holds only its own worker** (tests, issue #3808): `hold_in_link_loss_gap()` held the first thread of any kind that reached `util::link_loss_recheck_gap()`. A driver's own thread could take the hold, and the helper would never join it. The hook now holds only the helper's worker thread. The testing rule names the six #3808 sites, because re-checks of other shapes have no seam yet.
