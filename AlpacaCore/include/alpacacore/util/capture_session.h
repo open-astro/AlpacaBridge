@@ -434,7 +434,8 @@ public:
         open_ = true;
     }
 
-    /// Drops a ready frame (a geometry change); keeps the last exposure.
+    /// Drops a ready frame; keeps the last exposure. Not for a geometry write: that is the next exposure's frame, and
+    /// the last image stays readable until the next start() (#3839).
     void discard_image() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (state_ == State::Ready) {

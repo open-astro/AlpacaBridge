@@ -334,6 +334,15 @@ value checks, whose text names the value.
   for sensor-start accuracy. If no trustworthy source exists, the optional property may raise
   `PropertyNotImplemented` rather than invent a timestamp; document that vendor's limitation.
 
+### A geometry write keeps the last image (all camera vendors)
+
+- `Bin*`, `Num*` and `Start*` are the **next** exposure's frame. After an exposure, a write to one leaves `ImageReady`
+  true and `ImageArray` and `LastExposure*` as they were, at the dimensions the image was taken with, until the next
+  `StartExposure` (issue #3839). A client may set up its next frame before it downloads this one. A driver never calls
+  `util::CaptureSession::discard_image()` from a geometry setter, and an `ImageArray` carries its own dimensions, never
+  the current `NumX`/`NumY`. A proxied camera follows its upstream. A geometry write while an exposure runs is still refused.
+  Checked by: the contract sweep's "a geometry write keeps the last image" case, on every camera host.
+
 ### Camera values the SDK cannot give (all camera vendors)
 
 - **`ElectronsPerADU` and `FullWellCapacity` raise `PropertyNotImplemented` when the SDK has no figure that follows the

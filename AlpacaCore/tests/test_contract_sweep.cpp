@@ -1459,6 +1459,9 @@ struct Tier2Host {
     // at Connect: it steps the row's fake until the device has measured (the allsky camera needs a frame 5 minutes
     // older at night). Empty on every row whose Connect fetches its first values.
     std::function<void(Hosted&)> after_connect = nullptr;
+    // A camera row whose fake delivers an image only when told to: starts a short exposure that ends with one. Empty on
+    // every row whose healthy fake completes a StartExposure by itself.
+    std::function<void(Hosted&, double seconds)> expose = nullptr;
 };
 
 using Clock = std::chrono::steady_clock;
@@ -2022,6 +2025,65 @@ const std::map<std::string, StateType>* ascom_device_state_types(DeviceType type
     Hosted hosted = connected_host(h);
     INFO(h.id << " LastExposure* before any exposure");
     alpacacore::test::require_last_exposure_unset(dynamic_cast<alpacacore::CameraDriver&>(*hosted.driver));
+}
+
+// #3839, camera rows only: geometry is the next exposure's setting. After an exposure, a Bin, NumX, NumY, StartX or
+// StartY write leaves ImageReady, ImageArray (at the dimensions it was taken with) and LastExposure* as they were.
+[[maybe_unused]] void case_t2_geometry_keeps_the_image(const Tier2Host& h) {
+    REQUIRE(h.type == DeviceType::Camera);
+    INFO(h.id << " over " << h.fake_header);
+    Hosted hosted = connected_host(h);
+    auto& c = dynamic_cast<alpacacore::CameraDriver&>(*hosted.driver);
+    // A subframe, so that every write below can change its value and stay on the sensor.
+    const int width = std::min(16, c.get_camera_x_size());
+    const int height = std::min(8, c.get_camera_y_size());
+    c.set_num_x(width);
+    c.set_num_y(height);
+    const double seconds = std::clamp(0.01, c.get_exposure_min(), c.get_exposure_max());
+    if (h.expose) {
+        h.expose(hosted, seconds);
+    } else {
+        c.start_exposure(seconds, true);
+    }
+    REQUIRE(alpacacore::test::wait_until([&] { return c.get_image_ready(); }));
+    const auto image = c.get_image_array();
+    const double duration = c.get_last_exposure_duration();
+    // The start time, or the error code of a camera that has none (the iGuider).
+    const auto read_start = [&c] {
+        std::chrono::system_clock::time_point at{};
+        const int code = error_code_of([&] { at = c.get_last_exposure_start_time(); });
+        return std::pair(code, at);
+    };
+    const auto start = read_start();
+    REQUIRE(image.width == width);
+    REQUIRE(image.height == height);
+
+    struct Write {
+        const char* name;
+        std::function<void()> write;
+    };
+    std::vector<Write> writes = {
+        {"NumX", [&] { c.set_num_x(width / 2); }},
+        {"NumY", [&] { c.set_num_y(height / 2); }},
+        {"StartX", [&] { c.set_start_x(width / 2); }},
+        {"StartY", [&] { c.set_start_y(height / 2); }},
+    };
+    if (c.get_max_bin_x() >= 2) {  // a camera with bin 1 only has no other bin to change to
+        writes.push_back({"BinX", [&c] { c.set_bin_x(2); }});
+        writes.push_back({"BinY", [&c] { c.set_bin_y(c.get_can_asymmetric_bin() ? 2 : 1); }});
+    }
+    for (const auto& w : writes) {
+        INFO("after a " << w.name << " write");
+        REQUIRE(error_code_of(w.write) == 0);
+        REQUIRE(c.get_image_ready());
+        const auto now = c.get_image_array();
+        CHECK(now.rank == image.rank);
+        CHECK(now.width == image.width);
+        CHECK(now.height == image.height);
+        CHECK((now.data == image.data));  // extra parentheses: a mismatch must not print a whole frame
+        CHECK(c.get_last_exposure_duration() == duration);
+        CHECK((read_start() == start));
+    }
 }
 
 template <class Fake, class Make>
@@ -3624,6 +3686,10 @@ Tier2Host tier2_host_remotealpaca_camera() {
     };
     h.connectable = [make](bool hold) { return make(hold, false); };
     h.failing = [make]() { return make(false, true); };
+    h.expose = [](Hosted& hosted, double seconds) {
+        dynamic_cast<alpacacore::CameraDriver&>(*hosted.driver).start_exposure(seconds, true);
+        static_cast<RemoteUpstreamFake*>(hosted.fake.get())->script.finish_exposure();
+    };
     return h;
 }
 
@@ -4121,6 +4187,10 @@ Tier2Host tier2_host_touptek_camera() {
             return alpacacore::vendor::touptek::create_touptek_camera(0, 0, s.sdk);
         });
     };
+    h.expose = [](Hosted& hosted, double seconds) {
+        static_cast<ToupTekSdkHold*>(hosted.fake.get())->fake.deliver_frame = true;
+        dynamic_cast<alpacacore::CameraDriver&>(*hosted.driver).start_exposure(seconds, true);
+    };
     return h;
 }
 #endif
@@ -4229,6 +4299,10 @@ Tier2Host tier2_host_altair_camera() {
         return host_over(hold, [](ToupTekSdkHold& s) -> std::unique_ptr<AlpacaDriver> {
             return alpacacore::vendor::altair::create_altair_camera(0, 0, s.sdk);
         });
+    };
+    h.expose = [](Hosted& hosted, double seconds) {
+        static_cast<ToupTekSdkHold*>(hosted.fake.get())->fake.deliver_frame = true;
+        dynamic_cast<alpacacore::CameraDriver&>(*hosted.driver).start_exposure(seconds, true);
     };
     return h;
 }
@@ -6499,6 +6573,12 @@ TEST_CASE("Contract sweep - filter wheels - names and offsets while disconnected
 #define CS2_LASTEXP_touptek_camera(id) CS2_LASTEXP_RUN(id)
 #define CS2_LASTEXP_altair_camera(id) CS2_LASTEXP_RUN(id)
 #define CS2_LASTEXP_remotealpaca_camera(id) CS2_LASTEXP_RUN(id)
+// Geometry writes after an exposure (#3839): cameras only.
+#define CS2_KEEPIMAGE(id, kind) CS2_KEEPIMAGE_##kind(id)
+#define CS2_KEEPIMAGE_CAM(id) CS2_CASE(id, "a geometry write keeps the last image", case_t2_geometry_keeps_the_image)
+#define CS2_KEEPIMAGE_TEL(id)
+#define CS2_KEEPIMAGE_PRB(id)
+#define CS2_KEEPIMAGE_NPR(id)
 
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_CONNECTING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_TARGETS)
@@ -6508,6 +6588,7 @@ CONTRACT_SWEEP_TIER2_HOSTS(CS2_STATE_TYPES)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_IMAGE)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_EXPOSING)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_LASTEXP)
+CONTRACT_SWEEP_TIER2_HOSTS(CS2_KEEPIMAGE)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_HOOKS)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_DISCONNECT)
 CONTRACT_SWEEP_TIER2_HOSTS(CS2_INITIATORS)
