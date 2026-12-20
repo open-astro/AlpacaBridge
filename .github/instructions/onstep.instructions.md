@@ -708,7 +708,7 @@ command channel. Nothing scans the network; the host is typed in.
   therefore gets ONE correcting GOTO (`send_alt_az_correction_locked()`, from `finish_slew_tracking_locked()`, so on the
   poll tick and in the synchronous wait alike): a fresh `:GA#`/`:GZ#` read (not the polled frame, which can be a poll
   old at the end of a GOTO); a landing within `kAltAzCorrectionSkipArcsec` (60 arcsec) on both axes is left alone (DEBUG
-  log); otherwise the request is converted again at the current time and sent as a GOTO that keeps the slew's claim, with
+  log); a failed read (link up) sends the correction without that check (WARN log); otherwise the request is converted again at the current time and sent as a GOTO that keeps the slew's claim, with
   the hold window, the GOTO bound and the landing check started again (judged in hour angle, tracking being off). The
   request (`alt_az_correction_`) is kept by `SlewToAltAz(Async)` only, and a new slew or sync, AbortSlew, a `Tracking`
   write, Park, FindHome, Unpark, MoveAxis, PulseGuide, a far miss, a GOTO bound stop, a stop code that ends the GOTO and a disconnect or lost link
