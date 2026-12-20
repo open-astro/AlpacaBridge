@@ -5114,16 +5114,18 @@ TEST_CASE("OnStep Alt/Az correction - a failed Alt/Az read still sends the corre
 }
 
 // A landing within kAltAzCorrectionSkipArcsec (60 arcsec) on both axes sends the :ST0# and nothing more; 61 arcsec on
-// either axis is corrected.
+// either axis is corrected. The azimuth is measured on the sky (times cos of the requested altitude): near the zenith a
+// raw azimuth difference far over 60 arcsec is a landing within it.
 // Falsified by: send_alt_az_correction_locked() not comparing against kAltAzCorrectionSkipArcsec (the first two
-// sections send a second :MS#) or comparing only one axis (the last two).
+// sections send a second :MS#) or comparing only one axis (the 61 arcsec ones), or not scaling the azimuth by
+// cos(altitude) (the "near the zenith" section sends a second :MS#, the 40 degree azimuth ones go the other way).
 TEST_CASE("OnStep Alt/Az correction - a landing within 60 arcsec is not corrected",
           "[onstep][telescope][snapshot][altaz-correction]") {
     Rig rig;
     altaz_rig(rig);
-    const auto run = [&](const char* alt, const char* az) {
+    const auto run = [&](const char* alt, const char* az, double request_alt = 40.0) {
         rig.mount->set_alt_az(alt, az);
-        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        rig.driver->slew_to_alt_az_async(request_alt, 0.0);
         land_first_goto(rig);
     };
     SECTION("on the request") {
@@ -5133,7 +5135,7 @@ TEST_CASE("OnStep Alt/Az correction - a landing within 60 arcsec is not correcte
         CHECK_FALSE(rig.driver->get_slewing());
     }
     SECTION("60 arcsec low and 60 arcsec east") {
-        run("+39*59#", "000*01#");
+        run("+39*59#", "000*01'18#");  // 78 arcsec of azimuth, 59.8 on the sky at 40 degrees
         CHECK(rig.mount->count(":ST0#") == 1);
         CHECK(rig.mount->count(":MS#") == 1);
     }
@@ -5142,7 +5144,16 @@ TEST_CASE("OnStep Alt/Az correction - a landing within 60 arcsec is not correcte
         CHECK(rig.mount->count(":MS#") == 2);
     }
     SECTION("61 arcsec in azimuth, across north, is corrected") {
-        run("+40*00#", "359*58'59#");
+        run("+40*00#", "359*58'41#");  // 79 arcsec of azimuth, 60.5 on the sky at 40 degrees
+        CHECK(rig.mount->count(":MS#") == 2);
+    }
+    SECTION("near the zenith, 600 arcsec of azimuth is 52 on the sky and is not corrected") {
+        run("+85*00#", "000*10#", 85.0);
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK(rig.mount->count(":MS#") == 1);
+    }
+    SECTION("near the zenith, 700 arcsec of azimuth is 61 on the sky and is corrected") {
+        run("+85*00#", "000*11'40#", 85.0);
         CHECK(rig.mount->count(":MS#") == 2);
     }
 }
@@ -5177,6 +5188,30 @@ TEST_CASE("OnStep Alt/Az correction - a refused correction is raised by Slewing 
     rig.mount->follow_goto = false;
     rig.driver->slew_to_alt_az_async(40.0, 0.0);  // a new motion command ends the kept failure
     CHECK_NOTHROW(rig.driver->get_slewing());
+}
+
+// A correction :MS# that gets no reply before its timeout is sent :Q# (the mount may have started it) and kept as a
+// failure, not a refusal: Slewing raises "failed", the :MS# is not sent again.
+// Falsified by: send_alt_az_correction_locked() naming a timeout "refused" (the text check), or send_goto_locked() not
+// sending :Q# after the correction's silent :MS#, or the correction being retried (the :MS# count).
+TEST_CASE("OnStep Alt/Az correction - a correction with no reply fails and is not retried",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->ms_reply = "";  // no digit before the reply timeout
+    }
+    land_first_goto(rig);
+    CHECK(rig.mount->count(":MS#") == 2);
+    CHECK(rig.mount->count(":Q#") == 1);
+    const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "Alt/Az GOTO correction failed"));
+    CHECK_FALSE(contains(message, "refused"));
+    CHECK(contains(message, "arcsec from the requested Alt/Az"));
+    CHECK(rig.mount->count(":MS#") == 2);
 }
 
 // A refused :ST0# (the mount still tracks) sends no correction: it would run tracked.

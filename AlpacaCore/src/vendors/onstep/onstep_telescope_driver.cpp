@@ -4393,6 +4393,10 @@ private:
             slew_hold_.clear();
             if (reply.empty()) {
                 stop_unconfirmed_goto_locked(context);  // no digit: the mount may have started it
+                if (correction) {  // a timeout is not a refusal
+                    throw AlpacaException(std::string(context) + ": no :MS# reply before the timeout",
+                                          AlpacaError::DriverException);
+                }
             }
             throw slew_refused(context, reply, command, frame_status_locked().is_parking);
         }
@@ -4540,10 +4544,10 @@ private:
 
     // The one correcting GOTO after the :ST0# of an Alt/Az slew the firmware tracked. Reads the mount's Alt/Az now (not
     // the polled frame, which can be a poll old at the end of a GOTO); a landing within kAltAzCorrectionSkipArcsec
-    // of the request on both axes needs none. Otherwise the request is converted again at the current time and sent as
+    // of the request on the sky (Az scaled by cos(altitude)) needs none. Otherwise the request is converted again at the current time and sent as
     // a GOTO that keeps the slew's claim, with tracking off, so it holds its hour angle: it covers the miss in a few
     // seconds. A failed read (link up) sends the correction anyway, with a WARN. The hold window, the GOTO bound and
-    // the landing check start again for it. A refused correction is kept for the client like a stopped GOTO (Slewing raises it); a lost link is rethrown. True when the GOTO went out.
+    // the landing check start again for it. A refused or failed correction (a :MS# digit, or no reply) is kept for the client like a stopped GOTO (Slewing raises it); a lost link is rethrown. True when the GOTO went out.
     // Caller holds the operation lock; the caller shows the GOTO in the status it publishes.
     bool send_alt_az_correction_locked(const AltAzCorrection& request) const {
         AltAz now{};
@@ -4559,7 +4563,10 @@ private:
                                           std::to_string(static_cast<int>(kAltAzCorrectionSkipArcsec)) + " arcsec check: " + ex.what());
         }
         const double alt_miss = std::fabs(now.altitude_degrees - request.altitude) * 3600.0;
-        const double az_miss = std::fabs(std::remainder(now.azimuth_degrees - request.azimuth, 360.0)) * 3600.0;
+        // Az on the sky: scaled by cos(requested altitude), so near the zenith a normal landing is not a miss. The
+        // request's altitude, not the measured one: it is exact, and the measured one is what is being judged.
+        const double az_miss = std::fabs(std::remainder(now.azimuth_degrees - request.azimuth, 360.0)) * 3600.0 *
+                               std::cos(request.altitude * std::numbers::pi / 180.0);
         char text[160];
         if (read_ok && alt_miss <= kAltAzCorrectionSkipArcsec && az_miss <= kAltAzCorrectionSkipArcsec) {
             std::snprintf(text, sizeof(text),
@@ -4594,7 +4601,12 @@ private:
             if (is_link_lost(ex)) {
                 throw;
             }
-            bound_error_ = std::string("Alt/Az GOTO correction refused: ") + ex.what() + "; the mount is " + miss +
+            // A refusal is the mount's digit (slew_refused()); a timeout or any other failure is "failed".
+            const auto* alpaca = dynamic_cast<const AlpacaException*>(&ex);
+            const bool refused = alpaca && (alpaca->error_code() == AlpacaError::InvalidOperation ||
+                                            alpaca->error_code() == AlpacaError::InvalidWhileParked);
+            bound_error_ = std::string("Alt/Az GOTO correction ") + (refused ? "refused: " : "failed: ") + ex.what() +
+                           "; the mount is " + miss +
                            " from the requested Alt/Az";
             ALPACA_LOG_WARN("OnStep", bound_error_);
             return false;

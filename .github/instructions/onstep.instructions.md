@@ -707,7 +707,7 @@ command channel. Nothing scans the network; the host is typed in.
   from the Alt/Az (a DIY OnStepX controller, 2026-12-18, 52 s slew). After a `:ST0#` the mount took, an Alt/Az slew
   therefore gets ONE correcting GOTO (`send_alt_az_correction_locked()`, from `finish_slew_tracking_locked()`, so on the
   poll tick and in the synchronous wait alike): a fresh `:GA#`/`:GZ#` read (not the polled frame, which can be a poll
-  old at the end of a GOTO); a landing within `kAltAzCorrectionSkipArcsec` (60 arcsec) on both axes is left alone (DEBUG
+  old at the end of a GOTO); a landing within `kAltAzCorrectionSkipArcsec` (60 arcsec) on both axes, the azimuth on the sky (times cos of the requested altitude), is left alone (DEBUG
   log); a failed read (link up) sends the correction without that check (WARN log); otherwise the request is converted again at the current time and sent as a GOTO that keeps the slew's claim, with
   the hold window, the GOTO bound and the landing check started again (judged in hour angle, tracking being off). The
   request (`alt_az_correction_`) is kept by `SlewToAltAz(Async)` only, and a new slew or sync, AbortSlew, a `Tracking`
@@ -715,8 +715,8 @@ command channel. Nothing scans the network; the host is typed in.
   clear it; a second Alt/Az slew (no `firstGoto`) ends untracked, owes no `:ST0#` and gets no correction. The tick's
   frame carries the correction itself (Slewing, tracking off), not a write-through, which the publish would drop
   (decision 0010). A refused `:ST0#` sends none; a correction the mount refuses (the `:MS#` digit) or fails other than by a lost
-  link is kept in `bound_error_` ("Alt/Az GOTO correction refused: ...; the mount is N arcsec from the requested
-  Alt/Az"), so Slewing, and the synchronous call, raise it; a lost link is rethrown and the `:MS#` not sent again.
+  link (an `:MS#` with no reply gets `:Q#`) is kept in `bound_error_` ("Alt/Az GOTO correction refused: ..." for a digit,
+  "... failed: ..." for the rest; "...; the mount is N arcsec from the requested Alt/Az"), so Slewing, and the synchronous call, raise it; a lost link is rethrown and the `:MS#` not sent again.
 - **A slew while a GOTO runs is refused** (#1379): OnStepX answers a second `:MS#` by stopping the
   running GOTO and refusing the new one (`Goto.cpp` `request()`: `CE_SLEW_IN_SLEW` calls `abort()`,
   reply `5`; seen on the HM-17 2026-10-18, the first GOTO stopped about 1 degree short). So every slew
