@@ -227,9 +227,9 @@ jobs:
     # Three shards, as ci.yml's build-vendors-shard: each builds the whole tree and runs every third test
     # (CTEST_SHARD, run_all_tests.sh), with its own rerun-alone verdict. One runner took 114 minutes on
     # 2026-12-07 (build 17 min, tests 81 min, rerun 15 min); the old bound was 150. A shard
-    # needs about 17 + 81 / 3 = 44 minutes plus a rerun; 90 leaves room for test_log_size_cap (836 s) and
-    # test_routing (704 s), which set the tail under ASan.
-    timeout-minutes: 90
+    # took 75 to 90 minutes on 2026-12-19 with no compiler cache (build 22, tests 55 to 58, rerun 2 to 10), and shard 3
+    # was cancelled at the old 90 in runs 50484392443 and 50545464536. test_routing (741 s) sets the tail under ASan.
+    timeout-minutes: 120
     strategy:
       # Every shard runs to the end, so one red shard does not hide another's failures.
       fail-fast: false
