@@ -71,7 +71,7 @@ public:
     ~SilentMotorRotator() { sever_link(); }
     std::string slave_path() const { return pty_.slave_path(); }
     int keepalive_fd() const { return pty_.keepalive_fd(); }
-    /// Pull the cable (idempotent): stop the worker, then close both pty ends, so the driver's writes fail with
+    /// Pull the cable (idempotent): stop the worker, then close the pty master, so the driver's writes fail with
     /// EIO and its reads return 0 at once from here on. slave_path() is empty afterwards.
     void sever_link() {
         stop_ = true;

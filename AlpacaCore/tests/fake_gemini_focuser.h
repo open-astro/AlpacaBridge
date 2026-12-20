@@ -199,7 +199,7 @@ public:
         gate_cv_.notify_all();
     }
 
-    /// A USB unplug: the reader stops and both pty ends close, so the driver's reads fail with EIO from here on.
+    /// A USB unplug: the reader stops and the pty master closes, so the driver's reads fail with EIO from here on.
     /// Not reversible.
     void unplug() {
         stop_.store(true);

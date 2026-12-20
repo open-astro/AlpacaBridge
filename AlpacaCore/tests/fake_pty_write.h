@@ -175,6 +175,7 @@ public:
     /// The keep-alive slave handle. It shares one termios with every other
     /// fd open on the slave, so a fake can read back the line speed the
     /// driver configured (FakeSkyWatcherSerialBoard::line_baud()).
+    /// -1 after sever(), but the descriptor stays a live slave until the destructor, on purpose (see sever()).
     int keepalive_fd() const { return severed_.load() ? -1 : keepalive_fd_; }
     /// Empty after sever(): the path named a pty that no longer exists. By
     /// value, so a copy taken before the cut is not emptied underneath the

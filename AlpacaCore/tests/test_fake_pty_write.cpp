@@ -22,8 +22,8 @@
 // code fails", because the old code's failure mode IS a hang.
 //
 // The PtyPair cases below pin the ownership contract from issue #387: the
-// pair owns both descriptors, nothing outlives it, sever() closes both ends
-// and forgets the path, and a setup failure after the master is open throws
+// pair owns both descriptors, nothing outlives it, sever() releases the
+// master and forgets the path, and a setup failure after the master is open throws
 // with the master closed. That last one is the leak the issue reported, and
 // it is forced from inside the process: with the soft RLIMIT_NOFILE lowered
 // and every slot but one filled, posix_openpt() takes the last descriptor and
@@ -201,7 +201,7 @@ TEST_CASE("PtyPair - owns both descriptors: a construct/destroy loop leaves the 
         // The master is non-blocking from construction: the #424 property,
         // now set inside the pair rather than by each fake.
         CHECK((fcntl(pty.master_fd(), F_GETFL, 0) & O_NONBLOCK) != 0);
-        if (i % 2 == 1) pty.sever();  // a severed pair gives its /dev/null stand-ins back too (#3355)
+        if (i % 2 == 1) pty.sever();  // a severed pair gives its /dev/null stand-in back too (#3355)
     }
     // The leak check: the pair must give back exactly what it took.
     CHECK(open_fd_count() == before);
@@ -269,7 +269,7 @@ TEST_CASE("PtyPair - a keep-alive open that fails throws, with the master closed
     CHECK(open_fd_count() == filled);
 }
 
-TEST_CASE("PtyPair - sever closes both ends, forgets the slave path, and is idempotent", "[fakes][pty][unit]") {
+TEST_CASE("PtyPair - sever releases the master, forgets the slave path, and is idempotent", "[fakes][pty][unit]") {
     PtyPair pty("PtyPair test");
     // What a driver does with the path: open the slave.
     const int driver_fd = ::open(pty.slave_path().c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
@@ -314,7 +314,9 @@ TEST_CASE("PtyPair - a severed pair's old path is not handed to the next pty", "
     const std::string kept = pulled.slave_path();
     pulled.sever();
 
-    const PtyPair next("PtyPair test");  // takes the lowest free number
+    // Takes the lowest free number: the freed one, unless another process took it first. The old path must not open
+    // in either case.
+    const PtyPair next("PtyPair test");
     CHECK(next.slave_path() != kept);
     errno = 0;
     const int fd = ::open(kept.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
