@@ -283,6 +283,19 @@ MountStatus parse_status(std::string text) {
     return status;
 }
 
+// Whether `text` can be a :GU# frame at all. Both builders (OnStepX Status.command.cpp, OnStep 4.x Command.ino)
+// write letters, '(' and the PEC character (one of "/,~;^"), then three code characters '0' to '?'. A coordinate,
+// angle or rate reply has a '.', '*', '+' or '-', or a ':' before those three (high-precision "16:47:30.2773",
+// "-40*00:00.000", "HH:MM:SS"): the reply to an earlier command that came in after its timeout, read in place of the
+// status. It has no 'g', so taken as the status it would end a MoveAxis the mount is still running.
+bool is_status_frame(const std::string& text) {
+    if (text.find_first_of(".*+-") != std::string::npos) {
+        return false;
+    }
+    const auto colon = text.find(':');
+    return colon == std::string::npos || colon + 3 >= text.size();
+}
+
 // Line settings shared by the probe and the connected link: 8N1 raw at
 // @p speed, with HUPCL cleared so DTR stays asserted on close.
 //
@@ -1024,7 +1037,13 @@ public:
         return limits;
     }
 
-    MountStatus get_status() { return parse_status(send_command(":GU#", true, 0)); }
+    MountStatus get_status() {
+        std::string reply = send_command(":GU#", true, 0);
+        if (!is_status_frame(reply)) {
+            throw AlpacaException("Invalid OnStep status response");
+        }
+        return parse_status(std::move(reply));
+    }
 
     void set_target_ra(double ra_hours) {
         // :Sr#/:Sd# are the same "bare '1', no '#'" ack pattern as

@@ -2174,6 +2174,29 @@ TEST_CASE("OnStep protocol wrapper - a step count or decimal that does not fit i
     CHECK(wrapper.focuser_microns_per_step(1).has_value());
 }
 
+// #3811: the reply to a :GRa# that timed out can arrive after the next :GU# is sent, where the discard before the
+// command cannot see it. Read as the status it has no 'g', and it ended a MoveAxis the mount was still running.
+TEST_CASE("OnStep protocol wrapper - a late reply to another command is not read as the status",
+          "[onstep][network][wrapper]") {
+    WireFake fake;
+    REQUIRE(fake.server.ok());
+    OnStepProtocolWrapper wrapper;
+    REQUIRE(wrapper.connect(fake.info()));
+    DisconnectOnExit disconnect{wrapper};
+    // RA, low-precision RA, Dec, altitude, tracking rate, horizon limit
+    for (const char* late : {"16:47:30.2773#", "16:47:30#", "-44*00:00.000#", "+79*51:24#", "60.16427#", "-10*#"}) {
+        INFO("late reply: " << late);
+        fake.answer(":GU#", late);
+        CHECK(alpacacore::test::error_code_of([&] { (void)wrapper.get_status(); }) != 0);
+    }
+    // ':' is error code 10 among the three closing code characters, and "/,~;^" are the PEC characters.
+    for (const char* frame : {"nNpET1:0#", "nNpET18:#", "NpgET180#", "Np/ET180#", "Np;ET180#", "N(pEo190#"}) {
+        INFO("status: " << frame);
+        fake.answer(":GU#", frame);
+        CHECK(alpacacore::test::error_code_of([&] { (void)wrapper.get_status(); }) == 0);
+    }
+}
+
 TEST_CASE("OnStep protocol wrapper - an argument outside a command's table is refused before anything is sent",
           "[onstep][network][wrapper]") {
     WireFake fake;

@@ -326,7 +326,10 @@ command channel. Nothing scans the network; the host is typed in.
   with `DriverException` "OnStep response too long ...". It is one failed exchange, as a silent reply is:
   it counts toward the decision 0009 fault latch (three in a row latch it), and is not a lost link. Before each
   command the bytes already waiting are read with no wait and discarded (at most `kMaxDrainLen`, 64 KiB),
-  as `tcflush()` does over serial, so a late or overlong reply never answers the next command.
+  as `tcflush()` does over serial, so a late or overlong reply that has arrived never answers the next command.
+  A late reply still on its way when `:GU#` is sent is read in its place: `get_status()` refuses a reply with the
+  shape of a coordinate or a rate (`is_status_frame()`), one failed exchange, because it has no `g` and would end a
+  running `MoveAxis` (#3811).
 - **Rig check**: the TeSeek HM-17 (OnStepX 10.23a) passed ConformU over Wi-Fi (Smart Web Server, port 9998) on
   the 7.0 code (#3450, `AlpacaCore/conformu/OnStep/TeSeek HM-17/Linux-arm64-wifi.txt`). Ethernet is not rig-checked
   yet; it is tracked in the OnStep test plan, #2126. Tests: the `OnStep network -` cases in `test_onstep_link_loss.cpp`, the TCP hangup cases in
