@@ -28,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace alpacacore::util {
 
@@ -50,7 +51,9 @@ public:
     /// The USB devices under @p sysfs_root (normally "/sys") whose idVendor is @p vendor_id (lower-case hex, as
     /// sysfs spells it, e.g. "1618"), each with its device number. Empty when none match or sysfs cannot be read.
     static UsbDevnumSnapshot take(const std::filesystem::path& sysfs_root, std::string_view vendor_id) {
-        UsbDevnumSnapshot snapshot;
+        // Collected into a local map and handed to the constructor, not built in a named snapshot: a returned named
+        // local's only destructor call is the exception path, a line no test reaches (the coverage gate, #3688).
+        std::map<std::filesystem::path, std::string> devnums;
         std::error_code ec;
         for (std::filesystem::directory_iterator it(sysfs_root / "bus" / "usb" / "devices", ec), end; !ec && it != end;
              it.increment(ec)) {
@@ -60,10 +63,10 @@ public:
             }
             const std::string devnum = detail::read_usb_attribute(it->path() / "devnum", ok);
             if (ok) {
-                snapshot.devnums_.emplace(it->path(), devnum);
+                devnums.emplace(it->path(), devnum);
             }
         }
-        return snapshot;
+        return UsbDevnumSnapshot(std::move(devnums));
     }
 
     bool empty() const { return devnums_.empty(); }
@@ -91,6 +94,8 @@ public:
     }
 
 private:
+    explicit UsbDevnumSnapshot(std::map<std::filesystem::path, std::string> devnums) : devnums_(std::move(devnums)) {}
+
     std::map<std::filesystem::path, std::string> devnums_;
 };
 

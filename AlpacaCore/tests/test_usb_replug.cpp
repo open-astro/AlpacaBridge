@@ -83,3 +83,17 @@ TEST_CASE("UsbDevnumSnapshot: no matching device or no sysfs is never a change (
     CHECK(missing.empty());
     CHECK_FALSE(missing.changed());
 }
+
+// A devnum that cannot be looked up (here a symlink loop, ELOOP even for root) is no evidence either way: the device
+// is not read as pulled.
+// Falsified by: UsbDevnumSnapshot::changed() reading a failed exists() check as a device that is gone.
+TEST_CASE("UsbDevnumSnapshot: a devnum that cannot be looked up is no evidence (#3688)", "[usb_replug][issue3688]") {
+    FakeSysfs sysfs;
+    sysfs.plug("8-1", "1618", "2");
+    const auto snapshot = UsbDevnumSnapshot::take(sysfs.root, "1618");
+    REQUIRE_FALSE(snapshot.empty());
+
+    fs::remove(sysfs.dir("8-1") / "devnum");
+    fs::create_symlink("devnum", sysfs.dir("8-1") / "devnum");  // points at itself
+    CHECK_FALSE(snapshot.changed());
+}

@@ -1060,6 +1060,23 @@ TEST_CASE("QHY Filter Wheel Driver - A generic move error after a pull and replu
     driver->set_connected(false);
 }
 
+// A replug check that fails is no evidence: the listed camera's generic move error keeps the link (decision 0009).
+// Falsified by: qhy_filterwheel_driver.cpp lose_if_unlisted() reading a throwing camera_replugged() as a replug.
+TEST_CASE("QHY Filter Wheel Driver - A failed replug check is no evidence of a pull (#3688)",
+          "[qhy][filterwheel][unit][issue3688]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    fake.throw_from.insert("move_cfw");
+    fake.throw_from.insert("camera_replugged");
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::DriverException);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    fake.throw_from.clear();
+    driver->set_connected(false);
+}
+
 // A scan that fails is no evidence: the generic move error keeps the link.
 TEST_CASE("QHY Filter Wheel Driver - A failed camera list is no evidence of a pull (#3254)",
           "[qhy][filterwheel][unit][issue3254]") {

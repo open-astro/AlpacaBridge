@@ -707,3 +707,20 @@ TEST_CASE("Player One camera C API - a pulled camera reads -300 until a re-enume
     opened.close();  // the close of a forgotten id leaves nothing open
     CHECK_NOTHROW(fake::reset());
 }
+
+// Issue #3688: the replug check answers only for a camera this process holds open. Its snapshot of /sys at the open
+// still matches /sys here, since nothing replugs during the case, so it reads no replug.
+// Falsified by: playerone_sdk_wrapper.cpp camera_replugged() answering true for a camera with no open (no usage entry,
+// or an entry whose open count went back to 0).
+TEST_CASE("Player One camera wrapper - no replug unless an open camera's USB device changed (#3688)",
+          "[playerone][camera-c-api][issue3688]") {
+    fake::reset();
+    add_camera();
+    auto& wrapper = PlayerOneSDKWrapper::instance();
+    CHECK_FALSE(wrapper.camera_replugged(kCameraId));  // never opened
+    {
+        OpenCamera open(wrapper);
+        CHECK_FALSE(wrapper.camera_replugged(kCameraId));  // open, and /sys is as it was at the open
+    }
+    CHECK_FALSE(wrapper.camera_replugged(kCameraId));  // closed again
+}

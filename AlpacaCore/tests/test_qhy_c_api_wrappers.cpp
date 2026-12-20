@@ -750,3 +750,19 @@ TEST_CASE("QHY C API wrapper - readout modes fall back to one numbered mode, and
     camera.read_modes.clear();
     CHECK(sdk().get_num_readout_modes("QHY600M-3") == 1);  // a camera that lists none still has one
 }
+
+// Issue #3688: the replug check answers only for a camera this process holds open. Its snapshot of /sys at the open
+// still matches /sys here, since nothing replugs during the case, so it reads no replug.
+// Falsified by: qhy_sdk_wrapper.cpp camera_replugged() answering true for a camera with no open handle.
+TEST_CASE("QHY C API wrapper - the replug check reads no replug unless an open camera's USB device changed (#3688)",
+          "[qhy][qhy-c-api][issue3688]") {
+    fq::reset();
+    add_camera("QHY600M-1", "QHY600M");
+    CHECK_FALSE(sdk().camera_replugged("QHY600M-1"));  // not open
+    {
+        Open open("QHY600M-1");
+        CHECK_FALSE(sdk().camera_replugged("QHY600M-1"));  // open, and /sys is as it was at the open
+    }
+    CHECK_FALSE(sdk().camera_replugged("QHY600M-1"));  // closed again
+    fq::reset();
+}
