@@ -3988,6 +3988,7 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
     }
     SECTION("a synchronous SlewToAltAz returns with :ST0# sent when the end frame showed tracking") {
         std::atomic<int> reads_after_goto{-1};  // -1: the :MS# has not gone out
+        rig.mount->set_alt_az("+40*00#", "000*00#");  // on the request: no Alt/Az correction follows the :ST0#
         rig.mount->set_on_command([&](const std::string& chunk) {
             if (chunk.rfind(":MS", 0) == 0) {
                 reads_after_goto = 0;
@@ -5232,9 +5233,10 @@ TEST_CASE("OnStep Alt/Az correction - a Tracking write, a Park or a disconnect e
 
 // A synchronous SlewToAltAz waits for both GOTOs and returns at the requested Alt/Az. Each GOTO has its own bound: the
 // two run 62 s each, past the 120 s floor of the first, and the wait is not failed at 120 s.
-// Falsified by: wait_for_slew_complete_locked() returning after the first GOTO (a :MS# count of 2 with the call
-// already returned: the Slewing check), wait_for_condition_locked() measuring from its own start instead of the
-// current goto_deadline_ (the call fails with "did not end within 120 s").
+// The first GOTO's end is seen by a poll tick, which sends the correction inside the wait's one call.
+// Falsified by: wait_for_slew_complete_locked() returning after the first GOTO (the call returns with one :MS#),
+// wait_for_condition_locked() measuring from its own start instead of the current goto_deadline_ (the call fails
+// with "did not end within 120 s").
 TEST_CASE("OnStep Alt/Az correction - a synchronous SlewToAltAz waits for the correction, under its own bound",
           "[onstep][telescope][snapshot][altaz-correction]") {
     Rig rig;
@@ -5245,16 +5247,9 @@ TEST_CASE("OnStep Alt/Az correction - a synchronous SlewToAltAz waits for the co
         return std::chrono::duration_cast<std::chrono::nanoseconds>(rig.clock.now().time_since_epoch()).count();
     };
     rig.mount->set_on_command([&](const std::string& chunk) {
-        if (chunk.rfind(":MS", 0) == 0) {
-            started_ns = now_ns();
-            if (gotos.fetch_add(1) == 1) rig.mount->set_alt_az("+40*00#", "000*00#");  // the correction lands
-        } else if (chunk.rfind(":GU", 0) == 0 && gotos.load() > 0 &&
-                   now_ns() - started_ns.load() >= std::chrono::nanoseconds(seconds(62)).count()) {
-            const auto [ra, dec] = mount_target(rig);
-            const double drift = gotos.load() == 2 ? 62.0 * kSiderealHoursPerSecondAltAz : 0.0;
-            rig.mount->set_position(ra + drift, dec);
-            rig.mount->end_goto();
-        }
+        if (chunk.rfind(":MS", 0) != 0) return;
+        started_ns = now_ns();
+        if (gotos.fetch_add(1) == 1) rig.mount->set_alt_az("+40*00#", "000*00#");  // the correction lands
     });
     std::string failure = "did not return";
     std::atomic<bool> done{false};
@@ -5263,10 +5258,21 @@ TEST_CASE("OnStep Alt/Az correction - a synchronous SlewToAltAz waits for the co
         done = true;
     });
     auto last_tick = rig.clock.now();
+    int ended = 0;  // the GOTO whose end the mount has shown
     const auto give_up = std::chrono::steady_clock::now() + seconds(60);
     while (!done.load() && std::chrono::steady_clock::now() < give_up) {
         if (!rig.clock.wait_for_waiters(1, milliseconds(50))) continue;
-        if (rig.clock.now() - last_tick >= seconds(29)) {  // a frame no tick refreshes for 30 s is a lost link
+        const int running = gotos.load();
+        if (running > ended && now_ns() - started_ns.load() >= std::chrono::nanoseconds(seconds(62)).count()) {
+            // The GOTO ends while the wait sleeps, and the poll tick is first to see it: the correction goes out
+            // from the tick, inside the wait's one call.
+            const auto [ra, dec] = mount_target(rig);
+            rig.mount->set_position(ra + (running == 2 ? 62.0 * kSiderealHoursPerSecondAltAz : 0.0), dec);
+            rig.mount->end_goto();
+            ended = running;
+            (void)rig.tick(false);
+            last_tick = rig.clock.now();
+        } else if (rig.clock.now() - last_tick >= seconds(29)) {  // a frame no tick refreshes for 30 s is a lost link
             (void)rig.tick(false);
             last_tick = rig.clock.now();
         }
