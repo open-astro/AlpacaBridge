@@ -227,8 +227,8 @@ jobs:
 
       - name: Drop the compiler cache entries this build did not use
         # ccache marks an entry as used on each hit, so an entry older than two
-        # hours (longer than the job limit) belongs to an older commit. Without
-        # this step the saved cache grew to CCACHE_MAXSIZE, and the caches of
+        # hours belongs to an older commit. Keep the limit of every job that does
+        # this, in nightly-build.yml too, under two hours. Without this step the saved cache grew to CCACHE_MAXSIZE, and the caches of
         # main and one stable branch did not fit in GitHub's 10 GB (issue #3827).
         # No `if: always()`: a build that stopped early did not touch every entry.
         run: ccache --evict-older-than 7200s
@@ -1426,8 +1426,8 @@ jobs:
 
       - name: Docs drift - Self-test the cache pruning rule
         if: ${{ !cancelled() }}
-        # cache-prune.yml runs it only after a run on main; here a change to
-        # which caches it deletes fails the PR that makes it.
+        # cache-prune.yml runs it only after a run on main or stable/**; here a
+        # change to which caches it deletes fails the PR that makes it.
         run: python3 scripts/prune_actions_caches.py --self-test
 
       - name: Docs drift - Self-test the merge-down exemption
