@@ -277,8 +277,14 @@ inline std::atomic<Latch*>& link_loss_gap_latch() {
     static std::atomic<Latch*> latch{nullptr};
     return latch;
 }
-// The util::link_loss_recheck_gap_for_testing() hook: holds the first thread that reaches it, once.
+inline std::atomic<std::thread::id>& link_loss_gap_thread() {
+    static std::atomic<std::thread::id> id{};
+    return id;
+}
+// The util::link_loss_recheck_gap_for_testing() hook: holds the helper's worker the first time it gets here. Any
+// other thread (a driver's own thread) passes, so the held thread is always one the helper joins.
 inline void hold_first_in_link_loss_gap() noexcept {
+    if (std::this_thread::get_id() != link_loss_gap_thread().load()) return;
     if (Latch* latch = link_loss_gap_latch().exchange(nullptr)) latch->block();
 }
 }  // namespace detail
@@ -286,8 +292,8 @@ inline void hold_first_in_link_loss_gap() noexcept {
 // Holds a getter in util::link_loss_recheck_gap(), where it has read a latched link loss and not yet re-checked it
 // under the lock (#3808). Calls `getter` on its own thread until a call reaches the gap (a node check finds a pull only
 // once the kernel has removed the node) or 2 s pass. Runs `in_gap` on this thread while that call is held (a
-// Disconnect and a Connect), then lets it go and joins the thread, whatever `in_gap` did. Only the first thread to
-// reach the gap is held. False when no call reached it. `getter` must not throw.
+// Disconnect and a Connect), then lets it go and joins the thread, whatever `in_gap` did. Only that thread is held;
+// any other thread passes the gap. False when no call reached it. `getter` must not throw.
 inline bool hold_in_link_loss_gap(const std::function<void()>& getter, const std::function<void()>& in_gap) {
     Latch latch;
     const auto entered = [&] {
@@ -298,6 +304,7 @@ inline bool hold_in_link_loss_gap(const std::function<void()>& getter, const std
     detail::link_loss_gap_latch().store(&latch);
     util::link_loss_recheck_gap_for_testing().store(&detail::hold_first_in_link_loss_gap);
     std::thread worker([&] {
+        detail::link_loss_gap_thread().store(std::this_thread::get_id());
         (void)wait_until(
             [&] {
                 getter();
@@ -319,6 +326,7 @@ inline bool hold_in_link_loss_gap(const std::function<void()>& getter, const std
     detail::link_loss_gap_latch().store(nullptr);
     latch.release();
     worker.join();
+    detail::link_loss_gap_thread().store(std::thread::id{});
     if (failure) std::rethrow_exception(failure);
     return held;
 }
