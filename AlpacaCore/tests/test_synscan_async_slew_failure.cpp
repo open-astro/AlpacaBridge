@@ -3600,6 +3600,8 @@ TEST_CASE("SynScan MoveAxis - a renewal that lands while the bound's stop is on 
     CHECK(rig.starts(kRaMotor) == starts + 1);              // the renewal's rate went out after the stop
     CHECK(read_slewing(*rig.driver) == SlewingRead::True);  // the renewed move, not the stopped one
     const int stops = rig.stops(kRaMotor);
+    // The renewal's cap body must be parked before the clock moves, or a step lands before its first wait.
+    REQUIRE(rig.clock.wait_for_waiter_thread(rig.bound_thread.load(), std::chrono::seconds(5)));
     rig.advance(std::chrono::seconds(61));  // the renewal's own 60 s
     CHECK(rig.stops(kRaMotor) == stops + kStopCommands);
     CHECK(read_slewing(*rig.driver) == SlewingRead::Threw);
@@ -5911,6 +5913,8 @@ TEST_CASE("SynScan MoveAxis - a stop that threw leaves the axis bounded",
     fault.arm();
     CHECK_THROWS_AS(rig.driver->move_axis(1, 0.0), alpacacore::AlpacaException);
     CHECK(rig.driver->get_connected());
+    // The failed stop started a new cap body: without this wait a loaded host runs the 65 s before the body starts.
+    REQUIRE(rig.clock.wait_for_waiter_thread(rig.bound_thread.load(), std::chrono::seconds(5)));
     rig.advance(std::chrono::seconds(65));
     CHECK(rig.warns.load() == 4);  // the cap still tried the axis's stop 3 times, then kept the failure
     fault.disarm();
