@@ -1104,8 +1104,10 @@ command channel. Nothing scans the network; the host is typed in.
     `CanSetDeclinationRate` are true when connected and the gate passed, false otherwise and while disconnected,
     from driver state with no I/O. A write is `InvalidValue` when the value in the firmware's units is beyond +/-1800
     (the firmware clamps there silently), before the connection check; then connected, `PropertyNotImplemented` on
-    firmware that is read-only (naming 10.30d), a latched fault, `InvalidOperation` when `TrackingRate` is not
-    sidereal, then `:SXTR,n.n#`/`:SXTD,n.n#` (six decimals) with the reply read: `0` throws `InvalidOperation` with
+    firmware that is read-only (naming 10.30d), a latched fault, then a `:GT#` read (the frame never shows King, so a King
+    set at the handset or web page, or a King mount the bridge connected to while it was not tracking, reads as sidereal
+    there; a rate within 0.01 Hz replaces the known one, `0` and an unmatched value keep it, a lost link throws),
+    `InvalidOperation` when `TrackingRate` is then not sidereal, then `:SXTR,n.n#`/`:SXTD,n.n#` (six decimals) with the reply read: `0` throws `InvalidOperation` with
     the `:GE#` reason (#1379), the reply and its `:GE#` inside one `hold_sequence()` (#2223). The write is read back
     with `:GXTR#`/`:GXTD#`; a read-back that fails keeps the written value, a lost link throws. On firmware that is
     read-only and connected the setters answer `PropertyNotImplemented` for any value, as they did before #3815

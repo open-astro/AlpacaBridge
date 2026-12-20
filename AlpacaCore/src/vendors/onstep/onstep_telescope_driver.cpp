@@ -1582,9 +1582,9 @@ public:
     // `rate` times `to_firmware` is the offset in arcseconds per sidereal second that :SXTR/:SXTD take. Order: the
     // value (InvalidValue, before the connection check: the firmware clamps silently at +/-1800, so a larger request
     // is refused instead), connected, the firmware (older OnStepX and OnStep 4.x do not apply a write at once),
-    // a latched fault, then TrackingRate not sidereal (InvalidOperation, ITelescopeV4). A refusal throws with the :GE#
-    // reason (#1379). On a connected firmware that is read-only the answer is the connected, not implemented one,
-    // whatever the value (as before #3815).
+    // a latched fault, then TrackingRate not sidereal (InvalidOperation, ITelescopeV4), judged after a :GT# read. A
+    // refusal throws with the :GE# reason (#1379). On a connected firmware that is read-only the answer is the
+    // connected, not implemented one, whatever the value (as before #3815).
     void set_rate_offset(const char* who, double rate, double to_firmware, bool ra) {
         bool judge_value = true;
         {
@@ -1603,6 +1603,18 @@ public:
                                   AlpacaError::PropertyNotImplemented);
         }
         refuse_while_faulted_locked(who);
+        // The frame never shows King's letter, so a King set at the hand controller or the web page, or a King mount
+        // the bridge connected to while it was not tracking, reads as sidereal there: ask :GT# before the check, and
+        // let its answer (within 0.01 Hz, 0 keeps the known rate) replace the known rate. Only a lost link ends the
+        // write here; any other failure keeps what was known.
+        try {
+            read_tracking_rate_hz_locked();
+        } catch (const std::exception& ex) {
+            if (is_link_lost(ex)) {
+                throw;
+            }
+            ALPACA_LOG_INFO("OnStep", std::string("Tracking rate not read before a rate offset write: ") + ex.what());
+        }
         if (tracking_rate_served_locked() != 0) {
             throw AlpacaException(std::string(who) + " can only be set while TrackingRate is driveSidereal",
                                   AlpacaError::InvalidOperation);

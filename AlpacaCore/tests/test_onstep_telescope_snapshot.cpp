@@ -2417,6 +2417,36 @@ TEST_CASE("OnStepX rates - King stays while the frame shows no letter and :GT# s
     }
 }
 
+// The frame never shows King, so a King set at the hand controller or the web page (or a King mount the bridge
+// connected to while it was not tracking) looks sidereal there. The offset setter asks :GT# before it judges: King
+// refuses with InvalidOperation and sends no :SXT; sidereal goes through and a rate that is not King is taken as known.
+// Falsified by: set_rate_offset() judging tracking_rate_served_locked() without the :GT# read (the King section: the
+// write goes out under King and no :GT# is sent; the sidereal section: no :GT# is sent).
+TEST_CASE("OnStepX rates - a rate offset write confirms the rate with :GT# first", "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig, kSettableVersion);
+    rig.mount->set_gt("60.16427");
+    show(rig, kWestStatus, /*full=*/true);
+    REQUIRE(rig.driver->get_tracking_rate() == 0);
+
+    SECTION("King set at the hand controller is refused and nothing is sent") {
+        rig.mount->set_gt("60.13600");
+        rig.mount->clear_log();
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(rig.mount->count(":GT#") == 1);
+        CHECK(rig.mount->count(":SXT") == 0);
+        CHECK(rig.driver->get_tracking_rate() == 3);
+    }
+    SECTION("sidereal answers and the write goes through") {
+        rig.mount->set_gt("60.16400");
+        rig.mount->clear_log();
+        CHECK_NOTHROW(rig.driver->set_declination_rate(0.5));
+        CHECK(rig.mount->count(":GT#") == 1);
+        CHECK(rig.mount->count(":SXTD") == 1);
+    }
+}
+
 // "When tracking is turned on, the mount must use the last selected TrackingRate": :ST60.164275# would set the rate
 // back to sidereal on OnStepX (Mount.command.cpp 173-185), :Te# starts tracking at the selected one.
 // Falsified by: set_tracking_checked() sending :ST60.164275# on OnStepX (the wire would carry it and no :Te#).
@@ -6391,4 +6421,27 @@ TEST_CASE("OnStepX rates - a rate write before any position was read anchors no 
     rig.clock.advance(milliseconds(500));
     REQUIRE(rig.tick(false));
     CHECK(reanchored.count() == 0);
+}
+
+// The setter's :GT# read ends the write only when the link is lost (decision 0009); any other failure of it keeps the
+// known rate and the write goes on.
+// Falsified by: the catch in set_rate_offset() rethrowing every failure, not only a lost link (the second section
+// throws).
+TEST_CASE("OnStepX rates - a rate offset write's :GT# read ends it only when the link is lost",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig, kSettableVersion);
+    show(rig, kWestStatus, /*full=*/true);
+    SECTION("a lost link throws") {
+        rig.server.hang_up_on(":GT#");
+        CHECK_THROWS(rig.driver->set_right_ascension_rate(0.5));
+        CHECK_FALSE(rig.driver->get_connected());
+    }
+    SECTION("any other failure keeps the known rate and the write goes on") {
+        const ThrowAtLog at("CMD :GT#", [] { throw std::runtime_error("read refused"); });
+        rig.mount->clear_log();
+        CHECK_NOTHROW(rig.driver->set_declination_rate(0.5));
+        CHECK(at.fired());
+        CHECK(rig.mount->count(":SXTD") == 1);
+    }
 }
