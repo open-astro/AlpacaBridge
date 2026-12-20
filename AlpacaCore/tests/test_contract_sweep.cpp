@@ -110,10 +110,12 @@
 #include "fake_mount_server.h"
 #endif
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
+#include <alpacacore/vendor/skywatcher/skywatcher_synlink_switch_driver.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 
 #include "fake_skywatcher_mount.h"
 #include "fake_skywatcher_serial_board.h"
+#include "fake_skywatcher_synlink_sysfs.h"
 #endif
 #ifdef ALPACACORE_ENABLE_IOPTRON
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
@@ -3126,6 +3128,37 @@ Tier2Host tier2_host_iguider_camera() {
 }
 #endif
 
+#ifdef ALPACACORE_ENABLE_SKYWATCHER
+// The SynLink switch over its sysfs files. A connect is a handful of file reads and writes; the failing leg is a board
+// whose SARADC is not the SynLink's.
+Tier2Host tier2_host_skywatcher_switch() {
+    Tier2Host h{"skywatcher_switch",
+                "skywatcher",
+                "switch",
+                "fake_skywatcher_synlink_sysfs.h",
+                DeviceType::Switch,
+                "skywatcher_switch",
+                {},
+                false,
+                {},
+                ""};
+    h.connecting_unobservable =
+        "FakeSynlinkSysfs answers every file at once and has no delay knob (fake_skywatcher_synlink_sysfs.h read(), "
+        "skywatcher_synlink_switch_driver.cpp SynlinkPorts::open())";
+    const auto make = [](alpacacore::test::FakeSynlinkSysfs& sysfs) -> std::unique_ptr<AlpacaDriver> {
+        return alpacacore::vendor::skywatcher::create_synlink_switch(
+            0, alpacacore::vendor::skywatcher::SynlinkSwitchConfig{}, sysfs, alpacacore::util::default_task_clock());
+    };
+    h.connectable = [make](bool) { return host_over(std::make_shared<alpacacore::test::FakeSynlinkSysfs>(), make); };
+    h.failing = [make]() {
+        auto sysfs = std::make_shared<alpacacore::test::FakeSynlinkSysfs>();
+        sysfs->set("/sys/bus/iio/devices/iio:device0/name", "not-a-synlink");
+        return host_over(sysfs, make);
+    };
+    return h;
+}
+#endif
+
 #ifdef ALPACACORE_ENABLE_DEEPSKYDAD
 Tier2Host tier2_host_deepskydad_covercalibrator() {
     Tier2Host h{"deepskydad_covercalibrator",
@@ -4610,7 +4643,7 @@ Tier2Host tier2_host_jackery_switch() { return tier2_host_jackery("jackery_switc
 #define CS2_ONSTEP(X)
 #endif
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
-#define CS2_SKYWATCHER(X) X(skywatcher_telescope, TEL) X(skywatcher_telescope_serial, TEL)
+#define CS2_SKYWATCHER(X) X(skywatcher_telescope, TEL) X(skywatcher_telescope_serial, TEL) X(skywatcher_switch, PRB)
 #else
 #define CS2_SKYWATCHER(X)
 #endif
