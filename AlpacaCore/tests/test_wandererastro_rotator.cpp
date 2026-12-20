@@ -1059,6 +1059,37 @@ TEST_CASE("WandererAstro Rotator Protocol Wrapper - a loss log that throws reads
     wrapper.disconnect();
 }
 
+// Issue #3808: a loss already released, and the next read goes to release it again: it is held before it tries
+// io_mutex_, while a Disconnect and a Connect to another rotator run. Its re-check under the lock finds the new
+// session's latch clear.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp:618
+// release_lost_port() re-checking `link_lost_.load()` as true (the old loss closes the new rotator's port)
+TEST_CASE("WandererAstro Rotator Protocol Wrapper - a lost link released before a reconnect never closes the new port",
+          "[wandererastro][rotator][serial][unit][link-lost][issue3808]") {
+    alpacacore::test::FakeTaskClock clock;  // outlives the wrapper
+    SilentMotorRotator pulled;
+    SilentMotorRotator next;
+    alpacacore::vendor::wandererastro::WandererRotatorProtocolWrapper wrapper(clock);
+    alpacacore::vendor::wandererastro::RotatorConnectionConfig config;
+    config.serial_port = pulled.slave_path();
+    REQUIRE(wrapper.connect(config) == "WandererRotatorMini");
+    const std::string pulled_port = pulled.slave_path();  // emptied by the cut
+    pulled.sever_link();
+    REQUIRE(alpacacore::test::wait_until([&] { return !wrapper.link_alive(); }, std::chrono::seconds(2)));
+    REQUIRE_FALSE(alpacacore::util::is_serial_port_in_use(pulled_port));  // released by that read
+
+    config.serial_port = next.slave_path();
+    REQUIRE(alpacacore::test::hold_in_link_loss_gap([&] { (void)wrapper.link_alive(); },
+                                                    [&] {
+                                                        wrapper.disconnect();
+                                                        (void)wrapper.connect(config);
+                                                    }));
+    CHECK(alpacacore::util::is_serial_port_in_use(next.slave_path()));
+    CHECK(wrapper.is_connected());
+    CHECK(wrapper.link_alive());
+    wrapper.disconnect();
+}
+
 // Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp:110 read_section not
 // reporting the errno of a failing read (the old back-off), so monitor_move waits out its budget.
 TEST_CASE("WandererAstro Rotator Driver - a cable pulled during a move loses the link at once (#1989)",

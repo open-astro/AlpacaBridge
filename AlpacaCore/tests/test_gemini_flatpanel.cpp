@@ -981,6 +981,31 @@ TEST_CASE("Gemini Flat Panel Lite - a pull a getter finds during an exchange lea
     REQUIRE_NOTHROW(driver->set_connected(false));
 }
 
+// Issue #3808: a loss already released, and the next check goes to release it again: it is held before it tries the
+// I/O lock, while a Disconnect and a Connect to another panel run. Its re-check under the lock finds the new link up.
+// Falsified by: gemini_flatpanel_protocol_wrapper.cpp:607 release_lost_port() re-checking `link_.lost()` as true (the
+// old loss disconnects the new panel and closes its port)
+TEST_CASE("Gemini flat panel wrapper - a lost link released before a reconnect never closes the new panel's port",
+          "[gemini][flatpanel][unit][fake][link-lost][issue3808]") {
+    FakeGeminiFlatPanel pulled;
+    FakeGeminiFlatPanel next;
+    gemini::GeminiFlatPanelProtocolWrapper wrapper;
+    (void)wrapper.connect(panel_config(pulled.slave_path(), gemini::FlatPanelModel::Pro));
+    pulled.unplug();
+    REQUIRE(alpacacore::test::wait_until([&] { return !wrapper.link_alive(); }, milliseconds(2000)));
+    REQUIRE_FALSE(wrapper.is_connected());  // released by that check
+
+    const auto next_config = panel_config(next.slave_path(), gemini::FlatPanelModel::Pro);
+    REQUIRE(alpacacore::test::hold_in_link_loss_gap([&] { (void)wrapper.link_alive(); },
+                                                    [&] {
+                                                        wrapper.disconnect();
+                                                        (void)wrapper.connect(next_config);
+                                                    }));
+    CHECK(alpacacore::util::is_serial_port_in_use(next.slave_path()));
+    CHECK(wrapper.is_connected());
+    CHECK(wrapper.link_alive());
+}
+
 // Falsified by: gemini_flatpanel_driver.cpp start_calibrator_task() dropping release_calibrator_claim() from the
 // inline path's catch (the failed command keeps CalibratorChanging true and the next command off the fast path)
 TEST_CASE("Gemini Flat Panel Slots - an inline calibrator command the panel garbles throws and frees its claim",

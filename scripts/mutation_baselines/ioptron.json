@@ -6005,21 +6005,6 @@
     ]
   },
   {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_focuser_driver.cpp",
-    "at": 310,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected_.load() && protocol_.link_loss_latched()) link_lost_at_.note(clock_.now());",
-    "classification": "skipped-gap",
-    "reason": "link_alive() has just returned false, so the latch is set; differs only when a Disconnect and a Connect finish between that call and the lock, and there is no seam between them.",
-    "identity": [
-      1,
-      34,
-      0,
-      63,
-      "((void)(protocol_), true)"
-    ]
-  },
-  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
     "at": 246,
     "mutator": "cxx_replace_scalar_call_nz",
@@ -6061,21 +6046,6 @@
       16,
       0,
       28,
-      "((void)(link_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 388,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!connected_ || !link_.lost() || link_lost_.load()) return;",
-    "classification": "skipped-gap",
-    "reason": "The caller has just read link_.lost() as true; differs only when a Disconnect and a Connect finish between that read and the try-lock, and there is no seam between them.",
-    "identity": [
-      1,
-      33,
-      0,
-      45,
       "((void)(link_), true)"
     ]
   },

@@ -987,21 +987,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
-    "at": 617,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (lock.owns_lock() && connected_ && link_lost_.load() && serial_link_) {",
-    "classification": "skipped-gap",
-    "reason": "The branch is reached only when link_alive() read link_lost_ true a moment earlier; the mutant differs only if a Disconnect and Connect on another thread clear the latch between that read and this one under io_mutex_. Nothing runs between the two reads, so a case needs a seam there that does not exist.",
-    "identity": [
-      1,
-      47,
-      0,
-      64,
-      "((void)(link_lost_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/wandererastro/wandererastro_rotator_protocol_wrapper.cpp",
     "at": 752,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (hangup && connected_ && !link_lost_.load()) {",

@@ -1244,6 +1244,34 @@ TEST_CASE("iEFW Link - a pull found during an exchange leaves the port to that e
     CHECK_FALSE(wrapper.is_connected());
 }
 
+// Issue #3808: the check that latches a pull is held before it tries the I/O lock, while a Disconnect and a Connect to
+// another wheel run. Its re-check under the lock finds the new link up and leaves it alone.
+// Falsified by: ioptron_iefw_protocol_wrapper.cpp:389 lose_unplugged_link() re-checking `link_.lost()` as true (the
+// old pull loses the new wheel's link and closes its port)
+TEST_CASE("iEFW Link - a pull latched before a reconnect never closes the new wheel's port",
+          "[ioptron][filterwheel][unit][fake][link-lost][issue3808]") {
+    alpacacore::test::FakeIoptronIeaf pulled;
+    alpacacore::test::FakeIoptronIeaf next;
+    pulled.set_model(99);
+    next.set_model(99);
+    alpacacore::vendor::ioptron::IefwProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IefwConnectionConfig config;
+    config.serial_port = pulled.slave_path();
+    wrapper.connect(config);
+
+    pulled.unplug();
+    config.serial_port = next.slave_path();
+    REQUIRE(alpacacore::test::hold_in_link_loss_gap([&] { (void)wrapper.link_alive(); },
+                                                    [&] {
+                                                        wrapper.disconnect();
+                                                        wrapper.connect(config);
+                                                    }));
+    CHECK(alpacacore::util::is_serial_port_in_use(next.slave_path()));
+    CHECK(wrapper.is_connected());
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.link_fault().empty());
+}
+
 // Issue #3481: the node check's release is noexcept and runs from a Connected getter. A throw inside it (here the
 // log sink, on the "link lost" line, before the port is released) is swallowed: the loss is already latched in the
 // link, so Connected reads false, and the next check that finds the I/O lock free releases the port.

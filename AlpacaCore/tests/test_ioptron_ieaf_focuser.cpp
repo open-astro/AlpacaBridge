@@ -566,6 +566,36 @@ TEST_CASE("iEAF Link - an idle pull reads Connected false before any command",
     CHECK(driver->get_link_fault().empty());
 }
 
+// Issue #3808: a Connected read that found the pull is held between the wrapper's verdict and the stamp, while the
+// client disconnects and connects the replugged focuser. Its re-check under firmware_mutex_ finds the new link up and
+// stamps nothing: the Connect consumed the old loss, and the new session has none.
+// Falsified by: ioptron_ieaf_focuser_driver.cpp:312 link_up() re-checking `protocol_.link_loss_latched()` as true (the
+// old loss is stamped on the relinked focuser)
+TEST_CASE("iEAF Link - a pull found before a reconnect is not stamped on the relinked focuser",
+          "[ioptron][focuser][unit][fake][link-lost][issue3808]") {
+    namespace ioptron = alpacacore::vendor::ioptron;
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeIoptronIeaf fake;
+    alpacacore::test::FakeIoptronIeaf replugged;
+    ReplugPort port(fake);
+    auto driver = ioptron::create_ieaf_focuser(0, port.path.string(), "ieaf", clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+
+    fake.unplug();
+    REQUIRE(alpacacore::test::hold_in_link_loss_gap([&] { (void)driver->get_connected(); },
+                                                    [&] {
+                                                        driver->set_connected(false);
+                                                        port.replug(replugged);
+                                                        driver->set_connected(true);
+                                                    }));
+    CHECK_FALSE(ioptron::consume_ieaf_link_lost_at_for_testing(*driver).has_value());
+    CHECK(driver->get_connected());
+    CHECK(alpacacore::util::is_serial_port_in_use(replugged.slave_path()));
+    CHECK(replugged.connects() == 1);
+    REQUIRE_NOTHROW(driver->set_connected(false));
+}
+
 // Falsified by: ioptron_ieaf_focuser_driver.cpp get_device_firmware() not calling link_up() (the web UI's firmware
 // read keeps showing firmware over a pulled focuser and stamps nothing, issue #3481)
 TEST_CASE("iEAF Link - an idle pull found by the firmware read hides the firmware and is stamped",

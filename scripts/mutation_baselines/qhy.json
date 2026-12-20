@@ -2076,51 +2076,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 535,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!connected_ || !link_.lost()) return;",
-    "classification": "skipped-gap",
-    "reason": "Differs only when a Disconnect and a Connect both finish between the latch and the try-lock two statements later; there is no seam between them.",
-    "identity": [
-      1,
-      33,
-      0,
-      45,
-      "((void)(link_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 555,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!lock.owns_lock() || !connected_ || !(link_lost_.load() || link_.lost())) return;",
-    "classification": "skipped-gap",
-    "reason": "The caller has just read one of the two as true; differs only when a Disconnect and a Connect finish between that read and the try-lock, and there is no seam between them.",
-    "identity": [
-      1,
-      55,
-      0,
-      72,
-      "((void)(link_lost_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 555,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!lock.owns_lock() || !connected_ || !(link_lost_.load() || link_.lost())) return;",
-    "classification": "skipped-gap",
-    "reason": "The caller has just read one of the two as true; differs only when a Disconnect and a Connect finish between that read and the try-lock, and there is no seam between them.",
-    "identity": [
-      1,
-      76,
-      0,
-      88,
-      "((void)(link_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
     "at": 555,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (!lock.owns_lock() || !connected_ || !(link_lost_.load() || link_.lost())) return;",

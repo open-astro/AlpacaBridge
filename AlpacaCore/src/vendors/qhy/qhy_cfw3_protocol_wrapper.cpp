@@ -522,6 +522,7 @@ private:
         try {
             std::string reason = link_.fault();
             if (reason.empty()) reason = util::serial_link_unplugged_text();  // a Disconnect cleared it meanwhile
+            util::link_loss_recheck_gap();
             std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
             if (!lock.owns_lock()) {
                 if (publish_link_loss(reason, session)) {
@@ -551,6 +552,7 @@ private:
     // was in flight) is published here, once, for the session under way; connected_ under mutex_ means it is live.
     void release_lost_port() noexcept {
         try {
+            util::link_loss_recheck_gap();
             std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
             if (!lock.owns_lock() || !connected_ || !(link_lost_.load() || link_.lost())) return;
             std::string reason = link_.fault();
