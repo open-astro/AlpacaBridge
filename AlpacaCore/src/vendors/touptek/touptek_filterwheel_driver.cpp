@@ -134,23 +134,23 @@ public:
 
     void set_connected(bool connected) override {
         if (!connected && !link_.is_open()) {
-            // Disconnect requested mid-homing (a sync connect holds transition_mutex_ and the wheel
+            // Disconnect requested during a connect's slot wait (a sync connect holds transition_mutex_ and the wheel
             // open for the poll, a window the base's conn_task_ gate cannot see). This gate runs BEFORE
-            // transition_mutex_ so the disconnect returns at once instead of waiting out the homing.
+            // transition_mutex_ so the disconnect returns at once instead of waiting it out.
             // Connected still reads false, so the "connected == Connected" early-return below would
             // silently drop it: the wheel would come up Connected despite an explicit disconnect.
-            // Record the intent; the in-flight connect consumes it after homing and stays disconnected.
+            // Record the intent; the in-flight connect consumes it after the slot wait and stays disconnected.
             std::lock_guard<std::mutex> lock(mutex_);
-            if (connecting_homing_) {
+            if (waiting_for_slot_) {
                 record_pending_disconnect();
                 return;
             }
         }
         // transition_mutex_ spans the rest of the call and no getter takes it: the connect handshake
-        // and the homing poll run under it and the I/O lock, never under mutex_ (decision 0016).
+        // and the slot poll run under it and the I/O lock, never under mutex_ (decision 0016).
         std::lock_guard<std::mutex> transition(transition_mutex_);
         // Base gate for the async startup window (connection thread spawned but
-        // not yet holding the transition lock, connecting_homing_ still false).
+        // not yet holding the transition lock, waiting_for_slot_ still false).
         if (!connected && record_disconnect_if_connect_in_flight(link_.is_open())) {
             return;
         }
@@ -163,7 +163,7 @@ public:
         auto& sdk = sdk_;
 
         if (connected) {
-            // connecting_homing_ is false here: it is set and cleared inside one hold of
+            // waiting_for_slot_ is false here: it is set and cleared inside one hold of
             // transition_mutex_, which this call holds, so a second connect cannot double-open.
             if (consume_pending_disconnect(link_.is_open())) {
                 // A disconnect arrived AFTER this connect was requested but before
@@ -175,10 +175,10 @@ public:
             // A new epoch first, the loss reason cleared with it (decision 0009 rule 5): a read that captured the
             // old link can no longer drop this one. The relink consumes the loss stamp (rule 3).
             (void)link_.begin_connect();
-            set_connecting_homing(true);
+            set_waiting_for_slot(true);
             // Everything after the flag is set — INCLUDING enumeration and the SDK
             // open, which throw on a missing/unplugged wheel — must run inside the
-            // try, so the catch always clears connecting_homing_. If it stayed set
+            // try, so the catch always clears waiting_for_slot_. If it stayed set
             // after a failed connect, a stale flag would send every later disconnect
             // down the pending-disconnect path.
             ToupFilterWheelInfo info;
@@ -205,17 +205,17 @@ public:
                     // calls these eagerly at enumeration) doesn't block for up to 6 s; handle_/info_ are still
                     // unpublished, so other readers see "not connected" and fast-fail. It reads the SDK directly,
                     // never through status_cache_: a good read through the cache would clear the failure count.
-                    const bool settled = wait_for_home(sdk, handle);
+                    const bool settled = wait_for_slot(sdk, handle);
                     {
                         // The consume and the flag clear are one mutex_ hold: a disconnect recorded
-                        // between them (the gate in the top of set_connected reads connecting_homing_
+                        // between them (the gate in the top of set_connected reads waiting_for_slot_
                         // under mutex_) would be reported successful and then lost, leaving the wheel
                         // Connected and the flag set for the next connect. I/O lock then mutex_ is the
-                        // decision 0016 order. A set_connected(false) that landed during the homing
+                        // decision 0016 order. A set_connected(false) that landed during the slot
                         // poll is honoured: nothing is published and the handle is closed below.
                         std::lock_guard<std::mutex> lock(mutex_);
                         superseded = consume_pending_disconnect(link_.is_open());
-                        connecting_homing_ = false;
+                        waiting_for_slot_ = false;
                         if (!superseded && settled) {
                             // A move of the previous session is not this one's (#3420). Cleared here, under the I/O
                             // lock the refill writes these under, so a read still in flight cannot set them after.
@@ -241,7 +241,8 @@ public:
                         // the wheel is obstructed or the firmware is stuck. Fail the
                         // connect rather than report Connected on a wheel whose slot
                         // reference is unknown (every move would then land wrong).
-                        throw AlpacaException("Filter wheel did not settle after homing", AlpacaError::DriverException);
+                        throw AlpacaException("Filter wheel did not report a slot within 6 s of connecting",
+                                              AlpacaError::DriverException);
                     }
                 }
             } catch (...) {
@@ -256,10 +257,10 @@ public:
                     handle_ = nullptr;
                     info_ = {};
                     slots_.clear_slot_count();
-                    connecting_homing_ = false;
+                    waiting_for_slot_ = false;
                 }
                 // Deliberately consumed even if a disconnect was recorded during
-                // homing: the connect failed, so the device already ends in the
+                // the slot wait: the connect failed, so the device already ends in the
                 // disconnected state that request wanted — and a stale flag must
                 // not abort the user's NEXT (retry) connect at its entry check.
                 consume_pending_disconnect(link_.is_open());
@@ -600,9 +601,9 @@ private:
         return link_.is_open() ? handle_ : nullptr;
     }
 
-    void set_connecting_homing(bool value) {
+    void set_waiting_for_slot(bool value) {
         std::lock_guard<std::mutex> lock(mutex_);
-        connecting_homing_ = value;
+        waiting_for_slot_ = value;
     }
 
     // Caller holds io_mutex_ (the enumeration is a device call).
@@ -630,19 +631,20 @@ private:
         throw AlpacaException("Filter wheel identifier not specified", AlpacaError::InvalidValue);
     }
 
-    // Block until the wheel firmware finishes its home cycle (SDK reports -1
-    // while moving, a non-negative slot once settled), or a timeout elapses.
-    // Sleeps first so the move has actually begun before the first read.
-    // Returns true once the wheel has provably homed, false on timeout (the
+    // Block until the wheel reads a slot, or a timeout elapses. The driver sends
+    // no home (#3420): the SDK reports -1 while the wheel homes or centres itself
+    // after the open, and a non-negative slot once settled. Sleeps first, so a
+    // motion the open started has begun before the first read.
+    // Returns true once the wheel reads a settled slot, false on timeout (the
     // caller fails the connect). Requires kStableReads CONSECUTIVE non-negative
     // reads before declaring the wheel settled — even after the -1 "moving"
     // state has cleared — so a brief valid-slot bounce during deceleration is
-    // not mistaken for a completed home (any -1 read resets the counter).
-    // Hardware that homes in under one poll interval (never reporting -1)
+    // not mistaken for a settled slot (any -1 read resets the counter).
+    // A wheel that is still, or settles in under one poll interval (no -1 read),
     // settles via the same consecutive-read requirement rather than waiting out
     // the full timeout. The unconditional stability requirement costs at most
     // kStableReads poll intervals over an on-first-slot return.
-    bool wait_for_home(ToupTekSDK& sdk, HToupcam handle) {
+    bool wait_for_slot(ToupTekSDK& sdk, HToupcam handle) {
         constexpr int kPollMs = 100;
         constexpr int kMaxPolls = 60;    // 60 polls x 100 ms = 6 s cap
         constexpr int kStableReads = 3;  // consecutive real-slot reads = settled
@@ -709,19 +711,19 @@ private:
     // Connected, the loss reason (decision 0009 rule 5) and the loss stamp (rule 3): begin_connect(),
     // begin_disconnect() and publish_open() in set_connected(), mark_lost() on a fault past the staleness bound.
     mutable util::LostLinkLatch link_;
-    // True while a set_connected(true) has opened the wheel and is homing. Guarded by mutex_. Read by
-    // the sync disconnect gate BEFORE transition_mutex_, which is why this driver keeps its own
-    // record_pending_disconnect() call: the base's conn_task_ gate cannot see this sync-connect homing
-    // window, and the disconnect must return at once instead of waiting out the homing.
-    bool connecting_homing_ = false;
+    // True while a set_connected(true) waits for the opened wheel to read a slot. Guarded by mutex_. Read by the sync
+    // disconnect gate BEFORE transition_mutex_, which is why this driver keeps its own
+    // record_pending_disconnect() call: the base's conn_task_ gate cannot see this sync-connect
+    // window, and the disconnect must return at once instead of waiting it out.
+    bool waiting_for_slot_ = false;
     // The open settle's end and the move held inside it (#3420). Written under io_mutex_ and mutex_, read under
     // mutex_; mutable because the const Position refill sends the held move.
     mutable std::optional<util::TaskClock::clock::time_point> open_settle_until_;
     mutable std::optional<int> deferred_target_;
     // Lock order: transition_mutex_, then the status cache's mutex, then io_mutex_, then mutex_ (a leaf:
     // short state reads and writes, never held across an SDK call), then the SDK wrapper's own mutex.
-    // transition_mutex_ spans set_connected() only and no getter takes it (the disconnect-during-homing
-    // gate takes mutex_ alone); io_mutex_ serialises the device transactions (connect and homing, close,
+    // transition_mutex_ spans set_connected() only and no getter takes it (the disconnect-during-connect
+    // gate takes mutex_ alone); io_mutex_ serialises the device transactions (connect and slot wait, close,
     // move, the Position refill). Never take the cache mutex (reset/invalidate) while holding io_mutex_
     // or mutex_.
     std::mutex transition_mutex_;
