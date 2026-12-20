@@ -1,0 +1,3 @@
+### Changed
+
+- **iOptron mount: a GOTO, Park or FindHome that never starts moving now ends after 2 s instead of 5 s**, issue #3386. The driver still lands a motion on the first `:GLS#` status with no motion once a status showed the mount moving. The pre-motion guard only covers a status from before the command. It is now its own 2 s `kSlewStartGrace` instead of the 5 s hold. On the HAE29C the first `:GLS#` after `:MS1#`, `:MP1#` and `:MSH#` already reported motion, 21 to 179 ms after the command. A command the mount ignores now reads `Slewing` false 3 s sooner. `:MH#` (FindHome on the HEM and CEM models) was not measured, so 2 s keeps a margin.
