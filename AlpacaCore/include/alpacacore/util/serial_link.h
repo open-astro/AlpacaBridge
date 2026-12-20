@@ -362,6 +362,25 @@ inline std::atomic<NodeStatFn>& node_stat_syscall_for_testing() {
     return fn;
 }
 
+/**
+ * @brief Test seam for the gap between a getter's read of a latched link loss and its re-check under a lock.
+ *
+ * A wrapper's link_alive() (or a driver's Connected check) reads the loss with no lock, then takes the I/O or state
+ * lock and checks it again: a Disconnect and a Connect that finish in between own the verdict, and the old loss must
+ * not close the new connection's port. No test can stop a thread there without this (#3808). Null, the default, does
+ * nothing. A test installs one (it runs with no lock held and must not throw), and resets it to null before it ends.
+ */
+using LinkLossRecheckGapFn = void (*)();
+inline std::atomic<LinkLossRecheckGapFn>& link_loss_recheck_gap_for_testing() {
+    static std::atomic<LinkLossRecheckGapFn> fn{nullptr};
+    return fn;
+}
+
+/// Runs the link_loss_recheck_gap_for_testing() seam, if a test installed one. Call it with no lock held.
+inline void link_loss_recheck_gap() noexcept {
+    if (const LinkLossRecheckGapFn fn = link_loss_recheck_gap_for_testing().load()) fn();
+}
+
 /// 8N1, raw, no flow control, CLOCAL|CREAD, at @p baud: the shape almost every
 /// wrapper builds by hand. Callers that need more (HUPCL off, RTS/CTS) start
 /// from this and adjust.

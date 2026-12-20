@@ -602,6 +602,7 @@ private:
     // held. connected_ is false once anything has released it. Nothing here throws (a try_lock, a flag and the link's
     // noexcept close), so it needs no catch.
     void release_lost_port() noexcept {
+        util::link_loss_recheck_gap();
         std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
         if (lock.owns_lock() && connected_ && link_.lost()) disconnect_locked();
     }

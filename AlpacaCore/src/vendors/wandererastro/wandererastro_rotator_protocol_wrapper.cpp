@@ -613,6 +613,7 @@ private:
     // free releases the port, and so does the next command (ensure_connected_locked). Never waits on io_mutex_, and
     // nothing here throws (try_lock, the atomics and SerialLink::close() are noexcept), so it needs no catch.
     void release_lost_port() noexcept {
+        util::link_loss_recheck_gap();
         std::unique_lock<std::mutex> lock(io_mutex_, std::try_to_lock);
         if (lock.owns_lock() && connected_ && link_lost_.load() && serial_link_) {
             release_port_locked();

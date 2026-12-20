@@ -382,6 +382,7 @@ private:
     // once. Never waits on mutex_ (decision 0016). The driver stamps the loss.
     void lose_unplugged_link() noexcept {
         try {
+            util::link_loss_recheck_gap();
             std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
             if (!lock.owns_lock()) return;
             // Re-checked under the lock: a loss handler, a Connect or a Disconnect since the latch owns it now.
