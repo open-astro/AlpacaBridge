@@ -12,7 +12,9 @@ of those workflows on main.
 - A successful run closes that workflow's open issue, unless one of its jobs
   was skipped: the nightly skips its build and suite when nothing moved, and
   such a run does not show that the failure was fixed.
-- Any other result (cancelled, skipped, neutral) changes nothing.
+- A cancelled run counts as timed out when one of its jobs passed its time limit:
+  GitHub then ends the run as cancelled, the same as a cancel by a person.
+- Any other result (a cancel by a person, skipped, neutral) changes nothing.
 
 The issue is found by a marker in its body, not by its title, so a retitled
 issue is still found. The run details come from the environment.
@@ -32,6 +34,8 @@ import sys
 MARKER_RE = re.compile(r"<!-- scheduled-run: (\{.*?\}) -->")
 FAILED = ("failure", "timed_out", "startup_failure")
 LABELS = ("bug", "P3")
+# The annotation GitHub puts on a job that reached its `timeout-minutes`.
+TIMEOUT_TEXT = "exceeded the maximum execution time"
 LIST_LIMIT = 500
 
 
@@ -84,15 +88,32 @@ def job_conclusions(run_id):
     return [line for line in out.splitlines() if line]
 
 
-def run_from_env(env, jobs_fn):
+def job_timed_out(run_id):
+    """True when a cancelled job of run `run_id` has GitHub's time limit annotation."""
+    jobs = subprocess.run(["gh", "api", "--paginate", "repos/{owner}/{repo}/actions/runs/%s/jobs" % run_id,
+                           "--jq", '.jobs[] | select(.conclusion == "cancelled") | .id'],
+                          check=True, capture_output=True, text=True).stdout.split()
+    for job in jobs:  # a job's id is its check run's id
+        notes = subprocess.run(["gh", "api", "repos/{owner}/{repo}/check-runs/%s/annotations" % job,
+                                "--jq", ".[].message"], check=True, capture_output=True, text=True).stdout
+        if TIMEOUT_TEXT in notes:
+            return True
+    return False
+
+
+def run_from_env(env, jobs_fn, timed_out_fn):
     """The run dict for `reconcile` from the workflow's environment.
 
     A success with a run id is checked through `jobs_fn(run_id)` (the job
     conclusions), so a run that skipped its work does not count as a recovery.
+    A cancelled run is checked through `timed_out_fn(run_id)`, so a job that
+    reached its time limit is reported and a cancel by a person is not.
     """
     conclusion = env["CONCLUSION"]
     if conclusion == "success" and env["RUN_ID"]:
         conclusion = effective_conclusion(conclusion, jobs_fn(env["RUN_ID"]))
+    elif conclusion == "cancelled" and env["RUN_ID"] and timed_out_fn(env["RUN_ID"]):
+        conclusion = "timed_out"
     return {"workflow": env["WORKFLOW_NAME"], "conclusion": conclusion, "url": env["RUN_URL"],
             "sha": env["HEAD_SHA"], "event": env["EVENT"]}
 
@@ -247,14 +268,38 @@ def self_test():
         asked.append(run_id)
         return ["success", "skipped", "skipped"]
 
-    check("run_from_env downgrades a skip-night success", run_from_env(env, jobs)["conclusion"], "skipped")
+    def no_timeout(_run_id):
+        return False
+
+    check("run_from_env downgrades a skip-night success", run_from_env(env, jobs, no_timeout)["conclusion"], "skipped")
     check("run_from_env reads the jobs of that run", asked, ["42"])
     asked.clear()
-    check("run_from_env keeps a failure as is", run_from_env(dict(env, CONCLUSION="failure"), jobs)["conclusion"],
+    check("run_from_env keeps a failure as is", run_from_env(dict(env, CONCLUSION="failure"), jobs, no_timeout)["conclusion"],
           "failure")
     check("run_from_env reads no jobs for a failure", asked, [])
-    check("run_from_env without a run id keeps success", run_from_env(dict(env, RUN_ID=""), jobs)["conclusion"],
+    check("run_from_env without a run id keeps success", run_from_env(dict(env, RUN_ID=""), jobs, no_timeout)["conclusion"],
           "success")
+
+    # A job past its time limit ends the run as cancelled, as a person's cancel does
+    # (run 50470332417 reported nothing). Only the time limit is a failure.
+    late = dict(env, CONCLUSION="cancelled")
+    timeouts = []
+
+    def timeout(run_id):
+        timeouts.append(run_id)
+        return True
+
+    check("run_from_env reports a job time limit", run_from_env(late, jobs, timeout)["conclusion"], "timed_out")
+    check("run_from_env reads the annotations of that run", timeouts, ["42"])
+    check("run_from_env keeps a cancel by a person", run_from_env(late, jobs, no_timeout)["conclusion"], "cancelled")
+    check("run_from_env without a run id keeps cancelled",
+          run_from_env(dict(late, RUN_ID=""), jobs, timeout)["conclusion"], "cancelled")
+    run_from_env(env, jobs, timeout)
+    run_from_env(dict(env, CONCLUSION="failure"), jobs, timeout)
+    check("run_from_env reads annotations only for a cancelled run", timeouts, ["42"])
+    h = Fake()
+    reconcile(run_from_env(late, jobs, timeout), h)
+    check("a job time limit opens an issue", [c[0] for c in h.calls], ["create"])
 
     # The open issue is found by its marker whatever its labels: a triaged issue
     # that lost `bug` must still be found, or a second one opens (PR #1353 review).
@@ -291,7 +336,7 @@ def main():
     missing = [k for k in ("WORKFLOW_NAME", "RUN_URL") if not env[k]]
     if missing:
         p.error("missing environment: " + ", ".join(missing))
-    print(reconcile(run_from_env(env, job_conclusions), GhIssues(args.dry_run)))
+    print(reconcile(run_from_env(env, job_conclusions, job_timed_out), GhIssues(args.dry_run)))
     return 0
 
 

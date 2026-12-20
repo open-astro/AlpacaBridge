@@ -365,10 +365,12 @@ the union of their mutation IDs matches an unsharded build and that no ID appear
   `scripts/mutation_baselines/`.
 - The Gemini power hub protocol and flat panel driver shards enable libstdc++ assertions to detect
   invalid array indices and reads of empty optionals.
-- Bisque has six rows and RemoteAlpaca six: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
+- Bisque has seven rows and RemoteAlpaca six: the 2-shard trial (issue #3166) measured 598 and 1020 minutes
   on a loaded x86_64 host, which divide by four and five to fit even at 1.5 times slower on the arm64 runner.
   Bisque's rows 1 and 3 were then split into 1a, 1b, 3a and 3b: in run 49766611875 row 1 took 335 of its
-  360 minutes and row 3 was cancelled at the limit (#3716).
+  360 minutes and row 3 was cancelled at the limit (#3716). Row 4 was split into 4a and 4b after run 50470332417
+  stopped it at the limit with 2 of 249 mutants left. The same run brought two rows near the limit, so WandererAstro's
+  wheel-1 (355 minutes) became wheel-1a and wheel-1b, and QHY's focuser-wire-1b (340) became 1b and 1c.
   RemoteAlpaca's shard 3 was then split into 3a and 3b, and ten Gemini, QHY, WandererAstro, ToupTek and
   RemoteAlpaca rows into 23, after run 47633472569 stopped them at 360 minutes (#3259). Those cuts are by mutant
   count from the 12-01 full reports; re-measure them on the next weekly run.
@@ -807,7 +809,7 @@ The Debian package is built from the `debian/` directory. It installs:
 
 ## Scheduled run failures
 
-`.github/workflows/scheduled-failure.yml` runs after each scheduled or manually dispatched run of Nightly Build, CodeQL, OSV scan, Dependency updates, Link check, APT install check, ConformU fake, Lock closed threads, Stale, OpenSSF Scorecard and Mutation testing (weekly) on `main` (issue #1352). A failed, timed-out or never-started run opens one issue for its workflow (`Scheduled run failing: <workflow>`, labels `bug` and `P3`), or adds a comment with the run link when that issue is already open; the next successful run of that workflow closes it, unless one of that run's jobs was skipped (a Nightly Build run whose `check` job found the tag already at `HEAD` skips the build and the suite, so it does not show that the failure is fixed). A cancelled run changes nothing. The issue is found by the `<!-- scheduled-run: ... -->` marker in its body, so it can be retitled or relabelled. The rules are in `scripts/scheduled_run_issue.py`; to see what it would do for a run: `WORKFLOW_NAME="Nightly Build" CONCLUSION=failure RUN_URL=<url> HEAD_SHA=<sha> EVENT=schedule GH_REPO=open-astro/AlpacaBridge python3 scripts/scheduled_run_issue.py --dry-run`.
+`.github/workflows/scheduled-failure.yml` runs after each scheduled or manually dispatched run of Nightly Build, CodeQL, OSV scan, Dependency updates, Link check, APT install check, ConformU fake, Lock closed threads, Stale, OpenSSF Scorecard and Mutation testing (weekly) on `main` (issue #1352). A failed, timed-out or never-started run opens one issue for its workflow (`Scheduled run failing: <workflow>`, labels `bug` and `P3`), or adds a comment with the run link when that issue is already open; the next successful run of that workflow closes it, unless one of that run's jobs was skipped (a Nightly Build run whose `check` job found the tag already at `HEAD` skips the build and the suite, so it does not show that the failure is fixed). A run that GitHub ends as cancelled because a job passed its `timeout-minutes` counts as timed out; the script reads the job's annotations to tell it from a cancel by a person, which changes nothing. The issue is found by the `<!-- scheduled-run: ... -->` marker in its body, so it can be retitled or relabelled. The rules are in `scripts/scheduled_run_issue.py`; to see what it would do for a run: `WORKFLOW_NAME="Nightly Build" CONCLUSION=failure RUN_URL=<url> HEAD_SHA=<sha> EVENT=schedule GH_REPO=open-astro/AlpacaBridge python3 scripts/scheduled_run_issue.py --dry-run`.
 
 ## Link check
 
