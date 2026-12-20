@@ -1931,8 +1931,9 @@ public:
     }
 
     // The rate OnStepX tracks at: driver state the poll keeps current from the :GU# letter ('(' lunar, 'O' solar,
-    // 'k' King, none sidereal; decision 0010 OnStep row, #2214); no I/O. The letters are written only while tracking
-    // compensation is off: with it on the driver's own writes and :GT# answer (tracking_rate_served_locked()).
+    // 'k' King, none sidereal unless King is known; decision 0010 OnStep row, #2214); no I/O. The letters are written
+    // only while tracking compensation is off, and OnStepX never writes 'k': with compensation on, or King known and no
+    // letter, the driver's own writes and :GT# answer (tracking_rate_served_locked()).
     // Always sidereal on OnStep 4.x. A stale frame keeps the last letter seen (decision 0010 rule 6); a latched fault
     // throws (decision 0009 rule 1).
     int get_tracking_rate() const override {
@@ -4262,9 +4263,10 @@ private:
 
     // TrackingRate as the getters serve it: tracking_rate_known_, driver state, no I/O; a latched fault throws.
     // OnStep 4.x is always sidereal. On OnStepX the :GU# letter updates it from every status the driver sees while
-    // tracking compensation is off (none: sidereal); with it on the frame carries 'r' or 't' and no letter, so the
-    // last rate the driver knew answers: its own writes, the letter while it last showed one, and the :GT# reads
-    // (connect, and the slow poll tick while compensation is on and the mount tracks). On OnStepX with no status
+    // tracking compensation is off (none: sidereal, unless King is known); with it on the frame carries 'r' or 't' and
+    // no letter, and OnStepX never sends King's 'k', so then the last rate the driver knew answers: its own writes,
+    // the letter while it last showed one, and the :GT# reads (connect, and the slow poll tick while the mount tracks
+    // and compensation is on or King is known and the frame shows no letter). On OnStepX with no status
     // seen since the connect it throws DriverException (decision 0010 rule 8), as does everything built on it (the
     // rate offset getters). Caller holds mutex_.
     int tracking_rate_served_locked() const {
@@ -4419,9 +4421,9 @@ private:
     // One poll tick's rate bookkeeping, from the frame it sampled (the operation lock is held). The pulse-guide rate
     // is read again when its :GU# digit changes. On OnStepX the frame's letter keeps the last known tracking rate
     // current while it shows one; while tracking compensation hides it, or a known King rate shows none (the firmware
-    // never sends 'k'), the slow tick asks :GT# once the mount tracks. The rate offsets are read again when the rate, the compensation or the tracking, parked or at-home
-    // flags differ from the previous frame's. Any failure but a lost link keeps what was known (a read that gets
-    // no reply is not tried again until the frame changes again).
+    // never sends 'k'), the slow tick asks :GT# once the mount tracks. The rate offsets are read again when the rate,
+    // the compensation or the tracking, parked or at-home flags differ from the previous frame's. Any failure but a
+    // lost link keeps what was known (a read that gets no reply is not tried again until the frame changes again).
     void refresh_rate_state_locked(const MountStatus& status, bool full) {
         if (status.pulse_guide_rate_select >= 0 && status.pulse_guide_rate_select != guide_rate_digit_read_) {
             guide_rate_digit_read_ = status.pulse_guide_rate_select;

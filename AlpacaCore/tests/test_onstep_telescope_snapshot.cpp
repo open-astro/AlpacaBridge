@@ -2272,8 +2272,8 @@ TEST_CASE("OnStepX rates - TrackingRate follows the :GU# rate letter", "[onstep]
 }
 
 // With tracking compensation on the frame carries 'r' or 't' and no rate letter, so the driver's last known rate
-// answers; the slow tick asks :GT# only while compensation is on and the mount tracks, and keeps the rate when the
-// reply is 0 or none of the four.
+// answers; the slow tick asks :GT# while the mount tracks and compensation is on (or King is known and no letter
+// shows), and keeps the rate when the reply is 0 or none of the four.
 // Falsified by: tracking_rate_served_locked() answering the frame's (absent) letter while compensation is on (it
 // would read sidereal), or the :GT# mapping using a tolerance wider than 0.01 Hz (60.164 would match King).
 TEST_CASE("OnStepX rates - a compensation frame keeps the last known rate and :GT# corrects it",

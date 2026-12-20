@@ -1068,14 +1068,14 @@ command channel. Nothing scans the network; the host is typed in.
   latched fault throws (decision 0009 rule 1):
   - **`TrackingRate` / `TrackingRates`**: OnStepX offers sidereal, lunar, solar and King (0-3); OnStep 4.x, and a
     driver that is not connected, `{0}`. The getter serves driver state (`tracking_rate_known_`), a mount setting kept
-    current by every `:GU#` status the driver sees from the rate letter (none is sidereal) while tracking
+    current by every `:GU#` status the driver sees from the rate letter (none is sidereal, unless the known rate is King, below) while tracking
     compensation is off. The letters are not written with compensation on (`r`/`t` in the frame, see the
     status table), so then the last known rate answers: the driver's own writes, the letter while it last
-    showed one, and `:GT#` (sidereal until one of those answers; read at connect, and on the slow tick only while compensation is on and the mount
-    tracks; `0`, or a rate not within 0.01 Hz of one of the four, keeps the last one). OnStepX never shows the King
+    showed one, and `:GT#` (sidereal until one of those answers; read at connect, and on the slow tick while the mount tracks and compensation is on or the known rate is King and the frame shows no letter;
+    `0`, or a rate not within 0.01 Hz of one of the four, keeps the last one). OnStepX never shows the King
     letter `k` (`Status.command.cpp` emits it only when `fequal(siderealToHz(trackingRate), 60.136F)`, and the float
     converts back to 60.1359978 Hz, 3.8e-6 off, more than `fequal`'s 0.0000005; 10.23a and 10.30e alike), so a frame
-    with no letter is not proof of sidereal while the last known rate is King: that rate stays until the slow tick's
+    with no letter is not proof of sidereal while the last known rate is King: that rate stays (compensation off or on) until the slow tick's
     `:GT#` answers a different rate (a hand controller change is seen then, not at once; `0` keeps King). Lunar and
     solar letters replace King at once. On OnStepX, with no `:GU#` answer
     since the connect, `TrackingRate` (and the two offset getters built on it) throws `DriverException` as `Tracking` does
