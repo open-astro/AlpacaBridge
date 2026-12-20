@@ -5091,7 +5091,7 @@ TEST_CASE("OnStep Alt/Az correction - a second Alt/Az slew is not corrected",
 // A landing within kAltAzCorrectionSkipArcsec (60 arcsec) on both axes sends the :ST0# and nothing more; 61 arcsec on
 // either axis is corrected.
 // Falsified by: send_alt_az_correction_locked() not comparing against kAltAzCorrectionSkipArcsec (the first two
-// sections send a second :MS#), comparing only one axis (the last two), or using < instead of <= (the 60 arcsec section).
+// sections send a second :MS#) or comparing only one axis (the last two).
 TEST_CASE("OnStep Alt/Az correction - a landing within 60 arcsec is not corrected",
           "[onstep][telescope][snapshot][altaz-correction]") {
     Rig rig;
