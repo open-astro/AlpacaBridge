@@ -49,6 +49,9 @@ aborts. Every wait of the open checks the cancel flag at least every 50 ms; the 
   service data, even with its screen on; a screen-button press did not wake it. Without service data there is no
   GUID and so no key: the scan skips that advert and, if no full one follows, the refusal says the unit was heard and
   names the screen's Wi-Fi/Bluetooth icon. The full advert came back once that icon blinked.
+  Seen once: on 2026-12-20 (7.0 test plan #3489) cold connects on two ASIAIR Plus boards (CM4 and RK3568) all
+  succeeded within 3 to 28 s with the screen off and the Wi-Fi/Bluetooth icon off, so neither turns the advert off
+  on its own. Keep the refusal; do not treat the screen or icon as a wake rule.
 - **A unit BlueZ already holds connected** (left by a crashed bridge or another client) stops advertising. The scan
   offers its cached advert from `GetManagedObjects` first; a device that is not connected waits for a fresh advert.
 
