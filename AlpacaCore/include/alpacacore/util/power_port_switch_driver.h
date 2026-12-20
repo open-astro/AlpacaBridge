@@ -21,6 +21,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <exception>
 #include <mutex>
@@ -149,7 +150,19 @@ public:
     // or disconnect and never nests a lock with AsyncConnectable's
     // pending_mutex_. Not the wrapper's is_open(): the lines may be held
     // since the server start without a client connected (decision 0021).
-    bool get_connected() const override { return connected_.load(std::memory_order_acquire); }
+    // A wrapper whose link is lost reads disconnected (decision 0009 rule 3).
+    bool get_connected() const override { return connected_.load(std::memory_order_acquire) && !wrapper_link_lost(); }
+
+    // The wrapper's fault text when it has one (decision 0009 rule 5); a board with no link has none.
+    std::string get_link_fault() const override {
+        if constexpr (requires(const Wrapper& w) {
+                          { w.link_fault() } -> std::convertible_to<std::string>;
+                      }) {
+            return wrapper_.link_fault();
+        } else {
+            return {};
+        }
+    }
 
     ALPACA_ASYNC_CONNECT_FORWARDERS()
 
@@ -166,7 +179,9 @@ public:
         // in-flight connect looks idempotent (both sides see disconnected) and
         // would be silently dropped without the record; a connect must honor a
         // newer pending disconnect by staying down.
-        if (!connected && record_disconnect_if_connect_in_flight(get_connected())) {
+        // A lost link reads disconnected for a connect, so the client's Connect relinks it; the disconnect gate
+        // takes the raw flag, so Connected=false still releases a lost link (decision 0009 rules 3 and 4).
+        if (!connected && record_disconnect_if_connect_in_flight(connected_.load(std::memory_order_acquire))) {
             return;
         }
         if (connected && consume_pending_disconnect(get_connected())) {
@@ -176,6 +191,10 @@ public:
             if (get_connected()) {
                 return;
             }
+            // A wrapper whose link was lost (under a client or held since the server start) starts over.
+            if (wrapper_.is_open() && wrapper_link_lost()) {
+                wrapper_.close();
+            }
             // Lines held since the server start (decision 0021) are taken over as they are.
             if (!wrapper_.is_open()) {
                 wrapper_.open();
@@ -184,7 +203,7 @@ public:
         } else {
             // A Disconnect with no client connected keeps lines held since the
             // server start: releasing them would drop a PWM duty to full on.
-            if (!get_connected()) {
+            if (!connected_.load(std::memory_order_acquire)) {
                 return;
             }
             connected_.store(false, std::memory_order_release);
@@ -345,6 +364,17 @@ private:
     // A failed save is logged by the store; the port was still set.
     void save_port_state(int id, int value) {
         PowerPortStateStore::save(get_unique_id(), id, value * 100.0 / get_max_switch_value_unchecked(id));
+    }
+
+    // Whether the wrapper's link is lost: false for a board whose wrapper has no link (GPIO lines). Lock-free.
+    bool wrapper_link_lost() const {
+        if constexpr (requires(const Wrapper& w) {
+                          { w.link_lost() } -> std::convertible_to<bool>;
+                      }) {
+            return wrapper_.link_lost();
+        } else {
+            return false;
+        }
     }
 
     void ensure_connected() const {

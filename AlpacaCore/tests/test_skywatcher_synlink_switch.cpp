@@ -452,3 +452,80 @@ TEST_CASE("Sky-Watcher SynLink Switch Driver - restore at server start puts back
     CHECK(rig.driver->get_switch_value(0) == Approx(0));  // nothing saved: left at its takeover level
     rig.driver->set_connected(false);
 }
+
+namespace {
+
+// Fails every sensor read, then steps the clock a second at a time until the poll latches the loss (past
+// util::kLinkStalenessBound) or a bound of steps runs out. True when the driver reads disconnected.
+bool lose_sensor_poll(Rig& rig) {
+    rig.sysfs.set("/sys/bus/iio/devices/iio:device0/in_voltage_scale", "abc");
+    for (int i = 0; i < 60 && rig.driver->get_connected(); ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        REQUIRE(rig.clock.wait_for_woken_settled(kBound));
+    }
+    return !rig.driver->get_connected();
+}
+
+}  // namespace
+
+// Falsified by: PowerPortSwitchDriver::get_connected() reading only connected_ (Connected stays true over a dead
+// sensor poll and the Connect below returns at once, so the sensors never come back).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - a lost sensor poll reads disconnected and the next Connect relinks",
+          "[skywatcher][switch][unit][link-loss]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE(lose_sensor_poll(rig));
+    // While lost (decision 0009 rule 3): every member throws NotConnected and DeviceState is empty.
+    require_alpaca_error([&] { (void)rig.driver->get_switch_value(2); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { (void)rig.driver->get_switch_value(0); }, alpacacore::AlpacaError::NotConnected);
+    require_alpaca_error([&] { rig.driver->set_switch_value(0, 10); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.driver->get_device_state().empty());
+    CHECK_FALSE(rig.driver->get_link_fault().empty());
+
+    // The client's Connect closes the dead wrapper and opens it again.
+    rig.sysfs.set("/sys/bus/iio/devices/iio:device0/in_voltage_scale", "1.757812500");
+    rig.connect();
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.driver->get_switch_value(2) == Approx(453 * 1.7578125 / 1000.0 * 16.0376));
+    CHECK(rig.driver->get_link_fault().empty());
+    rig.driver->set_connected(false);
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
+// Falsified by: PowerPortSwitchDriver::set_connected() taking a lost wrapper held since the server start over as it
+// is (is_open() is true, so the dead poll stays and the sensors answer NotConnected while Connected reads true).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - a poll lost before any Connect is restarted by the first Connect",
+          "[skywatcher][switch][unit][link-loss][power-on]") {
+    alpacacore::test::TempPowerPortDir dir;
+    SynlinkSwitchConfig config;
+    config.power_on_state = alpacacore::util::PowerOnState::Off;
+    Rig rig(0, config);
+    rig.driver->apply_power_on_state(true);
+    rig.sysfs.set("/sys/bus/iio/devices/iio:device0/in_voltage_scale", "abc");
+    for (int i = 0; i < 60; ++i) {
+        rig.clock.advance(std::chrono::seconds(1));
+        REQUIRE(rig.clock.wait_for_woken_settled(kBound));
+    }
+    rig.sysfs.set("/sys/bus/iio/devices/iio:device0/in_voltage_scale", "1.757812500");
+    rig.connect();
+    CHECK(rig.driver->get_connected());
+    CHECK(rig.driver->get_switch_value(4) == Approx(31.875));
+    rig.driver->set_connected(false);
+}
+
+// Falsified by: PowerPortSwitchDriver::set_connected() gating a Disconnect on get_connected() (a lost link reads
+// disconnected, so the Disconnect returns early and leaves the wrapper open).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - a Disconnect over a lost sensor poll releases the wrapper",
+          "[skywatcher][switch][unit][link-loss]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE(lose_sensor_poll(rig));
+    rig.driver->set_connected(false);
+    // The wrapper was closed: the next Connect reads the channels again (a reopen writes nothing on a stock channel,
+    // so count the reads through a heater that changed while released).
+    rig.sysfs.set("/sys/bus/iio/devices/iio:device0/in_voltage_scale", "1.757812500");
+    rig.sysfs.set(kChip0 + "duty_cycle", "500000000");
+    rig.connect();
+    CHECK(rig.driver->get_switch_value(0) == Approx(25));
+    rig.driver->set_connected(false);
+}

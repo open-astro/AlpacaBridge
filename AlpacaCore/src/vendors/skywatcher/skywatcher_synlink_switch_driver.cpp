@@ -132,12 +132,18 @@ public:
     SynlinkPorts(SynlinkSwitchConfig config, SynlinkSysfs& sysfs, util::TaskClock& clock)
         : config_(std::move(config)),
           sysfs_(sysfs),
+          clock_(clock),
           state_(
               clock, generation_,
               util::PolledState<SensorFrame>::Config{std::chrono::seconds(1), 3, std::chrono::milliseconds(2500),
                                                      "SynLink sensors"},
               [this]() -> std::optional<SensorFrame> { return probe(); },
-              [] { ALPACA_LOG_ERROR(kLogCategory, "SynLink sensor reads stopped answering"); }) {}
+              // Once per loss, on the poll thread: the stamp (decision 0009 rule 3). Local sysfs has no transport
+              // to release; the shared driver reads the device disconnected until the client's next Connect.
+              [this] {
+                  link_lost_at_.note(clock_.now());
+                  ALPACA_LOG_ERROR(kLogCategory, "SynLink sensor reads stopped answering");
+              }) {}
 
     SynlinkPorts(SynlinkSwitchConfig config, std::unique_ptr<RealSynlinkSysfs> owned, util::TaskClock& clock)
         : SynlinkPorts(std::move(config), *owned, clock) {
@@ -156,7 +162,19 @@ public:
         return open_;
     }
 
+    // The sensor poll latched lost (decision 0009 rule 3): util::PowerPortSwitchDriver then reads Disconnected and
+    // the next Connect closes and reopens this wrapper. Lock-free.
+    bool link_lost() const { return state_.link_lost(); }
+
+    // The single fault text (decision 0009 rule 5): the poll's last fault, kept after a loss until the next Connect.
+    std::string link_fault() const {
+        auto fault = state_.fault();
+        if (!fault.empty()) return fault;
+        return state_.link_lost() ? "no answer to the sensor poll" : std::string();
+    }
+
     void open() {
+        (void)link_lost_at_.consume();  // a relink consumes the loss stamp (decision 0009 rule 3)
         std::array<int, kHeaterCount> duties{};
         claim_all(duties);
         // The first probe runs inline here and takes io_mutex_ itself, so it is not held across start().
@@ -308,6 +326,9 @@ private:
     const SynlinkSwitchConfig config_;
     std::unique_ptr<RealSynlinkSysfs> owned_;
     SynlinkSysfs& sysfs_;
+    util::TaskClock& clock_;
+    // When the sensor poll was lost, on the task clock (decision 0009 rule 3); consumed by the next open().
+    util::LinkLostStamp link_lost_at_;
     util::OperationGeneration generation_;
     std::mutex io_mutex_;
     mutable std::mutex mutex_;
