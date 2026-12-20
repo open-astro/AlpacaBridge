@@ -1966,7 +1966,6 @@ private:
         start_y_ = 0;
         format_dirty_ = true;
         roi_dirty_ = true;
-        session_.discard_image();
     }
 
     // width/height (or sx/sy) of std::nullopt means "leave that axis unchanged",
@@ -1988,7 +1987,6 @@ private:
         num_x_ = width;
         num_y_ = height;
         roi_dirty_ = true;
-        session_.discard_image();
     }
 
     // NOTE: the ROI origin snaps DOWN to an even sensor-coordinate boundary at

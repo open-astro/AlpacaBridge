@@ -1806,7 +1806,6 @@ private:
         start_y_ = 0;
         format_dirty_ = true;
         roi_dirty_ = true;
-        session_.discard_image();
     }
 
     // width/height (or sx/sy) of std::nullopt means "leave that axis unchanged",
@@ -1832,7 +1831,6 @@ private:
         num_x_ = width;
         num_y_ = height;
         roi_dirty_ = true;
-        session_.discard_image();
     }
 
     void set_start_pos_common(std::optional<int> sx_opt, std::optional<int> sy_opt) {
@@ -1851,7 +1849,6 @@ private:
         start_x_ = sx;
         start_y_ = sy;
         roi_dirty_ = true;
-        session_.discard_image();
     }
 
     // The SDK buffer is src_w x src_h (aligned); the client gets out_w x out_h from its top-left corner. Any
