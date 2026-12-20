@@ -225,6 +225,14 @@ jobs:
         # save step reads.
         run: runuser -u builder -- env CCACHE_DIR="$HOME/.cache/ccache" ./run_all_tests.sh
 
+      - name: Drop the compiler cache entries this build did not use
+        # ccache marks an entry as used on each hit, so an entry older than two
+        # hours belongs to an older commit. Keep the limit of every job that does
+        # this, in nightly-build.yml too, under two hours. Without this step the saved cache grew to CCACHE_MAXSIZE, and the caches of
+        # main and one stable branch did not fit in GitHub's 10 GB (issue #3827).
+        # No `if: always()`: a build that stopped early did not touch every entry.
+        run: ccache --evict-older-than 7200s
+
       - name: Compiler cache statistics
         if: always()
         run: ccache --show-stats
@@ -421,6 +429,10 @@ jobs:
         env:
           MOUNT_SEQUENCE_BINARY: AlpacaHTTP/build/AlpacaCore/tests/alpacacore_tests
         run: python3 -I scripts/tests/test_nightly_mount_sequences.py NightlySequences.test_replay
+
+      - name: Drop the compiler cache entries this build did not use
+        # See the build-test job (issue #3827).
+        run: ccache --evict-older-than 7200s
 
       - name: Compiler cache statistics
         # --verbose lists why calls were uncacheable.
@@ -715,6 +727,10 @@ jobs:
           UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
         run: ./run_all_tests.sh
 
+      - name: Drop the compiler cache entries this build did not use
+        # See the build-test job (issue #3827).
+        run: ccache --evict-older-than 7200s
+
       - name: Compiler cache statistics
         if: always()
         run: ccache --show-stats
@@ -961,6 +977,10 @@ jobs:
             cat "${log}"
             echo "::endgroup::"
           done
+
+      - name: Drop the compiler cache entries this build did not use
+        # See the build-test job (issue #3827).
+        run: ccache --evict-older-than 7200s
 
       - name: Compiler cache statistics
         if: always()
@@ -1406,8 +1426,8 @@ jobs:
 
       - name: Docs drift - Self-test the cache pruning rule
         if: ${{ !cancelled() }}
-        # cache-prune.yml runs it only after a run on main; here a change to
-        # which caches it deletes fails the PR that makes it.
+        # cache-prune.yml runs it only after a run on main or stable/**; here a
+        # change to which caches it deletes fails the PR that makes it.
         run: python3 scripts/prune_actions_caches.py --self-test
 
       - name: Docs drift - Self-test the merge-down exemption
