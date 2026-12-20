@@ -884,6 +884,7 @@ std::vector<Probe> not_connected_probes(AlpacaDriver& d, DeviceType type, const 
             p.push_back({"get_target_declination", [&] { (void)t.get_target_declination(); }});
             p.push_back({"slew_to_coordinates", [&] { t.slew_to_coordinates(1.0, 1.0); }});
             p.push_back({"abort_slew", [&] { t.abort_slew(); }});
+            p.push_back({"get_is_pulse_guiding", [&] { (void)t.get_is_pulse_guiding(); }});
             // The client's own values are ASCOM members too: NotConnected while disconnected (the optics setters are
             // config injection, not ASCOM members, and are not probed; SlewSettleTime's setter is a member).
             p.push_back({"get_aperture_diameter", [&] { (void)t.get_aperture_diameter(); }});
@@ -975,6 +976,7 @@ std::vector<Probe> not_connected_probes(AlpacaDriver& d, DeviceType type, const 
             p.push_back({"set_cooler_on_true", [&] { c.set_cooler_on(true); }});
             p.push_back({"set_cooler_on_false", [&] { c.set_cooler_on(false); }});
             p.push_back({"start_exposure", [&] { c.start_exposure(1.0, true); }});
+            p.push_back({"get_is_pulse_guiding", [&] { (void)c.get_is_pulse_guiding(); }});
             break;
         }
         default:

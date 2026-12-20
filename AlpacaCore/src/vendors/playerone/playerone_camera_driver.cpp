@@ -768,6 +768,7 @@ public:
     }
 
     bool get_is_pulse_guiding() const override {
+        ensure_connected();
         std::lock_guard<std::mutex> lock(mutex_);
         if (!pulse_guide_failure_.empty()) {
             throw AlpacaException(pulse_guide_failure_, AlpacaError::DriverException);

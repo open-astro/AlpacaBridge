@@ -182,7 +182,7 @@ TEST_CASE("ZWO camera clock - Disconnect mid-pulse turns the guide off at once",
     camera->set_connected(false);
 
     CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::North});
-    CHECK_FALSE(camera->get_is_pulse_guiding());
+    CHECK(error_code_of([&] { (void)camera->get_is_pulse_guiding(); }) == AlpacaError::NotConnected);
     CHECK(clock.waiter_count() == 0);  // no timer outlives the Disconnect
 }
 
@@ -1020,7 +1020,7 @@ TEST_CASE("ZWO ASI camera - south and west pulses turn off the requested ST4 dir
     REQUIRE(sdk.wait_for_call_count("pulse_guide_off", 1, kRendezvous));
     camera->set_connected(false);
     CHECK(sdk.guide_offs() == std::vector<Direction>{Direction::West, Direction::South});
-    CHECK_FALSE(camera->get_is_pulse_guiding());
+    CHECK(error_code_of([&] { (void)camera->get_is_pulse_guiding(); }) == AlpacaError::NotConnected);
 }
 
 TEST_CASE("ZWO ASI camera - a refused ST4 timer start turns off the line already activated by the SDK",
