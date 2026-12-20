@@ -704,6 +704,11 @@ command channel. Nothing scans the network; the host is typed in.
   far miss does not cancel it. The `:ST0#` covers any GOTO sent untracked that ends tracked, since
   `dispatch_goto_locked()` owes it: the `SideOfPier` flip and OnStep 4.x included. Tracking turned on from a hand
   controller during such a GOTO is stopped too, which ITelescopeV4 allows. `:GU#` keeps the tracking flag through a whole GOTO.
+  A `:ST0#` the mount refuses, or a
+  tracking stop or restore (#1230) that fails, is not retried: `keep_tracking_failure_locked()` keeps it in
+  `bound_error_`, so `Slewing` raises it (after an AbortSlew too) until the next motion command or a connect, a
+  synchronous slew throws it, and it is logged at INFO (#3806, decision 0007 rule 9). A lost link still throws
+  `NotConnected`.
 - **A slew while a GOTO runs is refused** (#1379): OnStepX answers a second `:MS#` by stopping the
   running GOTO and refusing the new one (`Goto.cpp` `request()`: `CE_SLEW_IN_SLEW` calls `abort()`,
   reply `5`; seen on the HM-17 2026-10-18, the first GOTO stopped about 1 degree short). So every slew
