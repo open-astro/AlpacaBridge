@@ -20,6 +20,7 @@
 #include <alpacacore/alpaca_errors.h>
 #include <alpacacore/safetymonitor_driver.h>
 #include <alpacacore/switch_driver.h>
+#include <alpacacore/util/link_health.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/vendor/jackery/jackery_protocol_wrapper.h>
 #include <alpacacore/vendor/jackery/jackery_safetymonitor_driver.h>
@@ -105,13 +106,35 @@ void storm_until(AlpacaDriver& driver, const std::function<void(AlpacaDriver&)>&
     }
 }
 
-// Advances a fake clock one poll period at a time while a storm runs, so every parked poll samples.
+// Advances a fake clock one poll period at a time while a storm runs, so every parked poll samples. Free-running, it
+// outruns the poll on an idle machine, so the 30 s loss bound (util::kLinkStalenessBound) takes the link down too:
+// loss evidence the SafetyMonitor case wants. Given `paced`, it keeps pace with the unit instead: after
+// kMaxUnanswered steps with no new status query it waits for one, so the clock alone never passes the bound and
+// readings land between BlueZ's drops. Unpaced, the Switch case read no good battery level in a whole storm (#3810).
 class Ticker {
 public:
-    explicit Ticker(alpacacore::test::FakeTaskClock& clock)
-        : thread_([&clock, this] {
+    static constexpr std::chrono::seconds kStep{5};
+    // A frame is stamped before its query goes out, so up to kMaxUnanswered steps can pass on each side of the count
+    // change: the worst gap is twice the cap.
+    static constexpr int kMaxUnanswered = 2;
+    static_assert(2 * kStep * kMaxUnanswered < alpacacore::util::kLinkStalenessBound);
+
+    explicit Ticker(alpacacore::test::FakeTaskClock& clock, const FakeJackeryUnit* paced = nullptr)
+        : thread_([&clock, paced, this] {
+              int seen = paced ? paced->queries() : 0;
+              int unanswered = 0;
               while (run_.load()) {
-                  clock.advance(std::chrono::seconds(5));
+                  if (paced) {
+                      const int now = paced->queries();
+                      if (now != seen) {
+                          seen = now;
+                          unanswered = 0;
+                      }
+                  }
+                  if (!paced || unanswered < kMaxUnanswered) {
+                      clock.advance(kStep);
+                      ++unanswered;
+                  }
                   std::this_thread::yield();
               }
           }) {}
@@ -291,7 +314,7 @@ TEST_CASE("Jackery switch - link drops race connects, disconnects and the gauges
         {alpacacore::AlpacaError::NotConnected, alpacacore::AlpacaError::DriverException,
          alpacacore::AlpacaError::NotImplemented, alpacacore::AlpacaError::MethodNotImplemented}};
     {
-        Ticker ticker(clock);
+        Ticker ticker(clock, unit.get());  // paced: a good reading must land
         Dropper dropper(*unit);
         storm_until(
             *driver,
