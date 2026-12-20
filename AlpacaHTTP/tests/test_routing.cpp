@@ -650,6 +650,8 @@ public:
     std::string get_driver_info() const override { return "fake driver"; }
     std::string get_driver_version() const override { return "0.0.1"; }
     int get_interface_version() const override { return 1; }
+    std::function<bool()> disconnect_pending;
+    bool get_connecting() const override { return disconnect_count > 0 && disconnect_pending && disconnect_pending(); }
     bool get_connected() const override { return connected_; }
     void set_connected(bool connected) override {
         if (!connected) cleanup_pending = false;
@@ -904,6 +906,48 @@ void put_connected(alpacahttp::Router& router, const std::string& path_base, con
 } // namespace
 
 int main() {
+    {
+        // case: Connected=false reports a pending disconnect at timeout or server stop
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        const std::string base = "/api/v1/covercalibrator/9705";
+        enum class Outcome { Timeout, Stop, Complete };
+        for (auto outcome : {Outcome::Timeout, Outcome::Stop, Outcome::Complete}) {
+            alpacahttp::Router wait_router;
+            if (outcome == Outcome::Timeout) {
+                wait_router.set_disconnect_wait_limit_for_test(std::chrono::milliseconds(0));
+            }
+            auto stub = std::make_shared<ConnectStubDriver>(9705);
+            EXPECT(registry.register_device(stub));
+            put_connected(wait_router, base, "1", true);
+            int polls = 0;
+            stub->disconnect_pending = [&] {
+                if (outcome == Outcome::Stop && polls == 1) {
+                    wait_router.set_stopping(true);
+                }
+                // A missed stop or deadline reaches completion and wrongly returns success.
+                return ++polls <= 3;
+            };
+            const auto response = route_request(wait_router, "PUT", base + "/connected", "Connected=false&ClientID=1");
+            EXPECT(response.status_code() == 200);
+            const auto json = nlohmann::json::parse(response.body());
+            if (outcome == Outcome::Complete) {
+                EXPECT(json.value("ErrorNumber", -1) == 0);
+                EXPECT(!stub->get_connecting());
+            } else {
+                EXPECT(json.value("ErrorNumber", 0) == static_cast<int>(alpacacore::AlpacaError::DriverException));
+                EXPECT(json.value("ErrorMessage", "").find("Connect Stub was still disconnecting") !=
+                       std::string::npos);
+            }
+            EXPECT(stub->disconnect_count == 1);
+
+            // A live link after teardown must not restore the caller's registration.
+            stub->disconnect_pending = {};
+            stub->set_connected(true);
+            EXPECT(!get_connected_value(wait_router, base, "1"));
+            registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9705);
+        }
+    }
+
     // open-astro#354: host_time_zone() resolution table, through the seam
     // (explicit TZ and an /etc stand-in under a temp dir) so the answer does
     // not depend on the build host's own zone.

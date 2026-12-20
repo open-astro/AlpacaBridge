@@ -2641,8 +2641,9 @@ Response Router::dispatch_device_method(std::shared_ptr<alpacacore::AlpacaDriver
                     // one client's disconnect must not take the mount away
                     // from the imaging app still using it.
                     device->disconnect();
-                    auto deadline = std::chrono::steady_clock::now()
-                                  + std::chrono::seconds(8);
+                    const auto limit =
+                        std::chrono::milliseconds(disconnect_wait_limit_ms_.load(std::memory_order_relaxed));
+                    const auto deadline = std::chrono::steady_clock::now() + limit;
                     // Wait on get_connecting() alone, not get_connected(): some
                     // drivers clear their connected flag at the START of teardown
                     // (driver-lifecycle.instructions.md: state must be cleared before a throwing SDK
