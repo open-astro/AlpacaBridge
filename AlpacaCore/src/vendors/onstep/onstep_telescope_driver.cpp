@@ -4584,7 +4584,9 @@ private:
         // one the driver stopped for a far miss gave it up (#2406). The tracking stop such a slew still owes (it
         // threw above) goes out on the next poll tick's frame.
         finish_slew_tracking_from_frame_locked();
-        if (!bound_error_.empty()) {  // the restore or the stop failed (#3806)
+        // #3806: the call above sets bound_error_ when the restore or the stop failed.
+        // cppcheck-suppress identicalConditionAfterEarlyExit
+        if (!bound_error_.empty()) {
             throw AlpacaException(bound_error_, AlpacaError::DriverException);
         }
         if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
