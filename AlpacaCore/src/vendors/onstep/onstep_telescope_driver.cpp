@@ -3553,10 +3553,13 @@ private:
     // Raises a failure kept for a motion (a refusal the park_home_ body met, or an end note_motion_end_locked()
     // found): any for Slewing, only a park's for AtPark and a home's for AtHome. A park or home past its bound fails
     // here first, so a getter sees the bound without waiting for a poll tick (no I/O: the task clock and mutex_ only).
+    // Slewing also names a failure kept beside it: a GOTO stopped at a limit whose tracking stop failed (#3806).
     void raise_motion_error_locked(std::optional<MotionKind> motion) const {
         expire_watched_motion_locked();
         if (motion_error_ && (!motion || *motion == motion_error_->motion)) {
-            throw AlpacaException(motion_error_->message, motion_error_->code);
+            const bool both = !motion && !bound_error_.empty();
+            throw AlpacaException(both ? motion_error_->message + "; " + bound_error_ : motion_error_->message,
+                                  motion_error_->code);
         }
     }
 
@@ -4476,8 +4479,9 @@ private:
     // outlives a stop code and a far miss, which clear the restore: stopping
     // tracking is safe past a limit, and the :Q# of a far miss leaves it on.
     //
-    // A restore or stop that fails is logged and given up, except a lost link,
-    // which is reported (NotConnected): it is no longer swallowed (#1783).
+    // A restore or stop that fails is given up and kept for the client (#3806,
+    // keep_tracking_failure_locked()), except a lost link, which is reported
+    // (NotConnected): it is no longer swallowed (#1783).
     // `tracking_now` is what that read says; the tracking state the driver sent is returned (nullopt when it sent
     // nothing, or the mount refused the stop), and the caller writes it through (the poll into the frame it is about
     // to publish, which a write would drop).
@@ -4495,7 +4499,9 @@ private:
                 return true;
             }
             if (!wire().set_tracking_checked(false, onstepx_)) {
-                ALPACA_LOG_WARN("OnStep", "Tracking stop after the GOTO (the firmware turned tracking on): refused");
+                keep_tracking_failure_locked(
+                    "Tracking stop after the GOTO (the firmware turned tracking on) was refused; the mount is still "
+                    "tracking");
                 return std::nullopt;
             }
             ALPACA_LOG_INFO("OnStep",
@@ -4505,10 +4511,18 @@ private:
             if (is_link_lost(ex)) {
                 throw;
             }
-            ALPACA_LOG_WARN("OnStep", std::string(restore_tracking ? "Tracking restore" : "Tracking stop") +
-                                          " after the GOTO failed: " + ex.what());
+            keep_tracking_failure_locked(std::string(restore_tracking ? "Tracking restore" : "Tracking stop") +
+                                         " after the GOTO failed: " + ex.what());
             return std::nullopt;
         }
+    }
+
+    // #3806: the client that sent the GOTO must see that the mount was left in the wrong tracking state, so Slewing
+    // (the synchronous slew too) raises it until the next motion command or connect, after a failure already kept for
+    // the same GOTO (a far miss). INFO: a client can repeat it (decision 0007 rule 9).
+    void keep_tracking_failure_locked(const std::string& text) const {
+        bound_error_ = bound_error_.empty() ? text : bound_error_ + "; " + text;
+        ALPACA_LOG_INFO("OnStep", text);
     }
 
     // finish_slew_tracking_locked() on the frame's status, written through.
@@ -4570,6 +4584,11 @@ private:
         // one the driver stopped for a far miss gave it up (#2406). The tracking stop such a slew still owes (it
         // threw above) goes out on the next poll tick's frame.
         finish_slew_tracking_from_frame_locked();
+        // #3806: the call above sets bound_error_ when the restore or the stop failed.
+        // cppcheck-suppress identicalConditionAfterEarlyExit
+        if (!bound_error_.empty()) {
+            throw AlpacaException(bound_error_, AlpacaError::DriverException);
+        }
         if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
             lock.unlock();
             clock_.sleep_for(std::chrono::seconds(settle_seconds));
@@ -5660,7 +5679,8 @@ private:
     // #2406: a sync went out since the connect, so the next one is bounded (sync_locked()). Under mutex_.
     bool synced_this_session_ = false;
     // #2406: a motion the driver had to stop itself (a GOTO past its bound, a MoveAxis past its cap, a mount
-    // still moving after its stop check, util::kStopNotVerifiedText). Slewing raises it as DriverException until the
+    // still moving after its stop check, util::kStopNotVerifiedText), or the tracking restore or stop a GOTO owed that
+    // failed (#3806). Slewing raises it as DriverException until the
     // next motion command, AbortSlew or connect (an async failure keeps its error, ascom-contract). Under mutex_.
     mutable std::string bound_error_;
     // #2698: a stop asked for its check (request_abort_verify_locked()); read without a lock by

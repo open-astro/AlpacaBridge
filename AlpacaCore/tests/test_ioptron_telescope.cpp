@@ -7526,6 +7526,7 @@ TEST_CASE("iOptron unconfirmed GOTO reports a failed status read and whether its
         const bool dispatched = mount.count(":MS1#") > 0;
         return fail_before ? !dispatched : dispatched;
     });
+    const alpacacore::test::CaseLog log("iOptron");
     fault.arm();
     REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
     std::string failure;
@@ -7540,6 +7541,9 @@ TEST_CASE("iOptron unconfirmed GOTO reports a failed status read and whether its
     CHECK(fault.failed() == (fail_stop ? 2 : 1));
     CHECK(driver->get_connected());
     fault.disarm();
+    // A client can repeat the GOTO, and its failure names the consequence: the read's own line is INFO (#3806).
+    CHECK(log.count("Status read before a GOTO failed") == (fail_before ? 1 : 0));
+    CHECK(log.count("Status read before a GOTO failed", alpacacore::logging::LogLevel::Info) == (fail_before ? 1 : 0));
     driver->set_connected(false);
 }
 
@@ -8416,6 +8420,65 @@ TEST_CASE("iOptron altitude limit - a low limit found by a command's own read re
     CHECK(mount.count(":GAL#") == 2);
     driver->abort_slew();
     driver->set_connected(false);
+}
+
+// #3806, decision 0007 rule 9: a client can send the command whose own read finds the low limit, so that line is INFO;
+// the connect's is ERROR.
+TEST_CASE("iOptron altitude limit - a low limit is logged at ERROR at connect and at INFO for a GOTO's own read",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    using alpacacore::logging::LogLevel;
+    const bool at_connect = GENERATE(true, false);
+    CAPTURE(at_connect);
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    FakeTaskClock clock;
+    const alpacacore::test::CaseLog log("iOptron");
+    std::unique_ptr<alpacacore::TelescopeDriver> driver;
+    if (at_connect) {
+        mount.set_altitude_limit_reply("-89#");
+        driver = hold_driver(mount, clock);
+    } else {
+        driver = unread_limit_driver(mount, clock, /*tracking_off=*/false);
+        mount.set_altitude_limit_reply("-89#");
+        require_alpaca_error([&] { driver->slew_to_coordinates_async(5.5, 20.0); }, AlpacaError::InvalidOperation);
+    }
+    constexpr const char* kLimitLine = "; GOTOs are refused";
+    CHECK(log.count(kLimitLine, LogLevel::Error) == (at_connect ? 1 : 0));
+    CHECK(log.count(kLimitLine, LogLevel::Info) == (at_connect ? 0 : 1));
+    CHECK(log.count(kLimitLine) == 1);
+    driver->set_connected(false);
+}
+
+// #3806: the same split for the :GSR# read of the GOTO deadline.
+TEST_CASE("iOptron GOTO deadline - an unusable :GSR# is logged at WARN at connect and at INFO before a GOTO",
+          "[ioptron][telescope][unit][fake][goto-safety]") {
+    using alpacacore::logging::LogLevel;
+    const std::string reply = GENERATE(std::string("5#"), std::string());  // not understood; unanswered
+    CAPTURE(reply);
+    FakeIoptronMount mount("0036", /*landing_ra_error_arcsec=*/0.0);
+    REQUIRE(mount.ok());
+    mount.set_position(2.0, 10.0);
+    FakeTaskClock clock;
+    const alpacacore::test::CaseLog log("iOptron");
+    constexpr const char* kSpeedLine = "Maximum slewing speed (:GSR#)";
+    SECTION("at connect") {
+        mount.set_max_slew_speed_reply(reply);
+        auto driver = hold_driver(mount, clock);
+        CHECK(log.count(kSpeedLine, LogLevel::Warn) == 1);
+        CHECK(log.count(kSpeedLine) == 1);
+        driver->set_connected(false);
+    }
+    SECTION("before a GOTO") {
+        auto driver = hold_driver(mount, clock);
+        mount.set_max_slew_speed_reply(reply);
+        REQUIRE_NOTHROW(driver->slew_to_coordinates_async(5.5, 20.0));
+        // An unanswered :GSR# waits out its reply timeout before the :MS1#.
+        REQUIRE(wait_until([&] { return mount.count(":MS1#") == 1; }, std::chrono::seconds(20)));
+        CHECK(log.count(kSpeedLine, LogLevel::Info) == 1);
+        CHECK(log.count(kSpeedLine) == 1);
+        driver->abort_slew();
+        driver->set_connected(false);
+    }
 }
 
 TEST_CASE("iOptron Link - a hangup on a command's altitude limit read loses the link",

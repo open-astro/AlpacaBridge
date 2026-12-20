@@ -4349,6 +4349,105 @@ TEST_CASE("OnStep Unpark - Tracking reads true at once on OnStepX", "[onstep][te
     }
 }
 
+// #3806: the client that sent the GOTO must see a tracking stop the mount refused, since the mount then tracks away
+// from the Alt/Az it was sent to. Slewing (or the synchronous slew) raises it, after a landing, an AbortSlew or a limit
+// stop, until the next motion command or a connect; a client can repeat it, so its log line is INFO (decision 0007
+// rule 9).
+TEST_CASE("OnStep goto-safety - a refused tracking stop after a GOTO is raised to the client and logged at INFO",
+          "[onstep][telescope][snapshot][goto-safety]") {
+    using alpacacore::logging::LogLevel;
+    constexpr const char* kRefused = "Tracking stop after the GOTO (the firmware turned tracking on) was refused";
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "nNpEW180#");  // Tracking off
+    rig.mount->clear_log();
+    rig.mount->refuse_tracking_stop = true;
+    const alpacacore::test::CaseLog log("OnStep");
+    const auto slewing = [&] { return thrown_by([&] { (void)rig.driver->get_slewing(); }); };
+    // An Alt/Az slew that lands with tracking on.
+    const auto land = [&] {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra, dec);
+        show(rig, "NpEW180#");
+    };
+    SECTION("an asynchronous slew: Slewing raises it until the next motion command") {
+        land();
+        const auto [code, message] = slewing();
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, kRefused));
+        elapse(rig, seconds(1));
+        CHECK(slewing().first == alpacacore::AlpacaError::DriverException);  // kept
+        rig.driver->abort_slew();
+        CHECK(slewing().first == 0);
+    }
+    SECTION("a reconnect clears it") {
+        land();
+        REQUIRE(slewing().first == alpacacore::AlpacaError::DriverException);
+        rig.driver->set_connected(false);
+        connect_paused(rig);
+        CHECK(slewing().first == 0);
+    }
+    SECTION("a synchronous slew throws it") {
+        std::atomic<int> reads_after_goto{-1};  // -1: the :MS# has not gone out
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":MS", 0) == 0) {
+                reads_after_goto = 0;
+                double ra = 0.0;
+                double dec = 0.0;
+                {
+                    std::lock_guard<std::mutex> lock(rig.mount->mutex);
+                    ra = rig.mount->target_ra;
+                    dec = rig.mount->target_dec;
+                }
+                rig.mount->set_position(ra, dec);
+            } else if (chunk.rfind(":GU", 0) == 0 && reads_after_goto.load() >= 0) {
+                rig.mount->set_status(reads_after_goto.fetch_add(1) == 0 ? "pEW180#" : "NpEW180#");
+            }
+        });
+        const auto [code, message] =
+            thrown_by([&] { synchronous_call(rig, [&] { rig.driver->slew_to_alt_az(40.0, 0.0); }); });
+        rig.mount->set_on_command(nullptr);
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, kRefused));
+    }
+    SECTION("AbortSlew stops the mount, and Slewing then raises it") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        show(rig, "pEW180#");
+        CHECK_NOTHROW(rig.driver->abort_slew());
+        const auto [code, message] = slewing();
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, kRefused));
+    }
+    SECTION("a GOTO the mount stopped at a limit: Slewing names both") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        show(rig, "NpEW182#");  // the horizon limit, far from the target, still tracking
+        const auto [code, message] = slewing();
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "horizon limit"));
+        CHECK(contains(message, kRefused));
+    }
+    SECTION("a GOTO that ended far from its target: Slewing names both") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);
+        show(rig, "NpEW180#");
+        const std::string message = slewing().second;
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK(contains(message, kRefused));
+    }
+    CHECK(rig.mount->count(":ST0#") == 1);
+    CHECK(log.count(kRefused, LogLevel::Info) >= 1);
+    CHECK(log.count(kRefused, LogLevel::Warn) == 0);
+    CHECK(log.count(kRefused, LogLevel::Error) == 0);
+}
+
 namespace {
 
 // #2495: the fake OnStepX of this file behind its loopback server, for alpacacore::test::PolledRig.
@@ -4871,13 +4970,13 @@ public:
         : needle_(std::move(needle)), thrower_(std::move(thrower)) {
         alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Trace);
         alpacacore::logging::set_log_sink(
-            [this](alpacacore::logging::LogLevel, std::string_view component, std::string_view message) {
+            [this](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
                 if (message.find(needle_) != std::string_view::npos && armed_.exchange(false)) {
                     thrower_();
                 }
                 if (component != "OnStep") return;
                 const std::lock_guard<std::mutex> lock(mutex_);
-                lines_.emplace_back(message);
+                lines_.emplace_back(level, message);
             });
     }
     ~ThrowAtLog() {
@@ -4888,10 +4987,11 @@ public:
     ThrowAtLog& operator=(const ThrowAtLog&) = delete;
 
     bool fired() const { return !armed_.load(); }
-    bool saw(const std::string& text) const {
+    bool saw(const std::string& text, std::optional<alpacacore::logging::LogLevel> level = {}) const {
         const std::lock_guard<std::mutex> lock(mutex_);
-        return std::any_of(lines_.begin(), lines_.end(),
-                           [&](const std::string& line) { return line.find(text) != std::string::npos; });
+        return std::any_of(lines_.begin(), lines_.end(), [&](const auto& line) {
+            return (!level || line.first == *level) && line.second.find(text) != std::string::npos;
+        });
     }
 
 private:
@@ -4901,7 +5001,7 @@ private:
     std::function<void()> thrower_;
     std::atomic<bool> armed_{true};
     mutable std::mutex mutex_;
-    std::vector<std::string> lines_;  // under mutex_
+    std::vector<std::pair<alpacacore::logging::LogLevel, std::string>> lines_;  // under mutex_
 };
 
 // Counts the log lines at `level` and above that contain `needle`, for the case's lifetime.
@@ -4948,16 +5048,22 @@ TEST_CASE("OnStep limit stop - a synchronous slew whose stop-code position read 
     CHECK(rig.mount->count(":Te#") == 0);
 }
 
-// A tracking restore after a GOTO that fails for any reason but a lost link is logged and given up: the tick goes on.
-TEST_CASE("OnStep snapshot - a tracking restore after a GOTO that fails is logged and given up",
+// A tracking restore after a GOTO that fails for any reason but a lost link is given up and the tick goes on; Slewing
+// raises it until the next motion command, and its log line is INFO (#3806).
+TEST_CASE("OnStep snapshot - a tracking restore after a GOTO that fails is raised by Slewing and given up",
           "[onstep][telescope][snapshot]") {
     Rig rig;
     goto_started(rig);  // with tracking on: a restore is owed
     const ThrowAtLog at("CMD :Te#", [] { throw std::runtime_error("restore refused"); });
     show(rig, "nNpEW180#");  // the GOTO ended with tracking off: the tick restores it
     CHECK(at.fired());
-    CHECK(at.saw("Tracking restore after the GOTO failed: restore refused"));
+    CHECK(at.saw("Tracking restore after the GOTO failed: restore refused", alpacacore::logging::LogLevel::Info));
+    const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "Tracking restore after the GOTO failed: restore refused"));
     CHECK(rig.driver->get_connected());
+    rig.driver->abort_slew();
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 // A tick cancelled while its sample fails gives no verdict: the module counts no failed poll (decision 0006 rule 6).
