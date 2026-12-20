@@ -645,6 +645,9 @@ TEST_CASE("Sky-Watcher telescope - a reconnect after the status frame aged out s
     REQUIRE(r.clock.wait_for_waiters(1, 2s));
     sw::set_status_poll_paused_for_testing(*r.driver, true);
     r.clock.advance(alpacacore::util::kLinkStalenessBound + 1s);
+    // The step wakes the poll. Unpaused before it has parked again, it publishes a fresh frame and the Connect below
+    // finds a live session: no reconnect, no stop (1 run in 600 under load).
+    REQUIRE(r.clock.wait_for_woken_settled(5s));
     REQUIRE_FALSE(r.driver->get_connected());
     sw::set_status_poll_paused_for_testing(*r.driver, false);
     r.mount.set_axis_running(1, true, /*speed_mode=*/false);

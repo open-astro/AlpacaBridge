@@ -744,6 +744,28 @@ TEST_CASE("Allsky ObservingConditions Driver - a Refresh that a Disconnect abort
     CHECK_FALSE(in_fetch.load());  // the fake saw the abort before it answered
 }
 
+// A Disconnect that lands once the Refresh's download has finished, before the frame is kept: the frame is dropped and
+// the Refresh is NotConnected. The Disconnect runs inside the fake's answer, after its last abort check, so the
+// download ends normally. Main's coverage gate depended on a race to reach this path before.
+TEST_CASE("Allsky ObservingConditions Driver - a Refresh whose camera is disconnected after the download keeps nothing",
+          "[allsky][observingconditions][unit]") {
+    Rig rig;
+    rig.connect();
+    const auto refresher = std::this_thread::get_id();
+    std::atomic<bool> disconnected{false};
+    rig.fake.set_responder([&, inner = rig.camera.responder()](const FakeHttpClient::Request& r) {
+        if (r.method == "GET" && std::this_thread::get_id() == refresher && !disconnected.exchange(true)) {
+            rig.driver->set_connected(false);
+        }
+        return inner(r);
+    });
+    std::string message;
+    CHECK(rig.code([&] { rig.driver->refresh(); }, &message) == AlpacaError::NotConnected);
+    CHECK(disconnected.load());
+    CHECK(message == "Device not connected");
+    CHECK_FALSE(rig.driver->get_connected());
+}
+
 TEST_CASE("Allsky ObservingConditions Driver - a refused poll thread fails the Connect",
           "[allsky][observingconditions][unit]") {
     Rig rig;
