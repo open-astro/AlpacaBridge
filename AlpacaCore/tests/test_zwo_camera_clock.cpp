@@ -744,6 +744,8 @@ TEST_CASE("ZWO camera clock - Gain, Offset and FastReadout after AbortExposure w
          [](alpacacore::CameraDriver& c) { return c.get_offset() == 30; }},
         {"FastReadout", [](alpacacore::CameraDriver& c) { c.set_fast_readout(true); },
          [](alpacacore::CameraDriver& c) { return c.get_fast_readout(); }},
+        {"ReadoutMode", [](alpacacore::CameraDriver& c) { c.set_readout_mode(1); },
+         [](alpacacore::CameraDriver& c) { return c.get_readout_mode() == 1; }},
     };
     for (const auto& setter : setters) {
         SECTION(setter.name) {
