@@ -968,6 +968,21 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
 
 </details>
 
+### Sky-Watcher
+
+| Device Type | Model Series | Connection | Linux<br>(arm64) | Status |
+|-------------|--------------|------------|------------------|--------|
+| Dew Heaters + Sensors | SynLink (RK3566) | Local kernel PWM + SARADC (sysfs) | ✓ | [ConformU Validation](AlpacaCore/conformu/Sky-Watcher/SynLink/) |
+
+<details>
+<summary><strong>Sky-Watcher Switch Driver Notes</strong></summary>
+
+- **SynLink** (`vendor: skywatcher`, `deviceType: switch`): AlpacaBridge running on the SynLink itself (OpenAstro AraOS image, mainline 6.18 kernel). Five switches: Dew Heater 1 and 2 (jacks 11 and 12, 0-100%, the board's hardware PWM at the stock 2 s period) and read-only Input Voltage, Ambient Temperature (a 10k NTC probe in sensor port 13; with no probe it answers an error) and SoC Temperature. The four DC outputs are always on and are not switches. Setup is in [PowerPorts.md](AlpacaCore/PowerPorts.md#sky-watcher-synlink-rk3566).
+  - **ConformU** 4.6.0-rc.1 (build 56430): 0 errors / 0 issues / 0 timing, AlpacaBridge 7.0.0~beta3 at `feature/synlink-switch` `e1d6dc320`, run on the SynLink against localhost with a QHY Q-Focuser NTC probe in port 13, 2026-12-20. [Report](AlpacaCore/conformu/Sky-Watcher/SynLink/Linux-arm64.txt). The board has no libicu, so ConformU ran with `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`.
+  - **Rig checks** (2026-12-20): after a cold boot the packaged udev rule exported `pwm0` on `pwmchip0` and `pwmchip1` with `gpio`-group write, leaving `pwmchip2` alone; the first connect took both heaters over at 0 from the boot state (disabled, polarity inversed). Dew Heater 1 at 100% measured 12.5 V on jack 11; Input Voltage read 12.77 V.
+
+</details>
+
 ### SVBONY
 
 | Device Type | Model Series | Connection | Linux<br>(arm64) | Status |

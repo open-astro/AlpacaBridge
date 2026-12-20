@@ -11,6 +11,7 @@ Pick the section that matches your hardware.
 | [ZWO ASIair Plus (RK3568)](#zwo-asiair-plus-rockchip-rk3568) | Available — ConformU pending | Rockchip RK3568 | `/dev/pwm-gpio-misc` ioctl (ZWO `pwm_gpio.ko` or `pwm_gpio_compat`) |
 | [ToupTek StellaVita](#touptek-stellavita-raspberry-pi-cm4) | Available — ConformU pending | Raspberry Pi CM4 (BCM2711) | libgpiod v2 |
 | [iOptron iMate](#ioptron-imate) | Available — ConformU pending | OrangePi 3 LTS (Allwinner H6) | libgpiod v2 |
+| [Sky-Watcher SynLink](#sky-watcher-synlink-rk3566) | Available | Rockchip RK3566 | kernel PWM (sysfs) |
 
 ## What the ports do when AlpacaBridge starts
 
@@ -620,6 +621,36 @@ Same policy as the ASIair drivers: at connect the wrapper claims DC1/DC2 at the 
 > libgpiod releases the line on `close()`, so for unattended setups keep AlpacaBridge connected for the duration of the session rather than relying on a disconnected-but-powered state.
 
 ---
+
+## Sky-Watcher SynLink (RK3566)
+
+The SynLink runs AlpacaBridge on the OpenAstro AraOS image. Its Switch device has five switches:
+
+| Switch | What it is |
+|----|----|
+| 0 Dew Heater 1 | Dew heater jack 11 (white, nearer the power input), 0-100% |
+| 1 Dew Heater 2 | Dew heater jack 12 (black), 0-100% |
+| 2 Input Voltage | The 12V input, in volts (read-only) |
+| 3 Ambient Temperature | A 10k NTC probe in sensor port 13, in degrees C (read-only). With no probe plugged in it reports an error instead of a reading |
+| 4 SoC Temperature | The processor temperature, in degrees C (read-only) |
+
+The four 12V DC outputs have no switch in the hardware: they are always on, so they are not Switch channels.
+
+### 1. Install AlpacaBridge
+
+AraOS ships AlpacaBridge. To update it: `sudo apt update && sudo apt install alpacabridge`. The package installs a udev rule (`99-skywatcher-synlink-pwm.rules`) that opens the two heater channels to the `gpio` group the service runs in; it does nothing on any board that is not a SynLink. The install re-sends the PWM add events, so the rule exports the channels at once; if the heaters still fail to connect, reboot once.
+
+### 2. Add the Switch device
+
+In the web UI choose **Switch**, then **Sky-Watcher**, and pick what the heaters do at server start. Nothing else needs setting: the heater channels and sensors are fixed by the board.
+
+### 3. Verify
+
+Connect from NINA or ConformU. Set Dew Heater 1 to 50%: the jack carries the supply voltage half of each 2-second period, the stock firmware's rate. Input Voltage should read within a few tenths of a volt of your supply.
+
+### Disconnect behavior
+
+The heaters are hardware PWM: a disconnect leaves each one at its duty, and so does stopping AlpacaBridge. Set a heater to 0 before disconnecting if you want it off.
 
 ## See also
 
