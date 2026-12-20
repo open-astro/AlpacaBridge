@@ -2046,6 +2046,9 @@ const std::map<std::string, StateType>* ascom_device_state_types(DeviceType type
         c.start_exposure(seconds, true);
     }
     REQUIRE(alpacacore::test::wait_until([&] { return c.get_image_ready(); }));
+    // A write before the first ImageArray read: a driver that built the image from the current NumX would fail here.
+    REQUIRE(error_code_of([&] { c.set_num_x(width / 2); }) == 0);
+    REQUIRE(c.get_image_ready());
     const auto image = c.get_image_array();
     const double duration = c.get_last_exposure_duration();
     // The start time, or the error code of a camera that has none (the iGuider).
@@ -2063,7 +2066,7 @@ const std::map<std::string, StateType>* ascom_device_state_types(DeviceType type
         std::function<void()> write;
     };
     std::vector<Write> writes = {
-        {"NumX", [&] { c.set_num_x(width / 2); }},
+        {"NumX", [&] { c.set_num_x(width); }},
         {"NumY", [&] { c.set_num_y(height / 2); }},
         {"StartX", [&] { c.set_start_x(width / 2); }},
         {"StartY", [&] { c.set_start_y(height / 2); }},
