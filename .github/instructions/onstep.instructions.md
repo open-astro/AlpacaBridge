@@ -1099,9 +1099,10 @@ command channel. Nothing scans the network; the host is typed in.
     (ITelescopeV4), and always 0 on OnStep 4.x. A mount that is older than the gate still reports the offsets it runs
     (set at the handset).
     The gate is `rate_offsets_settable_version()`, read from `:GVN#` at connect (`rate_offsets_settable_`): OnStepX
-    10.30 with a patch letter from `d` on, 10.31 and later, and 11 and later. 10.30c and older, OnStep 4.x, a
-    reply with no version and one that does not parse stay read-only. `CanSetRightAscensionRate` and
-    `CanSetDeclinationRate` are true when connected and the gate passed, false otherwise and while disconnected,
+    10.30 with a patch letter from `d` on, 10.31 and later, and 11 and later. OnStep 4.x and versions through 10.30c stay
+    read-only. The complete reply must contain numeric major and minor versions separated by a dot, with at most
+    one lowercase patch letter. Both `CanSetRightAscensionRate` and `CanSetDeclinationRate` require a live
+    connection and a version that passes the gate. The driver answers these properties
     from driver state with no I/O. A write is `InvalidValue` when the value in the firmware's units is beyond +/-1800
     (the firmware clamps there silently), before the connection check; then connected, `PropertyNotImplemented` on
     firmware that is read-only (naming 10.30d), a latched fault, then a `:GT#` read (the frame never shows King, so a King
@@ -1109,10 +1110,8 @@ command channel. Nothing scans the network; the host is typed in.
     there; a rate within 0.01 Hz replaces the known one, `0` and an unmatched value keep it, a lost link throws),
     `InvalidOperation` when `TrackingRate` is then not sidereal, then `:SXTR,n.n#`/`:SXTD,n.n#` (six decimals) with the reply read: `0` throws `InvalidOperation` with
     the `:GE#` reason (#1379), the reply and its `:GE#` inside one `hold_sequence()` (#2223). The write is read back
-    with `:GXTR#`/`:GXTD#`; a read-back that fails keeps the written value, a lost link throws. On firmware that is
-    read-only and connected the setters answer `PropertyNotImplemented` for any value, as they did before #3815
-    (`util::check_rate_offset_arguments` is not called there); disconnected, an out-of-range value is `InvalidValue`
-    first.
+    with `:GXTR#`/`:GXTD#`; a read-back that fails keeps the written value, a lost link throws. The argument
+    check applies on read-only firmware too. Both capabilities become false on link loss, before Disconnect.
   - **Why the gate, and why the model comes back for 10.30d and later** (#3815; #3614 and #3734 removed both).
     Before 10.30d OnStepX eased a small offset in: each 1 s rate update moved 10% of the way, `trackingRate =
     (trackingRate*9 + target)/10`, and a bigger change snapped (`src/telescope/mount/Mount.cpp` lines 392 and 397 at

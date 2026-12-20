@@ -46,6 +46,7 @@
 #include <atomic>
 #include <cassert>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -265,28 +266,17 @@ bool firmware_answers_product_description(const std::string& version) {
 // from 'd' on, 10.31 and later, and a major above 10. Not 10.30 with no letter, 10.30c and older, OnStep 4.x, or a
 // version that does not parse. No OnStepX command reports the fix, so the version is the only signal.
 bool rate_offsets_settable_version(const std::string& version) {
-    std::size_t pos = 0;
-    const auto number = [&](int& out) {
-        std::size_t digits = 0;
-        while (pos + digits < version.size() && std::isdigit(static_cast<unsigned char>(version[pos + digits]))) {
-            ++digits;
-        }
-        if (digits == 0 || digits > 4) return false;
-        out = std::stoi(version.substr(pos, digits));
-        pos += digits;
-        return true;
-    };
-    int major = 0;
-    int minor = 0;
-    if (!number(major) || major < 10) return false;
-    if (major > 10) return true;
-    if (pos >= version.size() || version[pos] != '.') return false;
-    ++pos;
-    if (!number(minor)) return false;
-    if (minor > 30) return true;
-    if (minor != 30 || pos >= version.size()) return false;
-    const char patch = version[pos];
-    return patch >= 'd' && patch <= 'z';
+    // Require the whole M.mm reply, optionally followed by one lowercase patch letter.
+    const char* begin = version.data();
+    const char* end = begin + version.size();
+    unsigned major = 0;
+    unsigned minor = 0;
+    const auto [dot, major_error] = std::from_chars(begin, end, major);
+    if (major_error != std::errc{} || dot - begin > 4 || dot == end || *dot != '.') return false;
+    const auto [suffix, minor_error] = std::from_chars(dot + 1, end, minor);
+    if (minor_error != std::errc{} || suffix - (dot + 1) > 4) return false;
+    if (suffix != end && (suffix + 1 != end || *suffix < 'a' || *suffix > 'z')) return false;
+    return major > 10 || (major == 10 && (minor > 30 || (minor == 30 && suffix != end && *suffix >= 'd')));
 }
 
 // GuideRate until the mount has answered :GX90# (and for firmware that never does): half the sidereal rate, OnStep's
@@ -1432,7 +1422,7 @@ public:
     bool get_can_set_right_ascension_rate() const override { return can_set_rate_offsets(); }
     bool can_set_rate_offsets() const {
         StateLock lock(lock_gate_, StateLock::Mode::State);
-        return published_connected_.load() && rate_offsets_settable_;
+        return rate_offsets_settable_ && get_connected();
     }
     bool get_can_set_guide_rates() const override { return false; }
     bool get_can_set_park() const override { return true; }
@@ -1583,18 +1573,10 @@ public:
     // value (InvalidValue, before the connection check: the firmware clamps silently at +/-1800, so a larger request
     // is refused instead), connected, the firmware (older OnStepX and OnStep 4.x do not apply a write at once),
     // a latched fault, then TrackingRate not sidereal (InvalidOperation, ITelescopeV4), judged after a :GT# read. A
-    // refusal throws with the :GE# reason (#1379). On a connected firmware that is read-only the answer is the
-    // connected, not implemented one, whatever the value (as before #3815).
+    // refusal throws with the :GE# reason (#1379).
     void set_rate_offset(const char* who, double rate, double to_firmware, bool ra) {
-        bool judge_value = true;
-        {
-            StateLock lock(lock_gate_, StateLock::Mode::State);
-            judge_value = !published_connected_.load() || rate_offsets_settable_;
-        }
-        if (judge_value) {
-            util::check_rate_offset_arguments(
-                kCommandLimits, ra ? util::RateOffsetAxis::RightAscension : util::RateOffsetAxis::Declination, rate);
-        }
+        util::check_rate_offset_arguments(
+            kCommandLimits, ra ? util::RateOffsetAxis::RightAscension : util::RateOffsetAxis::Declination, rate);
         const double offset = rate * to_firmware;
         StateLock lock(lock_gate_);
         check_connected();

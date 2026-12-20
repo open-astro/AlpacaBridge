@@ -2784,8 +2784,7 @@ TEST_CASE("OnStepX rates - a refused rate offset throws with the :GE# reason", "
 // implemented, nothing sent. Can* is false while disconnected, whatever the mount runs.
 // Falsified by: rate_offsets_settable_version() accepting 10.30c ('c' >= 'd' flipped to 'b'), rejecting 10.30d ('d'
 // to 'e'), rejecting 10.31 (minor > 30 to > 31) or 11.0 (major > 10 dropped), accepting a letter past 'z' (the
-// patch <= 'z' check dropped), or can_set_rate_offsets() answering from onstepx_ alone; judging the value before the
-// read-only answer (a 121 s/s write on 10.23a would be InvalidValue).
+// patch <= 'z' check dropped), or can_set_rate_offsets() answering from onstepx_ alone.
 TEST_CASE("OnStepX rates - the rate offsets are writable from OnStepX 10.30d and read-only on anything older",
           "[onstep][telescope][rates]") {
     const std::vector<std::pair<const char*, bool>> versions = {
@@ -2793,7 +2792,8 @@ TEST_CASE("OnStepX rates - the rate offsets are writable from OnStepX 10.30d and
         {"11.0a", true},   {"12.1c", true},   {"10.30c", false},     {"10.30a", false}, {"10.30", false},
         {"10.30#", false}, {"10.30D", false}, {"10.29z", false},     {"10.24c", false}, {"10.23a", false},
         {"10.3d", false},  {"10.", false},    {"10", false},         {"9.99z", false},  {"4.24s", false},
-        {"", false},       {"junk", false},   {"1000000.0a", false}, {"10.30{", false}};
+        {"", false},       {"junk", false},   {"1000000.0a", false}, {"10.30{", false}, {"10.30dfoo", false},
+        {"10.31?", false}, {"11junk", false}, {"11.", false},        {"10.31", true}};
     for (const auto& [version, settable] : versions) {
         CAPTURE(version, settable);
         Rig rig;
@@ -2812,10 +2812,6 @@ TEST_CASE("OnStepX rates - the rate offsets are writable from OnStepX 10.30d and
             CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
                   alpacacore::AlpacaError::PropertyNotImplemented);
             CHECK(error_code_of([&] { rig.driver->set_declination_rate(0.5); }) ==
-                  alpacacore::AlpacaError::PropertyNotImplemented);
-            // As on read-only firmware before #3815, the value is not judged: the answer is the same for a value the
-            // firmware would clamp.
-            CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(121.0); }) ==
                   alpacacore::AlpacaError::PropertyNotImplemented);
             CHECK(rig.mount->count(":SXT") == 0);
         }
@@ -2884,6 +2880,13 @@ TEST_CASE("OnStepX rates - a rate beyond the firmware's limit is InvalidValue, b
               alpacacore::AlpacaError::NotConnected);
         CHECK(error_code_of([&] { rig.driver->set_declination_rate(1804.0); }) ==
               alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("connected to read-only firmware") {
+        connect_rates(rig, "10.23a");
+        rig.mount->clear_log();
+        CHECK(invalid([&] { rig.driver->set_right_ascension_rate(121.0); }));
+        CHECK(invalid([&] { rig.driver->set_declination_rate(-1805.0); }));
+        CHECK(rig.mount->count(":SXT") == 0);
     }
     SECTION("connected") {
         connect_rates(rig, kSettableVersion);
@@ -3756,13 +3759,11 @@ struct HeldTick {
             (void)rig.tick(false);
             done = true;
         });
-        REQUIRE(sampled.wait_entered());
     }
     // From the mount's server thread, inside a command's exchange: the tick publishes now.
     void publish_now() {
         sampled.release();
-        const auto give_up = std::chrono::steady_clock::now() + seconds(5);
-        while (!done.load() && std::chrono::steady_clock::now() < give_up) std::this_thread::sleep_for(milliseconds(1));
+        (void)alpacacore::test::wait_until([this] { return done.load(); }, seconds(5));
     }
     ~HeldTick() {
         sampled.release();
@@ -3804,6 +3805,7 @@ TEST_CASE("OnStep rate offsets - a tick sampled before a write that zeroes the o
     }
     SECTION("a TrackingRate change, the tick publishing during its rate command") {
         HeldTick held(rig);
+        REQUIRE(held.sampled.wait_entered());
         rig.clock.advance(milliseconds(500));
         before = rig.driver->get_declination();
         rig.mount->set_on_command([&](const std::string& chunk) {
@@ -3870,13 +3872,13 @@ TEST_CASE("OnStep rate offsets - a PulseGuide serves the frame until a frame mea
           "[onstep][telescope][rates][offset-model]") {
     Rig rig;
     const double frame = model_running(rig);
-    double during = std::numeric_limits<double>::quiet_NaN();
+    std::atomic<double> during{std::numeric_limits<double>::quiet_NaN()};
     rig.mount->set_on_command([&](const std::string& chunk) {
         if (chunk.rfind(":Mg", 0) == 0) during = rig.driver->get_declination();
     });
     rig.driver->pulse_guide(0, 500);  // North, 0.5 s
     rig.mount->set_on_command(nullptr);
-    CHECK(during == same_position(frame));  // the hold is armed before the command goes out
+    CHECK(during.load() == same_position(frame));  // the hold is armed before the command goes out
     CHECK(rig.driver->get_declination() == same_position(frame));
     rig.clock.advance(milliseconds(510));  // past the pulse's end, no tick yet
     CHECK(rig.driver->get_declination() == same_position(frame));
@@ -3960,13 +3962,13 @@ TEST_CASE("OnStep rate offsets - a GOTO, Park or FindHome serves the frame until
     const double frame = model_running(rig);
 
     SECTION("a GOTO") {
-        double during = std::numeric_limits<double>::quiet_NaN();
+        std::atomic<double> during{std::numeric_limits<double>::quiet_NaN()};
         rig.mount->set_on_command([&](const std::string& chunk) {
             if (chunk.rfind(":MS", 0) == 0) during = rig.driver->get_declination();
         });
         rig.driver->slew_to_coordinates_async(12.0, 45.0);
         rig.mount->set_on_command(nullptr);
-        CHECK(during == same_position(frame));  // the slew hold is armed before :MS# goes out
+        CHECK(during.load() == same_position(frame));  // the slew hold is armed before :MS# goes out
         CHECK(rig.driver->get_declination() == same_position(frame));
         lands_on_measurement(rig, milliseconds(600));
     }
@@ -6085,6 +6087,9 @@ TEST_CASE("OnStepX rates - a rate-offset read-back that times out keeps the writ
         rig.server.hang_up_on(":GXTR#");
         CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.01); }) ==
               alpacacore::AlpacaError::NotConnected);
+        REQUIRE_FALSE(rig.driver->get_connected());
+        CHECK_FALSE(rig.driver->get_can_set_right_ascension_rate());
+        CHECK_FALSE(rig.driver->get_can_set_declination_rate());
     }
 }
 
