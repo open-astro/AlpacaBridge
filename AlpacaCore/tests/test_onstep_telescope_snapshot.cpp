@@ -123,6 +123,7 @@ struct SnapshotMount {
     std::atomic<bool> garble_altaz{false};     // :GA# answers something that does not parse
     std::atomic<bool> block_status{false};     // :GU# holds its reply until this is cleared
     std::atomic<bool> handshake_only{false};   // answers the handshake and nothing else (not :GU#, position, Alt/Az)
+    std::atomic<bool> silent_gt{false};        // :GT# gets no reply, so its read times out; the link stays up
     std::atomic<bool> silent_status{false};    // :GU# gets no reply, so its read times out
     std::atomic<bool> overlong_goto{false};    // :MS# answers more than one reply may hold, so its send throws
     std::atomic<int> alt_seconds{0};           // :GA# answers +45*00:<alt_seconds>
@@ -299,6 +300,7 @@ struct SnapshotMount {
             return value.empty() ? "0#" : value + "#";
         }
         if (silent_status.load() && chunk.rfind(":GU", 0) == 0) return "";
+        if (silent_gt.load() && chunk.rfind(":GT", 0) == 0) return "";
         if (overlong_goto.load() && chunk.rfind(":MS", 0) == 0) return std::string(65600, '0');
         if (handshake_only.load()) {
             if (chunk.rfind(":GU", 0) == 0) return "";  // no reply: the status parser would take "?#"
@@ -2421,7 +2423,9 @@ TEST_CASE("OnStepX rates - King stays while the frame shows no letter and :GT# s
 // connected to while it was not tracking) looks sidereal there. The offset setter asks :GT# before it judges: King
 // refuses with InvalidOperation and sends no :SXT; sidereal goes through and a rate that is not King is taken as known.
 // Falsified by: set_rate_offset() judging tracking_rate_served_locked() without the :GT# read (the King section: the
-// write goes out under King and no :GT# is sent; the sidereal section: no :GT# is sent).
+// write goes out under King and no :GT# is sent; the sidereal section: no :GT# is sent); set_rate_offset() ignoring
+// the :GT# answer (the known-King-then-sidereal section: the write is refused); its catch resetting the known rate
+// to sidereal (the failed-read section: the write goes out under King).
 TEST_CASE("OnStepX rates - a rate offset write confirms the rate with :GT# first", "[onstep][telescope][rates]") {
     Rig rig;
     connect_rates(rig, kSettableVersion);
@@ -2445,11 +2449,36 @@ TEST_CASE("OnStepX rates - a rate offset write confirms the rate with :GT# first
         CHECK(rig.mount->count(":GT#") == 1);
         CHECK(rig.mount->count(":SXTD") == 1);
     }
+    SECTION("a known King rate is replaced by the :GT# answer and the write goes through") {
+        rig.driver->set_tracking_rate(3);  // King, set by the driver; the frames carry no letter
+        show(rig, kWestStatus);
+        REQUIRE(rig.driver->get_tracking_rate() == 3);
+        rig.mount->set_gt("60.16400");  // the mount is on sidereal again (a hand controller change)
+        rig.mount->clear_log();
+        CHECK_NOTHROW(rig.driver->set_right_ascension_rate(0.5));
+        CHECK(rig.mount->count(":GT#") == 1);
+        CHECK(rig.mount->count(":SXTR") == 1);
+        CHECK(rig.driver->get_tracking_rate() == 0);
+    }
+    SECTION("a :GT# that fails with the link up keeps King, refuses the write and sends no :SXT") {
+        rig.driver->set_tracking_rate(3);
+        show(rig, kWestStatus);
+        REQUIRE(rig.driver->get_tracking_rate() == 3);
+        rig.mount->silent_gt = true;
+        rig.mount->clear_log();
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(rig.mount->count(":GT#") >= 1);
+        CHECK(rig.mount->count(":SXT") == 0);
+        CHECK(rig.driver->get_tracking_rate() == 3);
+        CHECK(rig.driver->get_connected());
+    }
 }
 
 // A mount that is already tracking on King when the bridge connects: compensation off, the seed's :GT# says 60.136
 // and the frames carry no letter. TrackingRate is King after the connect and over the polls.
-// Falsified by: note_status_seen_locked() losing its King exception (the first poll reads sidereal).
+// Falsified by: note_status_seen_locked() losing its King exception (the connect seed's second
+// note_status_seen_locked() call reads sidereal, before any poll).
 TEST_CASE("OnStepX rates - connecting to a tracking King mount reads King and keeps it", "[onstep][telescope][rates]") {
     Rig rig(false);
     rig.mount->set_status(kWestStatus);
