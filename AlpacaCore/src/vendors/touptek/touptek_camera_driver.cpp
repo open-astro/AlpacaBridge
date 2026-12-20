@@ -764,7 +764,7 @@ public:
     }
 
     bool get_is_pulse_guiding() const override {
-        if (!link_.is_open()) return false;
+        ensure_connected();
         if (!pulse_guiding_.load()) return false;
         try {
             auto& sdk = sdk_;

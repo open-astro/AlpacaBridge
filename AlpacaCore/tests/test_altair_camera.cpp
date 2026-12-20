@@ -275,9 +275,9 @@ TEST_CASE("Altair Camera Driver - State machine", "[altair][camera][unit]") {
     auto fake = make_fake_with_178m();
     auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake);
 
-    // Disconnected: CameraState throws NotConnected, not guiding.
+    // Disconnected: CameraState and IsPulseGuiding throw NotConnected.
     require_alpaca_error([&]() { (void)driver->get_camera_state(); }, AlpacaError::NotConnected);
-    REQUIRE(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, AlpacaError::NotConnected);
 
     // Connected, before any exposure: still Idle with no image.
     driver->set_connected(true);
