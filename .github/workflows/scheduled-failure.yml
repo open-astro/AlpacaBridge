@@ -40,6 +40,7 @@ jobs:
     permissions:
       contents: read
       actions: read   # the run's job conclusions: a green run with a skipped job closes nothing
+      checks: read    # a cancelled job's annotations: they tell a time limit from a cancel by a person
       issues: write   # open, comment on and close the failure issue
     steps:
       - name: Checkout default branch

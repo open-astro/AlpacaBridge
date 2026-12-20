@@ -494,7 +494,7 @@ jobs:
           # trial, #3166), so an estimated 150 to 200 minutes per shard on x86_64
           # and up to x1.5 of that on the arm64 runner. Its hung mutants hold a worker for ten times the
           # warm-up, and the protocol wrapper had 13% timeouts, so it shares its shards (1a and 1b) with
-          # the small files only, and the 3036-line driver splits into thirds (2, 3a with 3b, and 4).
+          # the small files only, and the 3036-line driver splits into thirds (2, 3a with 3b, and 4a with 4b).
           # Run 49766611875: 207 mutants, 21 of them timeouts, in 335 minutes; two shards of about 104, half of the timeouts each, estimated at 3 hours.
           - vendor: bisque
             shard: 1a
@@ -532,11 +532,19 @@ jobs:
             ranges: "bisque_telescope_driver.cpp:1474-2000"
             mutant_timeout_ms: 475000
             minutes: 360
+          # Run 50470332417: 247 of 249 mutants in 335 minutes, cancelled at the 360-minute limit; two shards of about 125, estimated at 3 hours.
           - vendor: bisque
-            shard: 4
+            shard: 4a
             option: BISQUE
             packages: ""
-            ranges: "bisque_telescope_driver.cpp:2001-999999"
+            ranges: "bisque_telescope_driver.cpp:2001-2379"
+            mutant_timeout_ms: 475000
+            minutes: 360
+          - vendor: bisque
+            shard: 4b
+            option: BISQUE
+            packages: ""
+            ranges: "bisque_telescope_driver.cpp:2380-999999"
             mutant_timeout_ms: 475000
             minutes: 360
           # Run 47803174192: 254 of 270 mutants in 347 minutes, 0.73 per minute, cancelled at the 360-minute limit after #3307 added never-quiet-stream tests; two shards of about 135, estimated at 3 hours.
@@ -586,13 +594,23 @@ jobs:
             mutant_timeout_ms: 480000
             minutes: 360
           # Run 47633472569: 249 of 253 mutants in 349 minutes, 0.71 per minute; two shards of about 127, estimated at 3 hours.
+          # Run 50470332417: wheel-1 had 129 mutants and took 355 of its 360 minutes; two shards of 61 and 68, estimated at 3.3 hours.
           - vendor: wandererastro
-            shard: wheel-1
+            shard: wheel-1a
             scope: 'vendors/wandererastro/wandererastro_filterwheel_(protocol_wrapper|driver)[.]cpp$'
             option: WANDERERASTRO
             libstdcxx_assertions: true
             packages: ""
-            ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:1-554"
+            ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:1-262"
+            mutant_timeout_ms: 480000
+            minutes: 360
+          - vendor: wandererastro
+            shard: wheel-1b
+            scope: 'vendors/wandererastro/wandererastro_filterwheel_(protocol_wrapper|driver)[.]cpp$'
+            option: WANDERERASTRO
+            libstdcxx_assertions: true
+            packages: ""
+            ranges: "wandererastro_filterwheel_protocol_wrapper.cpp:263-554"
             mutant_timeout_ms: 480000
             minutes: 360
           - vendor: wandererastro
@@ -801,12 +819,21 @@ jobs:
             ranges: "qhy_qfocuser_protocol_wrapper.cpp:1-201"
             mutant_timeout_ms: 600000
             minutes: 360
+          # Run 50470332417: focuser-wire-1b had 91 mutants and took 340 of its 360 minutes; two shards of 44 and 47, estimated at 3 hours.
           - vendor: qhy
             shard: focuser-wire-1b
             scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
             option: QHY
             packages: ""
-            ranges: "qhy_qfocuser_protocol_wrapper.cpp:202-306"
+            ranges: "qhy_qfocuser_protocol_wrapper.cpp:202-236"
+            mutant_timeout_ms: 600000
+            minutes: 360
+          - vendor: qhy
+            shard: focuser-wire-1c
+            scope: 'vendors/qhy/qhy_qfocuser_protocol_wrapper[.]cpp$'
+            option: QHY
+            packages: ""
+            ranges: "qhy_qfocuser_protocol_wrapper.cpp:237-306"
             mutant_timeout_ms: 600000
             minutes: 360
           - vendor: qhy
