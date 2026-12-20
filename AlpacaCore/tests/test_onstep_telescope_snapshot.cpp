@@ -5088,6 +5088,31 @@ TEST_CASE("OnStep Alt/Az correction - a second Alt/Az slew is not corrected",
     CHECK_FALSE(rig.driver->get_slewing());
 }
 
+// A failed Alt/Az read after the :ST0# (the link is up) does not skip the correction: it is sent without the 60 arcsec
+// check, Slewing stays true until it lands, and the end is no error.
+// Falsified by: send_alt_az_correction_locked() returning false when the Alt/Az read fails (no second :MS#).
+TEST_CASE("OnStep Alt/Az correction - a failed Alt/Az read still sends the correction",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.mount->garble_altaz = true;
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    land_first_goto(rig);
+    CHECK(rig.mount->count(":ST0#") == 1);
+    CHECK(rig.mount->count(":MS#") == 2);
+    rig.clock.advance(seconds(3));  // the hold window has run out
+    CHECK(rig.driver->get_slewing());
+
+    const auto second = mount_target(rig);
+    elapse(rig, seconds(5));
+    rig.mount->set_position(second.first + 5.0 * kSiderealHoursPerSecondAltAz, second.second);
+    rig.mount->end_goto();
+    REQUIRE(rig.tick());
+    CHECK_NOTHROW(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.mount->count(":MS#") == 2);
+}
+
 // A landing within kAltAzCorrectionSkipArcsec (60 arcsec) on both axes sends the :ST0# and nothing more; 61 arcsec on
 // either axis is corrected.
 // Falsified by: send_alt_az_correction_locked() not comparing against kAltAzCorrectionSkipArcsec (the first two

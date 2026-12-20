@@ -4542,31 +4542,35 @@ private:
     // the polled frame, which can be a poll old at the end of a GOTO); a landing within kAltAzCorrectionSkipArcsec
     // of the request on both axes needs none. Otherwise the request is converted again at the current time and sent as
     // a GOTO that keeps the slew's claim, with tracking off, so it holds its hour angle: it covers the miss in a few
-    // seconds. The hold window, the GOTO bound and the landing check start again for it. A refused correction is kept
-    // for the client like a stopped GOTO (Slewing raises it); a lost link is rethrown. True when the GOTO went out.
+    // seconds. A failed read (link up) sends the correction anyway, with a WARN. The hold window, the GOTO bound and
+    // the landing check start again for it. A refused correction is kept for the client like a stopped GOTO (Slewing raises it); a lost link is rethrown. True when the GOTO went out.
     // Caller holds the operation lock; the caller shows the GOTO in the status it publishes.
     bool send_alt_az_correction_locked(const AltAzCorrection& request) const {
-        AltAz now;
+        AltAz now{};
+        bool read_ok = true;
         try {
             now = wire().get_alt_az();
         } catch (const std::exception& ex) {
             if (is_link_lost(ex)) {
                 throw;
             }
-            ALPACA_LOG_WARN("OnStep", std::string(request.context) + ": Alt/Az GOTO correction skipped, the Alt/Az read after the GOTO failed: " + ex.what());
-            return false;
+            read_ok = false;
+            ALPACA_LOG_WARN("OnStep", std::string(request.context) + ": the Alt/Az read after the GOTO failed, so the correction is sent without the " +
+                                          std::to_string(static_cast<int>(kAltAzCorrectionSkipArcsec)) + " arcsec check: " + ex.what());
         }
         const double alt_miss = std::fabs(now.altitude_degrees - request.altitude) * 3600.0;
         const double az_miss = std::fabs(std::remainder(now.azimuth_degrees - request.azimuth, 360.0)) * 3600.0;
         char text[160];
-        if (alt_miss <= kAltAzCorrectionSkipArcsec && az_miss <= kAltAzCorrectionSkipArcsec) {
+        if (read_ok && alt_miss <= kAltAzCorrectionSkipArcsec && az_miss <= kAltAzCorrectionSkipArcsec) {
             std::snprintf(text, sizeof(text),
                           "Alt/Az GOTO ended %.0f arcsec in Alt and %.0f arcsec in Az from the request; no correction",
                           alt_miss, az_miss);
             ALPACA_LOG_DEBUG("OnStep", text);
             return false;
         }
-        const double miss = std::hypot(alt_miss, az_miss);
+        // The miss as text; unknown when the read failed.
+        std::snprintf(text, sizeof(text), "%.0f arcsec", std::hypot(alt_miss, az_miss));
+        const std::string miss = read_ok ? std::string(text) : std::string("an unknown distance");
         double ra = 0.0;
         double dec = 0.0;
         alt_az_to_ra_dec_locked(request.altitude, request.azimuth, ra, dec);
@@ -4590,8 +4594,8 @@ private:
             if (is_link_lost(ex)) {
                 throw;
             }
-            std::snprintf(text, sizeof(text), "; the mount is %.0f arcsec from the requested Alt/Az", miss);
-            bound_error_ = std::string("Alt/Az GOTO correction refused: ") + ex.what() + text;
+            bound_error_ = std::string("Alt/Az GOTO correction refused: ") + ex.what() + "; the mount is " + miss +
+                           " from the requested Alt/Az";
             ALPACA_LOG_WARN("OnStep", bound_error_);
             return false;
         }
@@ -4603,9 +4607,7 @@ private:
             goto_fixed_hour_angle_ = true;  // tracking is off now
             watched_motion_->target = std::make_pair(ra, dec);
         }
-        std::snprintf(text, sizeof(text),
-                      "Alt/Az GOTO corrected: the first GOTO after a boot tracked and ended %.0f arcsec off", miss);
-        ALPACA_LOG_INFO("OnStep", text);
+        ALPACA_LOG_INFO("OnStep", "Alt/Az GOTO corrected: the first GOTO after a boot tracked and ended " + miss + " off");
         return true;
     }
 
@@ -4678,7 +4680,7 @@ private:
             // and one the driver stopped for a far miss gave it up (#2406). The tracking stop such a slew still owes
             // (it threw above) goes out on the next poll tick's frame. An Alt/Az slew the firmware tracked owes its
             // correcting GOTO: the wait goes on until that lands (its own bound). A refusal raises from the top, or
-            // from the check below when this read sent the correction.
+            // from the check below when the correction this read tried was refused.
             if (!finish_slew_tracking_from_frame_locked()) {
                 // A correction the mount refused kept bound_error_ and sent nothing: raise it before the settle.
                 if (!bound_error_.empty()) {
@@ -5762,7 +5764,7 @@ private:
     // (finish_slew_tracking_locked()). Cleared with tracking_before_slew_ except by a stop code and a far miss.
     mutable bool untrack_after_slew_ = false;
     // The Alt/Az of the slew running with untrack_after_slew_, for the one correcting GOTO after its :ST0#
-    // (send_alt_az_correction_locked()). Cleared with untrack_after_slew_ and by every other motion command; taken by
+    // (send_alt_az_correction_locked()). Cleared by every other motion command, a stop code and a far miss; taken by
     // finish_slew_tracking_locked(). Under mutex_.
     mutable std::optional<AltAzCorrection> alt_az_correction_;
     // #2406: the bound (goto_bound_taken_) from the last GOTO's :MS#; kept after it lands, since the mount may start a
