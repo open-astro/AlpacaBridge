@@ -17,6 +17,7 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -44,7 +45,7 @@ protected:
 };
 
 /// Switch ids, in the order the device serves them.
-enum class SynlinkPort : int {
+enum class SynlinkPort : std::uint8_t {
     DewHeater1 = 0,  // port 11 (white, nearer the power input), PWM4 = pwmchip0
     DewHeater2 = 1,  // port 12 (black), PWM6 = pwmchip1
     InputVoltage = 2,

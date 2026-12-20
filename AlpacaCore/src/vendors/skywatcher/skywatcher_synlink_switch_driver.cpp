@@ -336,7 +336,7 @@ util::PowerPortProfile synlink_profile(const SynlinkSwitchConfig& config, util::
         port.pwm_enabled = true;
         profile.ports.push_back(std::move(port));
     }
-    auto sensor = [&](std::string name, std::string description, util::PowerPortReadingRange range) {
+    auto sensor = [&](std::string name, std::string description, const util::PowerPortReadingRange& range) {
         util::PowerPortProfilePort port;
         port.name = std::move(name);
         port.description = std::move(description);
