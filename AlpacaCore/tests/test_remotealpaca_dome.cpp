@@ -996,3 +996,22 @@ TEST_CASE("Remote Alpaca Dome Driver - a member whose capability is false is rea
         CHECK(rig.driver->get_shutter_status() == kClosed);  // no write-through for a member the poll does not follow
     }
 }
+
+// The fake ConformU row failed when the timed slew ended before ConformU's check, 3 s after the start. Whether the
+// driver had polled that end by then depended on the phase of its poll, so each phase is run.
+TEST_CASE("Remote Alpaca Dome Driver - the timed upstream dome still slews when ConformU checks it before its abort",
+          "[remotealpaca][dome][unit]") {
+    const auto phase = GENERATE(std::chrono::milliseconds(0), std::chrono::milliseconds(500),
+                                std::chrono::milliseconds(1000), std::chrono::milliseconds(1500));
+    CAPTURE(phase.count());
+    Rig rig(remote::kDefaultPollPeriod);
+    rig.upstream.enable_timed_dome(rig.clock);
+    rig.connect();
+    if (phase.count() > 0) rig.poll(phase);
+    rig.driver->slew_to_azimuth(90.0);
+    for (int step = 0; step < 6; ++step) rig.poll(std::chrono::milliseconds(500));
+    CHECK(rig.driver->get_slewing());
+    rig.driver->abort_slew();
+    for (int step = 0; step < 4; ++step) rig.poll(std::chrono::milliseconds(500));
+    CHECK_FALSE(rig.driver->get_slewing());
+}
