@@ -3602,6 +3602,7 @@ private:
         }
         motion_error_ = KeptMotionError{watched_motion_->motion, message, AlpacaError::DriverException};
         watched_motion_.reset();
+        alt_az_correction_.reset();  // a stopped GOTO is not corrected toward the same target
     }
 
     // #2296 (items 5 and 6): a park or home the driver started that has not ended within its bound (WatchedMotion
@@ -4570,6 +4571,8 @@ private:
         double dec = 0.0;
         alt_az_to_ra_dec_locked(request.altitude, request.azimuth, ra, dec);
         // The slew's claim ended with its GOTO (note_motion_end_locked()); the correction claims again, as that slew.
+        // Not claim_motion_locked()/refuse_while_faulted_locked(): that would cancel the watch and park/home state, and
+        // the slew already passed the fault checks.
         if (!slew_claim_) {
             slew_claim_ = SlewClaim{motion_owner_.claim(util::MotionCommand::Slew), MotionKind::Slew, false};
         }
@@ -4674,8 +4677,13 @@ private:
             // Decide the restore here; the status was just read (#1230). A slew the mount stopped owes none (#2296),
             // and one the driver stopped for a far miss gave it up (#2406). The tracking stop such a slew still owes
             // (it threw above) goes out on the next poll tick's frame. An Alt/Az slew the firmware tracked owes its
-            // correcting GOTO: the wait goes on until that lands (its own bound), and a refusal raises from the top.
+            // correcting GOTO: the wait goes on until that lands (its own bound). A refusal raises from the top, or
+            // from the check below when this read sent the correction.
             if (!finish_slew_tracking_from_frame_locked()) {
+                // A correction the mount refused kept bound_error_ and sent nothing: raise it before the settle.
+                if (!bound_error_.empty()) {
+                    throw AlpacaException(bound_error_, AlpacaError::DriverException);
+                }
                 break;
             }
         }

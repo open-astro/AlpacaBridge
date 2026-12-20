@@ -711,7 +711,7 @@ command channel. Nothing scans the network; the host is typed in.
   log); otherwise the request is converted again at the current time and sent as a GOTO that keeps the slew's claim, with
   the hold window, the GOTO bound and the landing check started again (judged in hour angle, tracking being off). The
   request (`alt_az_correction_`) is kept by `SlewToAltAz(Async)` only, and a new slew or sync, AbortSlew, a `Tracking`
-  write, Park, FindHome, Unpark, MoveAxis, PulseGuide, a far miss, a GOTO bound stop and a disconnect or lost link
+  write, Park, FindHome, Unpark, MoveAxis, PulseGuide, a far miss, a GOTO bound stop, a stop code that ends the GOTO and a disconnect or lost link
   clear it; a second Alt/Az slew (no `firstGoto`) ends untracked, owes no `:ST0#` and gets no correction. The tick's
   frame carries the correction itself (Slewing, tracking off), not a write-through, which the publish would drop
   (decision 0010). A refused `:ST0#` sends none; a correction the mount refuses (the `:MS#` digit) or fails other than by a lost
