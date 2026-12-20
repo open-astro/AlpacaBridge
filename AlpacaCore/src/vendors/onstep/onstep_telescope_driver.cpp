@@ -4277,10 +4277,10 @@ private:
     // OnStep 4.x is always sidereal. On OnStepX the :GU# letter updates it from every status the driver sees while
     // tracking compensation is off (none: sidereal, unless King is known); with it on the frame carries 'r' or 't' and
     // no letter, and OnStepX never sends King's 'k', so then the last rate the driver knew answers: its own writes,
-    // the letter while it last showed one, and the :GT# reads (connect, and the slow poll tick while the mount tracks
-    // and compensation is on or King is known and the frame shows no letter). On OnStepX with no status
-    // seen since the connect it throws DriverException (decision 0010 rule 8), as does everything built on it (the
-    // rate offset getters). Caller holds mutex_.
+    // the letter while it last showed one, and the :GT# reads (connect, a rate offset write, and the slow poll tick
+    // while the mount tracks and compensation is on or King is known and the frame shows no letter). On OnStepX with no
+    // status seen since the connect it throws DriverException (decision 0010 rule 8), as does everything built on it
+    // (the rate offset getters). Caller holds mutex_.
     int tracking_rate_served_locked() const {
         throw_if_faulted_locked();
         if (!onstepx_) {
@@ -4851,8 +4851,8 @@ private:
     // OnStepX never shows the King letter 'k': Status.command.cpp (10.23a and 10.30e alike) emits it only when
     // fequal(siderealToHz(trackingRate), 60.136F), a difference under SmallestFloat (0.0000005F), but trackingRate is
     // a float and converts back to 60.1359978 Hz, 3.8e-6 off. So a frame with no letter can be sidereal or King, and
-    // a known King rate stays until the poll's :GT# says otherwise (refresh_rate_state_locked()). The lunar '(' and
-    // solar 'O' letters do show, and replace it at once.
+    // a known King rate stays until a :GT# read (the poll's, or a rate offset write's) says otherwise. The lunar '('
+    // and solar 'O' letters do show, and replace it at once.
     void note_status_seen_locked(const MountStatus& status) const {
         mount_type_seen_ = status.mount_type;
         if (onstepx_ && !status.tracking_compensation && !(status.tracking_rate == 0 && tracking_rate_known_ == 3)) {
