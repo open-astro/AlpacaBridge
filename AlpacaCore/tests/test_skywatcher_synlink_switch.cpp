@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/util/error_handling.h>
+#include <alpacacore/util/power_port_state_store.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_synlink_switch_driver.h>
 #include <alpacacore/version.h>
 #include <unistd.h>
@@ -21,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -30,6 +32,7 @@
 #include "driver_rig.h"
 #include "fake_skywatcher_synlink_sysfs.h"
 #include "fake_task_clock.h"
+#include "power_port_test_dir.h"
 
 namespace {
 
@@ -409,4 +412,43 @@ TEST_CASE("Sky-Watcher SynLink Switch Driver - an unparsable sensor reading fail
     rig.sysfs.set("/sys/bus/iio/devices/iio:device0/in_voltage_scale", "abc");
     require_alpaca_error([&] { rig.driver->set_connected(true); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(rig.driver->get_connected());
+}
+
+// Falsified by: synlink_profile() not passing config.power_on_state to the profile (the heaters are left as they are
+// at server start, so neither duty is written).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - off at server start turns both heaters off without connecting",
+          "[skywatcher][switch][unit][power-on]") {
+    alpacacore::test::TempPowerPortDir dir;
+    SynlinkSwitchConfig config;
+    config.power_on_state = alpacacore::util::PowerOnState::Off;
+    Rig rig(0, config);
+    rig.sysfs.set(kChip0 + "enable", "1");
+    rig.sysfs.set(kChip0 + "period", "2000000000");
+    rig.sysfs.set(kChip0 + "polarity", "normal");
+    rig.sysfs.set(kChip0 + "duty_cycle", "1000000000");
+    rig.driver->apply_power_on_state(true);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.sysfs.get(kChip0 + "duty_cycle") == "0");
+    CHECK(rig.sysfs.get(kChip1 + "duty_cycle") == "0");
+    CHECK(alpacacore::util::PowerPortStateStore::load(rig.driver->get_unique_id()) ==
+          std::map<int, double>{{0, 0.0}, {1, 0.0}});
+    rig.connect();
+    CHECK(rig.driver->get_switch_value(0) == Approx(0));
+    rig.driver->set_connected(false);
+}
+
+// Falsified by: synlink_profile() not passing config.power_on_state to the profile (the saved 35% is never written).
+TEST_CASE("Sky-Watcher SynLink Switch Driver - restore at server start puts back the saved heater duty",
+          "[skywatcher][switch][unit][power-on]") {
+    alpacacore::test::TempPowerPortDir dir;
+    SynlinkSwitchConfig config;
+    config.power_on_state = alpacacore::util::PowerOnState::Restore;
+    Rig rig(0, config);
+    REQUIRE(alpacacore::util::PowerPortStateStore::save(rig.driver->get_unique_id(), 1, 35.0));
+    rig.driver->apply_power_on_state(true);
+    CHECK(rig.sysfs.get(kChip1 + "duty_cycle") == "700000000");
+    rig.connect();
+    CHECK(rig.driver->get_switch_value(1) == Approx(35));
+    CHECK(rig.driver->get_switch_value(0) == Approx(0));  // nothing saved: left at its takeover level
+    rig.driver->set_connected(false);
 }
