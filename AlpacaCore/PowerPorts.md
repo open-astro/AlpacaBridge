@@ -638,7 +638,7 @@ The four 12V DC outputs have no switch in the hardware: they are always on, so t
 
 ### 1. Install AlpacaBridge
 
-AraOS ships AlpacaBridge. To update it: `sudo apt update && sudo apt install alpacabridge`. The package installs a udev rule (`99-skywatcher-synlink-pwm.rules`) that opens the two heater channels to the `gpio` group the service runs in; it does nothing on any board that is not a SynLink. Reboot once after the first install so the rule exports the channels.
+AraOS ships AlpacaBridge. To update it: `sudo apt update && sudo apt install alpacabridge`. The package installs a udev rule (`99-skywatcher-synlink-pwm.rules`) that opens the two heater channels to the `gpio` group the service runs in; it does nothing on any board that is not a SynLink. The install re-sends the PWM add events, so the rule exports the channels at once; if the heaters still fail to connect, reboot once.
 
 ### 2. Add the Switch device
 

@@ -13,8 +13,8 @@
 // The Sky-Watcher SynLink (RK3566) Switch: two hardware-PWM dew heaters and three read-only sensors, served by
 // util::PowerPortSwitchDriver. The heaters are kernel PWM channels written through sysfs (decision 0027, the sysfs
 // PWM backend); the sensors are read by a 1 s poll (util::PolledState) so a getter never waits on a file read
-// (decision 0016). The pin map and conversions were checked on the unit 2026-12-20 (araos-skywatcher-synlink-rk3566,
-// hardware/synlink-rk3566/inventory.md).
+// (decision 0016). The pin map and conversions were checked on the unit 2026-12-20
+// (hardware/synlink-rk3566/inventory.md in the open-astro/araos-skywatcher-synlink-rk3566 repository, not this one).
 
 #include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/error_handling.h>
@@ -267,6 +267,8 @@ private:
         if (*enable == 1 && *period == kPeriodNs && *polarity == "normal" && *duty == duty_ns(percent)) {
             return percent;
         }
+        // A heater already running drops to 0 for this one write sequence (a few ms against the 2 s period): the
+        // accepted cost of the kernel's ordering, not a change of the jack's steady level (decision 0021 rule 1).
         // The kernel refuses a period below the duty and a duty above the period, so: duty 0, period, polarity,
         // enable, then the duty to keep (checked on 6.18.43).
         const bool ok = sysfs_.write(pwm(i, "duty_cycle"), "0") &&
