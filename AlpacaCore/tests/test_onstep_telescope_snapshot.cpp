@@ -5367,6 +5367,82 @@ TEST_CASE("OnStep Alt/Az correction - a synchronous SlewToAltAz waits for the co
     CHECK_FALSE(rig.driver->get_tracking());
 }
 
+// A synchronous SlewToAltAz whose own wait read sees the first GOTO end (no poll tick) sends the correction itself,
+// shows it as Slewing in the frame it writes, and waits on for it: the call returns once the correction lands.
+// Falsified by: wait_for_slew_complete_locked() leaving its loop when finish_slew_tracking_from_frame_locked() started
+// the correction (the call returns before the second GOTO lands: ended stays 1).
+TEST_CASE("OnStep Alt/Az correction - a synchronous SlewToAltAz sends the correction from its own wait read",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    std::atomic<int> gotos{0};
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":MS", 0) != 0) return;
+        if (gotos.fetch_add(1) == 1) rig.mount->set_alt_az("+40*00#", "000*00#");  // the correction lands
+    });
+    std::string failure = "did not return";
+    std::atomic<bool> done{false};
+    std::thread slew([&] {
+        failure = thrown_by([&] { rig.driver->slew_to_alt_az(40.0, 0.0); }).second;
+        done = true;
+    });
+    int ended = 0;  // the GOTO whose end the mount has shown
+    auto started = rig.clock.now();
+    auto last_tick = started;
+    const auto give_up = std::chrono::steady_clock::now() + seconds(60);
+    while (!done.load() && std::chrono::steady_clock::now() < give_up) {
+        if (!rig.clock.wait_for_waiters(1, milliseconds(50))) continue;
+        const int running = gotos.load();
+        if (running == 0 || (running == 2 && ended == 1 && started < last_tick)) {
+            started = rig.clock.now();
+            last_tick = started;
+        } else if (running > ended && rig.clock.now() - started >= seconds(10)) {
+            const auto [ra, dec] = mount_target(rig);
+            rig.mount->set_position(ra, dec);
+            rig.mount->end_goto();  // the wait's own :GU# is first to see it; no poll tick runs
+            ended = running;
+            started = rig.clock.now();
+        } else if (rig.clock.now() - last_tick >= seconds(29)) {  // a frame no tick refreshes is a lost link
+            (void)rig.tick(false);
+            last_tick = rig.clock.now();
+        }
+        rig.clock.advance(milliseconds(250));
+        (void)rig.clock.wait_for_woken_settled(seconds(5));
+    }
+    slew.join();
+    rig.mount->set_on_command(nullptr);
+    INFO(failure);
+    REQUIRE(done.load());
+    CHECK(failure.empty());
+    CHECK(ended == 2);  // the call returned only after the correction landed
+    CHECK(rig.mount->count(":MS#") == 2);
+    CHECK(rig.mount->count(":ST0#") == 1);
+}
+
+// A link lost on the Alt/Az read before the correction is reported (NotConnected), and no correction :MS# follows.
+// Falsified by: send_alt_az_correction_locked() treating a lost link on its :GA# read as a failed read (it sends the
+// correction, a second :MS#).
+TEST_CASE("OnStep Alt/Az correction - a lost link on the Alt/Az read before the correction is reported",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    const auto [ra, dec] = mount_target(rig);
+    REQUIRE(rig.tick());
+    elapse(rig, seconds(30));
+    rig.mount->set_position(ra, dec);
+    rig.mount->end_goto();
+    auto& server = rig.server;
+    rig.mount->set_on_command([&server](const std::string& c) {
+        if (c == ":ST0#") server.hang_up_on(":GA");  // the correction's read, the next :GA# after the stop
+    });
+    (void)rig.tick();
+    rig.mount->set_on_command({});
+    CHECK(rig.mount->count(":ST0#") == 1);
+    CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.mount->count(":MS#") == 1);
+}
+
 // A synchronous SlewToAltAz whose own wait read sees the first GOTO end (no poll tick) sends the correction itself; the
 // mount refuses it, and the call throws it, with one correction :MS# only.
 // Falsified by: wait_for_slew_complete_locked() not throwing bound_error_ after the correction was refused (the call
