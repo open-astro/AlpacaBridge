@@ -763,10 +763,7 @@ public:
     // A failed read is never "finished" (issue #3835): a client waiting for the pulse would move on while the camera
     // may still be pulsing. A lost link raises NotConnected with the loss reason, any other failure the SDK's error.
     bool get_is_pulse_guiding() const override {
-        if (!link_.is_open()) {
-            if (!link_.reason().empty()) link_.throw_not_connected("Camera not connected");
-            return false;  // a plain disconnect
-        }
+        ensure_connected();  // disconnected or lost: NotConnected, with the loss reason when there is one (#3831)
         if (!pulse_guiding_.load()) return false;
         try {
             auto& sdk = sdk_;

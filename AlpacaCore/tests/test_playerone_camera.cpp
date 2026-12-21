@@ -222,7 +222,7 @@ TEST_CASE("Player One Camera Driver - Disconnected state", "[playerone][camera][
     require_alpaca_error([&]() { driver->get_image_ready(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)driver->get_last_exposure_duration(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)driver->get_last_exposure_start_time(); }, alpacacore::AlpacaError::NotConnected);
-    CHECK(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(driver->get_can_abort_exposure() == true);
     CHECK(driver->get_can_stop_exposure() == false);
     CHECK(driver->get_can_asymmetric_bin() == false);
@@ -323,7 +323,7 @@ TEST_CASE("Player One Camera Driver - State Machine Contracts", "[playerone][cam
 
     require_alpaca_error([&]() { (void)driver->get_camera_state(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_image_ready(); }, alpacacore::AlpacaError::NotConnected);
-    REQUIRE(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     REQUIRE(driver->get_can_abort_exposure() == true);
     REQUIRE(driver->get_can_stop_exposure() == false);
 }
@@ -4141,7 +4141,7 @@ TEST_CASE("Player One Camera Driver - a pulse turn-off on a forgotten camera id 
     clock.advance(500ms);
     REQUIRE(wait_until([&] { return !driver->get_connected(); }));
     CHECK(driver->get_link_fault().find("pulse_guide_off: invalid camera id") != std::string::npos);
-    CHECK_FALSE(driver->get_is_pulse_guiding());  // the pulse ended; no turn-off failure is kept
+    CHECK(not_connected_text([&] { (void)driver->get_is_pulse_guiding(); }) == driver->get_link_fault());
 
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK(sdk.open_count() == sdk.close_count());
@@ -4286,7 +4286,7 @@ TEST_CASE("Player One Camera Driver - a pulse whose timer cannot start on a forg
     CHECK(driver->get_link_fault().find("pulse_guide_off: invalid camera id") != std::string::npos);
     CHECK(reason == driver->get_link_fault());
     CHECK_FALSE(driver->get_connected());
-    CHECK_FALSE(driver->get_is_pulse_guiding());  // the pulse ended; no turn-off failure is kept
+    CHECK(not_connected_text([&] { (void)driver->get_is_pulse_guiding(); }) == driver->get_link_fault());
 
     CHECK_NOTHROW(driver->set_connected(false));
     CHECK(sdk.open_count() == sdk.close_count());
@@ -4315,7 +4315,7 @@ TEST_CASE("Player One Camera Driver - a pulse whose link is lost after its conne
     const std::string reason = not_connected_text([&] { driver->pulse_guide(0, 100); });
     CHECK(reason == driver->get_link_fault());
     CHECK(turn_ons.load() == 0);
-    CHECK_FALSE(driver->get_is_pulse_guiding());
+    CHECK(not_connected_text([&] { (void)driver->get_is_pulse_guiding(); }) == reason);
     sdk.before_call = nullptr;
 
     alpacacore::vendor::playerone::set_pulse_gap_for_testing(*driver, nullptr);
