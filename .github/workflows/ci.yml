@@ -42,7 +42,8 @@
 # sanitizers-tsan and package-deb, which skip a PR into main: main's merge queue
 # (merge_group) runs them on the merge commit before it lands, so they gate the
 # merge without running on every push. They still run on a PR into stable/**
-# (no queue there), on a push to main or stable/**, and on workflow_dispatch
+# (a stable branch with a queue runs them again), on a push to main or
+# stable/**, and on workflow_dispatch
 # (`gh workflow run ci.yml --ref <branch>` runs them on a PR branch in this
 # repository before it is queued; a fork PR's branch is not here, so the queue
 # is its first run). format, clang-tidy, static-checks' ConformU step and cppcheck's check step run
