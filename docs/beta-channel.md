@@ -191,12 +191,19 @@ passes: a failure fails the run and publishes nothing, and the previous nightly 
   each adds its `changelog.d/` fragment as usual; the fragment travels to `main` in the merge down
   and is consumed at promotion.
 - CI and CodeQL also run on pushes to `stable/**`.
-- Protection on `stable/**` is the repository ruleset "stable branch protection" (id 24766374,
-  #924), set in GitHub settings, not in this repository: pull requests only, no deletion or
-  force-push, only the merge-commit method, `Build + test (arm64)` as the one required check, and a
-  merge queue, as on `main` (`ci-gates`, "Merge queue"): a PR is tested merged with the current
-  branch in the queue, so it is never brought up to date by hand. It differs from `main` in its list
-  of required checks. It does not enforce status
+- Protection on `stable/**` is two repository rulesets, set in GitHub settings, not in this
+  repository. Both allow pull requests only, no deletion or force-push, and only the merge-commit
+  method.
+  - "stable merge queue (6.0, 7.0)" (id 30092241) covers `stable/6.0` and `stable/7.0`. It has a
+    merge queue, as on `main` (`ci-gates`, "Merge queue"): a PR is tested merged with the current
+    branch in the queue, so it is never brought up to date by hand. Its required checks are both
+    builds, both sanitizers, `package-deb`, clang-format, clang-tidy, cppcheck, zizmor and Static
+    checks. It names each branch, so add a newly cut `stable/X.Y` to it, or that branch gets the
+    rules below.
+  - "stable branch protection" (id 24766374, #924) covers every other `stable/**` branch. It has no
+    queue, `Build + test (arm64)` as the one required check, and the branch must be up to date.
+
+  Neither enforces status
   checks on branch creation, so cutting `stable/X.Y` from `main` is not blocked. Classic branch
   protection is not enough for the merge downs: `/submit-pr --merge-down` checks that an active
   ruleset on `refs/heads/stable/**` has the `deletion` and `non_fast_forward` rules and stops
