@@ -2382,6 +2382,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",
+    "at": 336,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (left.count() <= 0) {",
+    "classification": "skipped-gap",
+    "reason": "<= to <: differs only when the deadline check runs with exactly 0 ms left (sub-ms) and the echo byte is already buffered; the original throws the timeout, the mutant reads once with a 0 ms deadline. resync_locked() reads steady_clock directly, so no seam can land a case on that millisecond (same as SynScan :405)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",
     "at": 357,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "std::snprintf(buf, sizeof(buf),",
@@ -3125,6 +3133,14 @@
     "line": "shutdown_connection();",
     "classification": "misreport",
     "reason": "Clang 18 with Mull 0.39.1 still emits an LLVM invoke of shutdown_connection in the mutant function. Enabling the reported ID leaves the call in place."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
+    "at": 318,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "const bool over_lost_link = connected_.load() && link_lost();",
+    "classification": "equivalent",
+    "reason": "connected_ read as true matters only when disconnected and the wrapper's loss latch still stands: the relink record ORs in driver_motion_active_locked(), false once clear_session_state() ran, and the extra relink teardown stops, joins and closes what the disconnect already stopped, joined and closed before the normal connect runs"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",

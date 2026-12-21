@@ -1230,6 +1230,22 @@
     "reason": "The local SerialLink destructor closes the descriptor and releases the probe claim on every exit. After this explicit close the remaining code only parses local replies and copies the result; it cannot touch the port. Valid and rejected scan replies both passed the exact ARM64 replay."
   },
   {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
+    "at": 216,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "results.reserve(ports.size());",
+    "classification": "equivalent",
+    "reason": "reserve() only sizes the vector's storage; push_back grows it as needed, so the listed ports are the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
+    "at": 216,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "results.reserve(ports.size());",
+    "classification": "equivalent",
+    "reason": "reserve() only sizes the vector's storage; push_back grows it as needed, so the listed ports are the same."
+  },
+  {
     "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
     "at": 78,
     "mutator": "cxx_remove_void_call",
@@ -1741,6 +1757,14 @@
       33,
       "(void)(open_id_)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 2324,
+    "mutator": "cxx_init_const",
+    "line": "util::LostLinkLatch::Word link_word = 0;",
+    "classification": "equivalent",
+    "reason": "link_word is assigned link_.load() under mutex_ before any read, so its initial value is never used."
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",

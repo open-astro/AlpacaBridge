@@ -119,6 +119,22 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 405,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (left.count() <= 0) {",
+    "classification": "skipped-gap",
+    "reason": "<= to <: differs only when the deadline check runs with exactly 0 ms left (sub-ms) and the echo byte is already buffered; the original throws the timeout, the mutant reads once with a 0 ms deadline. resync_locked() reads steady_clock directly, so no seam can land a case on that millisecond"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 409,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "if (!token.empty() && token.back() == echo_byte_) {  // a cut stale reply may stand in front of it",
+    "classification": "equivalent",
+    "reason": "token.empty() read as false only matters for an empty token (a bare \"#\"); without libstdc++ assertions (no SynScan mutation row enables them) back() of an empty std::string reads the zero byte in front of its inline buffer, never an echo byte g..z, so the loop reads on exactly as the original does"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
     "at": 429,
     "mutator": "cxx_eq_to_ne",
     "line": "if (alpacacore::logging::get_log_level() == alpacacore::logging::LogLevel::Trace) {",
@@ -194,6 +210,46 @@
     "line": "const int direction_code = (rate_deg_per_sec > 0.0) ? 6 : 7;",
     "classification": "equivalent",
     "reason": "rate_deg_per_sec == 0 is already handled by the abs < 1e-6 return at wrapper.cpp:659-665, so the ternary never sees 0; for any nonzero rate > 0 and >= 0 agree."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 787,
+    "mutator": "cxx_assign_const",
+    "line": "serial_fd_ = link_.fd();",
+    "classification": "equivalent",
+    "reason": "serial_fd_ is read only by the connect-time tcflush at :795, so this only flushes fd 42 instead of the port; every exchange, the echo test first, drops the port input right before its write (discard_input_locked(), #3710) and the output queue of a just-opened port is empty"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 787,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "serial_fd_ = link_.fd();",
+    "classification": "equivalent",
+    "reason": "serial_fd_ is read only by the connect-time tcflush at :795, so this only flushes fd 42 instead of the port; every exchange, the echo test first, drops the port input right before its write (discard_input_locked(), #3710) and the output queue of a just-opened port is empty"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 787,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "serial_fd_ = link_.fd();",
+    "classification": "equivalent",
+    "reason": "serial_fd_ is read only by the connect-time tcflush at :795, so this only flushes fd 0 instead of the port; every exchange, the echo test first, drops the port input right before its write (discard_input_locked(), #3710) and the output queue of a just-opened port is empty"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 795,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "tcflush(serial_fd_, TCIOFLUSH);",
+    "classification": "equivalent",
+    "reason": "skips the connect-time tcflush (its result is unused): every exchange, the echo test first, drops the port input right before its write (discard_input_locked(), #3710), and the output queue of a just-opened port is empty"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
+    "at": 795,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "tcflush(serial_fd_, TCIOFLUSH);",
+    "classification": "equivalent",
+    "reason": "skips the connect-time tcflush (its result is unused): every exchange, the echo test first, drops the port input right before its write (discard_input_locked(), #3710), and the output queue of a just-opened port is empty"
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_protocol_wrapper.cpp",
@@ -2319,6 +2375,60 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2615,
+    "mutator": "cxx_init_const",
+    "line": "bool stop_owed = false;",
+    "classification": "equivalent",
+    "reason": "dead store: the lock_guard block right below always assigns stop_owed from relink_stop_.stop_owed() before it is read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2616,
+    "mutator": "cxx_init_const",
+    "line": "int tracking_mode = 0;",
+    "classification": "equivalent",
+    "reason": "dead store: the lock_guard block right below always assigns tracking_mode from relink_tracking_mode_ before it is read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2857,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "bool motion_under_way_locked() const { return slew_.running() || slewing_by_driver_state_locked(); }",
+    "classification": "skipped-gap",
+    "reason": "slew_.running() adds to the driver-state terms only while a superseded slew or Park body unwinds after its claim was taken (refining_claim_, parking_, the hold or the abort check cover every running body that still owns the mount); the body leaves at its next lock reacquire and no seam holds it there",
+    "identity": [
+      1,
+      51,
+      0,
+      66,
+      "((void)(slew_), false)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2871,
+    "mutator": "cxx_pre_inc_to_pre_dec",
+    "line": "++motion_stop_unverified_epoch_;",
+    "classification": "equivalent",
+    "reason": "motion_stop_unverified_epoch_ is only compared for equality (clear_stop_unverified_if_stopped_locked(), :4190); a decrement changes it as an increment does, and a 2^64 wrap is unreachable"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2884,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (!moving || !connected_ || !link_lost()) {",
+    "classification": "equivalent",
+    "reason": "with connected_ false the motion state is already cleared (clear_session_state_locked() at the teardown and at the connect start, bodies joined while connected_ is still true), and a failed relink stop keeps its record anyway, so moving is false or the record is already owed",
+    "identity": [
+      1,
+      25,
+      0,
+      35,
+      "((void)(connected_), true)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 2887,
     "mutator": "cxx_init_const",
     "line": "int restore_mode = 0;",
@@ -2339,6 +2449,22 @@
     "line": "return connected_.load() && manual_axis_slewing_[axis] && manual_axis_move_id_[axis] == move_id;",
     "classification": "equivalent",
     "reason": "The cap refusal stop runs synchronously inside MoveAxis with initiator_mutex_ held. The driver was connected at entry and teardown must take this mutex before it can clear connected_."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2899,
+    "mutator": "cxx_remove_void_call",
+    "line": "if (lock_.owns_lock()) driver_.note_motion_on_lost_link_locked(moving_);",
+    "classification": "misreport",
+    "reason": "the hand edit fails 3 of 3 runs on x86_64: the MoveAxis(1, 0) stop over the lost link drops the jog flag before its send, so only this record makes the reconnect send M and T (test_synscan_telescope.cpp check_relink_stops, section \"a Dec MoveAxis stop\")"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 2899,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "if (lock_.owns_lock()) driver_.note_motion_on_lost_link_locked(moving_);",
+    "classification": "equivalent",
+    "reason": "the scope ends with mutex_ released only in MoveAxis after its rate command went out (start of the cap, or a jog kept moving): the axis then still reads manual_axis_slewing_, so the next exchange or the Connect/Disconnect over the loss records the same stop; the mutant only records it earlier, without the lock"
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
@@ -2413,6 +2539,37 @@
       17,
       0,
       28,
+      "(void)(lock)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 4492,
+    "mutator": "cxx_init_const",
+    "line": "std::uint64_t stop_unverified_epoch = 0;",
+    "classification": "equivalent",
+    "reason": "dead store: the lock_guard block right below always assigns it from motion_stop_unverified_epoch_ before it is read"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 5015,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "note_motion_on_lost_link_locked(relink_motion_locked());",
+    "classification": "skipped-gap",
+    "reason": "relink_motion_locked() is true at this wake for every async body (slew_.running()) and for a blocking slew whose RefineScope claim or 8 s hold holds; true differs only when a stop took a blocking slew's claim after its hold ended and another exchange latched a loss before the slew's 250 ms wake, an extra harmless relink stop; no seam holds the slew between that stop and its wake"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
+    "at": 5073,
+    "mutator": "cxx_remove_void_call",
+    "line": "lock.lock();",
+    "classification": "skipped-gap",
+    "reason": "The caller returns immediately after the settle check. Without relocking, claim checks and RefineScope teardown can race with a newer command. The non-sanitized weekly build has no deterministic way to observe lock ownership here. The settle tests cover supersession and disconnect.",
+    "identity": [
+      7,
+      13,
+      0,
+      24,
       "(void)(lock)"
     ]
   },

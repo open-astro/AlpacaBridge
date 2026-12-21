@@ -6471,6 +6471,36 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4426,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "std::snprintf(rate, sizeof(rate), \"%.4g\", *base);",
+    "classification": "skipped-gap",
+    "reason": "As the first occurrence's entries: without the call the park and home bound INFO line prints an uninitialized buffer, which cannot be checked deterministically; the bound itself does not use it.",
+    "identity": [
+      2,
+      13,
+      0,
+      61,
+      "((void)(rate), (void)(sizeof(rate)), (void)(\"%.4g\"), (void)(*base), 42)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
+    "at": 4426,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "std::snprintf(rate, sizeof(rate), \"%.4g\", *base);",
+    "classification": "skipped-gap",
+    "reason": "As the first occurrence's entries: without the call the park and home bound INFO line prints an uninitialized buffer, which cannot be checked deterministically; the bound itself does not use it.",
+    "identity": [
+      2,
+      13,
+      0,
+      61,
+      "((void)(rate), (void)(sizeof(rate)), (void)(\"%.4g\"), (void)(*base), 0)"
+    ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
     "at": 4438,
     "mutator": "cxx_remove_void_call",
     "line": "check_connected();",
