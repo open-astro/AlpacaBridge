@@ -98,7 +98,7 @@ public:
         return ::cfgetospeed(&tty);
     }
 
-    /// USB unplug: stop answering and close both pty ends, so the slave node
+    /// USB unplug: stop answering and close the pty master, so the slave node
     /// is gone, writes fail with EIO and reads see the hang-up.
     void sever_link() {
         stop_and_join();

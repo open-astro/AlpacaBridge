@@ -9,7 +9,7 @@ cache limit within a few pushes and GitHub evicts the least recently used
 caches: the nightly's `ccache-nightly-optimized-` cache, saved once a day, was
 gone within hours. Only the newest cache per prefix can ever be restored, so
 the older ones are deleted. The workflow .github/workflows/cache-prune.yml (issue #1350) runs
-this after each CI, Nightly Build and CodeQL run on main.
+this after each CI, Nightly Build and CodeQL run on main and stable/**.
 
 The prefix is the key up to a 40-hex commit SHA, so a prefix that begins
 another one (`x-` and `x-tsan-`) is still its own group, and a CodeQL key with the run

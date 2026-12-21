@@ -797,7 +797,7 @@ public:
     std::string slave_path() const { return pty_.slave_path(); }
     int keepalive_fd() const { return pty_.keepalive_fd(); }
 
-    /// A USB unplug while the mount is idle: both pty ends close, so the driver's next write fails with EIO and its
+    /// A USB unplug while the mount is idle: the pty master closes, so the driver's next write fails with EIO and its
     /// next read hangs up. Not reversible.
     void unplug() {
         stop_reader();
@@ -806,7 +806,7 @@ public:
     }
 
     /// A USB unplug in the middle of an exchange: the first command `when` accepts is recorded and left unanswered,
-    /// and both pty ends close, so the driver's read for its reply (or its ack drain) hangs up. Set it before the
+    /// and the pty master closes, so the driver's read for its reply (or its ack drain) hangs up. Set it before the
     /// exchange; `when` runs on the reader thread. Not reversible.
     void unplug_on(std::function<bool(const std::string& cmd)> when) {
         std::lock_guard<std::mutex> lock(mutex_);
