@@ -83,7 +83,7 @@ TEST_CASE("ToupTek Camera Driver - Disconnected state", "[touptek][camera][unit]
 
     require_alpaca_error([&]() { (void)driver->get_camera_state(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_image_ready(); }, alpacacore::AlpacaError::NotConnected);
-    CHECK(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(driver->get_can_abort_exposure() == true);
     CHECK(driver->get_can_stop_exposure() == true);
     CHECK(driver->get_can_asymmetric_bin() == false);
@@ -142,7 +142,7 @@ TEST_CASE("ToupTek Camera Driver - State Machine Contracts", "[touptek][camera][
 
     require_alpaca_error([&]() { (void)driver->get_camera_state(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_image_ready(); }, alpacacore::AlpacaError::NotConnected);
-    REQUIRE(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     REQUIRE(driver->get_can_abort_exposure() == true);
     REQUIRE(driver->get_can_stop_exposure() == true);
 }
@@ -567,7 +567,7 @@ TEST_CASE("ToupTek Camera Driver - a superseded pulse timer leaves the new pulse
     driver->set_connected(false);
 }
 
-TEST_CASE("ToupTek Camera Driver - disconnect mid-pulse reports no pulse and the destructor ends the parked timer",
+TEST_CASE("ToupTek Camera Driver - disconnect mid-pulse answers NotConnected and the destructor ends the parked timer",
           "[touptek][camera][unit][taskclock]") {
     alpacacore::test::FakeTaskClock clock;
     auto fake = make_fake_camera(true);
@@ -580,14 +580,14 @@ TEST_CASE("ToupTek Camera Driver - disconnect mid-pulse reports no pulse and the
 
     auto work = std::async(std::launch::async, [&] {
         driver->set_connected(false);
-        const bool guiding = driver->get_is_pulse_guiding();
+        const int code = error_code_of([&] { (void)driver->get_is_pulse_guiding(); });
         driver.reset();  // the destructor cancels and joins the parked pulse timer
-        return guiding;
+        return code;
     });
     const bool ready = work.wait_for(5s) == std::future_status::ready;
     for (int i = 0; !ready && i < 200 && work.wait_for(10ms) != std::future_status::ready; ++i) clock.advance(20s);
     REQUIRE(ready);
-    CHECK_FALSE(work.get());
+    CHECK(work.get() == alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("ToupTek Camera Driver - the thermal poll stops on disconnect and restarts on reconnect",
