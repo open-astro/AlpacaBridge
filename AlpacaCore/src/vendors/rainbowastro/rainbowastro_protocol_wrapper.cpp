@@ -1548,6 +1548,15 @@ private:
         return ExchangeStatus::Ok;
     }
 
+    // TRACE: one line per exchange, with the round trip of a query or an ack, so a slow client write can be matched to
+    // the poll exchange it waited behind. The level is checked first: at 4-13 exchanges a second, INFO and DEBUG build
+    // no string.
+    static bool trace_on() { return logging::get_log_level() <= logging::LogLevel::Trace; }
+    static std::string round_trip_text(Clock::time_point sent_at) {
+        return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - sent_at).count()) +
+               " ms";
+    }
+
     Exchange query_locked(std::string_view cmd, Pending pending, bool arm_fence = true) {
         Exchange ex;
         if (!admit_locked(cmd, ex)) return ex;
@@ -1555,6 +1564,7 @@ private:
         const std::string identity = detail::reply_identity(pending.prefix, pending.shape, pending.slot);
         if (settle_locked(identity, ex) != ExchangeStatus::Ok) return ex;
         if (!write_locked(cmd, ex)) return ex;
+        const auto sent_at = Clock::now();
         ex.status = ExchangeStatus::NoReply;
         const auto deadline = Clock::now() + std::chrono::milliseconds(response_timeout_ms_);
         bool overflow = false;
@@ -1573,7 +1583,14 @@ private:
             }
         }
         log_junk_locked();
-        if (ex.status == ExchangeStatus::Ok) return ex;
+        if (ex.status == ExchangeStatus::Ok) {
+            if (trace_on()) {
+                ALPACA_LOG_TRACE(kLog, "CMD " + std::string(cmd) + " RESP :" + ex.frame.prefix +
+                                           detail::sanitize_for_log(ex.frame.payload) + "# in " +
+                                           round_trip_text(sent_at));
+            }
+            return ex;
+        }
         if (overflow) {
             ex.status = ExchangeStatus::Overflow;
             ex.detail =
@@ -1593,6 +1610,7 @@ private:
         route_locked(nullptr, nullptr);
         if (!write_locked(cmd, ex)) return ex;
         ex.status = ExchangeStatus::Ok;
+        if (trace_on()) ALPACA_LOG_TRACE(kLog, "CMD " + std::string(cmd) + " (blind)");
         return ex;
     }
 
@@ -1610,6 +1628,7 @@ private:
             return ex;
         }
         const std::uint64_t write_seq = ex.seq;
+        const auto sent_at = Clock::now();
         ex.status = ExchangeStatus::NoReply;
         const auto deadline = Clock::now() + std::chrono::milliseconds(response_timeout_ms_);
         for (;;) {
@@ -1631,6 +1650,9 @@ private:
         }
         log_junk_locked();
         ex.seq = write_seq;
+        if (ex.status == ExchangeStatus::Ok && trace_on()) {
+            ALPACA_LOG_TRACE(kLog, "CMD " + std::string(cmd) + " ack in " + round_trip_text(sent_at));
+        }
         if (ex.status == ExchangeStatus::NoReply) {
             ex.detail = std::string(cmd) + ": the mount did not acknowledge within " +
                         std::to_string(response_timeout_ms_) + " ms";
@@ -1814,8 +1836,8 @@ SendResult RainbowAstroProtocolWrapper::select_rate(RateSlot slot) {
     return impl_->send(detail::select_rate_command(slot));
 }
 SendResult RainbowAstroProtocolWrapper::move(Axis axis, Direction direction) {
-    // TODO(rainbowastro-hw): :Ms# north (Dec+) per the vendor and the protocol PDF, INDI has it swapped; verify on a
-    // bare mount on both pier sides (RST-protocol.md section 8 #1, section 9 #11).
+    // Mechanical: :Ms#/:Mn# raise or lower Declination by the pier side, see the driver's dec_wire_direction() (RST-135
+    // ConformU 2026-12-21, firmware 260319; RST-protocol.md section 8 #1).
     return impl_->send(detail::move_command(axis, direction));
 }
 SendResult RainbowAstroProtocolWrapper::set_tracking(bool on) { return impl_->send(on ? ":CtA#" : ":CtL#"); }

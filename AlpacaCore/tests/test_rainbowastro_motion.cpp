@@ -683,7 +683,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - a 1.0x guide rate in ASCOM sidereal 
 // ── Actions ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 // Falsified by: rainbowastro_telescope_driver.cpp action() answering "home_switch_search" for an MC model, or
-// format_motion_safety() called with PierSideSource::HaModel (SideOfPier comes from :CY#).
+// format_motion_safety() called with PierSideSource::HaModel while the :CY#/:CG3# reading is held
+// (pier_side_mechanical_locked() ignored).
 TEST_CASE("Rainbow Astro Telescope Driver - the findhomeissensorsearch and motionsafety actions while connected",
           "[rainbowastro][telescope][unit]") {
     namespace util = alpacacore::util;
@@ -712,5 +713,43 @@ TEST_CASE("Rainbow Astro Telescope Driver - the findhomeissensorsearch and motio
               util::format_findhome_sensor_search(false, util::kFindHomeNotSupported, "MC500GE"));
         CHECK(rig.d().action("motionsafety", "") ==
               util::format_motion_safety(true, util::PierSideSource::Mechanical, false));
+    }
+}
+
+// SideOfPier is the hour-angle prediction while :CG3# is unread, so the action must not claim "mechanical" then; once
+// the slow tier reads :CG3# the axis reading is back and so is "mechanical". Unknown (no site either) is ha_model too.
+// Falsified by: rainbowastro_telescope_driver.cpp action() answering PierSideSource::Mechanical in every state (the
+// pier_side_mechanical_locked() choice removed), or pier_side_mechanical_locked() testing only dec_axis_offset_ (the
+// :CY# angle a landing dropped ignored).
+TEST_CASE("Rainbow Astro Telescope Driver - motionsafety reads ha_model while the pier side is predicted",
+          "[rainbowastro][telescope][unit][goto-safety]") {
+    namespace util = alpacacore::util;
+    const std::string ha_model = util::format_motion_safety(true, util::PierSideSource::HaModel, false);
+    const std::string mechanical = util::format_motion_safety(true, util::PierSideSource::Mechanical, false);
+    SECTION(":CG3# silent at the connect, then read in the slow tier") {
+        Rig rig;
+        rig.mount.go_silent(":CG3#", 1);
+        rig.connect_paused();
+        CHECK(rig.d().get_side_of_pier() != -1);  // predicted from the hour angle
+        CHECK(rig.d().action("motionsafety", "") == ha_model);
+        rig.poll(5);
+        CHECK(rig.mount.count(":CG3#") == 2);
+        CHECK(rig.d().action("motionsafety", "") == mechanical);
+    }
+    SECTION(":CY# silent at the connect, then read in the slow tier") {
+        Rig rig;
+        rig.mount.go_silent(":CY#", 1);
+        rig.connect_paused();
+        CHECK(rig.d().action("motionsafety", "") == ha_model);
+        rig.poll(5);
+        CHECK(rig.d().action("motionsafety", "") == mechanical);
+    }
+    SECTION("unknown: no :CG3# and no site") {
+        Rig rig;
+        rig.mount.go_silent(":CG3#");
+        rig.mount.go_silent(":Gt#");
+        rig.connect_paused();
+        REQUIRE(rig.d().get_side_of_pier() == -1);
+        CHECK(rig.d().action("motionsafety", "") == ha_model);
     }
 }

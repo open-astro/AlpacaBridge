@@ -921,6 +921,14 @@
                         </div>
                     </div>
 
+                    <h4>Site</h4>
+                    <small style="color: var(--form-note-text);">The mount stores its own latitude and longitude, read at connect. It stores no elevation.</small>
+                    <div class="form-group">
+                        <label for="rainbowastro-site-elevation">Site Elevation (m):</label>
+                        <input type="number" id="rainbowastro-site-elevation" name="rainbowastroSiteElevation" data-config-key="siteElevation" min="-300" max="10000" step="any" placeholder="42" data-config-blank="omit">
+                        <small>Optional, -300 to 10000. Empty leaves it unset until a client sets it. A client's value replaces this one.</small>
+                    </div>
+
                     <h4>Park Position</h4>
                     <small style="color: var(--form-note-text);">The mount has no park command: Park slews to this altitude and azimuth, then stops tracking. SetPark replaces it until the server restarts.</small>
                     <div class="form-group">

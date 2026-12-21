@@ -395,8 +395,8 @@ std::string format_local_time(int seconds_of_day);                   ///< ":SLHH
 std::string format_guide_preset(double times_sidereal);              ///< ":Cu0=D.D#"
 std::string format_speed_preset(RateSlot slot, int times_sidereal);  ///< ":Cu1=0020#"
 std::string_view select_rate_command(RateSlot slot);                 ///< ":RG#" ":RC#" ":RM#" ":RS#"
-/// ":Me#" RA+, ":Mw#" RA-, ":Ms#" Dec+ (north), ":Mn#" Dec- (south). TODO(hardware): the vendor and the protocol PDF
-/// say :Ms# is Dec+ and INDI swaps N/S; verify on a bare mount on both pier sides (RST-protocol.md section 8 #1).
+/// ":Me#" RA+, ":Mw#" RA-, ":Ms#" Dec-axis +, ":Mn#" Dec-axis -. The Dec pair is mechanical: the sky direction depends
+/// on the pier side, see the driver's dec_wire_direction() (RST-135 ConformU 2026-12-21, firmware 260319).
 std::string_view move_command(Axis axis, Direction direction);
 /// Both directions of the axis: {":Qe#", ":Qw#"} or {":Qs#", ":Qn#"}.
 std::pair<std::string_view, std::string_view> stop_commands(Axis axis);

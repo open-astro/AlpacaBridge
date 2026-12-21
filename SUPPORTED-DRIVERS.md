@@ -2,7 +2,7 @@
 
 <img src="docs/image/ab.png" alt="AlpacaBridge logo" width="420">
 
-## Updated 2026-12-11
+## Updated 2026-12-21
 This document lists all hardware vendors and device types that are verified to work with AlpacaBridge.
 
 ## Contents
@@ -1075,6 +1075,27 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
 - **Rotator** (#2221, fake-tested; no OnStepX rotator on a rig yet, so the ConformU Rotator check is tracked in the OnStep test plan, #2126): add an **OnStep** device of type Rotator. It shares the telescope's link like the focuser, and connects and disconnects on its own. OnStepX only: OnStep 4.x is refused with "requires OnStepX firmware", and a controller built without a rotator (`:GX98#` not `R` or `D`) with "OnStepX reports no rotator". `MechanicalPosition` is the firmware's angle (`:rG#`, whole arcminutes) in 0-360, a move goes to the angle inside the firmware's travel (`:rI#`/`:rM#`) and a target outside it is refused with `InvalidValue`, `IsMoving` follows the polled `:rT#`, `StepSize` is `:rD#`, and `Sync` keeps its offset across restarts like the other rotators (decision 0008). A move while the firmware's derotation is on is refused with `InvalidOperation`; the driver never turns derotation on or off. `Reverse` is the driver's own (IRotatorV4 requires `CanReverse` true; the firmware's `:rR#` reverses only its derotator): it mirrors the angle and is kept until the service restarts (see `.github/instructions/onstep.instructions.md`).
 - **Switch** (#2222, fake-tested; no OnStepX auxiliary features on a rig yet, so the ConformU Switch check is tracked in the OnStep test plan, #2126): add an **OnStep** device of type Switch. It shares the telescope's link like the focuser and the rotator, and connects and disconnects on its own. OnStepX only (OnStep 4.x is refused with "requires OnStepX firmware"). At each connect it reads the controller's auxiliary feature slots (`:GXY0#`, `:GXY<n>#`): switch ids 0..N-1 are the included slots in slot order, under the firmware's names. An on/off output is a 0/1 switch, a PWM output 0-255, a dew heater a 0/1 enable; intervalometers and hidden switches are left out, and a controller with none of the three is refused. Values are polled (`:GXX<n>#`, the first field only; power telemetry is not read), so a change in the OnStepX web page shows in the client. Every switch is writable (`:SXX<n>,V<v>#`); a value outside its range is refused with `InvalidValue` before anything is sent, and none is async (see `.github/instructions/onstep.instructions.md`).
 - **ConformU**: the TeSeek HM-17 report above is the OnStep validation (arm64, ConformU 4.6.0-rc.1). PulseGuide ±9 East-West movement occasionally lands 1-2 residual issues right at the 0.07 s tolerance boundary on older runs — documented in `.github/instructions/onstep.instructions.md` as inherent hardware noise, root-caused via 4 independent tests, not a driver bug — accepted rather than chased with a tolerance/behavior change.
+
+</details>
+
+### Rainbow Astro
+
+| Model Series | Connection | Linux<br>(arm64) | Status |
+|--------------|------------|------------------|--------|
+| RST-135E | USB/Serial | ✓ | [ConformU Validation](AlpacaCore/conformu/RainbowAstro/RST-135E/) |
+
+<details>
+<summary><strong>Rainbow Astro Driver Notes</strong></summary>
+
+- **Protocol**: the Rainbow protocol of the HUBO-i controller, from our own summary in `AlpacaCore/external/RainbowAstro/RST-protocol.md` (written from the vendor's ASCOM driver V2.1.2 and protocol documents 191217 and 200629, with INDI and INDIGO as a cross-check); no vendor SDK.
+- **Models**: RST-135, RST-135E, RST-150H, RST-300, RST-400, RST-1500, RST-2000F and MC700GEII (home sensor, Find Home) and MC200GE, MC300GE, MC500GE, MC700GE and MC1300GE, all German polar. The model is picked in the web UI form, because the mount does not report it. Only the RST-135E is validated.
+- **Connection**: USB serial through the mount's FTDI adapter at 115200 8N1, or the mount's WiFi access point (default `192.168.5.1:7100`, one client at a time). Auto-Detect checks FTDI USB serial ports for the firmware version and otherwise tries the access point. Firmware older than 200625 is refused at Connect.
+- **Tested model (RST-135E)**: firmware 260319, USB, bare mount, ConformU 4.5.3 (build 56334) run from a macOS client against the server over the network, 2026-12-21: 0 errors, 0 issues, 0 configuration alerts, every member inside its target time. WiFi is not validated.
+- **Pulse guide tolerance**: the report ran with ConformU's "Pulse guide movement tolerance" at **2** arc-seconds instead of the default 1. The mount reports RA in 0.1 s steps (`:GR#`, no finer source exists), and at 1 arc-second ConformU's RA tolerance is 0.07 s, smaller than one step, so a check whose motion was right could fail on rounding. At 2 the RA tolerance is 0.13 s. Every value in the report is the mount's own reading.
+- **Start above the horizon**: the RST home and default park position is Alt 0, Az 270 (the equator, six hours west), where the mount can read a fraction of an arc-second below the horizon, and ConformU fails any negative Altitude. Move the mount 20 to 30 degrees up before a ConformU run.
+- **SideOfPier**: mechanical, from the Dec axis angle (`:CY#`) and its offset (`:CG3#`); North and South guiding pick the Dec motor direction from the side. A mount that does not report the angle gets both predicted from the hour angle, with a warning once per connection.
+- **Site elevation**: the mount stores none; set the **Site Elevation (m)** field in the device form.
+- **Lost USB link**: if the USB adapter drops off (seen once on the RST-135E, a second after a Dec motor start, likely a power or interference glitch), the driver reports `Connected` false and the client reconnects; the driver does not reconnect by itself ([decision 0009](docs/decisions/0009-link-loss-and-relink-policy.md)).
 
 </details>
 

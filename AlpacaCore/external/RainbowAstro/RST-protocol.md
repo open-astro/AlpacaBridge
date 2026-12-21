@@ -18,7 +18,7 @@ Evidence tags used below:
 | [V] | Read directly from the vendor driver's behaviour (decompiled HUBO-i ASCOM V2.1.2) |
 | [I] | Inferred from the vendor driver (what the code implies, not what it states) |
 | [D] | Vendor protocol document "RainbowAstro Mount Protocol" (revisions 191217 and 200629) |
-| [H] | Seen in real hardware traces (INDI issue #1932 logs, RST-135, fw 220406) |
+| [H] | Seen in real hardware traces (INDI issue #1932 logs, RST-135, fw 220406; AlpacaBridge ConformU 4.5.3 run, RST-135, fw 260319, USB, site 46 N, 2026-12-21) |
 | [X] | INDI or INDIGO only |
 | [U] | Unconfirmed: the sources disagree, or the claim could not be verified |
 
@@ -145,8 +145,24 @@ Model quirks to keep in mind:
 ### Timeouts and timing
 
 - Observed round trips on USB are 1 to 25 ms, typically about 15 ms. One `:AT#` at connect
-  took about 81 ms [H]. A per-command reply deadline of 250 to 500 ms is reasonable. INDIGO uses
-  0.2 s per frame and INDI 3 s [X].
+  took about 81 ms [H].
+- RST-135 ConformU 2026-12-21, firmware 260319 (USB to the server, WiFi from ConformU) [I]:
+  inferred from ConformU's own member timings, which cover a whole setter and the WiFi hop
+  (AlpacaBridge logged no exchanges: TRACE was off during that run). Divided by the queries
+  each member sends, the site read-back `:Gt#`/`:Gg#` after `:St`/`:Sg` came to about 55 to
+  60 ms per query, the clock read-back `:GC#`/`:GL#`/`:GG#` after `:SG`/`:SC`/`:SL` about 50 ms,
+  and the sync read-backs `:GR#`/`:GD#`/`:CG3#`/`:CY#` 15 to 20 ms.
+- Measured at TRACE (RST-135E, firmware 260319, USB, 2026-12-21) [H]: almost every reply takes
+  15 ms. Two are slow: `:Gt#` read back after a `:St` write took 85 to 95 ms, and `:GC#` 136 to
+  142 ms on the first clock read of a connect or after a clock write (15 ms otherwise). So a set
+  command does slow the next read of that value.
+- ConformU (macOS client) marked a few members at 0.10 to 0.13 s (FAST) at random: a `Tracking`
+  write in three runs, and the constant `CanMoveAxis` and `Connected` once each [H]. The TRACE
+  log shows the driver answering each with no exchange to wait for (a `Tracking` write sends
+  its blind `:Ct` within 2 ms) and the next request arriving about 100 ms later, so the time is
+  outside the driver (§9 item 37). The committed report run had none.
+- A per-command reply deadline of 250 to 500 ms is reasonable. INDIGO uses 0.2 s per frame and
+  INDI 3 s [X].
 - Vendor pacing [V]: 20 ms between connect-time setup commands. In polling, 50 ms after every
   command on USB and 100 ms on WiFi, plus 100 ms per cycle. That gives a cycle of about 750 ms
   (USB, RST, 13 commands) or 1.4 s (WiFi, RST); without the RST-only `:GH#`/`:CT#` it is 11
@@ -318,6 +334,12 @@ Recommended AlpacaBridge poll:
 ### Field decoding
 
 - **RA:** hours + minutes/60 + seconds/3600, with seconds as a float. Wrap once into [0, 24).
+  `:GR#` resolves 0.1 s of time (about 1.5″ at the equator), coarser than ConformU's 0.07 s
+  PulseGuide RA tolerance: a one-step flicker can raise an ISSUE ("East-West movement ... RA
+  change 0.10") after a Dec pulse that did not move RA (RST-135 ConformU 2026-12-21, firmware 260319 [H]).
+  The committed RST-135E report ran with ConformU's pulse guide tolerance at 2 arcsec (0.134 s of
+  RA) for this reason; no Rainbow command reports RA finer than `:GR#` (vendor PDFs 191217 and
+  200629, INDI and INDIGO: `:CY#` is 0.01° and the sync input `:Ck` 0.001°, both coarser).
   The vendor wraps only values > 24 or < 0, so an exact 24.0 survives as 24.0 [V]. INDIGO wraps
   too, which suggests the mount can report values outside the range [X].
 - **Dec / Alt / Lat / Long:** take the sign from the **first character**, never from the parsed
@@ -357,6 +379,26 @@ Recommended AlpacaBridge poll:
   are the RA-axis angle [H].
   - Side is **pierWest** if (Dec-axis angle − `CG3` offset) > 90, else **pierEast**. This rule
     is Rainbow's own and agrees across the vendor driver, INDI and Rainbow's email [V][H].
+  - The same branch decides which way `:Ms#`/`:Mn#` move Declination (§6 MoveAxis, §8 item 1).
+    Tracking turns only the RA axis, so it never changes the branch; a GoTo, a flip or a Dec
+    move past the pole does.
+  - AlpacaBridge: while the mount has not answered `:CY#` or `:CG3#` (an MC model may never
+    answer them, §9 item 16; a `:CY#` re-read after a move failed; a `:CG3#` re-read after a
+    sync failed), the side and the Dec sense are predicted from the hour angle of the served RA
+    on the mount clock and site (the DestinationSideOfPier rule), with one WARN per connection.
+    The prediction is **latched**: taken when the fallback first applies (at the connect, or
+    when a reading is dropped), and predicted again only at a driver-commanded GoTo, Park or
+    FindHome landing (a flip the mount chose itself included) and at a sync, from the RA held
+    then. Tracking past the meridian therefore keeps the side, as the mount does; a prediction
+    made again on every read would flip SideOfPier and the Dec guide sense at hour angle 0.
+    MoveAxis and pulse guiding do not re-latch. A slew the driver did not command (the
+    handset's) can leave the latch wrong until the next driver landing, sync or reading. A
+    `:CY#`/`:CG3#` reading always wins and ends the latch; a disconnect clears it. With no site
+    or no mount clock either, SideOfPier is unknown (−1) and Dec motion is refused. The
+    `motionsafety` action reports `pier_side_source` `mechanical` only while the reading is
+    held, `ha_model` otherwise. A `:CG3#` the connect missed is asked again in the slow poll
+    tier (every fifth poll, every 60th after three misses) until it answers; until then the
+    side is predicted when the site and mount clock are known.
   - The vendor computes it against an offset of 0 until a client first reads SideOfPier,
     because it only sends `:CG3#` then [V]. Read `:CG3#` at connect.
 
@@ -400,7 +442,9 @@ Recommended AlpacaBridge poll:
   chooses between `Ck` and `CN` with a GUI radio button that defaults to 1-star sync [V].
   AlpacaBridge should use `:Ck` for SyncToCoordinates.
 - Changelog V2.0.10 says the sync or alignment model shifts the `CG3` offset, so re-read `:CG3#`
-  after a sync.
+  after a sync. AlpacaBridge drops the pre-sync offset when that re-read fails (no reply or a
+  bad frame; a lost link fails the sync), so the side is the hour-angle prediction, latched from
+  the sync's read-back RA, until the slow poll tier reads `:CG3#` again (§5).
 
 ### Abort
 
@@ -411,7 +455,12 @@ later, use the per-axis stops for MoveAxis(0) and to end pulses, and keep `:Q#` 
 ### MoveAxis and rates
 
 - Direction (vendor): primary + is `:Me#`, primary − is `:Mw#`, secondary + is `:Ms#`,
-  secondary − is `:Mn#` [V].
+  secondary − is `:Mn#` [V]. On hardware (RST-135 ConformU 2026-12-21, firmware 260319, 46 N) `:Ms#`
+  raised Dec at hour angles −9 and −3 (pierWest) and lowered it at +9 and +3 (pierEast); `:Mn#`
+  the reverse [H]. `:Ms#`/`:Mn#` are mechanical Dec-axis directions, so the vendor's MoveAxis is
+  sky-correct on pierWest only. AlpacaBridge keeps MoveAxis sky-referenced (positive secondary
+  raises Dec on both sides): `:Ms#` on pierWest and `:Mn#` on pierEast. ConformU checks only
+  that the axis moves and stops, so the MoveAxis sign has no direct hardware check yet [U].
 - The rate comes from the preset registers: Guide `Cu0` (0.1 to 1.0 × sidereal), Center `Cu1`,
   Find `Cu2`, Max `Cu3` (all × sidereal; 1 × = 15″/s = 0.0041667°/s). Read them with `:CU0#` to
   `:CU3#` at connect.
@@ -448,6 +497,10 @@ later, use the per-axis stops for MoveAxis(0) and to end pulses, and keep `:Q#` 
 - Vendor defaults: Park1 Alt 0 / Az 270 (default slot), Park2 Alt 0 / Az 180, Park3 Alt 0 / Az
   90 [V]. These match the handset "Parking 1 Default" for EQ-north (Az 270 / Alt 0) since
   firmware 201218 [D-site].
+- The RST home position is Alt 0 / Az 270 too: counterweight down, saddle turned 90° (not toward
+  the pole), so the tube points at the equator six hours west, on the horizon. At home the
+  RST-135E reads `:GA-00*00'01.0#` and `:CY+000.00/+000.00#` [H], and tracking from there takes it
+  further below the horizon. ConformU fails any negative Altitude, so a run starts above it.
 - The vendor sends the stored display string, so a trailing `"` goes out on the wire
   (`:Sa+00*00'00.0"#`). Do not copy this; send the clean format.
 - The vendor's park-position dialog always stores the altitude with `+` (no negative park
@@ -495,6 +548,16 @@ later, use the per-axis stops for MoveAxis(0) and to end pulses, and keep `:Q#` 
 - The supplementary manual suggests 15 ms as the minimum working pulse.
 - The vendor maps guideNorth to `:Ms#`, guideSouth to `:Mn#`, guideEast to `:Me#` and
   guideWest to `:Mw#` [V]. INDI has N/S the other way round; see §8.
+- RST-135 ConformU 2026-12-21, firmware 260319, USB, 46 N [H]: `:Ms#` raised Dec at hour angle −9 and −3 (pierWest)
+  and lowered it at +9 and +3 (pierEast), by the full 75″ of each pulse; `:Mn#` the reverse.
+  `:Me#`/`:Mw#` raise/lower RA on both sides. So `:Ms#`/`:Mn#` are mechanical Dec-axis
+  directions: north is `:Ms#` on pierWest and `:Mn#` on pierEast. The vendor (always `:Ms#`) and
+  INDI (always `:Mn#`) are each right on one side. The southern hemisphere is untested [U]:
+  PulseGuide North/South and MoveAxis on the Dec axis are unverified south of the equator.
+  AlpacaBridge applies the same rule there and logs one WARN at connect when the mount reports
+  a southern site, and one INFO when a client writes a southern SiteLatitude (§9 item 11).
+  Without the `:CY#`/`:CG3#` reading, the side that picks the direction is the latched
+  hour-angle prediction (§5), so a pulse after tracking past the meridian keeps its sense.
 - The vendor times each pulse on its own thread by spinning on the millisecond tick counter,
   so on Windows the pulse length is quantised to the scheduler tick [I]. An out-of-range
   Direction (≥ 4) sends `:RG#`, starts no stop thread, and leaves IsPulseGuiding stuck true [V].
@@ -522,7 +585,8 @@ later, use the per-axis stops for MoveAxis(0) and to end pulses, and keep `:Q#` 
 
 ### Pier side and forced flip
 
-- SideOfPier get: from `:CY#` and `:CG3#`, as described in §5.
+- SideOfPier get: from `:CY#` and `:CG3#`, as described in §5; without them, AlpacaBridge's
+  latched hour-angle prediction (§5).
 - The vendor's SideOfPier set acts only when pierEast is requested while the mount is West. It
   then sends `:Af1#` if the RA-axis angle > −90, else `:Af0#`, and re-slews to the current
   RA/Dec. Requesting pierWest is a silent no-op [V].
@@ -532,7 +596,12 @@ later, use the per-axis stops for MoveAxis(0) and to end pulses, and keep `:Q#` 
 - Per changelog v2.0.1, with `:Af1#` set, a target that has not yet crossed the meridian is
   reached through an early flip [V].
 - `:Af` is undocumented: its persistence and exact semantics are unknown [U].
-- DestinationSideOfPier is not implemented by the vendor, and the protocol cannot predict it [V].
+- DestinationSideOfPier is not implemented by the vendor, and the protocol has no prediction
+  query [V]. AlpacaBridge predicts with the hour-angle rule (a target east of the meridian lands
+  pierWest, one on or west of it pierEast) from the mount clock and site. On the RST-135 (fw
+  260319), GoTos to hour angles −9/−3 and +9/+3 left the mount on opposite sides: the
+  pulse-guide N/S sense flipped with the hour-angle sign [H]. Unknown: the side of a GoTo to a
+  target past the meridian but inside the meridian limit, and with `:Af1#` set [U] (§9 item 36).
 - Handset limits [D-manual]:
   - Upper and lower limits (integer degrees) apply to GoTo and tracking.
   - The meridian limit applies to tracking only.
@@ -581,9 +650,9 @@ later, use the per-axis stops for MoveAxis(0) and to end pulses, and keep `:Q#` 
 | IsPulseGuiding | can be wrong when pulses overlap on the same axis | per-direction tracking |
 | GuideRateRA / Dec | one shared `Cu0` value; 1 s timeout reads 0; set divides °/s by 0.004167 and sends `:Cu0=` with no range check | shared value, cached; InvalidValue outside 0.1 to 1.0 × sidereal |
 | SideOfPier get | blocking `:CG3#` + `:CY#`; timeout gives unknown (−1) | cached from the poll |
-| DestinationSideOfPier | MethodNotImplemented | same, unless a model is derived later |
+| DestinationSideOfPier | MethodNotImplemented | the hour-angle rule on the mount clock and site (no prediction from the mount; limits in §6) |
 | SiteLatitude / SiteLongitude get | blocking round trip; timeout **overwrites the cache with 0.0** | cached; read at connect |
-| SiteElevation | local setting only | config only |
+| SiteElevation | local setting only | config field `siteElevation` or a client write; unset throws InvalidOperation |
 | SiderealTime | PC NOVAS + longitude (blocks on `:Gg#`) | host computation from cached longitude |
 | UTCDate | PC clock; set throws | per AlpacaBridge clock policy |
 | Connected | port-open state; no handshake; WiFi path: the socket is opened without bumping the ref count, so the count stays 0, the connect handshake and polling never start, and each further client connect opens a new socket over the old one [V] (the V2.0.15 "WiFi connect" fix predates this build); serial open errors swallowed (message box only) | `AsyncConnectable` with `:AV#` handshake; errors raised |
@@ -595,7 +664,7 @@ later, use the per-axis stops for MoveAxis(0) and to end pulses, and keep `:Q#` 
 
 | # | Topic | Vendor | INDI | INDIGO | Recommendation |
 | --- | --- | --- | --- | --- | --- |
-| 1 | N/S direction | North = `:Ms#` (pulse, MoveAxis +, GUI Up) | North = `:Mn#` (moves and guiding) | North = `:Ms#` (it "fixed a swap", but only against its simulator) | Follow the vendor (also matches [D] "Ms = DEC +"). **Verify on a bare mount on both pier sides before release.** |
+| 1 | N/S direction | North = `:Ms#` (pulse, MoveAxis +, GUI Up) | North = `:Mn#` (moves and guiding) | North = `:Ms#` (it "fixed a swap", but only against its simulator) | Pick per pier side from the `:CY#`-less-`:CG3#` branch: north is `:Ms#` on pierWest and `:Mn#` on pierEast (hardware-confirmed north, RST-135 ConformU 2026-12-21, firmware 260319). Each source is right on one side only. |
 | 2 | Lunar tracking | `:CtM#` | `:CtL#` (that is tracking off: INDI bug) | `:CtM#` | vendor / [D] |
 | 3 | Sd/Sa/Sz seconds separator | `'` | `:` | `:` | Use `:` per [D]: it is hardware-proven [H]. The vendor form is the fallback. |
 | 4 | Pulse / MoveAxis stop | always global `:Q#` | always per-axis `:Qx#` (no firmware check) | per-axis on ≥ 200625, `:Q#` below | INDIGO's approach |
@@ -642,7 +711,13 @@ Run all motion checks on a bare mount only.
    and after `MML`/`MMU`/`MME`?
 10. Does `:Q#` stop sidereal tracking? Does it stop both axes? Do the per-axis stops affect only
     their own axis?
-11. Physical sense of `:Ms#` versus `:Mn#` on both sides of the pier (§8 item 1).
+11. Physical sense of `:Ms#` versus `:Mn#` on both sides of the pier (§8 item 1). Northern half
+    answered (RST-135 ConformU 2026-12-21, firmware 260319, 46 N): `:Ms#` raises Dec on pierWest and lowers it on
+    pierEast. Still open: the southern hemisphere, where PulseGuide North/South and MoveAxis
+    on axis 1 are unverified (the driver applies the northern rule and logs one WARN at connect
+    for a southern site; if the firmware does not mirror the Dec axis there, both are
+    reversed), and which ASCOM label goes with which side (confirm with ConformU's extended
+    SideOfPier read tests, which that run left off).
 12. Is `CH` sent only at the end of homing? Are there failure payloads beyond `CH0`/`CH<`? Do
     `:AH#` and `:GH#` behave as documented? What does `:Ch#` do on MC-series mounts?
 13. `:Ct?#` reply set: is `CT3` the `:CtU#` user rate? What is the `CTU` echo?
@@ -650,8 +725,11 @@ Run all motion checks on a bare mount only.
     code adding its own `+` hints unsigned. Does a rig running the vendor driver at a board
     temperature of 10 to 29.9 °C really get switched to solar or lunar tracking?
 15. Real formats of `:Cv#`, `:CP#` and `:GY#` (char 1 of `GY`), and which models answer them.
-16. Confirm `:CY#` and `:CG3#` on models other than the RST-135 (fw 220406). Find the meaning
-    and persistence of `:Af1#`/`:Af0#`, and the flag state after a power cycle.
+16. Confirm `:CY#` and `:CG3#` on models other than the RST-135 (fw 220406 and 260319); a
+    model that never answers them gets the latched hour-angle prediction for SideOfPier and the
+    Dec sense (§5), right after a driver GoTo and wrong after a handset slew to the other side
+    until the next driver GoTo, Park, FindHome or sync. Find the meaning and persistence of `:Af1#`/`:Af0#`, and the flag state after a
+    power cycle.
 17. Under what conditions does the mount report RA outside [0, 24) or |Dec| > 90?
 18. Seconds width of `:GR`, `:GD`, `:GA`, `:GZ`, `:Gt` and `:Gg` on older firmware.
 19. Do `:Cu1=` to `:Cu3=` writes persist in flash and overwrite the handset speeds?
@@ -681,3 +759,10 @@ Run all motion checks on a bare mount only.
     The vendor's guide-rate setter sends whatever the client asks.
 35. On serial, does a 50 ms receive timeout in the middle of a frame lose the partial frame?
     (ASCOM.Utilities.Serial behaviour, relevant only to interpreting vendor logs.)
+36. GoTo pier choice: does a GoTo to a target past the meridian but inside the handset's
+    meridian limit keep the current side (like OnStepX "Best") or flip? What is the side after a
+    GoTo with `:Af1#` set? Run ConformU with the extended SideOfPier read tests on a bare mount.
+37. Answered by the TRACE runs of 2026-12-21 (§3 Timeouts and timing): `:AT#` takes 15 ms, a
+    read-back after a set command up to 142 ms. ConformU's 0.10 to 0.13 s marks (`Tracking` write,
+    `CanMoveAxis`, `Connected`) had no exchange waiting in the driver; the time is between the
+    server and a macOS ConformU client, and a run on the board would show whether it remains.

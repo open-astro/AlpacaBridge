@@ -6625,7 +6625,7 @@ int main() {
     {
         // case: rainbowastro telescope config round-trips
         // Every declared field of a network entry survives the sanitizer, the unused serial and auto ones included
-        // (ADR 0004): the model, the host-side park position, the optics and the motion limits.
+        // (ADR 0004): the model, the site elevation, the host-side park position, the optics and the motion limits.
         const auto cfg = roundtrip_config(router,
                                           {{"vendor", "rainbowastro"},
                                            {"deviceType", "telescope"},
@@ -6636,6 +6636,7 @@ int main() {
                                            {"portPath", "/dev/ttyUSB2"},
                                            {"mountIndex", 1},
                                            {"model", "MC700GE"},
+                                           {"siteElevation", 1234.5},
                                            {"parkAltitude", 12.5},
                                            {"parkAzimuth", 180.0},
                                            {"apertureDiameter", 0.13},
@@ -6652,6 +6653,7 @@ int main() {
         EXPECT(cfg.value("mountIndex", -1) == 1);
         // The exact name, never a prefix match: MC700GE stays MC700GE, not MC700GEII.
         EXPECT(cfg.value("model", "") == "MC700GE");
+        EXPECT(cfg.value("siteElevation", -1.0) == 1234.5);
         EXPECT(cfg.value("parkAltitude", -1.0) == 12.5);
         EXPECT(cfg.value("parkAzimuth", -1.0) == 180.0);
         EXPECT(cfg.value("apertureDiameter", -1.0) == 0.13);
@@ -6670,6 +6672,19 @@ int main() {
         EXPECT(!json.is_discarded());
         EXPECT(json.value("ErrorNumber", 0) != 0);
         EXPECT(json.value("ErrorMessage", "").find("model") != std::string::npos);
+    }
+    {
+        // case: rainbowastro telescope refuses a site elevation out of range
+        // Falsified by: rainbowastro_fields.h kRainbowAstroSiteElevation dropping its .max (the entry would save, and
+        // the driver would read the value as unset with no warning).
+        const auto response = route_request(router, "POST", "/management/v1/configuredevice",
+                                            R"({"vendor":"rainbowastro","deviceType":"telescope","deviceNumber":9744,)"
+                                            R"("connectionType":"auto","siteElevation":10001})");
+        const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+        EXPECT(!json.is_discarded());
+        EXPECT(json.value("ErrorNumber", 0) != 0);
+        EXPECT(json.value("ErrorMessage", "").find("siteElevation is out of range (min -300) (max 10000)") !=
+               std::string::npos);
     }
 #endif
 

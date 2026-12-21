@@ -276,6 +276,51 @@ TEST_CASE("FakeRainbowAstroMount - a refused target sends MML at once and a stop
     CHECK(rig.mount.protocol_violations().empty());
 }
 
+// The RST-135's Dec motor sense by pier side (ConformU 2026-12-21, firmware 260319): the fake must move the sky
+// Declination the way the mount did, or the driver tests could not see a driver that ignores the pier side.
+// Falsified by: fake_rainbowastro_mount.h dec_sky_sense_locked() answering +1 on both sides (the old sky-referenced
+// :Ms#), or the :CY# reply ignoring set_pier_side_override().
+TEST_CASE("FakeRainbowAstroMount - :Ms# lowers Dec on pierEast and raises it on pierWest",
+          "[rainbowastro][telescope][unit]") {
+    // The :CY# Dec-axis angle less the CG3 offset (both in the reply, RST-protocol.md section 5).
+    const auto axis_less_offset = [](Rig& rig) {
+        const std::string cy = rig.ask(":CY#");
+        const std::string cg3 = rig.ask(":CG3#");
+        REQUIRE(cy.rfind(":CY", 0) == 0);
+        REQUIRE(cg3.rfind(":CG3", 0) == 0);
+        return std::stod(cy.substr(3, cy.find('/') - 3)) - std::stod(cg3.substr(4));
+    };
+    // Dec after a 10 s :Ms# jog at the centering speed (20x) from Dec 30 at hour angle @p ha, tracking on.
+    const auto jog_north_wire = [](Rig& rig, double ha) {
+        rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() - ha + 48.0, 24.0), 30.0);
+        CHECK(rig.ask(":CtA#").empty());
+        CHECK(rig.ask(":RC#").empty());
+        CHECK(rig.ask(":Ms#").empty());
+        rig.clock.advance(10s);
+        CHECK(rig.ask(":Qs#").empty());
+        return rig.mount.motion().dec_degrees() - 30.0;
+    };
+    SECTION("pierEast (hour angle +3): :Ms# lowers Dec") {
+        Rig rig;
+        rig.mount.set_dec_axis_offset(70.0);
+        CHECK(jog_north_wire(rig, 3.0) < -0.5);
+        CHECK(axis_less_offset(rig) < 90.0);
+    }
+    SECTION("pierWest (hour angle -3): :Ms# raises Dec") {
+        Rig rig;
+        rig.mount.set_dec_axis_offset(70.0);
+        CHECK(jog_north_wire(rig, -3.0) > 0.5);
+        CHECK(axis_less_offset(rig) > 90.0);
+    }
+    SECTION("tracked past the meridian on pierWest (hour angle +0.5, the side kept): :Ms# raises Dec") {
+        Rig rig;
+        rig.mount.set_dec_axis_offset(70.0);
+        rig.mount.set_pier_side_override(1);
+        CHECK(jog_north_wire(rig, 0.5) > 0.5);
+        CHECK(axis_less_offset(rig) > 90.0);
+    }
+}
+
 // Falsified by: fake_rainbowastro_mount.h retime_jogs_locked() not retiming a running jog on a rate select or a write
 // to the selected preset, stop_direction_locked() stopping both directions of an axis, or answer_locked() taking an
 // out-of-range preset write.
@@ -446,7 +491,8 @@ TEST_CASE("FakeRainbowAstroMount - a home search ends with CH in front of the ne
 }
 
 // Falsified by: fake_rainbowastro_mount.h write_out() or run_serial() dropping an injected frame on one transport,
-// ack_locked() sending a Glued ack before the next frame, or sever_link() leaving the host's end open.
+// ack_locked() sending a Glued ack before the next frame, sever_link() leaving the host's end open, or hold_reply()
+// writing the reply before release_held(), or release_held() never writing it.
 TEST_CASE("FakeRainbowAstroMount - frames reach the host over TCP and serial, unsolicited and glued ones included",
           "[rainbowastro][telescope][unit]") {
     for (const auto transport : {FakeRainbowAstroOptions::Transport::Tcp, FakeRainbowAstroOptions::Transport::Serial}) {
@@ -474,6 +520,12 @@ TEST_CASE("FakeRainbowAstroMount - frames reach the host over TCP and serial, un
         mount.delay_reply(":GR#", 50ms, 1);
         REQUIRE(host.send(":GR#"));
         CHECK(has_shape(host.read_frame(), ":GRdd:dd:dd.d#"));  // late, but it arrives
+
+        mount.hold_reply(":GR#");
+        REQUIRE(host.send(":GR#"));
+        CHECK(host.read_n(1, 100ms).empty());  // held until the case lets it go
+        mount.release_held();
+        CHECK(has_shape(host.read_frame(), ":GRdd:dd:dd.d#"));
         CHECK(mount.protocol_violations().empty());
 
         mount.sever_link();

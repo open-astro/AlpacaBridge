@@ -61,8 +61,11 @@
 //     driver must restore against.
 //   - Whether :Q# or a per-axis stop stops sidereal tracking: off by default, set_global_stop_drops_tracking() and
 //     set_axis_stop_drops_tracking() turn it on.
-//   - The N/S sense per pier side: :Ms# raises Dec and :Mn# lowers it on both sides (vendor and protocol PDF; INDI
-//     swaps them). Real pulse displacement at the guide rate: a jog adds to tracking here; the mount may replace it.
+//   - The N/S sense per pier side: :Ms# raises Dec on pierWest and lowers it on pierEast, :Mn# the reverse (RST-135
+//     ConformU 2026-12-21, firmware 260319, 46 N); applied in both hemispheres. TODO(rainbowastro-hw): the
+//     southern hemisphere. The model's side follows the hour angle (a mount that tracked past the meridian and kept
+//     its side needs set_pier_side_override()), so a case keeps its positions away from hour angle 0. Real pulse
+//     displacement at the guide rate: a jog adds to tracking here; the mount may replace it.
 //   - Whether the mount accepts a command written while an ack is unread (set_drop_command_with_unread_ack()).
 //   - A second :MS# during a GoTo retargets it here with no frame for the first; a :Q# during homing sends no frame;
 //     :Mx# during a GoTo or homing is ignored; :MML#/:MMU# come at once (P§9 #8 asks whether they do).
@@ -340,6 +343,18 @@ public:
     void delay_reply(std::string prefix, std::chrono::milliseconds delay, int times = -1) {
         set_rule(std::move(prefix), Rule::Delay, {}, delay, times);
     }
+    /// ... get their reply only at release_held(): a reply in flight for as long as the case needs. Queries only; a
+    /// blind command or an :Sr/:Sd ack is not affected. The command is logged under the same lock that holds its
+    /// reply, so a logged command (commands(), count()) means its reply is held.
+    void hold_reply(std::string prefix, int times = 1) { set_rule(std::move(prefix), Rule::Hold, {}, {}, times); }
+    /// Writes every held reply now, in the order held (through the scheduler, as a delay_reply() reply). Replies still
+    /// held when the fake is destroyed are dropped.
+    void release_held() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto now = SteadyClock::now();
+        for (auto& reply : held_replies_) schedule_locked(now, std::move(reply), Scheduled::Frame);
+        held_replies_.clear();
+    }
 
     /// A target below @p lower or above @p upper degrees of altitude is refused with :MML#/:MMU# (the handset limits).
     void set_altitude_limits(double lower, double upper) {
@@ -412,6 +427,14 @@ public:
     void set_dec_axis_offset(double degrees) {
         std::lock_guard<std::mutex> lock(mutex_);
         cg3_offset_ = degrees;
+    }
+    /// The pier side :CY# reports and the Dec motor sense follow (0 pierEast, 1 pierWest), in place of the model's
+    /// hour-angle side: a mount that tracked past the meridian and kept its side (counterweight up). nullopt: the
+    /// model's side.
+    void set_pier_side_override(std::optional<int> side) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        pier_side_override_ = side;
+        retime_jogs_locked();
     }
     /// Each :Ck# moves the CG3 offset by this much (the V2.0.10 changelog: a sync shifts it).
     void set_sync_cg3_shift(double degrees) {
@@ -527,7 +550,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         return jog_dir_[index(axis)];
     }
-    /// The signed rate the jog on @p axis runs at now, degrees per second (0 when none).
+    /// The wire-signed rate the jog on @p axis runs at now, degrees per second (0 when none): + for :Me#/:Ms#. On Dec
+    /// the sky sense depends on the pier side; motion().dec_degrees() is the sky result.
     double jog_rate_deg_per_s(Axis axis) const {
         std::lock_guard<std::mutex> lock(mutex_);
         return jog_dir_[index(axis)] * selected_rate_deg_per_s_locked();
@@ -601,7 +625,7 @@ public:
 
 private:
     struct Rule {
-        enum Kind { Silent, Override, Delay };
+        enum Kind { Silent, Override, Delay, Hold };
         std::string prefix;
         Kind kind = Silent;
         std::string bytes;
@@ -717,6 +741,10 @@ private:
         std::string events;
         events.swap(events_);
         const std::string held = take_held_acks_locked();
+        if (rule && rule->kind == Rule::Hold) {
+            held_replies_.push_back(answer.reply);
+            return out + held + events;
+        }
         if (delayed) {
             schedule_locked(now + rule->delay, answer.reply, Scheduled::Frame);
             return out + held + events;
@@ -945,10 +973,19 @@ private:
 
     double selected_rate_deg_per_s_locked() const { return preset_[selected_slot_] * kVendorSiderealDegPerSec; }
 
+    int pier_side_locked() const { return pier_side_override_.value_or(model_.state().pier_side); }
+    // :Ms# (jog_dir_ +1) drives the :CY#-less-CG3 angle down on both sides: Dec rises on pierWest, falls on pierEast.
+    int dec_sky_sense_locked() const { return pier_side_locked() == 1 ? +1 : -1; }
+    // The model's signed sky rate for a wire-signed jog on @p axis (RA is the same on both sides).
+    double sky_jog_rate_locked(std::size_t axis) const {
+        const int sense = axis == 1 ? dec_sky_sense_locked() : 1;
+        return jog_dir_[axis] * sense * selected_rate_deg_per_s_locked();
+    }
+
     void retime_jogs_locked() {
         for (std::size_t axis = 0; axis < 2; ++axis) {
             if (jog_dir_[axis] != 0) {
-                model_.move_axis(static_cast<Axis>(axis), jog_dir_[axis] * selected_rate_deg_per_s_locked());
+                model_.move_axis(static_cast<Axis>(axis), sky_jog_rate_locked(axis));
             }
         }
     }
@@ -1061,13 +1098,13 @@ private:
         if (axis_stop_drops_tracking_) model_.set_tracking(false);
     }
 
-    // :Me RA+, :Mw RA-, :Ms Dec+ (north), :Mn Dec- (south), vendor and [D]. TODO(rainbowastro-hw): N/S on both pier
-    // sides (INDI swaps them).
+    // :Me RA+, :Mw RA-; :Ms Dec-axis +, :Mn Dec-axis -, whose sky sense depends on the pier side (dec_sky_sense_locked,
+    // RST-135 ConformU 2026-12-21).
     void start_jog_locked(char direction) {
         if (goto_active_ || home_active_) return;  // TODO(rainbowastro-hw): what :Mx# does during a GoTo or homing
         const std::size_t axis = (direction == 'e' || direction == 'w') ? 0 : 1;
         jog_dir_[axis] = (direction == 'e' || direction == 's') ? 1 : -1;
-        model_.move_axis(static_cast<Axis>(axis), jog_dir_[axis] * selected_rate_deg_per_s_locked());
+        model_.move_axis(static_cast<Axis>(axis), sky_jog_rate_locked(axis));
     }
 
     // ---- clock: the model's clock plus what :SC#/:SL# moved it by; local = UTC + the east offset ----
@@ -1173,7 +1210,7 @@ private:
         if (is(":CY#")) {
             // Mechanical Dec-axis angle: Dec on the east side, 180 - Dec on the west, so (angle - CG3) > 90 is west.
             const auto s = model_.state();
-            const double mech = s.pier_side == 1 ? 180.0 - s.dec_degrees : s.dec_degrees;
+            const double mech = pier_side_locked() == 1 ? 180.0 - s.dec_degrees : s.dec_degrees;
             char buf[32];
             std::snprintf(buf, sizeof(buf), "CY%+07.2f/%+07.2f", mech + cg3_offset_, s.hour_angle_hours * 15.0);
             return reply(buf);
@@ -1396,7 +1433,8 @@ private:
     std::chrono::milliseconds ack_latency_ = kDefaultAckLatency;
     int acks_unsent_ = 0;  // loose acks scheduled and not yet written
     SteadyClock::time_point ack_window_end_{};
-    std::string held_acks_;  // glued acks waiting for the next frame
+    std::string held_acks_;                  // glued acks waiting for the next frame
+    std::vector<std::string> held_replies_;  // hold_reply() replies waiting for release_held()
     bool drop_unread_ack_ = false;
     EventPlacement placement_ = EventPlacement::BeforeReply;
     std::string events_;  // MM/CH frames for the front of the next reply
@@ -1427,7 +1465,8 @@ private:
     double preset_[4] = {0.8, 20.0, 100.0, 1500.0};  // :CU0=0.8 :CU1=0020 :CU2=0100 :CU3=1500 [H]
     std::vector<PresetWrite> preset_writes_;
     int selected_slot_ = 3;  // Max until a :R<x># arrives (harsher: an unselected jog runs at the top speed)
-    int jog_dir_[2] = {0, 0};
+    int jog_dir_[2] = {0, 0};                // wire-signed: +1 :Me#/:Ms#, -1 :Mw#/:Mn#
+    std::optional<int> pier_side_override_;  // set_pier_side_override()
     double cg3_offset_ = 0.0;
     double sync_cg3_shift_ = 0.0;
     double temperatures_[3] = {21.5, 19.0, 18.5};  // board first, unsigned; '2' first is the CT collision bait

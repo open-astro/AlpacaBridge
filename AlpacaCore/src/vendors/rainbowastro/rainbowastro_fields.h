@@ -16,7 +16,8 @@
 // (no vendor header) and rainbowastro_catalog.cpp (the factory, vendor header allowed). No vendor header here
 // either: the schema file includes this one and compiles in every build (including vendors-OFF).
 //
-// No site fields: the mount stores its site (:Gt#/:Gg#) and the driver reads it at connect. No baud field: the USB
+// No latitude or longitude field: the mount stores them (:Gt#/:Gg#) and the driver reads them at connect.
+// siteElevation is the one site field, since the mount stores no elevation. No baud field: the USB
 // link is fixed at 115200 8N1. No time-sync field: the host clock goes into the mount only while the shared host
 // clock trust allows it.
 
@@ -70,6 +71,13 @@ inline constexpr const char* kRainbowAstroModels[] = {"RST-135",  "RST-135E",  "
 inline const Field<std::string> kRainbowAstroModel{
     .key = "model", .default_value = "RST-135", .allowed_values = kRainbowAstroModels};
 
+// The mount stores no elevation (it stores latitude and longitude, read at connect). Optional: absent or null leaves
+// SiteElevation unset until a client writes it (decision 0019); the factory reads it with find(), so the 0.0 default is
+// never a site. The setter's range: the API refuses a value outside it, a saved one is dropped to unset with a warning
+// (the setter checks the connection, so the factory cannot use it to range-check, as SynScan's does).
+inline const Field<double> kRainbowAstroSiteElevation{
+    .key = "siteElevation", .default_value = 0.0, .min = -300.0, .max = 10000.0};
+
 // The host-side park position (the mount has no park command or park state): an Alt/Az GoTo, then tracking off. The
 // default is the vendor's Park1 slot (Alt 0, Az 270, EQ north). SetPark replaces it in memory for this server run.
 inline const Field<double> kRainbowAstroParkAltitude{
@@ -82,11 +90,13 @@ inline const Field<double> kRainbowAstroApertureDiameter{.key = "apertureDiamete
 inline const Field<double> kRainbowAstroFocalLength{.key = "focalLength", .default_value = 0.0};
 
 inline const std::vector<FieldRef>& rainbowastro_telescope_fields() {
-    static const std::vector<FieldRef> fields{
-        kRainbowAstroConnectionType.ref(), kRainbowAstroMountIndex.ref(),  kRainbowAstroPortPath.ref(),
-        kRainbowAstroHost.ref(),           kRainbowAstroTcpPort.ref(),     kRainbowAstroModel.ref(),
-        kRainbowAstroParkAltitude.ref(),   kRainbowAstroParkAzimuth.ref(), kRainbowAstroApertureDiameter.ref(),
-        kRainbowAstroFocalLength.ref(),    kMoveAxisTimeLimitField.ref(),  kSyncOffsetLimitField.ref()};
+    static const std::vector<FieldRef> fields{kRainbowAstroConnectionType.ref(), kRainbowAstroMountIndex.ref(),
+                                              kRainbowAstroPortPath.ref(),       kRainbowAstroHost.ref(),
+                                              kRainbowAstroTcpPort.ref(),        kRainbowAstroModel.ref(),
+                                              kRainbowAstroSiteElevation.ref(),  kRainbowAstroParkAltitude.ref(),
+                                              kRainbowAstroParkAzimuth.ref(),    kRainbowAstroApertureDiameter.ref(),
+                                              kRainbowAstroFocalLength.ref(),    kMoveAxisTimeLimitField.ref(),
+                                              kSyncOffsetLimitField.ref()};
     return fields;
 }
 

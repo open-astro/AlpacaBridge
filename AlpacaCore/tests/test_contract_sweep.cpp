@@ -706,8 +706,8 @@ const std::vector<ProbeExemption> kProbeExemptions = {
     {"zwo_telescope", kOn, "sync_to_alt_az(91, 0)", kPermanent, "sync_to_alt_az is not implemented"},
     {"zwo_telescope", kParked, "sync_to_alt_az(91, 0)", kPermanent, "sync_to_alt_az is not implemented"},
     // Rainbow Astro: no pier-side write (CanSetPierSide false) and no rate offsets (CanSetRightAscensionRate and
-    // CanSetDeclinationRate false). DestinationSideOfPier and SyncToAltAz check their arguments first, so their probes
-    // answer InvalidValue and need no row.
+    // CanSetDeclinationRate false). SyncToAltAz checks its arguments first, so its probes answer InvalidValue and need
+    // no row.
     {"rainbowastro_telescope", kOff, "set_declination_rate(NaN)", kPermanent, "set_declination_rate is not implemented"},
     {"rainbowastro_telescope", kOn, "set_declination_rate(NaN)", kPermanent, "set_declination_rate is not implemented"},
     {"rainbowastro_telescope", kParked, "set_declination_rate(NaN)", kPermanent, "set_declination_rate is not implemented"},

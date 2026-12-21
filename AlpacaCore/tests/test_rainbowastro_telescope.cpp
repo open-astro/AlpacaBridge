@@ -22,6 +22,7 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/findhome_sensor_search.h>
+#include <alpacacore/util/motion_safety.h>
 #include <alpacacore/vendor/rainbowastro/rainbowastro_protocol_wrapper.h>
 #include <alpacacore/vendor/rainbowastro/rainbowastro_telescope_driver.h>
 #include <alpacacore/version.h>
@@ -36,6 +37,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -177,7 +179,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - Device-specific behavior", "[rainbow
     // The site the mount reports (:Gt#, :Gg# West positive), whole arcseconds on the wire.
     CHECK(d.get_site_latitude() == Catch::Approx(-33.856784).margin(1.0 / 3600.0));
     CHECK(d.get_site_longitude() == Catch::Approx(151.215297).margin(1.0 / 3600.0));
-    // The mount stores no elevation: unset until a client writes one (0 m is a real place, decision 0019).
+    // The mount stores no elevation and there is no configured elevation: unset until a client writes one (0 m is a
+    // real place, decision 0019).
     require_alpaca_error([&] { (void)d.get_site_elevation(); }, AlpacaError::InvalidOperation);
     d.set_site_elevation(42.0);
     CHECK(d.get_site_elevation() == Catch::Approx(42.0));
@@ -340,7 +343,6 @@ TEST_CASE("Rainbow Astro Telescope Driver - Unsupported methods", "[rainbowastro
     // Disconnected: the connection check comes first for every member that has one.
     require_alpaca_error([&] { d.set_side_of_pier(0); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { d.sync_to_alt_az(45.0, 180.0); }, AlpacaError::NotConnected);
-    require_alpaca_error([&] { (void)d.get_destination_side_of_pier(1.0, 0.0); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)d.get_does_refraction(); }, AlpacaError::NotConnected);
     require_alpaca_error([&] { (void)d.action("nosuchaction", ""); }, AlpacaError::ActionNotImplemented);
     require_alpaca_error([&] { (void)d.action(std::string(alpacacore::util::kFindHomeSensorSearchAction), ""); },
@@ -353,7 +355,6 @@ TEST_CASE("Rainbow Astro Telescope Driver - Unsupported methods", "[rainbowastro
     require_alpaca_error([&] { (void)d.get_does_refraction(); }, AlpacaError::PropertyNotImplemented);
     require_alpaca_error([&] { d.set_does_refraction(true); }, AlpacaError::PropertyNotImplemented);
     require_alpaca_error([&] { d.sync_to_alt_az(45.0, 180.0); }, AlpacaError::MethodNotImplemented);
-    require_alpaca_error([&] { (void)d.get_destination_side_of_pier(1.0, 0.0); }, AlpacaError::MethodNotImplemented);
     CHECK(d.get_declination_rate() == 0.0);
     CHECK(d.get_right_ascension_rate() == 0.0);
     require_alpaca_error([&] { (void)d.action("nosuchaction", ""); }, AlpacaError::ActionNotImplemented);
@@ -790,18 +791,18 @@ TEST_CASE("Rainbow Astro Telescope Driver - MoveAxis writes a speed preset, refu
     CHECK(rig.mount.preset_writes().size() == 1);
     CHECK(rig.mount.jog_direction(Axis::Dec) == 0);
 
-    // The same speed shares the slot (Dec negative: :Mn#).
+    // The same speed shares the slot (Dec negative, south: :Ms# on pierEast, where the fake starts on the meridian).
     d.move_axis(1, -3.0 * kSidereal);
-    REQUIRE(rig.sent(":Mn#"));
+    REQUIRE(rig.sent(":Ms#"));
     CHECK(rig.mount.preset_writes().size() == 1);
-    CHECK(rig.mount.jog_direction(Axis::Dec) == -1);
+    CHECK(rig.mount.jog_direction(Axis::Dec) == 1);  // wire-signed: :Ms#
 
     // Axis 0 stops with its per-axis stops; the slot is still in use by axis 1.
     d.move_axis(0, 0.0);
     REQUIRE(rig.sent(":Qw#"));
     CHECK(rig.sent_exactly(":Qe#", 1));
     CHECK(rig.mount.jog_direction(Axis::Ra) == 0);
-    CHECK(rig.mount.jog_direction(Axis::Dec) == -1);
+    CHECK(rig.mount.jog_direction(Axis::Dec) == 1);
     CHECK(rig.mount.count(":Cu1=0020#") == 0);
 
     // Axis 1 stops: the slot goes back to its connect-time value.
@@ -829,17 +830,17 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide stops only its own axis a
     rig.mount.set_tracking(true);
     rig.connect_paused();
 
-    d.pulse_guide(0, 400);  // North: Dec, 400 ms
+    d.pulse_guide(0, 400);  // North: Dec, 400 ms (:Mn#: the fake starts on the meridian, pierEast)
     d.pulse_guide(2, 200);  // East: RA, 200 ms
     // Both pulse bodies wait on the clock (the status poll is paused): the advance below lands on both deadlines.
     REQUIRE(rig.clock.wait_for_waiters(2, kWireBound));
-    REQUIRE(rig.sent(":Ms#"));
+    REQUIRE(rig.sent(":Mn#"));
     REQUIRE(rig.sent(":Me#"));
     CHECK(rig.sent_exactly(":RG#", 2));
     CHECK(d.get_is_pulse_guiding());
     CHECK_FALSE(d.get_slewing());  // ITelescopeV4: a pulse does not set Slewing
     CHECK(rig.mount.jog_direction(Axis::Ra) == 1);
-    CHECK(rig.mount.jog_direction(Axis::Dec) == 1);
+    CHECK(rig.mount.jog_direction(Axis::Dec) == -1);
 
     // 250 ms: the RA pulse is over and stops RA only.
     rig.clock.advance(250ms);
@@ -847,7 +848,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide stops only its own axis a
     REQUIRE(rig.clock.wait_for_woken_settled(kWireBound));
     CHECK(rig.sent_exactly(":Qe#", 1));
     CHECK(rig.mount.jog_direction(Axis::Ra) == 0);
-    CHECK(rig.mount.jog_direction(Axis::Dec) == 1);
+    CHECK(rig.mount.jog_direction(Axis::Dec) == -1);
     CHECK(rig.mount.count(":Qs#") == 0);
     CHECK(rig.mount.count(":Qn#") == 0);
     CHECK(d.get_is_pulse_guiding());
@@ -862,52 +863,519 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide stops only its own axis a
     CHECK(rig.mount.protocol_violations().empty());
 }
 
-// Falsified by: rainbowastro_telescope_driver.cpp pulse_guide() mapping direction 0 (North) to Direction::Negative,
-// or start_jog_locked() choosing :Mn# for a positive axis-1 rate.
-TEST_CASE("Rainbow Astro Telescope Driver - North is :Ms# and South is :Mn# for PulseGuide and MoveAxis",
+// Points the fake at hour angle @p ha (east negative) and Dec @p dec, then runs a status tick that reads :CY#, so the
+// driver's served pier side follows. The model tracks when the driver turned tracking on (the hour angle holds).
+void point_at_hour_angle(Rig& rig, double ha, double dec) {
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() - ha + 48.0, 24.0), dec);
+    rig.poll(5);
+}
+
+// The model's sky change over a pulse of @p ms in @p direction (0 N, 1 S, 2 E, 3 W): Dec degrees for N/S, RA hours
+// (wrapped) for E/W.
+double pulse_sky_change(Rig& rig, int direction, int ms) {
+    TelescopeDriver& d = rig.d();
+    const auto& model = rig.mount.motion();
+    const auto moves = [&] {
+        return rig.mount.count(":Ms#") + rig.mount.count(":Mn#") + rig.mount.count(":Me#") + rig.mount.count(":Mw#");
+    };
+    const int moves_before = moves();
+    const double before = direction < 2 ? model.dec_degrees() : model.ra_hours();
+    d.pulse_guide(direction, ms);
+    // The move is blind: the fake must have taken it before the clock steps, or the model would see the move and the
+    // stop at one instant.
+    REQUIRE(alpacacore::test::wait_until([&] { return moves() == moves_before + 1; }, kWireBound));
+    REQUIRE(rig.step_until([&] { return !d.get_is_pulse_guiding(); }, 50ms));
+    const double after = direction < 2 ? model.dec_degrees() : model.ra_hours();
+    return direction < 2 ? after - before : std::remainder(after - before, 24.0);
+}
+
+// The RST-135 ConformU run (2026-12-21, firmware 260319, 46 N): PulseGuide North moved south at hour angles +9
+// and +3 (pierEast) with the vendor's always-:Ms# mapping. North is :Ms# on pierWest and :Mn# on pierEast.
+// Falsified by: rainbowastro_telescope_driver.cpp pulse_guide() sending :Ms# for North on both sides (the old
+// mapping, fails at +9/+3), dec_wire_direction() inverted (fails at -9/-3), the branch taken from the :CY# angle
+// without subtracting :CG3# (the 70 degree offset mislabels pierEast), or East/West flipped by the side too.
+TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide North raises Declination on both sides of the pier",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_dec_axis_offset(70.0);
+    rig.connect_paused();
+    d.set_tracking(true);
+    const double guide_dec = d.get_guide_rate().dec;  // degrees per second
+    const double guide_ra_hours = d.get_guide_rate().ra / 15.0;
+
+    for (const double ha : {9.0, 3.0, -3.0, -9.0}) {
+        CAPTURE(ha);
+        point_at_hour_angle(rig, ha, 30.0);
+        const int side = ha > 0 ? 0 : 1;  // pierEast west of the meridian, pierWest east of it
+        REQUIRE(d.get_side_of_pier() == side);
+        const std::string north = side == 0 ? ":Mn#" : ":Ms#";
+        const std::string south = side == 0 ? ":Ms#" : ":Mn#";
+
+        const int north_sent = rig.mount.count(north);
+        const int south_sent = rig.mount.count(south);
+        CHECK(pulse_sky_change(rig, 0, 1000) > 0.5 * guide_dec);
+        CHECK(rig.mount.count(north) == north_sent + 1);
+        CHECK(pulse_sky_change(rig, 1, 1000) < -0.5 * guide_dec);
+        CHECK(rig.mount.count(south) == south_sent + 1);
+        CHECK(rig.mount.count(north) == north_sent + 1);  // South sent no north command
+
+        const int east_sent = rig.mount.count(":Me#");
+        CHECK(pulse_sky_change(rig, 2, 1000) > 0.5 * guide_ra_hours);
+        CHECK(rig.mount.count(":Me#") == east_sent + 1);
+        const int west_sent = rig.mount.count(":Mw#");
+        CHECK(pulse_sky_change(rig, 3, 1000) < -0.5 * guide_ra_hours);
+        CHECK(rig.mount.count(":Mw#") == west_sent + 1);
+    }
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// A mount that tracked past the meridian keeps its side (counterweight up): the hour angle says pierEast, :CY# says
+// pierWest, and :CY# decides.
+// Falsified by: rainbowastro_telescope_driver.cpp pulse_guide() deciding the Dec sense by
+// util::pier_side_for_hour_angle(LST - RA) instead of dec_axis_past_pole() (it would send :Mn# here).
+TEST_CASE("Rainbow Astro Telescope Driver - the Dec sense follows :CY#, not the hour angle",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
-    // TODO(rainbowastro-hw): the vendor and the protocol PDF say :Ms# is north (INDI swaps them); this pins the
-    // driver to the vendor's mapping until a bare mount confirms it on both pier sides.
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_dec_axis_offset(70.0);
+    rig.connect_paused();
+    d.set_tracking(true);
+    rig.mount.set_pier_side_override(1);
+    point_at_hour_angle(rig, 0.5, 30.0);
+    REQUIRE(d.get_side_of_pier() == 1);
+
+    CHECK(pulse_sky_change(rig, 0, 1000) > 0.5 * d.get_guide_rate().dec);
+    CHECK(rig.sent_exactly(":Ms#", 1));
+    CHECK(rig.mount.count(":Mn#") == 0);
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// MoveAxis is sky-referenced (Sky-Watcher #297, iOptron #2424): a positive axis-1 rate raises Declination on both
+// sides. ConformU checks only that the axis moves and stops; NINA's North button relies on the sign.
+// Falsified by: rainbowastro_telescope_driver.cpp start_jog_locked() sending :Ms# for a positive axis-1 rate on
+// both sides (not using dec_wire_direction()), or flipping the axis-0 direction by the side too.
+TEST_CASE("Rainbow Astro Telescope Driver - MoveAxis axis 1 is sky-referenced on both pier sides",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
+    d.set_tracking(true);
+    const auto& model = rig.mount.motion();
+    // The sky change over 1 s of a jog at @p rate on @p axis, then the stop (MoveAxis at 20x runs through the Center
+    // preset as it is: no write).
+    const auto jog = [&](int axis, double rate, const std::string& expected) {
+        const int sent = rig.mount.count(expected);
+        const double before = axis == 1 ? model.dec_degrees() : model.ra_hours();
+        d.move_axis(axis, rate);
+        REQUIRE(rig.sent(expected, sent + 1));
+        rig.clock.advance(1s);
+        (void)rig.clock.wait_for_woken_settled(kWireBound);
+        const double after = axis == 1 ? model.dec_degrees() : model.ra_hours();
+        d.move_axis(axis, 0.0);
+        REQUIRE(rig.step_until([&] { return !d.get_slewing(); }, 100ms));
+        return axis == 1 ? after - before : std::remainder(after - before, 24.0);
+    };
 
-    // MoveAxis at 20x runs through the Center preset as it is (no write).
-    d.move_axis(1, 20.0 * kSidereal);
-    REQUIRE(rig.sent(":Ms#"));
-    CHECK(rig.mount.jog_direction(Axis::Dec) == 1);
-    d.move_axis(1, 0.0);
-    REQUIRE(rig.sent(":Qn#"));
-    d.move_axis(1, -20.0 * kSidereal);
-    REQUIRE(rig.sent(":Mn#"));
-    CHECK(rig.mount.jog_direction(Axis::Dec) == -1);
-    d.move_axis(1, 0.0);
-    REQUIRE(rig.sent(":Qn#", 2));
-    d.move_axis(0, 20.0 * kSidereal);
-    REQUIRE(rig.sent(":Me#"));
-    d.move_axis(0, 0.0);
-    d.move_axis(0, -20.0 * kSidereal);
-    REQUIRE(rig.sent(":Mw#"));
-    d.move_axis(0, 0.0);
-    REQUIRE(rig.sent(":Qw#", 2));
+    point_at_hour_angle(rig, 3.0, 30.0);  // pierEast: north is :Mn#
+    REQUIRE(d.get_side_of_pier() == 0);
+    CHECK(jog(1, 20.0 * kSidereal, ":Mn#") > 0.01);
+    CHECK(jog(1, -20.0 * kSidereal, ":Ms#") < -0.01);
+    CHECK(jog(0, 20.0 * kSidereal, ":Me#") > 0.0);
+    CHECK(jog(0, -20.0 * kSidereal, ":Mw#") < 0.0);
+
+    point_at_hour_angle(rig, -3.0, 30.0);  // pierWest: north is :Ms#
+    REQUIRE(d.get_side_of_pier() == 1);
+    CHECK(jog(1, 20.0 * kSidereal, ":Ms#") > 0.01);
+    CHECK(jog(1, -20.0 * kSidereal, ":Mn#") < -0.01);
+    CHECK(jog(0, 20.0 * kSidereal, ":Me#") > 0.0);
+    CHECK(jog(0, -20.0 * kSidereal, ":Mw#") < 0.0);
+
+    CHECK(rig.mount.preset_writes().empty());
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// Unknown: no :CG3# (so no axis reading) and no site (so no hour-angle prediction either).
+// Falsified by: rainbowastro_telescope_driver.cpp past_pole_or_throw_locked() falling back to :Ms# (or :Mn#) when
+// neither the axis reading nor the hour-angle prediction is known, past_pole_locked() predicting without the site
+// (the host clock or longitude 0), the refusal coming after the :RG# select or the preset write, or the RA pulses and
+// jogs refused as well.
+TEST_CASE("Rainbow Astro Telescope Driver - Dec motion is refused while the pier side is unknown",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.go_silent(":CG3#");
+    rig.mount.go_silent(":Gt#");
+    rig.connect_paused();
+    REQUIRE(d.get_side_of_pier() == -1);
+
+    const std::size_t base = rig.mount.commands().size();
+    for (const int direction : {0, 1}) {
+        const std::string text =
+            alpaca_error_message([&] { d.pulse_guide(direction, 100); }, AlpacaError::DriverException);
+        CHECK(text.find("PulseGuide cannot move Declination") != std::string::npos);
+        CHECK(text.find(":CY#") != std::string::npos);
+    }
+    CHECK_FALSE(d.get_is_pulse_guiding());
+    const std::string jog_text =
+        alpaca_error_message([&] { d.move_axis(1, 20.0 * kSidereal); }, AlpacaError::DriverException);
+    CHECK(jog_text.find("MoveAxis cannot move Declination") != std::string::npos);
+    CHECK_FALSE(d.get_slewing());
+    for (const std::string& command : rig.commands_from(base)) {
+        CAPTURE(command);
+        CHECK(command != ":RG#");
+        CHECK(command != ":RC#");
+        CHECK(command != ":Ms#");
+        CHECK(command != ":Mn#");
+        CHECK(command != ":Qs#");
+        CHECK(command != ":Qn#");
+    }
     CHECK(rig.mount.preset_writes().empty());
 
-    // PulseGuide: 0 North :Ms#, 1 South :Mn#, 2 East :Me#, 3 West :Mw#.
-    d.pulse_guide(1, 100);
-    REQUIRE(rig.sent(":Mn#", 2));
-    CHECK(rig.mount.jog_direction(Axis::Dec) == -1);
-    d.pulse_guide(3, 100);
-    REQUIRE(rig.sent(":Mw#", 2));
-    CHECK(rig.mount.jog_direction(Axis::Ra) == -1);
+    // A zero pulse, a Dec stop and the RA axis are unaffected.
+    CHECK_NOTHROW(d.pulse_guide(0, 0));
+    CHECK_NOTHROW(d.move_axis(1, 0.0));
+    d.pulse_guide(2, 100);
+    REQUIRE(rig.sent(":Me#"));
     REQUIRE(rig.step_until([&] { return !d.get_is_pulse_guiding(); }, 50ms));
-    d.pulse_guide(0, 100);
-    REQUIRE(rig.sent(":Ms#", 2));
-    CHECK(rig.mount.jog_direction(Axis::Dec) == 1);
-    REQUIRE(rig.step_until([&] { return !d.get_is_pulse_guiding(); }, 50ms));
-    CHECK(rig.sent_exactly(":Ms#", 2));
-    CHECK(rig.sent_exactly(":Mn#", 2));
+    d.move_axis(0, 20.0 * kSidereal);
+    REQUIRE(rig.sent(":Me#", 2));
+    d.move_axis(0, 0.0);
+    REQUIRE(rig.step_until([&] { return !d.get_slewing(); }, 100ms));
+    CHECK(rig.mount.count(":Ms#") == 0);
+    CHECK(rig.mount.count(":Mn#") == 0);
     CHECK(rig.mount.protocol_violations().empty());
+}
+
+// Counts the WARN lines (Rainbow Astro tag or not) whose text holds @p needle, for one case.
+class WarnCounter {
+public:
+    explicit WarnCounter(std::string needle)
+        : needle_(std::move(needle)),
+          sink_(alpacacore::logging::LogLevel::Warn, [this](alpacacore::logging::LogLevel level,
+                                                            std::string_view message) {
+              if (level == alpacacore::logging::LogLevel::Warn && message.find(needle_) != std::string_view::npos) {
+                  const std::lock_guard<std::mutex> lock(mutex_);
+                  ++count_;
+              }
+          }) {}
+    int count() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return count_;
+    }
+
+private:
+    std::string needle_;
+    mutable std::mutex mutex_;
+    int count_ = 0;
+    alpacacore::test::CaseLogSink sink_;
+};
+
+// Puts the fake at hour angle @p ha (east negative), Dec @p dec, without a status tick.
+void place_at_hour_angle(Rig& rig, double ha, double dec) {
+    rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() - ha + 48.0, 24.0), dec);
+}
+
+// One PulseGuide in @p direction (0 N, 1 S) that must go out as @p expected, run to its end.
+void pulse_expecting(Rig& rig, int direction, const std::string& expected) {
+    const int sent = rig.mount.count(expected);
+    rig.d().pulse_guide(direction, 100);
+    REQUIRE(rig.sent(expected, sent + 1));
+    REQUIRE(rig.step_until([&] { return !rig.d().get_is_pulse_guiding(); }, 50ms));
+}
+
+// Runs a GOTO to hour angle @p ha (east negative), Dec @p dec, to its landing.
+void goto_hour_angle(Rig& rig, double ha, double dec) {
+    rig.d().slew_to_coordinates_async(std::fmod(rig.mount.motion().lst_hours() - ha + 48.0, 24.0), dec);
+    REQUIRE(rig.step_until([&] { return !rig.d().get_slewing(); }));
+}
+
+// One MoveAxis on axis 1 at @p rate that must go out as @p expected, then its stop.
+void jog_dec_expecting(Rig& rig, double rate, const std::string& expected) {
+    const int sent = rig.mount.count(expected);
+    rig.d().move_axis(1, rate);
+    REQUIRE(rig.sent(expected, sent + 1));
+    rig.d().move_axis(1, 0.0);
+    REQUIRE(rig.step_until([&] { return !rig.d().get_slewing(); }, 100ms));
+}
+
+// An MC model that never answers :CG3# (RST-protocol.md section 9 item 16): the side and the Dec sense come from the
+// hour angle on the mount clock, as DestinationSideOfPier predicts it, latched at the connect and predicted again at
+// a GOTO landing; one WARN per connection says so.
+// Falsified by: rainbowastro_telescope_driver.cpp past_pole_of_locked() returning nullopt without the axis reading (no
+// fallback: SideOfPier -1 and the pulses refused), predicted_past_pole() passing shortest_ra_delta_hours(ra, lst) (the
+// hour angle negated), latch_pier_side_locked() logging the WARN on every call (pier_side_fallback_warned_ never set),
+// clear_session_state_locked() not resetting pier_side_fallback_warned_ (no WARN after the reconnect) or
+// pier_side_latch_ (the pre-reconnect side 1 kept), or start_jog_locked() sending the axis-1 rate sign without
+// dec_wire_direction() (`(rate > 0.0 ? Direction::Positive : Direction::Negative)`: a positive rate goes out as :Ms# on
+// pierEast).
+TEST_CASE("Rainbow Astro Telescope Driver - without :CY#/:CG3# the pier side is predicted from the hour angle",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig(mc_options(), model_options(rainbow::Model::Mc700Ge));
+    TelescopeDriver& d = rig.d();
+    rig.mount.go_silent(":CG3#");
+    const WarnCounter warns("predicted from the hour angle at the last GOTO");
+    place_at_hour_angle(rig, 2.0, -60.0);  // west of the meridian: pierEast
+    rig.connect_paused();
+    d.set_tracking(true);
+    CHECK(warns.count() == 1);  // the connect's first frame took the prediction
+    CHECK(d.get_side_of_pier() == 0);
+    CHECK(d.get_side_of_pier() == d.get_destination_side_of_pier(d.get_right_ascension(), -60.0));
+    pulse_expecting(rig, 0, ":Mn#");  // North on pierEast
+    pulse_expecting(rig, 1, ":Ms#");
+    jog_dec_expecting(rig, 20.0 * kSidereal, ":Mn#");  // sky-referenced: positive is north
+    jog_dec_expecting(rig, -20.0 * kSidereal, ":Ms#");
+
+    goto_hour_angle(rig, -2.0, -60.0);  // east of the meridian: the landing predicts pierWest
+    CHECK(d.get_side_of_pier() == 1);
+    pulse_expecting(rig, 0, ":Ms#");  // North on pierWest
+    jog_dec_expecting(rig, 20.0 * kSidereal, ":Ms#");
+    CHECK(warns.count() == 1);  // once per connection, however often the fallback runs
+
+    // A slew the driver did not command (the handset's) is not seen: the latch holds until a landing, a Sync or a
+    // reconnect (documented). The reconnect predicts again.
+    place_at_hour_angle(rig, 2.0, -60.0);
+    rig.poll(1);
+    CHECK(d.get_side_of_pier() == 1);
+    d.set_connected(false);
+    rig.connect_paused();
+    CHECK(d.get_side_of_pier() == 0);
+    CHECK(warns.count() == 2);
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// A mount that never answers :CG3# tracks across the meridian and keeps its side (counterweight up, as the RST does
+// up to its handset limit): the latched prediction holds, where predicting again would flip SideOfPier and the Dec
+// guide sense at hour angle 0. A Sync and a GOTO landing predict again; a :CY#/:CG3# reading always wins.
+// Falsified by: rainbowastro_telescope_driver.cpp past_pole_of_locked() predicting on every call (`if
+// (!pier_side_latch_)` made always true: the side reads 0 and North goes out as :Mn# at hour angle +0.5),
+// relatch_pier_side_locked() not called in land_motion() (the side stays 1 after the landing at +2) or in sync_to()
+// (it stays 1 after the Sync), or past_pole_of_locked() answering the latch before the axis reading (the side stays 0
+// once :CG3# answers).
+TEST_CASE("Rainbow Astro Telescope Driver - the predicted pier side holds while the mount tracks across the meridian",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(180));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_dec_axis_offset(70.0);
+    rig.mount.go_silent(":CG3#");
+    rig.mount.set_pier_side_override(1);  // the mount keeps pierWest while it tracks
+    place_at_hour_angle(rig, -0.5, 30.0);
+    rig.connect_paused();
+    d.set_tracking(true);
+    REQUIRE(d.get_side_of_pier() == 1);
+    pulse_expecting(rig, 0, ":Ms#");  // North on pierWest
+
+    // One hour of tracking in 20 s steps (each under util::kLinkStalenessBound), the poll's fast tier each step.
+    const double ra = rig.mount.motion().ra_hours();
+    for (int step = 0; step < 180; ++step) {
+        rig.clock.advance(20s);
+        rig.poll(1);
+    }
+    const double ha = std::remainder(rig.mount.motion().lst_hours() - ra, 24.0);
+    REQUIRE(ha == Catch::Approx(0.5).margin(0.02));
+    REQUIRE(d.get_right_ascension() == Catch::Approx(ra).margin(0.001));  // tracking held the RA
+    CHECK(d.get_destination_side_of_pier(ra, 30.0) == 0);                 // a fresh prediction would say pierEast
+    CHECK(d.get_side_of_pier() == 1);
+    const int north_before = rig.mount.count(":Mn#");
+    pulse_expecting(rig, 0, ":Ms#");
+    CHECK(rig.mount.count(":Mn#") == north_before);
+
+    // A Sync predicts again, from its read-back RA (the hour angle +0.5 now).
+    rig.call_stepping([&] { d.sync_to_coordinates(ra, 30.0); });
+    CHECK(d.get_side_of_pier() == 0);
+    pulse_expecting(rig, 0, ":Mn#");
+
+    // A GOTO landing on the other side predicts again.
+    rig.mount.set_pier_side_override(std::nullopt);
+    goto_hour_angle(rig, -2.0, 30.0);
+    CHECK(d.get_side_of_pier() == 1);
+    pulse_expecting(rig, 0, ":Ms#");
+
+    // The axis reading wins over the latch once :CG3# answers in the slow tier.
+    rig.mount.set_pier_side_override(0);
+    rig.mount.go_silent(":CG3#", 0);
+    rig.poll(5);
+    CHECK(d.get_side_of_pier() == 0);
+    pulse_expecting(rig, 0, ":Mn#");
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// A Sync can move the :CG3# zero (the vendor V2.0.10 changelog; the fake shifts it by 100 degrees here). When the
+// re-read after the Sync fails, the pre-sync offset is dropped, not kept: kept, the new :CY# angle less the old offset
+// reads pierWest at hour angle +2. The hour-angle prediction covers the gap and the slow tier reads :CG3# again.
+// Falsified by: rainbowastro_telescope_driver.cpp sync_to() keeping dec_axis_offset_ when its :CG3# read fails (the
+// `dec_axis_offset_.reset();` after "the hour-angle prediction re-latched below covers the gap" removed): the side
+// reads 1 and North goes out as :Ms#.
+TEST_CASE("Rainbow Astro Telescope Driver - a Sync whose :CG3# re-read fails drops the stale offset",
+          "[rainbowastro][telescope][unit]") {
+    namespace util = alpacacore::util;
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_sync_cg3_shift(100.0);
+    place_at_hour_angle(rig, 2.0, 30.0);  // pierEast: :CY# 30, :CG3# 0
+    rig.connect_paused();
+    d.set_tracking(true);
+    REQUIRE(d.get_side_of_pier() == 0);
+
+    rig.mount.go_silent(":CG3#", 1);
+    const int cg3_before = rig.mount.count(":CG3#");
+    rig.call_stepping([&] { d.sync_to_coordinates(d.get_right_ascension(), d.get_declination()); });
+    REQUIRE(rig.mount.count(":CG3#") == cg3_before + 1);  // the Sync asked, and got no reply
+    CHECK(d.get_side_of_pier() == 0);                     // predicted, not :CY# 130 less the stale 0
+    CHECK(d.action("motionsafety", "") == util::format_motion_safety(true, util::PierSideSource::HaModel, false));
+    pulse_expecting(rig, 0, ":Mn#");
+
+    rig.poll(5);  // the slow tier reads :CG3# 100 again
+    CHECK(rig.mount.count(":CG3#") == cg3_before + 2);
+    CHECK(d.get_side_of_pier() == 0);
+    CHECK(d.action("motionsafety", "") == util::format_motion_safety(true, util::PierSideSource::Mechanical, false));
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// The connect missed :CG3# once: the poll's slow tier asks it again, with the optional-read back-off, until it
+// answers, and never once it is known. The fake is pinned pierWest at hour angle +2 (a mount that tracked past the
+// meridian), so the hour-angle fallback (pierEast) and the restored axis reading (pierWest) differ.
+// Falsified by: rainbowastro_telescope_driver.cpp sample_locked() not re-reading :CG3# while dec_axis_offset_ is unset
+// (the side stays predicted), re-reading it once known, reading it without optional_read()'s back-off, or re-reading it
+// in the connect's seed.
+TEST_CASE("Rainbow Astro Telescope Driver - a :CG3# the connect missed is asked again in the slow poll tier",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_dec_axis_offset(70.0);
+    rig.mount.set_pier_side_override(1);
+    rig.mount.go_silent(":CG3#", 4);  // the connect, then ticks 5, 10 and 15
+    place_at_hour_angle(rig, 2.0, -60.0);
+    rig.connect_paused();
+    CHECK(rig.mount.count(":CG3#") == 1);  // the seed does not ask again
+    CHECK(d.get_side_of_pier() == 0);      // predicted from the hour angle
+
+    rig.poll(1);  // not the slow tier
+    CHECK(rig.mount.count(":CG3#") == 1);
+    for (const int tick : {5, 10, 15}) {
+        rig.poll(tick);
+    }
+    CHECK(rig.mount.count(":CG3#") == 4);
+    CHECK(d.get_side_of_pier() == 0);
+    rig.poll(20);  // backed off after three misses
+    CHECK(rig.mount.count(":CG3#") == 4);
+    rig.poll(60);  // the back-off's every-60th tick asks, and it answers
+    CHECK(rig.mount.count(":CG3#") == 5);
+    CHECK(d.get_side_of_pier() == 1);  // the axis reading again
+    d.set_tracking(true);
+    pulse_expecting(rig, 0, ":Ms#");  // North on pierWest
+    rig.poll(25);
+    CHECK(rig.mount.count(":CG3#") == 5);  // known: not asked again
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// A failed :CY# re-read after a move drops the pre-move axis reading: until the next slow-tick :CY# answers, the side
+// and the Dec sense are the hour-angle prediction of where the move ended (pierEast at hour angle +2), not the stale
+// pierWest. The fake is pinned pierWest throughout, so the restored reading is pierWest again.
+// Falsified by: rainbowastro_telescope_driver.cpp land_motion() keeping the stale angle when :CY# fails
+// (`frame.axis_angles.reset();` removed after "A failed read leaves the branch unknown"), or run_stop_check() doing
+// the same after AbortSlew (`frame.axis_angles.reset();  // as the landing` removed): SideOfPier would read 1 and
+// North go out as :Ms#.
+TEST_CASE("Rainbow Astro Telescope Driver - a failed :CY# re-read after a move drops the stale pier side",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(120));
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    rig.mount.set_dec_axis_offset(70.0);
+    rig.mount.set_pier_side_override(1);
+    place_at_hour_angle(rig, -2.0, -60.0);
+    rig.connect_paused();
+    d.set_tracking(true);
+    REQUIRE(d.get_side_of_pier() == 1);  // the axis reading
+
+    // A GOTO to hour angle +2 lands with :CY# silent.
+    rig.mount.go_silent(":CY#");
+    const double target_ra = std::fmod(rig.mount.motion().lst_hours() - 2.0 + 24.0, 24.0);
+    const int cy_before_goto = rig.mount.count(":CY#");
+    d.slew_to_coordinates_async(target_ra, -60.0);
+    REQUIRE(rig.step_until([&] { return !d.get_slewing(); }));
+    REQUIRE(rig.mount.count(":CY#") > cy_before_goto);  // the landing asked
+    CHECK(d.get_side_of_pier() == 0);
+    pulse_expecting(rig, 0, ":Mn#");
+
+    // The next slow tick's :CY# restores the axis reading.
+    rig.mount.go_silent(":CY#", 0);
+    rig.poll(5);
+    CHECK(d.get_side_of_pier() == 1);
+    pulse_expecting(rig, 0, ":Ms#");
+
+    // A Dec MoveAxis ended by AbortSlew, whose stop check meets a silent :CY# (a MoveAxis(1, 0) of a jog runs no stop
+    // check and reads no :CY#: the next slow tick does).
+    rig.mount.go_silent(":CY#");
+    const int north = rig.mount.count(":Ms#");
+    d.move_axis(1, 20.0 * kSidereal);
+    REQUIRE(rig.sent(":Ms#", north + 1));
+    const int cy_before_stop = rig.mount.count(":CY#");
+    rig.abort_slew_stepping();
+    REQUIRE(rig.mount.count(":CY#") > cy_before_stop);  // the stop check asked
+    CHECK(d.get_side_of_pier() == 0);
+    pulse_expecting(rig, 0, ":Mn#");
+
+    rig.mount.go_silent(":CY#", 0);
+    rig.poll(10);
+    CHECK(d.get_side_of_pier() == 1);
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// A client's southern SiteLatitude write logs at INFO (decision 0007 rule 9); the connect's WARN comes from the site
+// the mount reports, so a client reaches it again only through a reconnect, once per Connect.
+// Falsified by: rainbowastro_telescope_driver.cpp read_site_locked() not logging the southern-site WARN, or logging it
+// for a northern site too; set_site_latitude() not logging the INFO for a negative latitude, logging it for a
+// positive one, or logging it at WARN.
+TEST_CASE("Rainbow Astro Telescope Driver - a southern site logs one WARN at connect",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;  // the fake's made-up site is at 33.9 S
+    TelescopeDriver& d = rig.d();
+    // The WARN and INFO lines that name the northern-only verification (one sink: the logger holds one).
+    std::mutex count_mutex;
+    int warn_lines = 0;
+    int info_lines = 0;
+    const alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info, [&](alpacacore::logging::LogLevel level, std::string_view message) {
+            if (message.find("verified in the northern hemisphere only") == std::string_view::npos) return;
+            const std::lock_guard<std::mutex> lock(count_mutex);
+            if (level == alpacacore::logging::LogLevel::Warn) ++warn_lines;
+            if (level == alpacacore::logging::LogLevel::Info) ++info_lines;
+        });
+    const auto warns = [&] {
+        const std::lock_guard<std::mutex> lock(count_mutex);
+        return warn_lines;
+    };
+    const auto infos = [&] {
+        const std::lock_guard<std::mutex> lock(count_mutex);
+        return info_lines;
+    };
+    rig.connect_paused();
+    CHECK(warns() == 1);
+    (void)d.get_side_of_pier();
+    rig.poll(5);
+    CHECK(warns() == 1);
+    d.set_site_latitude(46.0);  // written to the mount (:St)
+    CHECK(infos() == 0);
+    d.set_connected(false);
+    rig.connect_paused();
+    CHECK(warns() == 1);  // the mount now reports a northern site
+    d.set_site_latitude(-33.9);
+    CHECK(infos() == 1);
+    CHECK(warns() == 1);
+    d.set_connected(false);
+    rig.connect_paused();
+    CHECK(warns() == 2);  // the mount reports the client's southern site
+    CHECK(infos() == 1);
 }
 
 // ── Status frame: CT collision, tracking rate, SideOfPier ───────────────────────────────────────────────────────
@@ -977,7 +1445,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - TrackingRate refuses the CT3 user ra
 
 // Falsified by: rainbowastro_telescope_driver.cpp get_side_of_pier() comparing the :CY# angle without subtracting the
 // :CG3# offset (the 70 degree offset below then puts the east-side Dec +30 at 100 degrees, read as pierWest), or
-// answering a side while the :CG3# offset is unknown.
+// answering a side while neither the :CG3# offset nor the site is known.
 TEST_CASE("Rainbow Astro Telescope Driver - SideOfPier comes from :CY# less :CG3#", "[rainbowastro][telescope][unit]") {
     // TODO(rainbowastro-hw): the sign and the 90 degree split are seen on an RST-135 only (RST-protocol.md section
     // 5); confirm on both pier sides of a bare mount.
@@ -1001,12 +1469,119 @@ TEST_CASE("Rainbow Astro Telescope Driver - SideOfPier comes from :CY# less :CG3
         REQUIRE(east_side != west_side);
         CHECK(rig.mount.protocol_violations().empty());
     }
-    SECTION("unknown (-1) when :CG3# did not answer") {
+    SECTION("unknown (-1) when :CG3# did not answer and the mount reported no site") {
         Rig rig;
         rig.mount.go_silent(":CG3#");
+        rig.mount.go_silent(":Gt#");
         rig.connect_paused();
         CHECK(rig.d().get_side_of_pier() == -1);
     }
+}
+
+// ConformU's extended SideOfPier test compares the prediction with the side the mount lands on.
+// Falsified by: rainbowastro_telescope_driver.cpp get_destination_side_of_pier() passing shortest_ra_delta_hours(ra,
+// lst) (the hour angle negated), answering 1 - side or skipping the command gate (no NotConnected), or
+// local_sidereal_hours_locked() taking the longitude West-positive or the UTC from the host clock instead of
+// utc_offset_ (the answer would not move with the UTCDate write).
+TEST_CASE("Rainbow Astro Telescope Driver - DestinationSideOfPier is the hour-angle rule on the mount clock",
+          "[rainbowastro][telescope][unit]") {
+    Rig rig;
+    TelescopeDriver& d = rig.d();
+    require_alpaca_error([&] { (void)d.get_destination_side_of_pier(1.0, 0.0); }, AlpacaError::NotConnected);
+    rig.connect_paused();
+    // The fake mount's own sidereal time, not the driver's: a driver LST that is wrong (a West-positive longitude, the
+    // host clock) then gives the wrong side instead of a self-consistent answer.
+    const double lst = rig.mount.motion().lst_hours();
+    CHECK(std::fabs(std::remainder(d.get_sidereal_time() - lst, 24.0)) < 0.01);
+    const double east = std::fmod(lst + 2.0, 24.0);          // hour angle -2 h
+    const double west = std::fmod(lst + 22.0, 24.0);         // hour angle +2 h
+    CHECK(d.get_destination_side_of_pier(east, 30.0) == 1);  // pierWest, through the pole
+    CHECK(d.get_destination_side_of_pier(west, 30.0) == 0);  // pierEast, normal
+    // The mechanical SideOfPier agrees once the mount stands there.
+    rig.mount.set_position(east, 30.0);
+    rig.poll(5);
+    CHECK(d.get_side_of_pier() == d.get_destination_side_of_pier(east, 30.0));
+    rig.mount.set_position(west, 30.0);
+    rig.poll(5);
+    CHECK(d.get_side_of_pier() == d.get_destination_side_of_pier(west, 30.0));
+    // A client UTCDate write 4 h ahead moves the meridian: the same RA is now west of it.
+    d.set_utc_date(d.get_utc_date() + std::chrono::hours(4));
+    CHECK(d.get_destination_side_of_pier(east, 30.0) == 0);
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// Falsified by: rainbowastro_telescope_driver.cpp RainbowAstroTelescopeDriver() not seeding site_elevation_m_ from
+// TelescopeOptions::site_elevation_m, or a connect that re-applies or resets it (OnStep's pattern; the client's 42 m
+// would revert).
+TEST_CASE("Rainbow Astro Telescope Driver - a configured site elevation is served until a client writes another",
+          "[rainbowastro][telescope][unit]") {
+    rainbow::TelescopeOptions options;
+    options.site_elevation_m = 1234.5;
+    Rig rig({}, options);
+    TelescopeDriver& d = rig.d();
+    require_alpaca_error([&] { (void)d.get_site_elevation(); }, AlpacaError::NotConnected);
+    rig.connect();
+    CHECK(d.get_site_elevation() == 1234.5);
+    d.set_site_elevation(42.0);
+    CHECK(d.get_site_elevation() == 42.0);
+    d.set_connected(false);
+    rig.connect();
+    CHECK(d.get_site_elevation() == 42.0);  // a reconnect keeps the client's value
+    CHECK(rig.mount.protocol_violations().empty());
+}
+
+// Falsified by: rainbowastro_telescope_driver.cpp configured_site_elevation() passing a value outside -300..10000 m or
+// a non-finite one (SiteElevation would serve a height the setter refuses).
+TEST_CASE("Rainbow Astro Telescope Driver - a configured site elevation outside the setter range stays unset",
+          "[rainbowastro][telescope][unit]") {
+    const double configured =
+        GENERATE(10000.5, -300.5, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN());
+    CAPTURE(configured);
+    rainbow::TelescopeOptions options;
+    options.site_elevation_m = configured;
+    Rig rig({}, options);
+    rig.connect_paused();
+    require_alpaca_error([&] { (void)rig.d().get_site_elevation(); }, AlpacaError::InvalidOperation);
+}
+
+// A client write issued while the status poll is inside an exchange (its :GD# reply held) reaches the wire right after
+// that exchange, ahead of the rest of the tick (:CL#, :AT#), and the tick still finishes (ConformU 4.5.3 "Tracking
+// Write" FAST timing on an RST-135, the #2165 shape).
+// Falsified by: rainbowastro_telescope_driver.cpp sample_locked() between() not giving the I/O lock to a waiting
+// ClientIo (the write waits out the whole tick), probe() passing yield=false on the poll thread, ClientIo::Waiting not
+// counting the client in client_io_waiting_, or between() abandoning the tick instead of resuming it after the client.
+TEST_CASE("Rainbow Astro Telescope Driver - a client write waits for at most one poll exchange",
+          "[rainbowastro][telescope][unit]") {
+    const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
+    Rig rig;
+    // The default 50 ms reply window would time out the held :GD# and end the tick.
+    rig.replace_driver(rig.mount.connection_info(5000));
+    rig.mount.set_tracking(true);
+    rig.connect();  // the poll parked on the clock; its next tick reads :GR# :GD# :CL# :AT# first
+    TelescopeDriver& d = rig.d();
+    const std::size_t base = rig.mount.commands().size();
+    const int gd = rig.mount.count(":GD#");
+    const int at = rig.mount.count(":AT#");
+    rig.mount.hold_reply(":GD#");
+    rig.clock.advance(1000ms);          // kStatusPollPeriod: the poll runs its next tick
+    REQUIRE(rig.sent(":GD#", gd + 1));  // logged means held (the fake's one lock)
+    int code = -1;
+    std::thread client([&] { code = error_code_of([&] { d.set_tracking(false); }); });
+    // The client is queued behind the held exchange before the reply goes out: the order below is the locks', not a
+    // race.
+    const bool queued =
+        alpacacore::test::wait_until([&] { return rainbow::client_io_waiting_for_testing(d) == 1; }, 10s);
+    rig.mount.release_held();
+    client.join();
+    REQUIRE(queued);
+    CHECK(code == 0);
+    REQUIRE(rig.sent(":AT#", at + 1));
+    const auto commands = rig.commands_from(base);
+    REQUIRE(commands.size() >= 5);
+    CHECK(std::vector<std::string>(commands.begin(), commands.begin() + 5) ==
+          std::vector<std::string>{":GR#", ":GD#", ":CtL#", ":CL#", ":AT#"});
+    CHECK_FALSE(rig.mount.tracking());
+    CHECK(rig.mount.protocol_violations().empty());
 }
 
 // ── Clock ───────────────────────────────────────────────────────────────────────────────────────────────────────

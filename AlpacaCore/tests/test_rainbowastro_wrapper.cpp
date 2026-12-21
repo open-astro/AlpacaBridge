@@ -365,6 +365,58 @@ TEST_CASE("Rainbow Astro wrapper - an owed ack is read out, expires and ends on 
     }
 }
 
+// Falsified by: rainbowastro_protocol_wrapper.cpp query_locked(), send_locked() or send_with_ack_locked() not logging
+// its exchange at TRACE (a slow client write could then not be matched to the poll exchange it waited behind), or
+// logging it above TRACE.
+TEST_CASE("Rainbow Astro wrapper - each exchange is logged at TRACE with its round trip",
+          "[rainbowastro][telescope][unit]") {
+    Wired w;
+    REQUIRE(w.connect());
+    std::mutex log_mutex;
+    std::vector<std::string> trace_lines;  // the RainbowAstro lines logged at Trace
+    const auto exchanges = [&] {
+        REQUIRE(w.wire.read_right_ascension().ok());
+        REQUIRE(w.wire.set_tracking(false).ok());
+        REQUIRE(w.wire.set_target_ra(5.5).ok());
+    };
+    const auto logged = [&](std::string_view prefix, std::string_view suffix) {
+        const std::lock_guard<std::mutex> lock(log_mutex);
+        return std::count_if(trace_lines.begin(), trace_lines.end(), [&](const std::string& line) {
+            return line.starts_with(prefix) && line.ends_with(suffix);
+        });
+    };
+    {
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Trace,
+            [&](alpacacore::logging::LogLevel level, std::string_view tag, std::string_view message) {
+                if (level != alpacacore::logging::LogLevel::Trace || tag != "RainbowAstro") return;
+                const std::lock_guard<std::mutex> lock(log_mutex);
+                trace_lines.emplace_back(message);
+            });
+        exchanges();
+    }
+    CHECK(logged("CMD :GR# RESP :GR", " ms") == 1);
+    CHECK(logged("CMD :CtL# (blind)", "") == 1);
+    CHECK(logged("CMD :Sr", " ms") == 1);  // the :Sr ack's round trip
+    {
+        const std::lock_guard<std::mutex> lock(log_mutex);
+        trace_lines.clear();
+    }
+    {
+        // At DEBUG nothing reaches the sink at Trace.
+        const alpacacore::test::CaseLogSink sink(
+            alpacacore::logging::LogLevel::Debug,
+            [&](alpacacore::logging::LogLevel level, std::string_view tag, std::string_view message) {
+                if (level != alpacacore::logging::LogLevel::Trace || tag != "RainbowAstro") return;
+                const std::lock_guard<std::mutex> lock(log_mutex);
+                trace_lines.emplace_back(message);
+            });
+        exchanges();
+    }
+    const std::lock_guard<std::mutex> lock(log_mutex);
+    CHECK(trace_lines.empty());
+}
+
 // Falsified by: rainbowastro_protocol_wrapper.cpp send_with_ack_locked() waiting out its full deadline on a cancel or
 // a lost link instead of ending the wait at once.
 TEST_CASE("Rainbow Astro wrapper - a cancel or a loss ends an ack wait", "[rainbowastro][telescope][unit]") {

@@ -126,8 +126,6 @@ DeviceCatalog builtin_catalog() {
 
 }  // namespace
 
-// Falsified by: rainbowastro_schema.cpp register_rainbowastro_schema() dropping vendor_label or the build option, or
-// rainbowastro_fields.h changing a field's order, default, role or applies_when.
 TEST_CASE("Builtin catalog - register_builtin_schemas describes the Astroasis focuser in every build",
           "[catalog][astroasis][unit]") {
     DeviceCatalog catalog;
@@ -195,8 +193,6 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the Astroasis fo
     CHECK_FALSE(sanitized.has("junk"));
 }
 
-// Falsified by: rainbowastro_catalog.cpp register_rainbowastro_factory() ignoring the configured model (the name reads
-// RST-135), or fill_configured_connection() narrowing a saved TCP port outside 1-65535 instead of making it 0.
 TEST_CASE("Builtin catalog - register_builtin_factories makes the Astroasis focuser available only when built",
           "[catalog][astroasis][unit]") {
     const DeviceCatalog catalog = builtin_catalog();
@@ -2035,6 +2031,9 @@ const DeviceKey kRainbowAstroKey{"rainbowastro", DeviceType::Telescope};
 
 }  // namespace
 
+// Falsified by: rainbowastro_schema.cpp register_rainbowastro_schema() dropping vendor_label or the build option, or
+// rainbowastro_fields.h changing a field's order, default, role or applies_when, or
+// kRainbowAstroSiteElevation dropping its range.
 TEST_CASE("Builtin catalog - register_builtin_schemas describes the Rainbow Astro telescope in every build",
           "[catalog][rainbowastro][unit]") {
     DeviceCatalog catalog;
@@ -2049,14 +2048,16 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the Rainbow Astr
     CHECK(v->build_option == "ALPACACORE_ENABLE_RAINBOWASTRO");
     CHECK_FALSE(v->available);  // schemas only: no factory has been registered yet
 
-    // No site, baud or time-sync field: the mount stores its site, the link is fixed at 115200 8N1, and the host
-    // clock goes in only under the shared host clock trust.
+    // No latitude, longitude, baud or time-sync field: the mount stores its latitude and longitude, the link is fixed
+    // at 115200 8N1, and the host clock goes in only under the shared host clock trust. siteElevation only (the mount
+    // stores no elevation).
     const std::vector<std::string_view> expected_keys{"connectionType",
                                                       "mountIndex",
                                                       "portPath",
                                                       "host",
                                                       "tcpPort",
                                                       "model",
+                                                      "siteElevation",
                                                       "parkAltitude",
                                                       "parkAzimuth",
                                                       "apertureDiameter",
@@ -2114,8 +2115,19 @@ TEST_CASE("Builtin catalog - register_builtin_schemas describes the Rainbow Astr
     CHECK(same_scalar(park_az->default_value, 270.0));
     CHECK(park_az->min == 0.0);
     CHECK(park_az->max == 360.0);
+    // The setter's range: the API refuses a value outside it, a saved one is dropped.
+    const FieldRef* elevation = find_field(v->fields, "siteElevation");
+    REQUIRE(elevation != nullptr);
+    CHECK(elevation->kind == FieldRef::Kind::Double);
+    CHECK(elevation->role == Role::Plain);
+    CHECK(same_scalar(elevation->default_value, 0.0));
+    CHECK(elevation->min == -300.0);
+    CHECK(elevation->max == 10000.0);
+    CHECK_FALSE(elevation->applies_when.has_value());
 }
 
+// Falsified by: rainbowastro_catalog.cpp register_rainbowastro_factory() ignoring the configured model (the name reads
+// RST-135), or fill_configured_connection() narrowing a saved TCP port outside 1-65535 instead of making it 0.
 TEST_CASE("Builtin catalog - register_builtin_factories makes the Rainbow Astro telescope available only when built",
           "[catalog][rainbowastro][unit]") {
     const DeviceCatalog catalog = builtin_catalog();
@@ -2320,6 +2332,33 @@ TEST_CASE("Builtin catalog - Rainbow Astro network needs a host and a TCP port i
     // The out-of-range ports and a serial entry's unused port are pinned with the other mounts (#2292 table below).
 }
 
+// Falsified by: rainbowastro_fields.h kRainbowAstroSiteElevation dropping its .min/.max (a 20000 m saved value would
+// then reach the driver, which reads it as unset with no warning).
+TEST_CASE("Builtin catalog - Rainbow Astro site elevation keeps the setter range", "[catalog][rainbowastro][unit]") {
+    DeviceCatalog catalog;
+    register_builtin_schemas(catalog);
+    struct RangeCase {
+        double invalid;
+        double valid;
+    };
+    for (const RangeCase test : {RangeCase{-301.0, -300.0}, RangeCase{10001.0, 10000.0}}) {
+        INFO(test.invalid);
+        DeviceConfig config;
+        config.set("connectionType", std::string{"auto"});
+        config.set("siteElevation", test.invalid);
+        const auto api = catalog.normalize(kRainbowAstroKey, config, Source::Api);
+        REQUIRE(api.rejection.has_value());
+        CHECK(*api.rejection == "siteElevation is out of range (min -300) (max 10000)");
+
+        const auto persisted = catalog.normalize(kRainbowAstroKey, config, Source::Persisted);
+        CHECK(persisted.config.find_value("siteElevation") == nullptr);
+        CHECK_FALSE(persisted.warnings.empty());
+
+        config.set("siteElevation", test.valid);
+        CHECK_FALSE(catalog.normalize(kRainbowAstroKey, config, Source::Api).rejection.has_value());
+    }
+}
+
 #ifdef ALPACACORE_ENABLE_RAINBOWASTRO
 // Falsified by: rainbowastro_catalog.cpp register_rainbowastro_factory() not passing its roots to
 // create_rainbowastro_telescope_auto(), or rainbowastro_telescope_driver.cpp create_rainbowastro_telescope_auto() not
@@ -2348,6 +2387,29 @@ TEST_CASE("Builtin catalog - the Rainbow Astro auto factory scans the roots it w
     CHECK(refused == "Rainbow Astro mount index 1 out of range (detected 1)");
     CHECK_FALSE(driver->get_connected());
     CHECK(mount.count(":AV#") >= 1);
+}
+// Falsified by: rainbowastro_catalog.cpp configured_options() not copying siteElevation into TelescopeOptions (the
+// driver then reads it as unset).
+TEST_CASE("Builtin catalog - a Rainbow Astro entry's site elevation reaches the telescope",
+          "[catalog][rainbowastro][unit][fake]") {
+    alpacacore::test::HostClockTrustGuard trust{false};
+    alpacacore::test::FakeTaskClock clock;
+    alpacacore::test::FakeRainbowAstroMount mount(clock, {});  // TCP transport by default
+    REQUIRE(mount.ok());
+    const DeviceCatalog catalog = builtin_catalog();
+    DeviceConfig config;
+    config.set("connectionType", std::string{"network"});
+    config.set("host", std::string{"127.0.0.1"});
+    config.set("tcpPort", static_cast<std::int64_t>(mount.port()));
+    config.set("siteElevation", 1234.5);
+    const auto normalized = catalog.normalize(kRainbowAstroKey, config, Source::Api);
+    REQUIRE_FALSE(normalized.rejection.has_value());
+    auto driver = catalog.create(kRainbowAstroKey, normalized.config, 0);
+    auto& telescope = dynamic_cast<TelescopeDriver&>(*driver);
+    telescope.set_connected(true);
+    REQUIRE(telescope.get_connected());
+    CHECK(telescope.get_site_elevation() == 1234.5);
+    telescope.set_connected(false);
 }
 #endif
 

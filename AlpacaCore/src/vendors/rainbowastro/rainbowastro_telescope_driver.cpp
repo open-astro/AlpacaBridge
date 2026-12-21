@@ -76,6 +76,17 @@ constexpr const char* kDisconnectingText = ": the Rainbow Astro mount is disconn
 constexpr const char* kSeedNotPublishedText =
     "Failed to connect to Rainbow Astro mount: the first status frame was not published";
 
+constexpr double kMinSiteElevationMeters = -300.0;
+constexpr double kMaxSiteElevationMeters = 10000.0;
+
+// The configured elevation (TelescopeOptions::site_elevation_m) in the setter's range, else NaN (unset). The catalog
+// field's range already refuses or drops a bad value; this guards a direct caller.
+double configured_site_elevation(const std::optional<double>& metres) {
+    return metres && std::isfinite(*metres) && *metres >= kMinSiteElevationMeters && *metres <= kMaxSiteElevationMeters
+               ? *metres
+               : std::numeric_limits<double>::quiet_NaN();
+}
+
 // ── Constants (DESIGN C.1) ──────────────────────────────────────────────────────────────────────────────────────
 
 // The status poll (decision 0010). Start to start on the task clock; a missed tick is skipped, never bunched.
@@ -378,7 +389,8 @@ public:
           resolver_(std::move(resolver)),
           wire_(std::make_unique<RainbowAstroProtocolWrapper>()),
           park_altitude_degrees_(options.park_altitude_degrees),
-          park_azimuth_degrees_(options.park_azimuth_degrees) {
+          park_azimuth_degrees_(options.park_azimuth_degrees),
+          site_elevation_m_(configured_site_elevation(options.site_elevation_m)) {
         wire_->set_task_clock(clock_);
         endpoint_text_ = configured_endpoint_text();
     }
@@ -620,10 +632,15 @@ public:
             return util::format_findhome_sensor_search(false, util::kFindHomeNotSupported, row.name);
         }
         if (util::is_motion_safety_action(action_name)) {
-            check_connected_lock_free();
-            // No Command* pass-through (raw motion filtered: true); SideOfPier from the mechanical :CY# axis angles;
-            // the driver enforces no altitude or meridian limit of its own (the mount's own limits apply).
-            return util::format_motion_safety(true, util::PierSideSource::Mechanical, false);
+            StateLock lock(lock_gate_, StateLock::Mode::State);
+            check_connected();
+            // No Command* pass-through (raw motion filtered: true). SideOfPier is mechanical while past_pole_locked()
+            // answers from the :CY# axis angle less :CG3#, else ha_model (its hour-angle prediction, or unknown):
+            // read from the held frame, no I/O. The driver enforces no altitude or meridian limit of its own (the
+            // mount's own limits apply).
+            return util::format_motion_safety(
+                true, pier_side_mechanical_locked() ? util::PierSideSource::Mechanical : util::PierSideSource::HaModel,
+                false);
         }
         throw AlpacaException("Action not supported: " + std::string(action_name), AlpacaError::ActionNotImplemented);
     }
@@ -926,6 +943,8 @@ private:
         utc_offset_.clear();
         mount_utc_offset_east_.reset();
         client_utc_warned_ = false;
+        pier_side_fallback_warned_ = false;
+        pier_side_latch_.reset();
         site_.reset();
         dec_axis_offset_.reset();
         axis_rate_range_.reset();
@@ -1157,6 +1176,14 @@ private:
         const auto reply = wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_site(); });
         if (reply.ok()) {
             site_ = reply.value;
+            if (site_->latitude_degrees < 0.0) {
+                // Once per connect, from the site the mount reports. A client reaches it only by writing a southern
+                // SiteLatitude (:St, logged at INFO there) and then reconnecting, once per Connect.
+                ALPACA_LOG_WARN(kLogTag,
+                                "The mount reports a southern site; the North/South sense of PulseGuide and MoveAxis "
+                                "on axis 1 is verified in the northern hemisphere only (RST-protocol.md section 9 "
+                                "item 11): check that a North pulse raises Declination before guiding");
+            }
             return;
         }
         if (is_loss(reply.status) || reply.status == ExchangeStatus::Cancelled) {
@@ -1166,7 +1193,8 @@ private:
                                      "); SiderealTime and the Alt/Az slews refuse until a client sets it");
     }
 
-    // Step d (:CG3#): the Dec-axis offset SideOfPier subtracts from the :CY# Dec-axis angle.
+    // Step d (:CG3#): the Dec-axis offset SideOfPier subtracts from the :CY# Dec-axis angle. A miss is re-read in the
+    // poll's slow tier (sample_locked(), with the optional-read back-off) until it answers.
     void read_dec_axis_offset_locked() {
         const auto reply =
             wire().call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_dec_axis_offset(); });
@@ -1178,7 +1206,10 @@ private:
             throw_reply_failure_locked(reply, "Connect: :CG3#");
         }
         ALPACA_LOG_WARN(kLogTag, "The mount did not report its Dec-axis offset (:CG3# " + reply_reason(reply) +
-                                     "); SideOfPier reads unknown");
+                                     "); it is asked again in the slow poll tier (every fifth poll, every 60th after "
+                                     "three misses); until then SideOfPier and the North/South sense of PulseGuide "
+                                     "and MoveAxis on axis 1 are predicted from the hour angle when the site and "
+                                     "mount clock are known");
     }
 
     // Step d (clock): the mount clock seeds UTCDate; the host clock goes into the mount only when it is trusted
@@ -1319,6 +1350,7 @@ private:
         kReadAltitude,
         kReadAzimuth,
         kReadAxisAngles,
+        kReadDecAxisOffset,
         kReadRateCode,
         kReadHomeResult,
         kReadHealth,
@@ -1329,7 +1361,7 @@ private:
     };
 
     static constexpr std::array<const char*, kOptionalReadCount> kOptionalReadNames{
-        ":GA#", ":GZ#", ":CY#", ":Ct?#", ":GH#", ":GY#", ":CP#", ":Cv#", ":CT#"};
+        ":GA#", ":GZ#", ":CY#", ":CG3#", ":Ct?#", ":GH#", ":GY#", ":CP#", ":Cv#", ":CT#"};
 
     // Call with no driver lock held (decision 0006 rule 4), at the end of a connect, after the seed. False when the
     // poll did not start: the connect fails rather than serve its first frame for the whole session (#1895).
@@ -1400,6 +1432,7 @@ private:
         apply_events_locked(wire_->take_events());
         if (polled_.publish(token, frame)) {
             note_frame_published_locked(frame);
+            (void)past_pole_of_locked(frame);  // latches the hour-angle prediction when the fallback first applies
         }
     }
 
@@ -1455,6 +1488,23 @@ private:
             }
         }
         if (tick % kSlowEvery == 0) {
+            // The :CG3# offset the connect (or a Sync) could not read, asked before :CY# so one tick restores the
+            // mechanical pier side. Not in the seed: the connect asked it a moment ago. Under mutex_ (between()
+            // retook it), so the getters see the offset at once; it is not part of the frame, which a client write
+            // may drop. Checked again after the yield: a Sync may have read it meanwhile.
+            if (diagnostics && !dec_axis_offset_) {
+                if (!between()) return std::nullopt;
+                if (!dec_axis_offset_) {
+                    if (const auto offset = optional_read(kReadDecAxisOffset, tick, [&] {
+                            return w.call([](RainbowAstroProtocolWrapper& p) { return p.read_dec_axis_offset(); });
+                        })) {
+                        dec_axis_offset_ = *offset;
+                        ALPACA_LOG_INFO(kLogTag,
+                                        "The mount reported its Dec-axis offset (:CG3#); SideOfPier and the Dec guide "
+                                        "direction come from the Dec-axis angle (:CY#) again");
+                    }
+                }
+            }
             if (!between()) return std::nullopt;
             if (const auto angles = optional_read(kReadAxisAngles, tick, [&] {
                     return w.call([](RainbowAstroProtocolWrapper& p) { return p.read_axis_angles(); });
@@ -1922,17 +1972,16 @@ public:
         return GuideRate{rate, rate};
     }
 
-    // From the mechanical :CY# Dec-axis angle less the :CG3# offset: more than 90 degrees is pierWest, else pierEast
-    // (DESIGN C.4). pierUnknown (-1) until both have answered. TODO(rainbowastro-hw): confirm the sign and the 90
-    // degree split on both pier sides of a bare RST-135 (seen on the RST-135 only, RST-protocol.md section 5).
+    // past_pole_locked(): the mechanical :CY# Dec-axis angle less the :CG3# offset (more than 90 degrees is pierWest,
+    // else pierEast), the hour-angle prediction while the mount has not answered either, pierUnknown (-1) when that
+    // cannot be computed either. The same branch decides which way :Ms#/:Mn# move Declination (dec_wire_direction()).
+    // TODO(rainbowastro-hw): confirm the labels with ConformU's extended SideOfPier read tests (the RST-135 run of
+    // 2026-12-21 left them off; RST-protocol.md section 5, section 9 #11).
     int get_side_of_pier() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
-        const PolledFrame frame = served_frame_locked();
-        if (!frame.axis_angles || !dec_axis_offset_) {
-            return -1;
-        }
-        return frame.axis_angles->dec_axis_degrees - *dec_axis_offset_ > 90.0 ? 1 : 0;
+        const auto past_pole = past_pole_locked();
+        return !past_pole ? -1 : (*past_pole ? 1 : 0);
     }
 
     void set_side_of_pier(int side) override {
@@ -1941,15 +1990,17 @@ public:
         throw AlpacaException("SideOfPier cannot be set on this mount", AlpacaError::PropertyNotImplemented);
     }
 
-    // The mount chooses the side of a GOTO itself and reports no prediction (DESIGN C.4).
+    // The hour-angle rule every German mount here uses: a target east of the meridian lands pierWest (through the
+    // pole), one on or west of it pierEast, from the LST SiderealTime answers. The mount reports no prediction
+    // (RST-protocol.md section 6); a GOTO took opposite sides for hour angles -3/-9 and +3/+9 on an RST-135 (ConformU
+    // 2026-12-21, firmware 260319). TODO(rainbowastro-hw): the side of a GOTO past the meridian but inside the
+    // handset's meridian limit (unreadable, section 9 item 21), and an early flip from a sticky :Af1# the vendor
+    // driver left set (we never send :Af#, section 9 item 16).
     int get_destination_side_of_pier(double ra, double dec) const override {
-        util::check_destination_side_of_pier_arguments(ra, dec);
-        {
-            StateLock lock(lock_gate_, StateLock::Mode::State);
-            util::check_destination_side_of_pier_state(kCommandLimits, gate("DestinationSideOfPier"));
-        }
-        throw AlpacaException("DestinationSideOfPier is not supported by this mount",
-                              AlpacaError::MethodNotImplemented);
+        util::check_destination_side_of_pier_arguments(ra, dec);  // InvalidValue first, even disconnected
+        StateLock lock(lock_gate_, StateLock::Mode::State);
+        util::check_destination_side_of_pier_state(kCommandLimits, gate("DestinationSideOfPier"));
+        return predicted_past_pole(local_sidereal_hours_locked("DestinationSideOfPier"), ra) ? 1 : 0;
     }
 
     int get_slew_settle_time() const override {
@@ -1970,20 +2021,12 @@ public:
     double get_sidereal_time() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
-        if (!site_) {
-            throw AlpacaException("SiderealTime needs the site, which the mount did not report; set SiteLongitude",
-                                  AlpacaError::InvalidOperation);
-        }
-        const auto utc = utc_offset_.current(clock_.now());
-        if (!utc) {
-            throw AlpacaException("SiderealTime needs the mount clock, which the mount did not report; set UTCDate",
-                                  AlpacaError::InvalidOperation);
-        }
-        return util::local_sidereal_hours(*utc, site_->longitude_east_degrees);
+        return local_sidereal_hours_locked("SiderealTime");
     }
 
-    // The mount stores no elevation (RST-protocol.md section 6): in memory, unset until a client sets it (0 m is a
-    // real place, decision 0019).
+    // The mount stores no elevation (RST-protocol.md section 6): seeded from the device config's siteElevation
+    // (TelescopeOptions), else unset until a client sets it (0 m is a real place, decision 0019). Only a client write
+    // changes it afterward; a reconnect keeps it.
     double get_site_elevation() const override {
         check_connected_lock_free();
         const double elevation = site_elevation_m_.load();
@@ -1994,7 +2037,7 @@ public:
     }
 
     void set_site_elevation(double elevation) override {
-        if (!std::isfinite(elevation) || elevation < -300.0 || elevation > 10000.0) {
+        if (!std::isfinite(elevation) || elevation < kMinSiteElevationMeters || elevation > kMaxSiteElevationMeters) {
             throw AlpacaException("SiteElevation must be in range -300 to 10000 meters", AlpacaError::InvalidValue);
         }
         check_connected_lock_free();
@@ -2200,6 +2243,12 @@ public:
     void set_site_latitude(double latitude) override {
         util::validate_latitude(latitude);
         write_site_coordinate(latitude, /*latitude_coordinate=*/true);
+        if (latitude < 0.0) {
+            // INFO, not WARN: a client write (decision 0007 rule 9). The connect's WARN covers a mount-reported site.
+            ALPACA_LOG_INFO(kLogTag,
+                            "SiteLatitude is southern; the North/South sense of PulseGuide and MoveAxis on axis 1 is "
+                            "verified in the northern hemisphere only (RST-protocol.md section 9 item 11)");
+        }
     }
 
     void set_site_longitude(double longitude) override {
@@ -2527,6 +2576,10 @@ public:
         if (duration == 0) {
             return;  // after the state checks (ascom-contract)
         }
+        // The wire direction, refused while the pier side is unknown, before the CU0 restore, the earlier pulse's stop,
+        // the claim and the hold. A running pulse keeps the command it started with: tracking never changes the branch.
+        const Direction dir = axis == 0 ? (direction == 2 ? Direction::Positive : Direction::Negative)
+                                        : dec_wire_direction(direction == 0, past_pole_or_throw_locked("PulseGuide"));
         // The guide speed is the CU0 preset at its connect-time value (GuideRate reports it). A slow MoveAxis that
         // wrote CU0 and was then ended by a stop that never put it back (AbortSlew or Tracking=true before its stop
         // check verified, or an unverified stop) leaves the jog speed there: put it back first, or refuse.
@@ -2539,11 +2592,9 @@ public:
                 "log",
                 AlpacaError::DriverException);
         }
-        // North raises Dec (:Ms#), South lowers it (:Mn#); East raises RA (:Me#), West lowers it (:Mw#).
-        // TODO(rainbowastro-hw): the vendor and the protocol PDF say :Ms# is north and INDI swaps them; verify on a
-        // bare mount on both pier sides and both hemispheres (RST-protocol.md section 8 #1). Pulses of 1-14 ms are sent
-        // as asked; the manual names 15 ms as the shortest effective one.
-        const Direction dir = (direction == 0 || direction == 2) ? Direction::Positive : Direction::Negative;
+        // East raises RA (:Me#), West lowers it (:Mw#) on both sides; North and South pick :Ms#/:Mn# by the pier side
+        // (dec_wire_direction(), decided above before anything is sent). TODO(rainbowastro-hw): pulses of 1-14 ms are
+        // sent as asked; the manual names 15 ms as the shortest effective one.
         const auto index = static_cast<std::size_t>(axis);
         const Wire w = wire();
         // A pulse still running on this axis the other way ends first; one the same way is taken over (its turn-off
@@ -2631,6 +2682,127 @@ private:
     }
 
     static Axis axis_of(int axis) { return axis == 0 ? Axis::Primary : Axis::Secondary; }
+
+    // Local sidereal time from the mount's clock (utc_offset_: the connect's :GC#/:GL#/:GG# read or a client's
+    // UTCDate) and the mount's site, never the host clock; nullopt without either. Under mutex_ (a State lock).
+    std::optional<double> mount_sidereal_hours_locked() const {
+        if (!site_) return std::nullopt;
+        const auto utc = utc_offset_.current(clock_.now());
+        if (!utc) return std::nullopt;
+        return util::local_sidereal_hours(*utc, site_->longitude_east_degrees);
+    }
+
+    // As mount_sidereal_hours_locked(), throwing InvalidOperation that names what is missing (decision 0019).
+    double local_sidereal_hours_locked(const char* who) const {
+        if (!site_) {
+            throw AlpacaException(
+                std::string(who) + " needs the site, which the mount did not report; set SiteLongitude",
+                AlpacaError::InvalidOperation);
+        }
+        if (const auto lst = mount_sidereal_hours_locked()) return *lst;
+        throw AlpacaException(std::string(who) + " needs the mount clock, which the mount did not report; set UTCDate",
+                              AlpacaError::InvalidOperation);
+    }
+
+    // The Dec axis's branch from the mount: the mechanical :CY# Dec-axis angle less the :CG3# offset is past 90 degrees
+    // (pierWest) or not (pierEast); nullopt while either is unread. It changes only when the Dec axis passes the pole
+    // (a GOTO, a flip, a Dec jog); tracking never changes it.
+    static std::optional<bool> dec_axis_past_pole(const PolledFrame& frame, const std::optional<double>& offset) {
+        if (!frame.axis_angles || !offset) return std::nullopt;
+        return frame.axis_angles->dec_axis_degrees - *offset > 90.0;
+    }
+
+    // The one source of truth for the pier side, under mutex_ (a State lock): SideOfPier and the Dec wire direction
+    // both read it, so they always agree. True past the pole (pierWest), false short of it (pierEast).
+    //  1. The mount's axis reading (dec_axis_past_pole()). It always wins, and it ends the latch below.
+    //  2. While the mount has not answered :CY# or :CG3# (an MC model may never answer them, RST-protocol.md section 9
+    //     item 16; a :CY# re-read after a move failed): the hour-angle rule DestinationSideOfPier uses, on the served
+    //     RA and the mount-clock sidereal time, latched (pier_side_latch_) when the fallback first applies. A GEM keeps
+    //     its side while it tracks past the meridian (the RST tracks up to its handset limit), so a prediction made
+    //     again on every call would flip SideOfPier and the Dec guide sense at hour angle 0 with no axis move. The
+    //     latch is predicted again only where the driver knows the side may have changed: a GOTO, Park or FindHome
+    //     landing (a flip the mount chose included) and a Sync (relatch_pier_side_locked()). MoveAxis and PulseGuide
+    //     do not re-latch. A slew the driver did not command (the handset's) can leave it wrong until the next driver
+    //     landing, Sync or axis reading. One WARN per connection says the side is predicted; a reconnect logs
+    //     it again, once (decision 0007 rule 9: a client can repeat it only by reconnecting).
+    //  3. nullopt when neither is known (no site or no mount clock, decision 0019).
+    std::optional<bool> past_pole_locked() const { return past_pole_of_locked(served_frame_locked()); }
+
+    // past_pole_locked() on @p frame: the served one, or the one just published (publish_frame_locked(), so the latch
+    // is taken when the fallback first applies, not at the first client read). No I/O, never throws but for logging.
+    std::optional<bool> past_pole_of_locked(const PolledFrame& frame) const {
+        if (const auto past = dec_axis_past_pole(frame, dec_axis_offset_)) {
+            pier_side_latch_.reset();
+            return past;
+        }
+        if (!pier_side_latch_) {
+            latch_pier_side_locked(frame.ra_hours);
+        }
+        return pier_side_latch_;
+    }
+
+    // Under mutex_: the hour-angle prediction for @p ra_hours into pier_side_latch_, or no latch without the site or
+    // the mount clock.
+    void latch_pier_side_locked(double ra_hours) const {
+        const auto lst = mount_sidereal_hours_locked();
+        if (!lst) {
+            pier_side_latch_.reset();
+            return;
+        }
+        if (!pier_side_fallback_warned_) {
+            pier_side_fallback_warned_ = true;
+            ALPACA_LOG_WARN(kLogTag,
+                            "The mount's Dec-axis angle is unavailable (:CY#/:CG3#); SideOfPier and the North/South "
+                            "sense of PulseGuide and MoveAxis on axis 1 are predicted from the hour angle at the last "
+                            "GOTO, Park, FindHome or Sync (or the connect), which is wrong after a handset slew");
+        }
+        pier_side_latch_ = predicted_past_pole(*lst, ra_hours);
+    }
+
+    // Under mutex_, after a driver-commanded GOTO, Park or FindHome landing or a Sync wrote the held frame: the latch
+    // is predicted again from the RA held now (the landing or Sync read-back RA; Park and an Alt/Az GOTO keep the RA
+    // the poll last read during the slew). An axis reading in that frame wins and leaves no latch.
+    void relatch_pier_side_locked() {
+        const auto held = polled_.read();
+        if (!held) return;
+        pier_side_latch_.reset();
+        (void)past_pole_of_locked(held->value);
+    }
+
+    // Under mutex_: whether past_pole_locked() answers from the mount's axis reading (Action("motionsafety")
+    // pier_side_source "mechanical"), from the held frame (no I/O, no throw).
+    bool pier_side_mechanical_locked() const {
+        const auto held = polled_.read();
+        return held && dec_axis_past_pole(held->value, dec_axis_offset_).has_value();
+    }
+
+    // The hour-angle rule (DestinationSideOfPier, and past_pole_locked() without the axis reading): a target east of
+    // the meridian lands past the pole (pierWest), one on or west of it short of the pole (pierEast).
+    static bool predicted_past_pole(double lst_hours, double ra_hours) {
+        return util::pier_side_for_hour_angle(util::shortest_ra_delta_hours(lst_hours, ra_hours)) == 1;
+    }
+
+    // The wire direction that moves Declination north (sky_north) or south. RST-135 ConformU 2026-12-21, firmware
+    // 260319, 45.9 N: :Ms# raised Dec past the pole (pierWest, hour angles -9 and -3) and lowered it short of the
+    // pole (pierEast, +9 and +3). The vendor (always :Ms#) and INDI (always :Mn#) are each right on one side.
+    // TODO(rainbowastro-hw): PulseGuide North/South and MoveAxis axis 1 are unverified south of the equator
+    // (RST-protocol.md section 9 item 11). The same rule is applied there, and the connect logs a WARN for a southern
+    // site: if the firmware does not mirror the Dec axis there, both are reversed (a guider calibration absorbs that,
+    // a client's North button and ConformU's MoveAxis checks do not).
+    static constexpr Direction dec_wire_direction(bool sky_north, bool past_pole) {
+        return sky_north == past_pole ? Direction::Positive : Direction::Negative;
+    }
+
+    // Under the state lock (as served_frame_locked()). Throws when the side is unknown even from the hour angle: a
+    // guess is wrong on one side, and guiding the wrong way raises no error anywhere.
+    bool past_pole_or_throw_locked(const char* who) const {
+        if (const auto past = past_pole_locked()) return *past;
+        throw AlpacaException(std::string(who) +
+                                  " cannot move Declination: the mount has not reported its Dec-axis angle (:CY#) and "
+                                  "offset (:CG3#), and without the site or the mount clock the driver cannot predict "
+                                  "the pier side either, so it cannot tell which way north is",
+                              AlpacaError::DriverException);
+    }
 
     static bool same_rate(double a, double b) { return std::abs(a - b) < 1e-6; }
 
@@ -3507,14 +3679,19 @@ private:
                     frame.dec_degrees = landed->position.dec_degrees;
                 }
             }
+            // A failed read leaves the branch unknown rather than the pre-move one: the motion may have crossed the
+            // pole, and a stale branch would turn the Dec guide and jog sense (the next poll's :CY# re-reads it).
             if (angles.ok()) {
                 frame.axis_angles = angles.value;
+            } else {
+                frame.axis_angles.reset();
             }
             frame.mount_slewing = false;
             if (tracking_now) {
                 frame.tracking = *tracking_now;
             }
         });
+        relatch_pier_side_locked();  // the landing may be on the other side (a flip the mount chose included)
         drop_goto_watch_locked();
         slew_hold_.clear();
         switch (plan.family) {
@@ -3665,6 +3842,8 @@ private:
                 }
                 if (angles.ok()) {
                     frame.axis_angles = angles.value;
+                } else {
+                    frame.axis_angles.reset();  // as the landing: never a pre-move branch after a move
                 }
                 frame.mount_slewing = false;
                 if (tracking_now) {
@@ -3763,6 +3942,13 @@ private:
         } else if (const auto preset = matching_preset_locked(rate_plan.slot, rate_plan.encoded_times_sidereal)) {
             slot = *preset;
         }
+        // Sky-referenced, as Sky-Watcher (#297) and iOptron (#2424): a positive axis-0 rate raises RA (:Me#), a
+        // positive axis-1 rate raises Dec on both pier sides (dec_wire_direction()). Refused while the side is
+        // unknown, before anything is sent. The served :CY# is re-read at every GOTO, Park and FindHome landing, after
+        // a verified stop check and every fifth poll tick; the end of a jog, or a handset or external slew, can leave
+        // it up to one slow tick old.
+        const Direction dir = axis == 0 ? (rate > 0.0 ? Direction::Positive : Direction::Negative)
+                                        : dec_wire_direction(rate > 0.0, past_pole_or_throw_locked("MoveAxis"));
         const auto current = slot_value_locked(slot);
         const bool write = !current || !same_rate(*current, rate_plan.encoded_times_sidereal);
         {
@@ -3829,9 +4015,6 @@ private:
                 throw_reply_failure_locked(selected, "MoveAxis (rate select)");
             }
             rates_.selected = static_cast<RateSlot>(slot);
-            // Positive axis-0 rates raise RA (:Me#), positive axis-1 rates raise Dec (:Ms#). TODO(rainbowastro-hw):
-            // the Dec sense on both pier sides and both hemispheres (RST-protocol.md section 8 #1, AC MoveAxis sign).
-            const Direction dir = rate > 0.0 ? Direction::Positive : Direction::Negative;
             const SendResult moved = w.call(
                 [axis, dir](RainbowAstroProtocolWrapper& protocol) { return protocol.move(axis_of(axis), dir); });
             if (!moved.ok()) {
@@ -4262,13 +4445,17 @@ private:
                 std::string(who) + " was not confirmed: the mount now reads " + format_position(ra_read, dec_read),
                 AlpacaError::DriverException);
         }
-        // A sync can move the Dec-axis zero the mount reports (:CG3#); a failed read keeps the last value.
+        // A sync can move the Dec-axis zero the mount reports (:CG3#). A failed read drops the pre-sync value rather
+        // than keep a zero the sync may have moved: the poll's slow tier asks again (sample_locked()), and the
+        // hour-angle prediction re-latched below covers the gap.
         const auto offset =
             w.call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_dec_axis_offset(); });
         if (offset.ok()) {
             dec_axis_offset_ = offset.value;
         } else if (is_loss(offset.status)) {
             throw_reply_failure_locked(offset, std::string(who) + " (:CG3#)");
+        } else {
+            dec_axis_offset_.reset();
         }
         const auto angles = w.call([](RainbowAstroProtocolWrapper& protocol) { return protocol.read_axis_angles(); });
         if (is_loss(angles.status)) {
@@ -4281,6 +4468,7 @@ private:
                 held.axis_angles = angles.value;
             }
         });
+        relatch_pier_side_locked();
         ALPACA_LOG_INFO(kLogTag, std::string(who) + " to " + format_position(ra, dec));
     }
 
@@ -4441,6 +4629,8 @@ public:
 
     bool clock_resync_running_for_testing() const { return resync_slot_.running(); }
 
+    int client_io_waiting_for_testing() const { return client_io_waiting_.load(); }
+
     std::optional<RatePresetForTesting> rate_preset_for_testing(RateSlot slot) const {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         const auto s = static_cast<std::size_t>(slot);
@@ -4504,6 +4694,10 @@ private:
     util::UtcOffset utc_offset_;
     std::optional<int> mount_utc_offset_east_;
     bool client_utc_warned_ = false;
+    mutable bool pier_side_fallback_warned_ = false;  // past_pole_locked()'s WARN, once per connection
+    // past_pole_locked()'s hour-angle prediction, latched (true: pierWest): set when the fallback first applies,
+    // re-predicted at a driver landing or a Sync (relatch_pier_side_locked()), dropped by an axis reading.
+    mutable std::optional<bool> pier_side_latch_;
     std::atomic<std::uint64_t> utc_write_generation_{0};
     std::optional<std::pair<double, double>> axis_rate_range_;
     RateRegister rates_;
@@ -4535,7 +4729,7 @@ private:
     // Lock-free client values.
     std::atomic<double> aperture_diameter_m_{0.0};
     std::atomic<double> focal_length_m_{0.0};
-    std::atomic<double> site_elevation_m_{std::numeric_limits<double>::quiet_NaN()};
+    std::atomic<double> site_elevation_m_;  // NaN until configured or a client sets it
     std::atomic<int> slew_settle_time_seconds_{0};
 
     // The poll's control flags.
@@ -4688,6 +4882,11 @@ void set_clock_resync_before_lock_hook_for_testing(TelescopeDriver& driver, std:
 bool clock_resync_running_for_testing(const TelescopeDriver& driver) {
     const auto* d = as_driver(driver);
     return d != nullptr && d->clock_resync_running_for_testing();
+}
+
+int client_io_waiting_for_testing(const TelescopeDriver& driver) {
+    const auto* d = as_driver(driver);
+    return d != nullptr ? d->client_io_waiting_for_testing() : 0;
 }
 
 std::optional<RatePresetForTesting> rate_preset_for_testing(const TelescopeDriver& driver, RateSlot slot) {

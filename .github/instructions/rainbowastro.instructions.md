@@ -16,10 +16,26 @@ seen on a real mount (RST-135, firmware 220406). Its section 9 is the list of op
 marks each place that depends on one with `TODO(rainbowastro-hw):`. Read the protocol summary before a driver or
 fake change relies on a reply format.
 
-**Evidence status: fake evidence only.** No Rainbow mount has run this driver. There is no ConformU report and no
-`SUPPORTED-DRIVERS.md` or README row until a bare-mount run commits one. ConformU telescope runs are bare mount only
-(`AGENTS.md`, SAFETY). Before a ConformU run set the handset's tracking rate to sidereal: a mount left on the user
-rate (`CT3`) makes `TrackingRate` refuse (see below), and ConformU reads it first.
+**Evidence status: one committed hardware report.** A bare RST-135E (firmware 260319, USB to the server, ConformU
+4.5.3 from a macOS client over the network) passed ConformU on 2026-12-21 with 0 errors, 0 issues, 0 configuration
+alerts and every member inside its target time:
+[`AlpacaCore/conformu/RainbowAstro/RST-135E/Linux-arm64.txt`](../../AlpacaCore/conformu/RainbowAstro/RST-135E/Linux-arm64.txt).
+Two earlier runs that day settled the pier-side Dec sense and the DestinationSideOfPier rule. WiFi, the other RST
+models and the MC models are unvalidated: everything not in that report is fake evidence only. A report run needs:
+
+- **Pulse guide movement tolerance 2** (ConformU Settings, Telescope tab; default 1). `:GR#` resolves 0.1 s of RA,
+  and ConformU's RA tolerance at 1 arcsec is 0.067 s, so a one-step flicker fails a check whose motion was right
+  (protocol section 5). At 2 arcsec the RA tolerance is 0.134 s, more than one step; Dec is held to 2 arcsec. Every
+  value in the report is still the mount's reading, and each pulse-guide line prints the tolerance. This is not a
+  tolerance loosened for noise: it applies to this readout step only.
+- **Every extended telescope test on**, the SideOfPier write test included: any omitted group is a configuration
+  alert, which keeps ConformU from printing its pass line. With `CanSetPierSide` false the write test is one
+  refused write, and nothing moves.
+- **A start above the horizon.** The home and default park position is Alt 0, Az 270 (counterweight down, saddle
+  turned 90 degrees: the equator, six hours west), where the mount can read `-00*00'01.0` and ConformU's Altitude
+  check fails on any negative value. Home, then move the mount 20 to 30 degrees up before the run.
+- The handset's tracking rate on sidereal: a mount left on the user rate (`CT3`) makes `TrackingRate` refuse (see
+  below), and ConformU reads it first. The server log at TRACE. A bare mount (`AGENTS.md`, SAFETY).
 
 #### Transport and identity
 
@@ -66,17 +82,40 @@ rate (`CT3`) makes `TrackingRate` refuse (see below), and ConformU reads it firs
 
 Getters read a `util::PolledState` frame ([decision 0010](../../docs/decisions/0010-snapshot-served-state.md)), polled
 every second: `:GR# :GD# :CL# :AT#` each tick (a missing `GR`/`GD` fails the poll), `:GA# :GZ#` every second tick,
-`:CY# :Ct?#` (and `:GH#` on the RST series) every fifth. `:GY#`, `:CP#`, `:Cv#` and `:CT#` are diagnostics: logged
-on change, never published (DeviceState has the base member set only). What stale means per getter:
+`:CY# :Ct?#` (and `:GH#` on the RST series, and `:CG3#` while it is unknown) every fifth. `:GY#`, `:CP#`, `:Cv#` and
+`:CT#` are diagnostics: logged on change, never published (DeviceState has the base member set only). A client
+exchange waits for at most the one poll exchange on the wire: the poll yields the I/O lock between exchanges while a
+client waits (the #2165 shape). Each exchange is logged at TRACE (`CMD :GR# RESP :GR...# in N ms`,
+`CMD :CtL# (blind)`, `CMD :Sr... ack in N ms`). ConformU runs from a macOS client marked a few members at 0.10 to
+0.13 s (FAST) at random, constant ones such as `CanMoveAxis` and `Connected` included; in each the TRACE log shows the
+request answered with no exchange waiting and the next request arriving about 100 ms later, so the time is outside
+the driver (protocol section 9 item 37). The committed report run had none. What stale means per getter:
 
 - `RightAscension`, `Declination`, `Altitude`, `Azimuth`, `Tracking`: the last reading; a frame older than 3 s
   refuses with the fault text once three polls failed, and the link is lost after `util::kLinkStalenessBound`
   ([decision 0009](../../docs/decisions/0009-link-loss-and-relink-policy.md)).
 - `Slewing`: true while a slew hold, a motion body, a jog or `CL1` says so; it never ends on the hold alone, only on a
   device reading (`MM0`, `CL0` read after the dispatch, or a still position at the target).
-- `SideOfPier`: mechanical, from the Dec axis angle `:CY#` minus the `:CG3#` offset (over 90 is `pierWest`);
-  `pierUnknown` when either was never answered. Re-read at every landing. `TODO(rainbowastro-hw):` `:CY#`/`:CG3#`
-  were seen on the RST-135 only (protocol section 9 item 16).
+- `SideOfPier`: mechanical, from the Dec axis angle `:CY#` minus the `:CG3#` offset (over 90 is `pierWest`).
+  `:CY#` is re-read at every landing and verified stop check; when that re-read fails the stale angle is dropped, not
+  served, until the next slow tick reads it. A `:CG3#` the connect missed is asked again in the slow poll tier (every
+  fifth poll, every 60th after three misses) until it answers, and a Sync whose `:CG3#` re-read fails drops the
+  pre-sync offset the same way. While either is missing the side is predicted from the hour angle
+  (`past_pole_locked()`: the DestinationSideOfPier rule on the served RA, the mount clock and the site), with one WARN
+  per connection (a reconnect logs it again); `pierUnknown` only when the site or the mount clock is missing too. The
+  prediction is latched (`pier_side_latch_`, under `mutex_`, no I/O): taken when the fallback first applies (the
+  connect's first frame, or the first frame after a reading was dropped), predicted again only at a driver-commanded
+  GOTO, Park or FindHome landing (a flip the mount chose included) and at a Sync, from the RA held then (Park and an
+  Alt/Az GOTO: the RA the poll last read during the slew). The RST tracks past the meridian up to its handset limit
+  and keeps its side, so a prediction made on every read would flip SideOfPier and the Dec guide sense at hour angle
+  0 with no axis move. MoveAxis and PulseGuide do not re-latch. A slew the driver did not command (the handset's) can
+  leave the latch wrong until the next driver landing, Sync or axis reading. A `:CY#`/`:CG3#` reading always wins and
+  ends the latch; `clear_session_state_locked()` clears it (disconnect, connect, abandoned connect). The same helper
+  decides the Dec wire direction (Motion, below), so the two agree. `Action("motionsafety")` reports
+  `pier_side_source` `mechanical` only while the reading is held, `ha_model` while the side is predicted or unknown
+  (`pier_side_mechanical_locked()`, from the held frame).
+  `TODO(rainbowastro-hw):` `:CY#`/`:CG3#` were seen on the RST-135 only (protocol section 9 item 16), and which ASCOM
+  label goes with which branch awaits ConformU's extended SideOfPier read tests (item 11).
 - `TrackingRate`: `CT0` sidereal, `CT2` lunar, `CT1` solar (not the DriveRates order). `CT3`, the handset's user
   rate, has no DriveRates value: the getter refuses `InvalidOperation` saying so, and the driver never selects
   `:CtU#`. No rate offsets (`CanSetRightAscensionRate`/`CanSetDeclinationRate` false).
@@ -103,9 +142,22 @@ on change, never published (DeviceState has the base member set only). What stal
   axis or a reconnect. A pulse first puts back a `CU0` a MoveAxis left written (an AbortSlew whose stop check did
   not verify), and refuses if it cannot. `TODO(rainbowastro-hw):` the 15 ms minimum pulse from the user manual
   (1-14 ms are sent).
-- North/South: `:Ms#` moves Dec+ (north) and `:Mn#` Dec- (south), per the vendor driver and protocol PDF (INDI swaps
-  them). `TODO(rainbowastro-hw):` check the physical sense on a bare mount on both pier sides (protocol section 9
-  item 11).
+- North/South: `:Ms#`/`:Mn#` are mechanical Dec-axis directions. North is `:Ms#` on the `pierWest` branch and `:Mn#`
+  on `pierEast` (`dec_wire_direction()`), for PulseGuide and for MoveAxis axis 1; RA (`:Me#` east/RA+, `:Mw#`) does
+  not depend on the side. Hardware: RST-135 ConformU 2026-12-21, firmware 260319, 46 N, `:Ms#` raised Dec at hour
+  angles -9 and -3 (`pierWest`) and lowered it at +9 and +3 (`pierEast`), and `:Mn#` did the reverse (that run's driver
+  sent `:Ms#` for every North pulse); the vendor (always `:Ms#`) and INDI (always `:Mn#`) are each right on one side.
+  MoveAxis is sky-referenced (a positive axis-1 rate raises Dec on both sides), as for Sky-Watcher and iOptron
+  ([ascom-contract](ascom-contract.instructions.md#rainbow-astro-moveaxis-signs-pr-3622)). Without `:CY#`/`:CG3#` the
+  branch is the hour-angle prediction (SideOfPier, above). Only while the side is unknown even from the hour angle (no
+  site or no mount clock as well), a Dec pulse or an axis-1 MoveAxis is refused `DriverException` naming
+  `:CY#`/`:CG3#` before anything is sent; RA motion still runs. Under the hour-angle prediction the branch is the
+  latched one (SideOfPier, above), so a guide session keeps its Dec sense while the mount tracks across the
+  meridian. The fake moves Dec by the same rule (`FakeRainbowAstroMount::set_pier_side_override()` pins a branch).
+  `TODO(rainbowastro-hw):` PulseGuide North/South and MoveAxis axis 1 are unverified south of the equator (protocol
+  section 9 item 11). The northern rule is applied there; the connect logs one WARN when the mount reports a negative
+  latitude, and a client's negative SiteLatitude write logs one INFO (decision 0007 rule 9; the next connect reads
+  that site back and logs the WARN).
 - AbortSlew sends `:Q#` before any check that can fail, verifies the stop and restores tracking from `:AT#`; on an
   idle mount (no stop check) and for a MoveAxis stop of an idle axis, `:AT#` is read and `:CtA#` sent when the stop
   dropped Tracking. A kept motion failure (a GOTO, Park or FindHome error, a MoveAxis cap, an unverified stop) is
@@ -120,14 +172,26 @@ on change, never published (DeviceState has the base member set only). What stal
 - FindHome (RST series): `:Ch#`, ended by `CHO` (found) or `CH0`/`CH<` (RA or Dec search failed, kept as the error),
   bounded by `util::kMaxHomeSearchDuration`, never retried. `TODO(rainbowastro-hw):` `:AH#`/`:GH#` behaviour and
   `:Ch#` on the MC models (protocol section 9 item 12).
-- Sync (`:Ck`) has no reply: it is confirmed by reading the position back, and `:CG3#` is re-read after it.
-  `CanSetPierSide` is false; `DestinationSideOfPier` answers `MethodNotImplemented` after argument validation (the
-  mount flips by its own rule). `:Af#` (the vendor's forced-flip flag) is never sent.
+- Sync (`:Ck`) has no reply: it is confirmed by reading the position back, and `:CG3#` is re-read after it (a
+  failed re-read drops the offset, see SideOfPier); a Sync re-latches the predicted pier side from its read-back RA.
+  `CanSetPierSide` is false. `DestinationSideOfPier` validates its arguments, then predicts with the hour-angle rule
+  (`util::pier_side_for_hour_angle`): a target east of the meridian lands `pierWest`, one on or west of it `pierEast`,
+  from the local sidereal time of the mount clock (`utc_offset_`) and the mount's site. Without the site or the mount
+  clock it refuses `InvalidOperation` naming `SiteLongitude` or `UTCDate`
+  ([decision 0019](../../docs/decisions/0019-connect-without-site.md)), like `SiderealTime`; a poll fault refuses it
+  like the writers. Hardware: the RST-135 ConformU 2026-12-21, firmware 260319 GoTos to hour angles -9/-3 and +9/+3 landed on opposite sides.
+  `TODO(rainbowastro-hw):` a target past the meridian but inside the handset meridian limit, and `:Af1#` (protocol
+  section 9 item 36). `:Af#` (the vendor's forced-flip flag) is never sent.
 
 #### Site and clock
 
-There are no site fields: the driver reads the site from the mount (`:Gt#`, `:Gg#`; longitude is West-positive on
-the wire). The UTC offset is seeded from the mount's clock (`:GC#`, `:GL#`, `:GG#`; `:GG#`'s sign is inverted against
+There are no latitude or longitude fields: the driver reads the site from the mount (`:Gt#`, `:Gg#`; longitude is
+West-positive on the wire). The mount has no elevation, so `SiteElevation` is host-side: the optional `siteElevation`
+field (meters, -300 to 10000, the setter's range) seeds it at construction, and it is unset (`InvalidOperation`,
+decision 0019) when nothing gave one. A client write replaces it and, unless the device's `learnSiteFromClient` is
+false, is saved into the device config (#444), so it survives a restart: ConformU's `SiteElevation` test writes 0 m
+there. Set the real elevation in the web form (and check it before a ConformU run). A persisted value out of range is
+dropped with a warning and leaves it unset. The UTC offset is seeded from the mount's clock (`:GC#`, `:GL#`, `:GG#`; `:GG#`'s sign is inverted against
 the handset) ([decision 0014](../../docs/decisions/0014-utc-offset.md)). `:GC#` is read before and after `:GL#`, and
 `:GL#` again when the two dates differ, so a read across the mount's local midnight never pairs the old date with the
 new day's time. Host time is written (`:SG`, `:SC`, `:SL`)
@@ -138,6 +202,6 @@ the inverted `:SG` sign (protocol section 9 item 22).
 
 Fields are in `AlpacaCore/src/vendors/rainbowastro/rainbowastro_fields.h`: `connectionType` (auto, serial, network),
 `portPath`, `host`, `tcpPort`, `mountIndex` (not on the form), `model` (exact names, never a prefix match: the
-vendor driver reselects `MC700GE` as `MC700GEII`), `parkAltitude`, `parkAzimuth`, the optics and the shared motion
-limits. The raw `CommandBlind`/`CommandBool`/`CommandString` members are not forwarded in v1 (the base class
+vendor driver reselects `MC700GE` as `MC700GEII`), `siteElevation` (optional, a blank form box leaves it unset),
+`parkAltitude`, `parkAzimuth`, the optics and the shared motion limits. The raw `CommandBlind`/`CommandBool`/`CommandString` members are not forwarded in v1 (the base class
 refuses them), so there is no raw-motion switch.

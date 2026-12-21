@@ -205,7 +205,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - a connect step that fails fails the 
 
 // Falsified by: rainbowastro_telescope_driver.cpp read_presets_locked() failing the Connect on an unread CU0, or
 // read_site_locked(), read_dec_axis_offset_locked() or read_mount_clock_locked() failing it on a silent read, or the
-// getters below serving a value the mount never reported.
+// getters below serving a value the mount never reported, or get_destination_side_of_pier() answering -1 or SideOfPier
+// without a site, or checking the site before its arguments (decision 0019).
 TEST_CASE("Rainbow Astro Telescope Driver - a connect without the optional reads serves no guessed value",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
@@ -233,11 +234,16 @@ TEST_CASE("Rainbow Astro Telescope Driver - a connect without the optional reads
     CHECK(code == AlpacaError::DriverException);
     CHECK(contains(error_text([&] { d.slew_to_alt_az_async(45.0, 180.0); }, &code), "needs the site"));
     CHECK(code == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { (void)d.get_destination_side_of_pier(24.0, 0.0); }) == AlpacaError::InvalidValue);
+    CHECK(contains(error_text([&] { (void)d.get_destination_side_of_pier(1.0, 0.0); }, &code),
+                   "DestinationSideOfPier needs the site"));
+    CHECK(code == AlpacaError::InvalidOperation);
 }
 
-// Falsified by: rainbowastro_telescope_driver.cpp get_sidereal_time() computing from the host clock when the mount
-// did not report its own (the connect left utc_offset_ unset).
-TEST_CASE("Rainbow Astro Telescope Driver - SiderealTime refuses without the mount clock",
+// Falsified by: rainbowastro_telescope_driver.cpp local_sidereal_hours_locked() computing from the host clock when the
+// mount did not report its own (the connect left utc_offset_ unset), for get_sidereal_time() or
+// get_destination_side_of_pier().
+TEST_CASE("Rainbow Astro Telescope Driver - SiderealTime and DestinationSideOfPier refuse without the mount clock",
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
@@ -245,6 +251,9 @@ TEST_CASE("Rainbow Astro Telescope Driver - SiderealTime refuses without the mou
     REQUIRE(connect_paused_error(rig).empty());
     int code = 0;
     CHECK(contains(error_text([&] { (void)rig.d().get_sidereal_time(); }, &code), "needs the mount clock"));
+    CHECK(code == AlpacaError::InvalidOperation);
+    CHECK(contains(error_text([&] { (void)rig.d().get_destination_side_of_pier(1.0, 0.0); }, &code),
+                   "DestinationSideOfPier needs the mount clock"));
     CHECK(code == AlpacaError::InvalidOperation);
 }
 
@@ -280,7 +289,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - LinkFault names a lost link", "[rain
 }
 
 // Falsified by: rainbowastro_telescope_driver.cpp refuse_while_faulted_locked() letting SetPark through while the
-// poll's fault latch is set, or move_axis() returning without the fault for a MoveAxis stop.
+// poll's fault latch is set, or move_axis() returning without the fault for a MoveAxis stop, or
+// get_destination_side_of_pier() skipping check_destination_side_of_pier_state's fault check.
 TEST_CASE("Rainbow Astro Telescope Driver - a poll fault refuses the writers", "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
@@ -295,6 +305,9 @@ TEST_CASE("Rainbow Astro Telescope Driver - a poll fault refuses the writers", "
     CHECK(contains(error_text([&] { d.set_park(); }, &code), "communications compromised"));
     CHECK(code == AlpacaError::DriverException);
     CHECK(contains(error_text([&] { d.move_axis(0, 0.0); }, &code), "MoveAxis: Rainbow Astro mount communications"));
+    CHECK(code == AlpacaError::DriverException);
+    CHECK(contains(error_text([&] { (void)d.get_destination_side_of_pier(1.0, 0.0); }, &code),
+                   "communications compromised"));
     CHECK(code == AlpacaError::DriverException);
 }
 
@@ -929,19 +942,20 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide failures before the pulse
     TelescopeDriver& d = rig.d();
     rig.connect();
     SECTION("an earlier pulse the other way is stopped first") {
-        d.pulse_guide(0, 5000);  // North: :Ms#
-        REQUIRE(rig.sent(":Ms#"));
-        d.pulse_guide(1, 200);  // South: :Mn# after the Dec stop
-        // Blind: wait for it (and the stop before it) before reading the log.
+        // The fake starts on the meridian, pierEast: north is :Mn#, south :Ms#.
+        d.pulse_guide(0, 5000);  // North: :Mn#
         REQUIRE(rig.sent(":Mn#"));
+        d.pulse_guide(1, 200);  // South: :Ms# after the Dec stop
+        // Blind: wait for it (and the stop before it) before reading the log.
+        REQUIRE(rig.sent(":Ms#"));
         const auto commands = rig.mount.commands();
         const int stop = index_of(commands, ":Qs#");
         CHECK(stop >= 0);
-        CHECK(stop < index_of(commands, ":Mn#"));
+        CHECK(stop < index_of(commands, ":Ms#"));
     }
     SECTION("an earlier pulse's stop that does not go out") {
         d.pulse_guide(0, 5000);
-        REQUIRE(rig.sent(":Ms#"));
+        REQUIRE(rig.sent(":Mn#"));  // north on pierEast
         FailingSends failing(":Qs#", 1);
         CHECK(contains(error_text([&] { d.pulse_guide(1, 200); }), "the earlier pulse's stop"));
     }
@@ -1206,11 +1220,12 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide is refused on the jogging
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
     d.move_axis(1, 0.8 * kSidereal);  // the guide preset at its connect-time value, so the RA axis may pulse
-    REQUIRE(rig.sent(":Ms#"));
+    REQUIRE(rig.sent(":Mn#"));        // north on pierEast, where the fake starts
     int code = 0;
     CHECK(contains(error_text([&] { d.pulse_guide(0, 100); }, &code), "an axis MoveAxis is moving"));
     CHECK(code == AlpacaError::InvalidOperation);
-    CHECK(rig.mount.count(":Mn#") == 0);
+    CHECK(rig.mount.count(":Mn#") == 1);
+    CHECK(rig.mount.count(":Ms#") == 0);
     CHECK_NOTHROW(d.pulse_guide(2, 100));
     CHECK(rig.sent(":Me#"));
 }
@@ -1225,11 +1240,11 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide is accepted on an axis th
     d.set_move_axis_time_limit(std::chrono::seconds(5));
     rig.connect();
     d.move_axis(1, 37.0 * kSidereal);
-    REQUIRE(rig.sent(":Ms#", 1));
+    REQUIRE(rig.sent(":Mn#", 1));  // north on pierEast, where the fake starts
     REQUIRE(rig.step_until([&] { return throws([&] { return d.get_slewing(); }); }, 250ms));
     REQUIRE(rig.sent(":Qs#", 1));
     CHECK_NOTHROW(d.pulse_guide(0, 100));
-    CHECK(rig.sent(":Ms#", 2));
+    CHECK(rig.sent(":Mn#", 2));
     CHECK(rig.step_until([&] { return !d.get_is_pulse_guiding(); }, 50ms));
 }
 
@@ -1270,7 +1285,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a GOTO whose second jog stop fails f
     d.move_axis(0, 0.8 * kSidereal);  // both jogs at the guide preset, so either axis may pulse beside the other
     d.move_axis(1, 0.8 * kSidereal);
     REQUIRE(rig.sent(":Me#", 1));
-    REQUIRE(rig.sent(":Ms#", 1));
+    REQUIRE(rig.sent(":Mn#", 1));  // north on pierEast, where the fake starts
     const auto [ra, dec] = rig.meridian_target(-55.0);
     {
         FailingSends failing(":Qs#", 1);
@@ -1646,8 +1661,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - MoveAxis at another speed is refused
     Rig rig;
     TelescopeDriver& d = rig.d();
     REQUIRE(connect_paused_error(rig).empty());
-    d.pulse_guide(0, 5000);  // North: the Dec axis at the guide speed
-    REQUIRE(rig.sent(":Ms#"));
+    d.pulse_guide(0, 5000);  // North: the Dec axis at the guide speed (:Mn# on pierEast, where the fake starts)
+    REQUIRE(rig.sent(":Mn#"));
     int code = 0;
     CHECK(contains(error_text([&] { d.move_axis(0, 37.0 * kSidereal); }, &code), "a PulseGuide on the other axis"));
     CHECK(code == AlpacaError::InvalidOperation);
@@ -1673,6 +1688,7 @@ TEST_CASE(
     CHECK_FALSE(d.get_is_pulse_guiding());
     CHECK(rig.mount.count(":RG#") == selects);
     CHECK(rig.mount.count(":Ms#") == 0);
+    CHECK(rig.mount.count(":Mn#") == 0);
     CHECK(rig.mount.jog_direction(Axis::Ra) == 1);
     CHECK(rig.mount.jog_direction(Axis::Dec) == 0);
     CHECK(rig.mount.protocol_violations().empty());

@@ -76,6 +76,7 @@ void telescope_operate(alpacacore::test::StressCallGuard& guard, AlpacaDriver& d
     guard([&] { static_cast<void>(scope.get_at_home()); });
     guard([&] { static_cast<void>(scope.get_side_of_pier()); });
     guard([&] { static_cast<void>(scope.get_sidereal_time()); });
+    guard([&] { static_cast<void>(scope.get_destination_side_of_pier(ra_west_of_meridian(scope, 1.0), 30.0)); });
     guard([&] { static_cast<void>(scope.get_utc_date()); });
     guard([&] { static_cast<void>(scope.get_is_pulse_guiding()); });
     guard([&] { static_cast<void>(scope.get_guide_rate()); });

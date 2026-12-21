@@ -174,9 +174,9 @@
   },
   "rainbowastro/telescope": {
     "defaults": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "auto", "model": "RST-135"},
-    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "auto", "model": "RST-135", "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275},
-    "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "serial", "portPath": "Example", "model": "RST-135", "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275},
-    "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "network", "host": "Example", "tcpPort": 27, "model": "RST-135", "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275}
+    "filled": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "auto", "model": "RST-135", "siteElevation": 27.5, "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275},
+    "connectionType=serial": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "serial", "portPath": "Example", "model": "RST-135", "siteElevation": 27.5, "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275},
+    "connectionType=network": {"deviceType": "telescope", "deviceNumber": 2, "vendor": "rainbowastro", "connectionType": "network", "host": "Example", "tcpPort": 27, "model": "RST-135", "siteElevation": 27.5, "parkAltitude": 27.5, "parkAzimuth": 27.5, "moveAxisTimeLimitSeconds": 27.5, "maxSyncOffsetDegrees": 27.5, "apertureDiameter": 0.0275, "focalLength": 0.0275}
   },
   "remotealpaca/camera": {
     "defaults": {"deviceType": "camera", "deviceNumber": 2, "vendor": "remotealpaca", "connectionType": null, "upstreamHost": "", "upstreamPort": 32323, "upstreamDeviceNumber": 0, "pollPeriodSeconds": 2},

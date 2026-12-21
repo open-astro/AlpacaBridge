@@ -60,6 +60,10 @@ struct TelescopeOptions {
     Model model = Model::Rst135;
     double park_altitude_degrees = 0.0;
     double park_azimuth_degrees = 270.0;
+    /// The configured site elevation in metres; the mount stores none (RST-protocol.md section 6). nullopt, a
+    /// non-finite value or one outside -300..10000 m leaves SiteElevation unset: it throws InvalidOperation until a
+    /// client writes it (decision 0019). Only a client write changes it after construction; a reconnect keeps it.
+    std::optional<double> site_elevation_m;
 };
 
 // `clock` drives every wait, sleep, hold window and deadline of the driver (decision 0005) and the wrapper's
@@ -124,6 +128,9 @@ void set_motion_hook_for_testing(TelescopeDriver& driver, std::function<void(con
 void set_clock_resync_before_lock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 /// True while the current re-sync body has not returned.
 bool clock_resync_running_for_testing(const TelescopeDriver& driver);
+/// How many client commands wait for the I/O lock now (counted while ClientIo::take() waits), so a case can release a
+/// held exchange only once its client is queued behind it. 0 for any other driver.
+int client_io_waiting_for_testing(const TelescopeDriver& driver);
 
 /// The speed presets as the driver holds them: the value read at connect (or set through GuideRate) and the value it
 /// wrote over it for a MoveAxis, if any; slot 0 in x sidereal with one decimal, slots 1-3 integer x sidereal.

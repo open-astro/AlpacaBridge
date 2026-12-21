@@ -56,6 +56,9 @@ vendor::rainbowastro::TelescopeOptions configured_options(const DeviceConfig& co
     }
     options.park_altitude_degrees = config.get(kRainbowAstroParkAltitude);
     options.park_azimuth_degrees = config.get(kRainbowAstroParkAzimuth);
+    // find(), not get(): the 0.0 default is not a site (the OnStep and iOptron factories read it the same way). Into
+    // the constructor, not set_site_elevation(): the setter refuses NotConnected before Connect.
+    options.site_elevation_m = config.find(kRainbowAstroSiteElevation);
     return options;
 }
 
