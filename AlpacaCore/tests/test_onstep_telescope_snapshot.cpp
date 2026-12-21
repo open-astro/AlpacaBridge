@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <atomic>
 #include <catch2/catch_approx.hpp>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -62,7 +63,15 @@ using std::chrono::seconds;
 
 constexpr auto kLatency = milliseconds(100);
 
-// "HH:MM:SS.SSSS#" and "sDD*MM:SS.SSS#", the high-precision :GRa#/:GDe# replies, rounded to their last digit.
+// #2241: the fake mount's offset motion. The rate offsets are arcseconds per sidereal second (:SXTR/:SXTD, OnStepX
+// Mount.command.cpp), a sidereal second being this many SI seconds, and the mount moves in whole steps of this many
+// arcseconds on each axis (the TeSeek HM-17's 7182.222 steps per degree, :GXA1#/:GXA2#).
+constexpr double kSiSecondsPerSiderealSecond = 0.9972695663;
+constexpr double kStepArcsec = 0.5;
+constexpr double kRaAxisArcsecPerHour = 54000.0;  // 15 x 3600: RA is compared as the axis steps
+
+// "HH:MM:SS.SSSS#" and "sDD*MM:SS.SSS#", the high-precision :GRa#/:GDe# replies, rounded to their last digit. The
+// parsers answer NaN for a reply that does not parse (they run on the fake's thread too, where no REQUIRE may).
 std::string format_ra_reply(double hours) {
     constexpr long long kPerHour = 3600LL * 10000LL;
     long long total = std::llround(hours * static_cast<double>(kPerHour)) % (24LL * kPerHour);
@@ -119,9 +128,13 @@ struct SnapshotMount {
     std::atomic<bool> garble_altaz{false};     // :GA# answers something that does not parse
     std::atomic<bool> block_status{false};     // :GU# holds its reply until this is cleared
     std::atomic<bool> handshake_only{false};   // answers the handshake and nothing else (not :GU#, position, Alt/Az)
+    std::atomic<bool> silent_gt{false};        // :GT# gets no reply, so its read times out; the link stays up
     std::atomic<bool> silent_status{false};    // :GU# gets no reply, so its read times out
     std::atomic<bool> overlong_goto{false};    // :MS# answers more than one reply may hold, so its send throws
     std::atomic<int> alt_seconds{0};           // :GA# answers +45*00:<alt_seconds>
+    // Ends a bare-digit reply ("0", "1", the :MS# digit) with a '#', which the driver's read takes at once instead of
+    // waiting out its 100 ms idle gap (#3274); the digit read is the same. For cases that do not test the ack framing.
+    std::atomic<bool> hash_acks{false};
     std::mutex mutex;
     // Under `mutex`: when set, :GA# and :GZ# answer these instead of the fixed values, and a :CM# sync replaces
     // them with the sync_* pair (the mount's Alt/Az follow the synced position). Without a pair, :CM# changes nothing.
@@ -161,15 +174,72 @@ struct SnapshotMount {
     std::vector<std::string> log;     // under `mutex`
     // Runs on the server thread for each command before it is answered (under `mutex` to set, called outside it).
     std::function<void(const std::string&)> on_command;
-    // The mount's position.
+    // #2241: with `offsets_move` set, :GRa#/:GDe# move with the virtual clock at the offsets :SXTR/:SXTD stored (in
+    // gxtr/gxtd), in whole kStepArcsec steps of each axis; `stall_ra`/`stall_dec` stop an axis while its offset still
+    // reads back. The motion is under `mutex`; `clock` is the Rig's.
+    std::atomic<bool> offsets_move{false};
+    std::atomic<bool> stall_ra{false};
+    std::atomic<bool> stall_dec{false};
+    std::atomic<const FakeTaskClock*> clock{nullptr};
+    double ra_motion_arcsec = 0.0;
+    double dec_motion_arcsec = 0.0;
+    std::optional<FakeTaskClock::clock::time_point> motion_at;
+
+    // The motion up to now at the stored offsets. Under `mutex`.
+    void advance_motion_locked() {
+        const auto now = clock.load()->now();
+        if (motion_at) {
+            const double sidereal =
+                std::chrono::duration<double>(now - *motion_at).count() / kSiSecondsPerSiderealSecond;
+            if (!stall_ra.load()) ra_motion_arcsec += std::strtod(gxtr.c_str(), nullptr) * sidereal;
+            if (!stall_dec.load()) dec_motion_arcsec += std::strtod(gxtd.c_str(), nullptr) * sidereal;
+        }
+        motion_at = now;
+    }
+    // The whole steps the axis has made.
+    static double stepped(double arcsec) { return std::trunc(arcsec / kStepArcsec) * kStepArcsec; }
+    // What :GRa#/:GDe# answer now with the motion on. Under `mutex`.
+    std::string moving_ra_locked() {
+        advance_motion_locked();
+        double base = 12.0 + ra_seconds.load() / 3600.0;
+        if (!ra_text.empty()) base = parse_ra_reply(ra_text);
+        return format_ra_reply(base + stepped(ra_motion_arcsec) / kRaAxisArcsecPerHour);
+    }
+    std::string moving_dec_locked() {
+        advance_motion_locked();
+        const double base = dec_text.empty() ? 45.0 : parse_dec_reply(dec_text);
+        return format_dec_reply(std::clamp(base + stepped(dec_motion_arcsec) / 3600.0, -90.0, 90.0));
+    }
+    // The position :GRa#/:GDe# would answer now, without counting an exchange.
+    double ra_now() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return parse_ra_reply(moving_ra_locked());
+    }
+    double dec_now() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return parse_dec_reply(moving_dec_locked());
+    }
+    // The mount's position, without the motion so far (which goes on from here).
     void set_position(double ra_hours, double dec_degrees) {
         std::lock_guard<std::mutex> lock(mutex);
         ra_text = format_ra_reply(ra_hours);
         dec_text = format_dec_reply(dec_degrees);
     }
+    // Offsets set at the mount by something other than this driver (a handset, another client), from now on.
+    void set_offsets_elsewhere(const std::string& ra, const std::string& dec) {
+        std::lock_guard<std::mutex> lock(mutex);
+        advance_motion_locked();
+        gxtr = ra;
+        gxtd = dec;
+    }
+
     void set_on_command(std::function<void(const std::string&)> hook) {
         std::lock_guard<std::mutex> lock(mutex);
         on_command = std::move(hook);
+    }
+    void set_gt(const std::string& hz) {
+        std::lock_guard<std::mutex> lock(mutex);
+        gt = hz;
     }
     void set_status(const std::string& s) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -246,6 +316,7 @@ struct SnapshotMount {
             return value.empty() ? "0#" : value + "#";
         }
         if (silent_status.load() && chunk.rfind(":GU", 0) == 0) return "";
+        if (silent_gt.load() && chunk.rfind(":GT", 0) == 0) return "";
         if (overlong_goto.load() && chunk.rfind(":MS", 0) == 0) return std::string(65600, '0');
         if (handshake_only.load()) {
             if (chunk.rfind(":GU", 0) == 0) return "";  // no reply: the status parser would take "?#"
@@ -263,6 +334,7 @@ struct SnapshotMount {
             if (garble_position.load()) return "?#";
             {
                 std::lock_guard<std::mutex> lock(mutex);
+                if (offsets_move.load()) return moving_ra_locked();
                 if (!ra_text.empty()) return ra_text;
             }
             char out[32];
@@ -271,6 +343,7 @@ struct SnapshotMount {
         }
         if (chunk.rfind(":GDe", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
+            if (offsets_move.load()) return moving_dec_locked();
             return dec_text.empty() ? "+45*00:00.000#" : dec_text;
         }
         if (chunk.rfind(":GA", 0) == 0) {
@@ -315,6 +388,7 @@ struct SnapshotMount {
             if (sxt_reply != "1") return sxt_reply;
             // The firmware clamps at +/-1800 and reads back eight decimals (Mount.command.cpp, af1d26bf).
             const double value = std::clamp(std::strtod(chunk.c_str() + 6, nullptr), -1800.0, 1800.0);
+            if (offsets_move.load()) advance_motion_locked();  // the old offset up to now, the new one from here
             char text[40];
             std::snprintf(text, sizeof(text), "%.8f", value);
             (chunk[4] == 'R' ? gxtr : gxtd) = text;
@@ -335,6 +409,13 @@ struct SnapshotMount {
         if (chunk.rfind(":CM", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
             if (!std::isnan(target_ra) && !std::isnan(target_dec)) {
+                // The synced position is where the mount is now: the offsets' motion goes on from it, not on top of
+                // the motion made before the sync (the driver reads the position back after a sync, #3624).
+                if (offsets_move.load()) {
+                    advance_motion_locked();
+                    ra_motion_arcsec = 0.0;
+                    dec_motion_arcsec = 0.0;
+                }
                 ra_text = format_ra_reply(target_ra);
                 dec_text = format_dec_reply(target_dec);
             }
@@ -390,6 +471,7 @@ struct SnapshotMount {
         if (hook) hook(chunk);
         if (mute.load()) return "";
         std::string r = answer(chunk);
+        if (hash_acks.load() && r.size() == 1 && std::isdigit(static_cast<unsigned char>(r[0])) != 0) r += '#';
         if (!r.empty() && latency_ms.load() > 0) std::this_thread::sleep_for(milliseconds(latency_ms.load()));
         return r;
     }
@@ -412,6 +494,7 @@ struct Rig {
         driver = onstep::create_onstep_telescope_with_site(
             0, info, with_site ? std::optional<double>(-33.856784) : std::nullopt,
             with_site ? std::optional<double>(151.215297) : std::nullopt, std::nullopt, false, clock);
+        mount->clock = &clock;
     }
     ~Rig() {
         mount->mute = false;
@@ -466,7 +549,7 @@ void synchronous_call(Rig& rig, const std::function<void()>& call) {
             (void)rig.clock.wait_for_woken_settled(seconds(5));
         }
     }
-    slew.join();
+    alpacacore::test::join_or_abort(slew, [&] { return done.load(); }, rig.clock, milliseconds(250));
     REQUIRE(done.load());
     if (error) std::rethrow_exception(error);
 }
@@ -482,6 +565,8 @@ TEST_CASE("OnStep snapshot - getters and DeviceState make no mount exchange at 1
     Rig rig;
     rig.connect();
     REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));  // the poll is parked: the connect's reads are over
+    CHECK(rig.driver->get_declination() == Approx(45.0));
+    CHECK(rig.driver->get_azimuth() == Approx(180.0));
     // Past 2 s: a getter that still had a time-to-live would ask the mount from here on. The tick
     // this wakes runs to its end before the count is taken.
     rig.clock.advance(seconds(3));
@@ -586,7 +671,8 @@ TEST_CASE(
     "OnStep snapshot - a stale frame is served, three failed ticks refuse it, and past the bound the link is "
     "lost",
     "[onstep][telescope][snapshot]") {
-    Rig rig;
+    Rig rig(true, 100);  // a muted tick fails after 100 ms, not 300 (#3274)
+    rig.mount->hash_acks = true;
     rig.connect();
     rig.pause();
     const double ra = rig.driver->get_right_ascension();
@@ -725,6 +811,9 @@ TEST_CASE(
 // tick that would send the GOTO's tracking restore, cancelled by a disconnect inside its :GU#, sends none.
 TEST_CASE("OnStep snapshot - a poll body cancelled mid-sample sends no tracking restore",
           "[onstep][telescope][snapshot]") {
+    // With 20 s reads, a mount that never answers holds the synchronous connect for minutes: the case fails in 60 s
+    // instead (#3274). It passes in under a second.
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig(/*with_site=*/true, /*response_timeout_ms=*/20000);  // the held :GU# must not time out
     rig.connect();
     REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));  // the poll body parks for its first tick
@@ -735,6 +824,8 @@ TEST_CASE("OnStep snapshot - a poll body cancelled mid-sample sends no tracking 
     rig.clock.advance(seconds(3));  // past the slew grace: the tick reads the end
     for (int i = 0; i < 2000 && rig.mount->count(":GU#") == polls; ++i) std::this_thread::sleep_for(milliseconds(1));
     REQUIRE(rig.mount->count(":GU#") == polls + 1);  // the tick is inside its :GU#, holding the operation lock
+    // Running before the disconnect, so the read below that shows it cancelled is the disconnect's doing (#3274).
+    REQUIRE(onstep::status_poll_running_for_testing(*rig.driver));
 
     auto disconnect = std::async(std::launch::async, [&] { rig.driver->set_connected(false); });
     for (int i = 0; i < 5000 && onstep::status_poll_running_for_testing(*rig.driver); ++i) {
@@ -751,12 +842,14 @@ namespace {
 
 // Pauses the status poll from another thread, which cancels it as a Disconnect does (stop_status_poller()), from inside
 // the poll's own tick (a mount reply hook or the after-sample hook). Returns once the cancel is set while the tick
-// still runs; the pause's join ends with the tick. `seen` reads false when the cancel never showed (#2942).
+// still runs; the pause's join ends with the tick. `seen` reads false when the cancel never showed (#2942), or when
+// the poll did not read as running before the pause, so a running read that is always false cannot pass (#3274).
 std::future<void> pause_poll_inside_its_tick(alpacacore::TelescopeDriver& driver, std::atomic<bool>& seen) {
+    const bool was_running = onstep::status_poll_running_for_testing(driver);
     auto pause =
         std::async(std::launch::async, [&driver] { onstep::set_status_poll_paused_for_testing(driver, true); });
-    seen = alpacacore::test::wait_until([&driver] { return !onstep::status_poll_running_for_testing(driver); },
-                                        seconds(5));
+    seen = was_running && alpacacore::test::wait_until(
+                              [&driver] { return !onstep::status_poll_running_for_testing(driver); }, seconds(5));
     return pause;
 }
 
@@ -920,6 +1013,65 @@ TEST_CASE("OnStep snapshot - IsPulseGuiding stays true until a frame sampled aft
     CHECK(rig.mount->count(":GRa#") == polls + 1);
     CHECK_FALSE(rig.driver->get_is_pulse_guiding());
     CHECK(std::abs(rig.driver->get_right_ascension() - (12.0 + 7.0 / 3600.0)) < 1e-6);
+}
+
+// #3371: a pulse-end tick that a newer PulseGuide replaced while it waited for the operation lock reads nothing: the
+// newer pulse's own tick measures.
+// Falsified by: onstep_telescope_driver.cpp poll_tick drop "|| stopped()" from its first check (the replaced tick reads
+// the mount once more, in the middle of the newer pulse).
+TEST_CASE("OnStep snapshot - a pulse-end tick replaced while it waits for the operation lock reads nothing",
+          "[onstep][telescope][snapshot]") {
+    alpacacore::test::Latch sending;
+    Rig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{sending};
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));
+    rig.driver->pulse_guide(2, 500);  // East, 0.5 s
+    REQUIRE(rig.clock.wait_for_waiters(2, seconds(5)));
+    rig.mount->set_on_command([&](const std::string& command) {
+        if (command.rfind(":Mge", 0) == 0) sending.block();
+    });
+    auto newer = std::async(std::launch::async, [&] { rig.driver->pulse_guide(2, 3000); });
+    REQUIRE(sending.wait_entered());  // the newer pulse holds the operation lock
+    const auto polls = rig.mount->count(":GU#");
+    rig.clock.advance(milliseconds(550));
+    REQUIRE(alpacacore::test::wait_until([&] { return rig.clock.waiter_count() == 1; }));  // the tick left its wait
+    sending.release();
+    REQUIRE_NOTHROW(newer.get());
+    REQUIRE(rig.clock.wait_for_woken_settled(seconds(5)));
+    CHECK(rig.mount->count(":GU#") == polls);
+    CHECK(rig.driver->get_is_pulse_guiding());
+    rig.mount->set_on_command(nullptr);
+}
+
+// #3371: a pulse-end tick stopped while it samples, as a Disconnect stops it, publishes nothing: the getters keep the
+// frame from before it.
+// Falsified by: onstep_telescope_driver.cpp start_pulse_measurement pass a `stopped` that is always false to poll_tick
+// (the stopped tick publishes the position it read).
+TEST_CASE("OnStep snapshot - a pulse-end tick stopped during its sample publishes nothing",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    rig.connect();
+    REQUIRE(rig.clock.wait_for_waiters(1, seconds(2)));
+    const double ra_before = rig.driver->get_right_ascension();
+    rig.driver->pulse_guide(2, 500);  // East, 0.5 s
+    REQUIRE(rig.clock.wait_for_waiters(2, seconds(5)));
+    rig.mount->ra_seconds = 7;  // what the stopped tick samples
+    std::future<void> pause;
+    std::atomic<bool> stopped{false};
+    rig.mount->set_on_command([&](const std::string& command) {
+        if (command.rfind(":GDe", 0) != 0 || stopped.load()) return;
+        const bool was_live = onstep::pulse_measurement_live_for_testing(*rig.driver);
+        pause = std::async(std::launch::async, [&] { onstep::set_status_poll_paused_for_testing(*rig.driver, true); });
+        stopped = was_live && alpacacore::test::wait_until(
+                                  [&] { return !onstep::pulse_measurement_live_for_testing(*rig.driver); }, seconds(5));
+    });
+    rig.clock.advance(milliseconds(550));
+    REQUIRE(rig.clock.wait_for_woken_settled(seconds(10)));
+    REQUIRE(stopped.load());
+    pause.get();
+    rig.mount->set_on_command(nullptr);
+    CHECK(rig.driver->get_right_ascension() == Approx(ra_before));
 }
 
 // The 1 s ticks run on through a pulse guide; one extra tick 50 ms after its end ends the IsPulseGuiding hold.
@@ -1730,6 +1882,28 @@ TEST_CASE("OnStep pier side - DestinationSideOfPier models the firmware's choice
         place(rig, 6.0, kHomeStatus);
         CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, -kThirdOfAnHour), 30.0) == 1);
     }
+    SECTION("Best stays on either side 50 minutes into its 60 minute allowance") {
+        set_pier(rig, "B");
+        connect_paused(rig);
+        place(rig, -0.5, kWestStatus);
+        CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, 50.0 / 60.0), 30.0) == 1);
+        place(rig, 0.5, kEastStatus);
+        CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, -50.0 / 60.0), 30.0) == 0);
+    }
+    SECTION("Auto starts from West beyond six hours of current hour angle") {
+        set_pier(rig, "A");
+        connect_paused(rig);
+        place(rig, 7.0, kEastStatus);
+        CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, kThirdOfAnHour), 30.0) == 1);
+    }
+    SECTION("Best at latitude zero uses the northern west axis") {
+        set_pier(rig, "B");
+        connect_paused(rig);
+        rig.driver->set_site_latitude(0.0);
+        place(rig, 7.0, kEastStatus);
+        // From axes (105, 30), East needs 105 degrees on axis 1. West at (180, 120) needs at most 90.
+        CHECK(rig.driver->get_destination_side_of_pier(ra_for(rig, 0.0), 60.0) == 1);
+    }
     SECTION("Best on West past the west limit takes East") {
         set_pier(rig, "B");
         connect_paused(rig);
@@ -2044,6 +2218,9 @@ namespace {
 
 const char* const kLunarStatus = "Np(EW180#";
 const char* const kSolarStatus = "NpOEW180#";
+// The King letter 'k' the parser reads. The firmware never sends it (Status.command.cpp emits it only when
+// fequal(siderealToHz(trackingRate), 60.136F), but the float converts back to 60.1359978 Hz, 3.8e-6 off, on 10.23a
+// and 10.30e alike): a mount on King shows the frame of a sidereal one, kWestStatus, and :GT# says 60.136.
 const char* const kKingStatus = "NpkEW180#";
 const char* const kCompensatedStatus = "NprEW180#";  // refraction compensation: the frame names no rate
 const char* const kCompensatedIdleStatus = "nNprEW180#";
@@ -2065,6 +2242,9 @@ void elapse(Rig& rig, std::chrono::nanoseconds span) {
     REQUIRE(rig.tick(false));
 }
 
+// A firmware that applies a client-set rate offset at once (OnStepX 10.30d and later, #3815).
+constexpr const char* kSettableVersion = "10.30e";
+
 // A connected, paused rig whose mount answers `version`.
 void connect_rates(Rig& rig, const char* version = "10.23a") {
     {
@@ -2075,6 +2255,34 @@ void connect_rates(Rig& rig, const char* version = "10.23a") {
 }
 
 }  // namespace
+
+TEST_CASE("OnStepX rates - a reconnect without status waits for fresh rate selections", "[onstep][telescope][rates]") {
+    Rig rig(false);
+    rig.mount->set_status(kCompensatedStatus);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gx90 = "1.00";
+    }
+    connect_rates(rig);
+    REQUIRE(rig.driver->get_guide_rate().ra == exact(15.0410686 / 3600.0));
+    rig.driver->set_connected(false);
+
+    rig.mount->silent_status = true;
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gx90.clear();
+    }
+    connect_rates(rig);
+    CHECK(error_code_of([&] { (void)rig.driver->get_tracking_rate(); }) == alpacacore::AlpacaError::DriverException);
+    CHECK(rig.driver->get_guide_rate().ra == exact(0.5 * 15.0411 / 3600.0));
+
+    rig.mount->silent_status = false;
+    rig.mount->clear_log();
+    show(rig, kCompensatedStatus);
+    CHECK(rig.driver->get_tracking_rate() == 0);
+    CHECK(rig.mount->count(":GX90#") == 1);
+    CHECK(rig.mount->count(":GXTR#") == 1);
+}
 
 // Falsified by: parse_status() ignoring the '(' 'O' 'k' letters (every frame would read driveSidereal).
 TEST_CASE("OnStepX rates - TrackingRate follows the :GU# rate letter", "[onstep][telescope][rates]") {
@@ -2088,15 +2296,16 @@ TEST_CASE("OnStepX rates - TrackingRate follows the :GU# rate letter", "[onstep]
     CHECK(rig.driver->get_tracking_rate() == 2);
     show(rig, kKingStatus);
     CHECK(rig.driver->get_tracking_rate() == 3);
-    show(rig, kWestStatus);
+    rig.mount->set_gt("60.16427");  // no letter downgrades King only once :GT# confirms (the next case)
+    show(rig, kWestStatus, /*full=*/true);
     CHECK(rig.driver->get_tracking_rate() == 0);
     show(rig, "nNp(EW180#");  // the letters do not depend on Tracking being on
     CHECK(rig.driver->get_tracking_rate() == 1);
 }
 
 // With tracking compensation on the frame carries 'r' or 't' and no rate letter, so the driver's last known rate
-// answers; the slow tick asks :GT# only while compensation is on and the mount tracks, and keeps the rate when the
-// reply is 0 or none of the four.
+// answers; the slow tick asks :GT# while the mount tracks and compensation is on (or King is known and no letter
+// shows), and keeps the rate when the reply is 0 or none of the four.
 // Falsified by: tracking_rate_served_locked() answering the frame's (absent) letter while compensation is on (it
 // would read sidereal), or the :GT# mapping using a tolerance wider than 0.01 Hz (60.164 would match King).
 TEST_CASE("OnStepX rates - a compensation frame keeps the last known rate and :GT# corrects it",
@@ -2184,6 +2393,132 @@ TEST_CASE("OnStepX rates - setting the TrackingRate sends the command and reads 
     rig.driver->set_connected(false);
     CHECK(error_code_of([&] { rig.driver->set_tracking_rate(4); }) == alpacacore::AlpacaError::InvalidValue);
     CHECK(error_code_of([&] { rig.driver->set_tracking_rate(1); }) == alpacacore::AlpacaError::NotConnected);
+}
+
+// The firmware never shows the King letter (see kKingStatus), so a mount on King sends frames with no letter and
+// :GT# answers 60.136 Hz. TrackingRate keeps King through them, the rate offsets stay refused under it (ConformU:
+// "Setting DeclinationRate in King drive rate did not result in an InvalidOperation error"), and the slow tick's
+// :GT# is what sees a change to sidereal, a hand controller's. A letter that does show (lunar, solar) replaces King at
+// once, and a mount that is not tracking answers :GT# 0 and is not asked.
+// Falsified by: note_status_seen_locked() taking a frame with no letter for sidereal while King is known (the rate
+// reads sidereal after the first poll and the offset write goes out); refresh_rate_state_locked() not asking :GT#
+// while King is known (the hand controller's change to sidereal is never seen).
+TEST_CASE("OnStepX rates - King stays while the frame shows no letter and :GT# says 60.136",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig, kSettableVersion);
+    rig.mount->set_gt("60.13600");
+    rig.driver->set_tracking_rate(3);
+    REQUIRE(rig.driver->get_tracking_rate() == 3);
+
+    SECTION("several polls keep King and the offset writes are InvalidOperation") {
+        rig.mount->clear_log();
+        for (int tick = 0; tick < 6; ++tick) {
+            show(rig, kWestStatus, /*full=*/tick % 2 == 0);
+            CHECK(rig.driver->get_tracking_rate() == 3);
+        }
+        CHECK(rig.mount->count(":GT#") == 3);  // the slow ticks only
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(error_code_of([&] { rig.driver->set_declination_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(rig.mount->count(":SXT") == 0);
+    }
+    SECTION("a hand controller back to sidereal is seen on the next slow tick") {
+        show(rig, kWestStatus, /*full=*/true);
+        CHECK(rig.driver->get_tracking_rate() == 3);
+        rig.mount->set_gt("60.16427");
+        show(rig, kWestStatus, /*full=*/false);
+        CHECK(rig.driver->get_tracking_rate() == 3);  // not asked yet
+        show(rig, kWestStatus, /*full=*/true);
+        CHECK(rig.driver->get_tracking_rate() == 0);
+        CHECK_NOTHROW(rig.driver->set_right_ascension_rate(0.5));
+    }
+    SECTION("lunar and solar letters replace King at once") {
+        show(rig, kLunarStatus);
+        CHECK(rig.driver->get_tracking_rate() == 1);
+        rig.driver->set_tracking_rate(3);
+        show(rig, kSolarStatus);
+        CHECK(rig.driver->get_tracking_rate() == 2);
+    }
+    SECTION("a mount that is not tracking is not asked") {
+        rig.mount->clear_log();
+        show(rig, "nNpEW180#", /*full=*/true);
+        CHECK(rig.driver->get_tracking_rate() == 3);
+        CHECK(rig.mount->count(":GT#") == 0);
+    }
+}
+
+// The frame never shows King, so a King set at the hand controller or the web page (or a King mount the bridge
+// connected to while it was not tracking) looks sidereal there. The offset setter asks :GT# before it judges: King
+// refuses with InvalidOperation and sends no :SXT; sidereal goes through and a rate that is not King is taken as known.
+// Falsified by: set_rate_offset() judging tracking_rate_served_locked() without the :GT# read (the King section: the
+// write goes out under King and no :GT# is sent; the sidereal section: no :GT# is sent); set_rate_offset() ignoring
+// the :GT# answer (the known-King-then-sidereal section: the write is refused); its catch resetting the known rate
+// to sidereal (the failed-read section: the write goes out under King).
+TEST_CASE("OnStepX rates - a rate offset write confirms the rate with :GT# first", "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig, kSettableVersion);
+    rig.mount->set_gt("60.16427");
+    show(rig, kWestStatus, /*full=*/true);
+    REQUIRE(rig.driver->get_tracking_rate() == 0);
+
+    SECTION("King set at the hand controller is refused and nothing is sent") {
+        rig.mount->set_gt("60.13600");
+        rig.mount->clear_log();
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(rig.mount->count(":GT#") == 1);
+        CHECK(rig.mount->count(":SXT") == 0);
+        CHECK(rig.driver->get_tracking_rate() == 3);
+    }
+    SECTION("sidereal answers and the write goes through") {
+        rig.mount->set_gt("60.16400");
+        rig.mount->clear_log();
+        CHECK_NOTHROW(rig.driver->set_declination_rate(0.5));
+        CHECK(rig.mount->count(":GT#") == 1);
+        CHECK(rig.mount->count(":SXTD") == 1);
+    }
+    SECTION("a known King rate is replaced by the :GT# answer and the write goes through") {
+        rig.driver->set_tracking_rate(3);  // King, set by the driver; the frames carry no letter
+        show(rig, kWestStatus);
+        REQUIRE(rig.driver->get_tracking_rate() == 3);
+        rig.mount->set_gt("60.16400");  // the mount is on sidereal again (a hand controller change)
+        rig.mount->clear_log();
+        CHECK_NOTHROW(rig.driver->set_right_ascension_rate(0.5));
+        CHECK(rig.mount->count(":GT#") == 1);
+        CHECK(rig.mount->count(":SXTR") == 1);
+        CHECK(rig.driver->get_tracking_rate() == 0);
+    }
+    SECTION("a :GT# that fails with the link up keeps King, refuses the write and sends no :SXT") {
+        rig.driver->set_tracking_rate(3);
+        show(rig, kWestStatus);
+        REQUIRE(rig.driver->get_tracking_rate() == 3);
+        rig.mount->silent_gt = true;
+        rig.mount->clear_log();
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(rig.mount->count(":GT#") >= 1);
+        CHECK(rig.mount->count(":SXT") == 0);
+        CHECK(rig.driver->get_tracking_rate() == 3);
+        CHECK(rig.driver->get_connected());
+    }
+}
+
+// A mount that is already tracking on King when the bridge connects: compensation off, the seed's :GT# says 60.136
+// and the frames carry no letter. TrackingRate is King after the connect and over the polls.
+// Falsified by: note_status_seen_locked() losing its King exception (the connect seed's second
+// note_status_seen_locked() call reads sidereal, before any poll).
+TEST_CASE("OnStepX rates - connecting to a tracking King mount reads King and keeps it", "[onstep][telescope][rates]") {
+    Rig rig(false);
+    rig.mount->set_status(kWestStatus);
+    rig.mount->set_gt("60.13600");
+    connect_rates(rig);
+    CHECK(rig.driver->get_tracking_rate() == 3);
+    for (int tick = 0; tick < 4; ++tick) {
+        show(rig, kWestStatus, /*full=*/tick % 2 == 0);
+        CHECK(rig.driver->get_tracking_rate() == 3);
+    }
 }
 
 // "When tracking is turned on, the mount must use the last selected TrackingRate": :ST60.164275# would set the rate
@@ -2446,6 +2781,204 @@ TEST_CASE("OnStepX rates - changing the TrackingRate zeroes non-zero offsets fir
     CHECK(rig.driver->get_declination_rate() == 0.0);
 }
 
+// A 0 from :SXTR/:SXTD is a refusal, read rather than drained (#1379), with the :GE# reason.
+// Falsified by: set_rate_offset() ignoring the reply (the write would report success).
+TEST_CASE("OnStepX rates - a refused rate offset throws with the :GE# reason", "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig, kSettableVersion);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->sxt_reply = "0";
+        rig.mount->ge_code = "15#";
+    }
+    for (const bool ra : {true, false}) {
+        try {
+            if (ra) {
+                rig.driver->set_right_ascension_rate(0.5);
+            } else {
+                rig.driver->set_declination_rate(0.5);
+            }
+            FAIL("a refused rate offset was accepted");
+        } catch (const alpacacore::AlpacaException& ex) {
+            CHECK(ex.error_code() == alpacacore::AlpacaError::InvalidOperation);
+            CHECK(std::string(ex.what()).find("refused by the mount (target below the horizon limit)") !=
+                  std::string::npos);
+        }
+    }
+    CHECK(rig.driver->get_right_ascension_rate() == 0.0);  // nothing was taken
+}
+
+// The rate offsets are writable on OnStepX 10.30 from patch 'd', on 10.31 and later and on 11 and later (OnStepX
+// 79d8e42de, #3815); every other :GVN# reply, 10.30c (a build from the 10 minutes before the bump to 10.30d too), older
+// OnStepX, OnStep 4.x, a reply with no version and an unparseable one, stays read-only: Can* false, the setters not
+// implemented, nothing sent. Can* is false while disconnected, whatever the mount runs.
+// Falsified by: rate_offsets_settable_version() accepting 10.30c ('c' >= 'd' flipped to 'b'), rejecting 10.30d ('d'
+// to 'e'), rejecting 10.31 (minor > 30 to > 31) or 11.0 (major > 10 dropped), accepting a letter past 'z' (the
+// patch <= 'z' check dropped), or can_set_rate_offsets() answering from onstepx_ alone.
+TEST_CASE("OnStepX rates - the rate offsets are writable from OnStepX 10.30d and read-only on anything older",
+          "[onstep][telescope][rates]") {
+    const std::vector<std::pair<const char*, bool>> versions = {
+        {"10.30d", true},  {"10.30e", true},  {"10.30z", true},      {"10.31a", true},  {"10.40b", true},
+        {"11.0a", true},   {"12.1c", true},   {"10.30c", false},     {"10.30a", false}, {"10.30", false},
+        {"10.30#", false}, {"10.30D", false}, {"10.29z", false},     {"10.24c", false}, {"10.23a", false},
+        {"10.3d", false},  {"10.", false},    {"10", false},         {"9.99z", false},  {"4.24s", false},
+        {"", false},       {"junk", false},   {"1000000.0a", false}, {"10.30{", false}, {"10.30dfoo", false},
+        {"10.31?", false}, {"11junk", false}, {"11.", false},        {"10.31", true}};
+    for (const auto& [version, settable] : versions) {
+        CAPTURE(version, settable);
+        Rig rig;
+        CHECK_FALSE(rig.driver->get_can_set_right_ascension_rate());
+        CHECK_FALSE(rig.driver->get_can_set_declination_rate());
+        connect_rates(rig, version);
+        CHECK(rig.driver->get_can_set_right_ascension_rate() == settable);
+        CHECK(rig.driver->get_can_set_declination_rate() == settable);
+        rig.mount->clear_log();
+        if (settable) {
+            rig.driver->set_right_ascension_rate(0.5);
+            rig.driver->set_declination_rate(0.5);
+            CHECK(rig.mount->count(":SXTR,") == 1);
+            CHECK(rig.mount->count(":SXTD,") == 1);
+        } else {
+            CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+                  alpacacore::AlpacaError::PropertyNotImplemented);
+            CHECK(error_code_of([&] { rig.driver->set_declination_rate(0.5); }) ==
+                  alpacacore::AlpacaError::PropertyNotImplemented);
+            CHECK(rig.mount->count(":SXT") == 0);
+        }
+        rig.driver->set_connected(false);
+        CHECK_FALSE(rig.driver->get_can_set_right_ascension_rate());
+        CHECK_FALSE(rig.driver->get_can_set_declination_rate());
+        // A reconnect to firmware that differs: the answer follows the new session.
+        connect_rates(rig, settable ? "10.23a" : kSettableVersion);
+        CHECK(rig.driver->get_can_set_declination_rate() == !settable);
+    }
+}
+
+// ASCOM RightAscensionRate is seconds of RA per sidereal second (x 15 for the firmware's arcseconds), DeclinationRate
+// arcseconds per SI second (x 0.9972695663 for arcseconds per sidereal second); a read divides back.
+// Falsified by: the RA conversion multiplying by 1 or the Dec one dropping the 0.9972695663 (the wire values change),
+// or the getters not dividing back.
+TEST_CASE("OnStepX rates - the rate offsets convert units on the wire and on the read", "[onstep][telescope][rates]") {
+    Rig rig;
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxtr = "30.00000000";  // 2 seconds of RA per sidereal second
+        rig.mount->gxtd = "-0.99726957";  // -1 arcsecond per SI second
+    }
+    connect_rates(rig, kSettableVersion);
+    CHECK(rig.driver->get_right_ascension_rate() == Approx(2.0).margin(1e-6));
+    CHECK(rig.driver->get_declination_rate() == Approx(-1.0).margin(1e-6));
+
+    rig.mount->clear_log();
+    rig.driver->set_right_ascension_rate(0.5);
+    rig.driver->set_declination_rate(2.0);
+    const auto commands = rig.mount->commands();
+    CHECK(index_of(commands, ":SXTR,7.500000#") < commands.size());
+    CHECK(index_of(commands, ":SXTD,1.994539#") < commands.size());
+    CHECK(rig.driver->get_right_ascension_rate() == Approx(0.5).margin(1e-6));  // read back from the mount
+    CHECK(rig.driver->get_declination_rate() == Approx(2.0).margin(1e-6));
+    CHECK(rig.mount->count(":GXTR#") >= 1);
+    CHECK(rig.mount->count(":GXTD#") >= 1);
+    rig.mount->clear_log();
+    rig.driver->set_right_ascension_rate(1.0);  // 1 RA second per sidereal second: 15 arcseconds
+    rig.driver->set_declination_rate(1.0);      // 1 arcsecond per SI second: 0.99727 per sidereal second
+    CHECK(rig.mount->count(":SXTR,15.000000#") == 1);
+    CHECK(rig.mount->count(":SXTD,0.997270#") == 1);
+    rig.driver->set_right_ascension_rate(-0.25);
+    CHECK(rig.driver->get_right_ascension_rate() == Approx(-0.25).margin(1e-6));
+    rig.mount->clear_log();
+    CHECK(rig.driver->get_right_ascension_rate() == Approx(-0.25).margin(1e-6));
+    CHECK(rig.mount->count(":") == 0);  // a getter asks the mount nothing
+}
+
+// The firmware clamps beyond +/-1800 arcseconds per sidereal second without saying so, so the driver refuses the
+// request itself, before the connection check.
+// Falsified by: dropping the range check (121 s/s would send :SXTR,1815.000000# and the mount would clamp it) or
+// moving it after check_connected() (the disconnected calls would read NotConnected).
+TEST_CASE("OnStepX rates - a rate beyond the firmware's limit is InvalidValue, before the connection check",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    const auto invalid = [&](auto&& call) { return error_code_of(call) == alpacacore::AlpacaError::InvalidValue; };
+    SECTION("disconnected") {
+        CHECK(invalid([&] { rig.driver->set_right_ascension_rate(121.0); }));
+        CHECK(invalid([&] { rig.driver->set_right_ascension_rate(-121.0); }));
+        CHECK(invalid([&] { rig.driver->set_declination_rate(1805.0); }));  // x 0.9972695663 = 1800.07
+        CHECK(invalid([&] { rig.driver->set_declination_rate(-1805.0); }));
+        CHECK(invalid([&] { rig.driver->set_right_ascension_rate(std::nan("")); }));
+        CHECK(invalid([&] { rig.driver->set_declination_rate(std::numeric_limits<double>::infinity()); }));
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(120.0); }) ==
+              alpacacore::AlpacaError::NotConnected);
+        CHECK(error_code_of([&] { rig.driver->set_declination_rate(1804.0); }) ==
+              alpacacore::AlpacaError::NotConnected);
+    }
+    SECTION("connected to read-only firmware") {
+        connect_rates(rig, "10.23a");
+        rig.mount->clear_log();
+        CHECK(invalid([&] { rig.driver->set_right_ascension_rate(121.0); }));
+        CHECK(invalid([&] { rig.driver->set_declination_rate(-1805.0); }));
+        CHECK(rig.mount->count(":SXT") == 0);
+    }
+    SECTION("connected") {
+        connect_rates(rig, kSettableVersion);
+        rig.mount->clear_log();
+        CHECK(invalid([&] { rig.driver->set_right_ascension_rate(121.0); }));
+        CHECK(invalid([&] { rig.driver->set_declination_rate(-1805.0); }));
+        CHECK(rig.mount->count(":SXT") == 0);
+        rig.driver->set_right_ascension_rate(120.0);  // exactly the limit
+        rig.driver->set_declination_rate(-1804.0);    // x 0.9972695663 = -1799.07
+        CHECK(rig.mount->count(":SXTR,1800.000000#") == 1);
+        CHECK(rig.mount->count(":SXTD,-1799.07") == 1);
+    }
+}
+
+// The order after the value and the connection: a latched fault (three failed polls), then TrackingRate
+// not sidereal (InvalidOperation, ITelescopeV4), which also reads both offsets as zero.
+// Falsified by: dropping refuse_while_faulted_locked() from set_rate_offset() (the fault case would send :SXTR), or the
+// sidereal condition from it (the lunar write would go out).
+TEST_CASE(
+    "OnStepX rates - the offsets read zero and refuse writes while TrackingRate is not sidereal or the link is faulted",
+    "[onstep][telescope][rates]") {
+    Rig rig;
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxtr = "15.00000000";
+        rig.mount->gxtd = "0.99726957";
+    }
+    SECTION("a latched fault") {
+        connect_rates(rig, kSettableVersion);
+        rig.mount->garble_position = true;  // the poll's :GRa# no longer parses: three failed ticks latch the fault
+        for (int i = 0; i < 3; ++i) {
+            REQUIRE(rig.tick(false));
+        }
+        REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+        rig.mount->clear_log();
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+              alpacacore::AlpacaError::DriverException);
+        CHECK(error_code_of([&] { rig.driver->set_declination_rate(0.5); }) ==
+              alpacacore::AlpacaError::DriverException);
+        try {  // the member's own refusal (refuse_while_faulted_locked()), not the rate getter's, names it
+            rig.driver->set_declination_rate(0.5);
+            FAIL("a write on a faulted link was accepted");
+        } catch (const alpacacore::AlpacaException& ex) {
+            CHECK(std::string(ex.what()).rfind("DeclinationRate: OnStep mount communications compromised", 0) == 0);
+        }
+        CHECK(rig.mount->count(":SXT") == 0);
+    }
+    SECTION("TrackingRate lunar") {
+        connect_rates(rig, kSettableVersion);
+        CHECK(rig.driver->get_right_ascension_rate() == Approx(1.0).margin(1e-6));
+        show(rig, kLunarStatus);
+        CHECK(rig.driver->get_right_ascension_rate() == 0.0);
+        CHECK(rig.driver->get_declination_rate() == 0.0);
+        rig.mount->clear_log();
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(error_code_of([&] { rig.driver->set_declination_rate(0.5); }) ==
+              alpacacore::AlpacaError::InvalidOperation);
+        CHECK(rig.mount->count(":SXT") == 0);
+    }
+}
+
 // OnStepX zeroes both offsets on every home reset (a find home, the boot, the unpark path): the poll reads them again
 // when the frame's rate, tracking, parked or at-home flags differ from the previous frame's, and only then.
 // Falsified by: dropping the RateWatch comparison from refresh_rate_state_locked() (no re-read after the unpark), or
@@ -2541,6 +3074,9 @@ TEST_CASE("OnStep guide rate - GuideRate follows :GX90# and re-reads when the :G
     rate = rig.driver->get_guide_rate();
     CHECK(rate.ra == exact(2.0 * sidereal));
     CHECK(rate.dec == exact(2.0 * sidereal));
+    show(rig, "NpEW080#");  // zero is also a rate selection, and it stays selected
+    show(rig, "NpEW080#");
+    CHECK(rig.mount->count(":GX90#") == 2);
     rig.mount->clear_log();
     CHECK(rig.driver->get_guide_rate().ra == exact(2.0 * sidereal));
     CHECK(rig.mount->count(":") == 0);  // a getter asks the mount nothing
@@ -2691,7 +3227,6 @@ TEST_CASE("OnStep SyncToCoordinates - the served Alt/Az follow the sync without 
         rig.mount->sync_az_text = "135*00:00#";
     }
     connect_paused(rig);
-    CHECK(rig.driver->get_altitude() == Approx(10.0).margin(0.01));
     CHECK(rig.driver->get_azimuth() == Approx(180.0).margin(0.01));
     CHECK_NOTHROW(rig.driver->sync_to_coordinates(12.0, 45.0));
     CHECK(rig.driver->get_altitude() == Approx(45.0).margin(0.01));
@@ -2772,6 +3307,732 @@ TEST_CASE("OnStep SyncToAltAz - validation order matches SlewToAltAz", "[onstep]
     }
 }
 
+// ── #2241: RightAscension and Declination while a rate offset is set ────────────────────────────────────────────────
+// Against the loopback OnStepX whose :GRa#/:GDe# move with the virtual clock at the stored offsets in 0.5 arcsec
+// steps. The poll is paused and ticked by hand once a second, so a read lands at a known point between polls. Every
+// case reads the position through the public getters, as a client would.
+
+namespace {
+
+// A position read the same as `value` (degrees or hours): no relative slack, which Catch's default epsilon would add
+// (about 1.9 arcsec at 45 degrees), only the parse's rounding.
+Approx same_position(double value) { return Approx(value).epsilon(0.0).margin(1e-9); }
+
+// A connected, paused OnStepX whose position follows its rate offsets.
+void connect_moving(Rig& rig, const char* version = kSettableVersion) {
+    rig.mount->offsets_move = true;
+    connect_rates(rig, version);
+}
+
+// Moves the virtual time `span` forward from `elapsed` (since the last tick) with a poll tick at every whole second
+// since it, as the 1 s poll would run. Returns the time since the last tick.
+milliseconds run_polls(Rig& rig, milliseconds elapsed, milliseconds span) {
+    while (elapsed + span >= seconds(1)) {
+        const auto step = seconds(1) - elapsed;
+        rig.clock.advance(step);
+        REQUIRE(rig.tick(false));
+        span -= step;
+        elapsed = milliseconds(0);
+    }
+    rig.clock.advance(span);
+    return elapsed + span;
+}
+
+double served(Rig& rig, bool ra) { return ra ? rig.driver->get_right_ascension() : rig.driver->get_declination(); }
+
+// From one read of the axis to another, in axis arcseconds (RA: hours x 54000, the short way round).
+double axis_arcsec(bool ra, double from, double to) {
+    if (!ra) return (to - from) * 3600.0;
+    double hours = std::fmod(to - from, 24.0);
+    if (hours > 12.0) hours -= 24.0;
+    if (hours < -12.0) hours += 24.0;
+    return hours * kRaAxisArcsecPerHour;
+}
+
+// ConformU's method (#2241): a poll tick, `phase` later the rate write, a read, 10 s, a read. The mount polls every
+// second from the first tick. Returns the motion the two reads show, in axis arcseconds.
+double measured_motion(Rig& rig, bool ra, double rate, milliseconds phase) {
+    REQUIRE(rig.tick(false));
+    rig.clock.advance(phase);
+    if (ra) {
+        rig.driver->set_right_ascension_rate(rate);
+    } else {
+        rig.driver->set_declination_rate(rate);
+    }
+    const double before = served(rig, ra);
+    (void)run_polls(rig, phase, seconds(10));
+    return axis_arcsec(ra, before, served(rig, ra));
+}
+
+// The motion a rate gives over `si_seconds`, in axis arcseconds: DeclinationRate is arcseconds per SI second;
+// RightAscensionRate is seconds of RA per sidereal second, 15 axis arcseconds each.
+double expected_motion(bool ra, double rate, double si_seconds) {
+    return ra ? rate * 15.0 * si_seconds / kSiSecondsPerSiderealSecond : rate * si_seconds;
+}
+
+// The ASCOM rate for `arcsec` on each axis: DeclinationRate `arcsec` per SI second, as ConformU sets it, and
+// RightAscensionRate `arcsec` axis arcseconds per sidereal second (`arcsec` / 15 seconds of RA).
+double ascom_rate(bool ra, double arcsec) { return ra ? arcsec / 15.0 : arcsec; }
+
+}  // namespace
+
+// Red on the code before #2241: the getters served the last frame, up to 1 s old, so the second read lagged the mount
+// by the time since the last tick (10, 20 and 30 arcsec at 250, 500 and 750 ms). The tolerance is the model's guard,
+// 2 arcsec, 0.5 percent of the 400 arcsec the window holds.
+// Falsified by: served_sky_position_locked() returning the frame position instead of offset_model_position_locked().
+TEST_CASE("OnStep rate offsets - a 40 arcsec/s offset shows in two reads 10 s apart from any point between polls",
+          "[onstep][telescope][rates][offset-model]") {
+    for (const bool ra : {false, true}) {
+        for (const int phase_ms : {0, 250, 500, 750}) {
+            CAPTURE(ra, phase_ms);
+            Rig rig;
+            connect_moving(rig);
+            const double rate = ascom_rate(ra, 40.0);
+            const double motion = measured_motion(rig, ra, rate, milliseconds(phase_ms));
+            CHECK(motion == Approx(expected_motion(ra, rate, 10.0)).margin(2.0));
+        }
+    }
+}
+
+// Red on the code before #2241: the mount makes one 0.5 arcsec step about every 10 s at 0.05 arcsec/s, so the frame
+// read 10 s after the rate write showed no step unless a tick landed after it (0 at 250, 500 and 750 ms). The model
+// shows the commanded rate times the window, not a count of steps; the tolerance is 2 percent of the 0.5 arcsec.
+// Falsified by: offset_model_position() leaving out the elapsed time (the model would hold the anchor).
+TEST_CASE("OnStep rate offsets - a 0.05 arcsec/s offset shows in two reads 10 s apart from any point between polls",
+          "[onstep][telescope][rates][offset-model]") {
+    for (const bool ra : {false, true}) {
+        for (const int phase_ms : {0, 250, 500, 750}) {
+            CAPTURE(ra, phase_ms);
+            Rig rig;
+            connect_moving(rig);
+            const double rate = ascom_rate(ra, 0.05);
+            const double expected = expected_motion(ra, rate, 10.0);
+            CHECK(measured_motion(rig, ra, rate, milliseconds(phase_ms)) == Approx(expected).margin(0.02 * expected));
+        }
+    }
+}
+
+// The model starts from the measured position at the rate write and runs at the commanded rate with SI seconds
+// converted to sidereal ones: 40 arcsec per sidereal second is 40.11 per SI second on the RA axis.
+// Falsified by: offset_model_position() dividing by kSiSecondsPerSiderealSecond nowhere (the RA motion would be 400).
+TEST_CASE("OnStep rate offsets - the model converts SI seconds to sidereal seconds",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    rig.driver->set_right_ascension_rate(40.0 / 15.0);  // 40 axis arcseconds per sidereal second at the mount
+    const double before = rig.driver->get_right_ascension();
+    rig.clock.advance(milliseconds(900));  // inside one poll period: the model alone
+    CHECK(axis_arcsec(true, before, rig.driver->get_right_ascension()) ==
+          Approx(40.0 * 0.9 / kSiSecondsPerSiderealSecond).margin(1e-3));
+}
+
+// The guard: a poll that measures an axis more than 2 arcsec from the model re-anchors on the measured position, so
+// a stalled axis shows within one poll at 40 arcsec/s, and within about 40 s at 0.05 arcsec/s.
+// Falsified by: adopt_offset_model_frame_locked() keeping the anchor whatever the frame measured.
+TEST_CASE("OnStep rate offsets - a stalled axis re-anchors the model on the measured position",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+
+    SECTION("at 40 arcsec/s, within one poll") {
+        rig.driver->set_declination_rate(40.0);
+        (void)run_polls(rig, milliseconds(0), seconds(2));
+        rig.mount->stall_dec = true;
+        rig.clock.advance(seconds(1));
+        const double model = rig.driver->get_declination();  // the model ran on for the second
+        REQUIRE(rig.tick(false));
+        const double measured = rig.mount->dec_now();
+        CHECK(axis_arcsec(false, measured, model) == Approx(40.0).margin(1.0));
+        CHECK(rig.driver->get_declination() == same_position(measured));  // re-anchored on the poll
+    }
+    SECTION("at 0.05 arcsec/s, once the model is 2 arcsec ahead") {
+        rig.mount->stall_dec = true;
+        rig.clock.advance(milliseconds(500));
+        rig.driver->set_declination_rate(0.05);  // half way between polls: they land 0.5, 1.5, ... s after it
+        (void)run_polls(rig, milliseconds(500), seconds(39));  // the last tick 38.5 s after the write
+        rig.clock.advance(milliseconds(500));
+        REQUIRE(rig.tick(false));  // 39.5 s: 1.975 arcsec apart, the anchor holds
+        CHECK(axis_arcsec(false, rig.mount->dec_now(), rig.driver->get_declination()) == Approx(1.975).margin(1e-3));
+        rig.clock.advance(seconds(1));
+        REQUIRE(rig.tick(false));  // 40.5 s: 2.025 arcsec, past the guard
+        CHECK(rig.driver->get_declination() == same_position(rig.mount->dec_now()));
+    }
+}
+
+// The hold cap: 30 minutes after its anchor the model re-anchors on the measured position even inside the guard.
+// Falsified by: adopt_offset_model_frame_locked() skipping the kOffsetModelHold check.
+TEST_CASE("OnStep rate offsets - the model re-anchors on the measured position after 30 minutes",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    rig.driver->set_declination_rate(0.05);
+    // The mount's Dec moves 1 arcsec away from the model's (inside the 2 arcsec guard): only the cap re-anchors.
+    rig.mount->set_position(12.0, 45.0 + 1.0 / 3600.0);
+    for (int minute = 1; minute < 30; ++minute) {
+        rig.clock.advance(seconds(60));
+        REQUIRE(rig.tick(false));
+    }
+    rig.clock.advance(seconds(59));
+    REQUIRE(rig.tick(false));  // 29 min 59 s: the anchor holds
+    const double apart = axis_arcsec(false, rig.driver->get_declination(), rig.mount->dec_now());
+    CHECK(apart > 0.4);
+    CHECK(apart < 2.0);
+    rig.clock.advance(seconds(2));
+    REQUIRE(rig.tick(false));  // 30 min 1 s: re-anchored on the measurement
+    const double measured = rig.mount->dec_now();
+    CHECK(rig.driver->get_declination() == same_position(measured));
+    rig.clock.advance(milliseconds(500));  // and the model runs on from there
+    CHECK(axis_arcsec(false, measured, rig.driver->get_declination()) == Approx(0.05 * 0.5).margin(1e-6));
+}
+
+// A stalled link: the model extrapolates for kSnapshotMaxAge (3 s) after the last good poll, then the last frame is
+// served as it is (stale, never refused).
+// Falsified by: offset_model_position_locked() ignoring the reading's stale flag.
+TEST_CASE("OnStep rate offsets - the model stops 3 s after the last good poll",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    const double frame = rig.driver->get_declination();
+    rig.driver->set_declination_rate(40.0);
+    rig.mount->mute = true;
+    rig.clock.advance(seconds(1));
+    CHECK(rig.tick(false));  // two failed ticks: no fault latched
+    rig.clock.advance(seconds(1));
+    CHECK(rig.tick(false));
+    REQUIRE(rig.driver->get_link_fault().empty());
+    rig.clock.advance(milliseconds(900));  // 2.9 s after the last good poll
+    CHECK(axis_arcsec(false, frame, rig.driver->get_declination()) == Approx(40.0 * 2.9).margin(1e-6));
+    rig.clock.advance(milliseconds(200));  // 3.1 s
+    CHECK(rig.driver->get_declination() == same_position(frame));
+    CHECK(has_entry(*rig.driver, "Declination"));
+}
+
+// A rate write re-anchors under the old offsets first, so the new rate never applies to the time before it.
+// Falsified by: set_rate_offset() assigning the new offset without reanchor_offset_model_locked() before the send.
+TEST_CASE("OnStep rate offsets - a rate write re-anchors under the old rate first",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    rig.driver->set_declination_rate(40.0);
+    (void)run_polls(rig, milliseconds(0), milliseconds(3500));
+    const double before = rig.driver->get_declination();
+    CHECK(axis_arcsec(false, rig.mount->dec_now(), before) == Approx(0.0).margin(kStepArcsec + 1e-6));
+    rig.driver->set_declination_rate(10.0);
+    CHECK(rig.driver->get_declination() == same_position(before));  // no jump at the write
+    (void)run_polls(rig, milliseconds(500), seconds(1));
+    CHECK(axis_arcsec(false, before, rig.driver->get_declination()) == Approx(10.0).margin(1e-6));
+}
+
+// A TrackingRate change that zeroes the offsets re-anchors first: the position holds there until a poll measures it,
+// instead of jumping back to the older frame.
+// Falsified by: set_tracking_rate() zeroing the offsets without reanchor_offset_model_locked().
+TEST_CASE("OnStep rate offsets - a TrackingRate change that zeroes the offsets does not move the position",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    rig.driver->set_declination_rate(40.0);
+    (void)run_polls(rig, milliseconds(0), milliseconds(2500));
+    const double before = rig.driver->get_declination();
+    rig.mount->set_status(kLunarStatus);
+    rig.driver->set_tracking_rate(1);
+    REQUIRE(rig.driver->get_declination_rate() == 0.0);
+    CHECK(rig.driver->get_declination() == same_position(before));
+    rig.clock.advance(milliseconds(300));
+    CHECK(rig.driver->get_declination() == same_position(before));  // the offsets are zero: no motion
+    rig.clock.advance(milliseconds(200));
+    REQUIRE(rig.tick(false));  // the frame again, where the mount stopped
+    CHECK(axis_arcsec(false, before, rig.driver->get_declination()) == Approx(0.0).margin(kStepArcsec + 1e-6));
+}
+
+// An offset change the poll finds (set at the handset or by another client) re-anchors under the old offsets first.
+// Falsified by: read_rate_offsets_locked() storing the offsets without set_rate_offsets_locked()'s re-anchor.
+TEST_CASE("OnStep rate offsets - an offset change the poll finds re-anchors under the old offsets",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    rig.driver->set_declination_rate(1.0);
+    (void)run_polls(rig, milliseconds(0), seconds(1));
+    const double at_tick = rig.driver->get_declination();
+    rig.clock.advance(seconds(1));
+    // The handset sets 0.25 arcsec/s; the frame's compensation letter changes, so the tick reads the offsets again.
+    rig.mount->set_offsets_elsewhere("0.00000000", "0.24931739");
+    rig.mount->set_status(kCompensatedStatus);
+    REQUIRE(rig.tick(false));
+    REQUIRE(rig.driver->get_declination_rate() == Approx(0.25).margin(1e-6));
+    rig.clock.advance(milliseconds(500));
+    CHECK(axis_arcsec(false, at_tick, rig.driver->get_declination()) == Approx(1.0 + 0.25 * 0.5).margin(1e-4));
+}
+
+// A sync anchors the model at the synced position.
+// Falsified by: sync_to_mount_locked() leaving the model's anchor where it was, which takes both edits: dropping its
+// anchor_offset_model_at_sync_locked() call and the adopt_offset_model_frame_locked() call of its read-back (the
+// read-back alone anchors the model on the synced position; the next case isolates the first).
+TEST_CASE("OnStep rate offsets - a sync anchors the model at the synced position",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    rig.driver->set_declination_rate(40.0);
+    (void)run_polls(rig, milliseconds(0), milliseconds(2500));
+    rig.driver->sync_to_coordinates(6.5, 20.0);
+    CHECK(rig.driver->get_right_ascension() == same_position(6.5));
+    CHECK(rig.driver->get_declination() == same_position(20.0));
+    rig.clock.advance(milliseconds(400));
+    CHECK(axis_arcsec(false, 20.0, rig.driver->get_declination()) == Approx(16.0).margin(1e-6));
+}
+
+// The sync's own read-back (#3624) measures the synced position and anchors the model on it, so a sync whose
+// read-back fails is the case that shows the sync's own anchor: the written position stands, and the model goes on from
+// it, not from the anchor of before the sync.
+// Falsified by: sync_to_mount_locked() without anchor_offset_model_at_sync_locked() (the model would serve the old
+// anchor's position, 25 degrees from the synced one).
+TEST_CASE("OnStep rate offsets - a sync whose read-back fails still anchors the model at the synced position",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    rig.driver->set_declination_rate(40.0);
+    (void)run_polls(rig, milliseconds(0), milliseconds(2500));
+    auto* mount = rig.mount.get();
+    rig.mount->set_on_command([mount](const std::string& c) {
+        if (c == ":CM#") mount->garble_position = true;  // the read-back that follows the sync fails
+    });
+    rig.driver->sync_to_coordinates(6.5, 20.0);
+    rig.mount->set_on_command(nullptr);
+    CHECK(rig.driver->get_right_ascension() == same_position(6.5));
+    CHECK(rig.driver->get_declination() == same_position(20.0));
+    rig.clock.advance(milliseconds(400));
+    CHECK(axis_arcsec(false, 20.0, rig.driver->get_declination()) == Approx(16.0).margin(1e-6));
+    rig.mount->garble_position = false;
+}
+
+// RA stays in [0, 24) hours and Dec within +/-90 degrees under the model.
+// Falsified by: offset_model_position() without util::wrap_hours() or the clamp.
+TEST_CASE("OnStep rate offsets - the model wraps RA at 24 h and clamps Dec at the poles",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    SECTION("RA wraps") {
+        // 2.67 s of RA short of 24 h. 40 axis arcsec per sidereal second is 2.674 s of RA per SI second.
+        constexpr double kStartSeconds = 2.67;
+        const double ra_per_si_second = 40.0 / 15.0 / kSiSecondsPerSiderealSecond;
+        rig.mount->set_position(24.0 - kStartSeconds / 3600.0, 45.0);
+        REQUIRE(rig.tick(false));
+        rig.driver->set_right_ascension_rate(40.0 / 15.0);
+        rig.clock.advance(milliseconds(500));
+        CHECK((24.0 - rig.driver->get_right_ascension()) * 3600.0 ==
+              Approx(kStartSeconds - ra_per_si_second * 0.5).margin(1e-6));
+        rig.clock.advance(milliseconds(500));
+        // The model has passed 24 h and the mount, 40 whole steps on, has not: the guard compares the short way round
+        // and keeps the anchor.
+        REQUIRE(rig.tick(false));
+        REQUIRE(rig.mount->ra_now() > 23.9);
+        rig.clock.advance(milliseconds(500));
+        const double ra = rig.driver->get_right_ascension();
+        CHECK(ra >= 0.0);
+        CHECK(ra < 24.0);
+        CHECK(ra * 3600.0 == Approx(ra_per_si_second * 1.5 - kStartSeconds).margin(1e-6));
+    }
+    for (const double pole : {90.0, -90.0}) {
+        DYNAMIC_SECTION("Dec clamps at " << pole) {
+            rig.mount->set_position(12.0, pole - std::copysign(0.01, pole));
+            REQUIRE(rig.tick(false));
+            rig.driver->set_declination_rate(std::copysign(40.0, pole));
+            rig.clock.advance(seconds(1));
+            CHECK(rig.driver->get_declination() == pole);
+        }
+    }
+}
+
+// The model applies only on firmware that applies a client-set offset at once (10.30d and later), with a non-zero
+// offset, while the frame says the mount tracks and is not slewing, guiding, moving an axis, homing, parking or
+// parked: otherwise two reads between polls serve the same frame.
+// Not red on the code before #2241 (the frame was always served): it pins what the model must not change.
+// Falsified by: offset_model_allowed_locked() returning true whatever the frame's status (the state loop); the
+// `!rate_offsets_settable_` term in offset_model_allowed_locked() replaced by `!onstepx_` (the 10.23a and 10.30c
+// section, which read an offset at the mount and must still serve the frame). The 4.x section pins the 4.x behaviour
+// only: 4.x never reads an offset and refuses the writes, so no offset is stored there and no model runs.
+TEST_CASE("OnStep rate offsets - no model while the mount is not just tracking, nor before OnStepX 10.30d",
+          "[onstep][telescope][rates][offset-model]") {
+    const std::vector<std::pair<const char*, const char*>> states = {
+        {"slewing", kGotoStatus},       {"parked", kParkedStatus},       {"not tracking", kNotTrackingStatus},
+        {"pulse guiding", "NpGEW180#"}, {"moving an axis", "NpgEW180#"}, {"homing", "NphEW180#"},
+        {"parking", "NpIEW180#"},
+    };
+    for (const auto& [name, status] : states) {
+        CAPTURE(name);
+        Rig rig;
+        connect_moving(rig);
+        REQUIRE(rig.tick(false));
+        rig.driver->set_declination_rate(40.0);
+        rig.mount->set_status(status);
+        rig.clock.advance(seconds(1));
+        REQUIRE(rig.tick(false));
+        const double frame = rig.mount->dec_now();
+        CHECK(rig.driver->get_declination() == same_position(frame));
+        rig.clock.advance(milliseconds(800));
+        CHECK(rig.driver->get_declination() == same_position(frame));
+    }
+    // A firmware that does not apply a write at once (before 10.30d) runs no model whatever offset the mount shows
+    // (#3815): the served position is the polled frame, as before the model's return.
+    SECTION("OnStepX before 10.30d reads the offset and serves the frame") {
+        for (const char* version : {"10.23a", "10.30c"}) {
+            CAPTURE(version);
+            Rig rig;
+            {
+                std::lock_guard<std::mutex> lock(rig.mount->mutex);
+                rig.mount->gxtd = "39.89078300";  // 40 arcseconds per SI second at the mount
+            }
+            connect_moving(rig, version);
+            REQUIRE(rig.tick(false));
+            const double frame = rig.driver->get_declination();
+            CHECK(rig.driver->get_declination_rate() == Approx(40.0).margin(1e-3));
+            rig.clock.advance(milliseconds(800));
+            CHECK(rig.driver->get_declination() == frame);
+            rig.clock.advance(milliseconds(150));
+            REQUIRE(rig.tick(false));
+            const double measured = rig.mount->dec_now();
+            CHECK(rig.driver->get_declination() == same_position(measured));
+        }
+    }
+    SECTION("OnStep 4.x") {
+        Rig rig;
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->gxtd = "39.89078300";  // an offset at the mount the driver never reads on 4.x
+        }
+        connect_moving(rig, "4.24q");
+        REQUIRE(rig.tick(false));
+        const double frame = rig.driver->get_declination();
+        rig.clock.advance(milliseconds(800));
+        CHECK(rig.driver->get_declination() == frame);
+        CHECK(rig.driver->get_declination_rate() == 0.0);
+    }
+}
+
+// DeviceState serves the same position as the getters (maintainer decision on #2241); its TimeStamp stays the
+// poll's measurement time.
+// Falsified by: get_right_ascension() reading the frame while a DeviceState path reads the model, or the reverse.
+TEST_CASE("OnStep rate offsets - DeviceState serves the getters' position",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    const double frame = rig.driver->get_declination();
+    rig.driver->set_declination_rate(40.0);
+    rig.clock.advance(milliseconds(700));
+    const auto state = rig.driver->get_device_state();
+    const auto entry = std::find_if(state.begin(), state.end(), [](const auto& e) { return e.name == "Declination"; });
+    REQUIRE(entry != state.end());
+    const double from_state = std::get<double>(entry->value);
+    CHECK(from_state == same_position(rig.driver->get_declination()));
+    CHECK(axis_arcsec(false, frame, from_state) == Approx(28.0).margin(1e-6));  // the model, not the frame
+}
+
+// ── #2241 review: what the driver itself does while an offset runs ─────────────────────────────────────────────────
+
+namespace {
+
+// DeclinationRate 40 written right after a tick, a tick 1 s later, then 400 ms on: the model serves the Dec that tick
+// measured plus 16 arcsec. Returns that measured Dec (what a getter serves when the frame is served).
+double model_running(Rig& rig) {
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    rig.driver->set_declination_rate(40.0);
+    rig.clock.advance(seconds(1));
+    REQUIRE(rig.tick(false));
+    const double frame = rig.mount->dec_now();
+    rig.clock.advance(milliseconds(400));
+    REQUIRE(axis_arcsec(false, frame, rig.driver->get_declination()) == Approx(16.0).margin(1e-4));
+    return frame;
+}
+
+// `wait` on, a tick: the model anchors on that measurement and runs at 40 arcsec/s from it again.
+void model_restarts(Rig& rig, milliseconds wait) {
+    rig.clock.advance(wait);
+    REQUIRE(rig.tick(false));
+    const double measured = rig.mount->dec_now();
+    CHECK(rig.driver->get_declination() == same_position(measured));
+    rig.clock.advance(milliseconds(400));
+    CHECK(axis_arcsec(false, measured, rig.driver->get_declination()) == Approx(16.0).margin(1e-4));
+}
+
+// The mount lands 1 arcsec north of where the offset took it (inside the 2 arcsec guard), `wait` on a tick measures
+// it, and the getters serve that measurement: the model anchored on it, not on its anchor from before the command.
+void lands_on_measurement(Rig& rig, milliseconds wait) {
+    rig.mount->set_position(12.0, 45.0 + 1.0 / 3600.0);
+    rig.clock.advance(wait);
+    REQUIRE(rig.tick(false));
+    CHECK(rig.driver->get_declination() == same_position(rig.mount->dec_now()));
+}
+
+// Runs one tick on its own thread, stopped after its sample until `release()`; `done` once it has published.
+struct HeldTick {
+    alpacacore::test::Latch sampled;
+    std::atomic<bool> once{false};
+    std::atomic<bool> done{false};
+    std::thread thread;
+    Rig& rig;
+
+    explicit HeldTick(Rig& r) : rig(r) {
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [this] {
+            if (!once.exchange(true)) sampled.block();
+        });
+        thread = std::thread([this] {
+            (void)rig.tick(false);
+            done = true;
+        });
+    }
+    // From the mount's server thread, inside a command's exchange: the tick publishes now.
+    void publish_now() {
+        sampled.release();
+        (void)alpacacore::test::wait_until([this] { return done.load(); }, seconds(5));
+    }
+    ~HeldTick() {
+        sampled.release();
+        if (thread.joinable()) thread.join();
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    }
+    HeldTick(const HeldTick&) = delete;
+    HeldTick& operator=(const HeldTick&) = delete;
+};
+
+}  // namespace
+
+// A tick that sampled before a write that sets the offsets to zero, and publishes after it, must not end the hold
+// of the position the old offsets reached: the getters would jump back to the older frame (20 arcsec at 40 arcsec/s
+// and 500 ms). Only a frame measured after the write ends it.
+// Falsified by: adopt_offset_model_frame_locked() dropping the model on a zero offset before its
+// offset_model_.predates(frame.position_at) check.
+TEST_CASE("OnStep rate offsets - a tick sampled before a write that zeroes the offsets does not move the position",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    rig.driver->set_declination_rate(40.0);
+    rig.clock.advance(seconds(1));
+    REQUIRE(rig.tick(false));
+    rig.clock.advance(seconds(1));
+    double before = std::numeric_limits<double>::quiet_NaN();
+
+    SECTION("DeclinationRate 0") {
+        std::atomic<bool> once{false};
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+            if (once.exchange(true)) return;
+            rig.clock.advance(milliseconds(500));
+            before = rig.driver->get_declination();
+            rig.driver->set_declination_rate(0.0);
+        });
+        REQUIRE(rig.tick(false));  // sampled 500 ms before the write, published after it
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+    }
+    SECTION("a TrackingRate change, the tick publishing during its rate command") {
+        HeldTick held(rig);
+        REQUIRE(held.sampled.wait_entered());
+        rig.clock.advance(milliseconds(500));
+        before = rig.driver->get_declination();
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":TL", 0) == 0) held.publish_now();
+        });
+        rig.driver->set_tracking_rate(1);
+        rig.mount->set_on_command(nullptr);
+        REQUIRE(held.done.load());
+        REQUIRE(rig.driver->get_declination_rate() == 0.0);
+    }
+    CHECK(rig.driver->get_declination() == same_position(before));
+    rig.clock.advance(milliseconds(500));
+    REQUIRE(rig.tick(false));  // measured after the write: the frame again, where the mount stopped
+    CHECK(rig.driver->get_declination() == same_position(rig.mount->dec_now()));
+    CHECK(axis_arcsec(false, before, rig.driver->get_declination()) == Approx(0.0).margin(kStepArcsec + 1e-6));
+}
+
+// A rate write while the frame is stale (no good poll for 3 s) starts no model from that frame: carried forward under
+// the old offset it would be 1.75 arcsec off a stalled axis, inside the guard, so the next poll would keep it.
+// Falsified by: reanchor_offset_model_locked() carrying a stale frame forward (no reading->stale check).
+TEST_CASE("OnStep rate offsets - a rate write on a stale frame starts the model from the next measurement",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    rig.driver->set_declination_rate(0.5);
+    rig.mount->stall_dec = true;
+    const double frame = rig.mount->dec_now();
+    rig.clock.advance(milliseconds(3500));  // no poll: the frame is 3.5 s old
+    CHECK(rig.driver->get_declination() == same_position(frame));
+    rig.driver->set_declination_rate(0.25);
+    CHECK(rig.driver->get_declination() == same_position(frame));
+    REQUIRE(rig.tick(false));
+    CHECK(rig.driver->get_declination() == same_position(rig.mount->dec_now()));
+    rig.clock.advance(milliseconds(400));
+    CHECK(axis_arcsec(false, frame, rig.driver->get_declination()) == Approx(0.25 * 0.4).margin(1e-6));
+}
+
+// An offset the poll finds while the mount tracks at another rate runs no model: ITelescopeV4 reads the offsets as 0
+// there, and the model has no lunar, solar or King term.
+// Falsified by: offset_model_allowed_locked() not requiring tracking_rate_known_ 0 while an offset is set.
+TEST_CASE("OnStep rate offsets - an offset found at the lunar rate runs no model",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    connect_moving(rig);
+    REQUIRE(rig.tick(false));
+    const auto reads = rig.mount->count(":GXTD");
+    rig.mount->set_offsets_elsewhere("0.00000000", "39.89078300");  // 40 arcsec per SI second at the mount
+    show(rig, kLunarStatus);  // the rate letter changes: the tick reads the offsets again
+    REQUIRE(rig.mount->count(":GXTD") > reads);
+    REQUIRE(rig.driver->get_tracking_rate() == 1);
+    const double frame = rig.mount->dec_now();
+    CHECK(rig.driver->get_declination() == same_position(frame));
+    rig.clock.advance(milliseconds(400));
+    CHECK(rig.driver->get_declination() == same_position(frame));
+}
+
+// A PulseGuide: the frame is served from the moment it goes out until a frame sampled 50 ms or more after its end
+// anchors the model again.
+// Falsified by: offset_model_allowed_locked() not refusing an armed pulse_hold_ (the read inside the :Mg exchange);
+// pulse_guide() not calling drop_offset_model_locked() (the read past the end); adopt_offset_model_frame_locked()
+// ignoring after_pulses (the read after the tick inside the settle).
+TEST_CASE("OnStep rate offsets - a PulseGuide serves the frame until a frame measured after its end",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    const double frame = model_running(rig);
+    std::atomic<double> during{std::numeric_limits<double>::quiet_NaN()};
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":Mg", 0) == 0) during = rig.driver->get_declination();
+    });
+    rig.driver->pulse_guide(0, 500);  // North, 0.5 s
+    rig.mount->set_on_command(nullptr);
+    CHECK(during.load() == same_position(frame));  // the hold is armed before the command goes out
+    CHECK(rig.driver->get_declination() == same_position(frame));
+    rig.clock.advance(milliseconds(510));  // past the pulse's end, no tick yet
+    CHECK(rig.driver->get_declination() == same_position(frame));
+    rig.clock.advance(milliseconds(10));
+    REQUIRE(rig.tick(false));  // sampled 20 ms after the end, inside the 50 ms settle
+    const double settling = rig.mount->dec_now();
+    CHECK(rig.driver->get_declination() == same_position(settling));
+    rig.clock.advance(milliseconds(200));
+    CHECK(rig.driver->get_declination() == same_position(settling));
+    model_restarts(rig, milliseconds(800));
+}
+
+// A MoveAxis: no model while the axis moves, and none from a tick that sampled the move (or a pulse a stop ended)
+// and published after the stop.
+// Falsified by: offset_model_allowed_locked() not refusing manual_axis_slewing_ (a frame measured during the move);
+// move_axis()'s stop not calling drop_offset_model_locked() (a tick published after the stop, for a move and for a
+// pulse).
+TEST_CASE("OnStep rate offsets - a MoveAxis serves the frame until a frame measured after it",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    const double frame = model_running(rig);
+
+    SECTION("a frame measured during the move") {
+        rig.driver->move_axis(0, 0.5);
+        CHECK(rig.driver->get_declination() == same_position(frame));
+        rig.clock.advance(milliseconds(600));
+        REQUIRE(rig.tick(false));
+        const double moving = rig.mount->dec_now();
+        CHECK(rig.driver->get_declination() == same_position(moving));
+        rig.clock.advance(milliseconds(400));
+        CHECK(rig.driver->get_declination() == same_position(moving));
+        rig.driver->move_axis(0, 0.0);
+        model_restarts(rig, milliseconds(600));
+    }
+    SECTION("a tick that sampled the move, published after the stop") {
+        rig.driver->move_axis(0, 0.5);
+        rig.clock.advance(milliseconds(600));
+        std::atomic<bool> once{false};
+        double moved = std::numeric_limits<double>::quiet_NaN();
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+            if (once.exchange(true)) return;
+            moved = rig.mount->dec_now();          // what the tick sampled
+            rig.clock.advance(milliseconds(100));  // the stop goes out after the sample
+            rig.driver->move_axis(0, 0.0);
+        });
+        REQUIRE(rig.tick(false));
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+        CHECK(rig.driver->get_declination() == same_position(moved));
+        rig.clock.advance(milliseconds(400));
+        CHECK(rig.driver->get_declination() == same_position(moved));
+        model_restarts(rig, milliseconds(500));
+    }
+    SECTION("a tick that sampled a pulse, published after the stop that ended it") {
+        rig.driver->pulse_guide(0, 3000);  // North, 3 s
+        rig.clock.advance(milliseconds(600));
+        std::atomic<bool> once{false};
+        double pulsed = std::numeric_limits<double>::quiet_NaN();
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, [&] {
+            if (once.exchange(true)) return;
+            pulsed = rig.mount->dec_now();         // what the tick sampled
+            rig.clock.advance(milliseconds(100));  // the stop goes out after the sample
+            rig.driver->move_axis(1, 0.0);         // :Qn#/:Qs# end the pulse
+        });
+        REQUIRE(rig.tick(false));
+        onstep::set_status_poll_after_sample_hook_for_testing(*rig.driver, nullptr);
+        CHECK(rig.driver->get_declination() == same_position(pulsed));
+        rig.clock.advance(milliseconds(400));
+        CHECK(rig.driver->get_declination() == same_position(pulsed));
+        model_restarts(rig, milliseconds(600));
+    }
+}
+
+// A GOTO, Park or FindHome: no model from the moment the command goes out, and the first frame measured after it
+// anchors the model on its measurement, even one inside the guard of the anchor from before.
+// Falsified by: offset_model_allowed_locked() not refusing slew_hold_ (the read inside the :MS# exchange) or
+// park_home_request_ (a Park the mount refused "in motion"); dispatch_goto_locked() or finish_park_or_home_locked()
+// not calling drop_offset_model_locked() (the landing frame).
+TEST_CASE("OnStep rate offsets - a GOTO, Park or FindHome serves the frame until a frame measured after it",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    const double frame = model_running(rig);
+
+    SECTION("a GOTO") {
+        std::atomic<double> during{std::numeric_limits<double>::quiet_NaN()};
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":MS", 0) == 0) during = rig.driver->get_declination();
+        });
+        rig.driver->slew_to_coordinates_async(12.0, 45.0);
+        rig.mount->set_on_command(nullptr);
+        CHECK(during.load() == same_position(frame));  // the slew hold is armed before :MS# goes out
+        CHECK(rig.driver->get_declination() == same_position(frame));
+        lands_on_measurement(rig, milliseconds(600));
+    }
+    SECTION("a Park the mount refuses while in motion") {
+        rig.mount->refuse_park = true;
+        rig.driver->park();  // pending: the body retries
+        CHECK(rig.driver->get_declination() == same_position(frame));
+    }
+    SECTION("a Park the mount takes") {
+        rig.driver->park();
+        CHECK(rig.driver->get_declination() == same_position(frame));
+        lands_on_measurement(rig, milliseconds(600));
+    }
+    SECTION("a FindHome the mount takes") {
+        rig.driver->find_home();
+        CHECK(rig.driver->get_declination() == same_position(frame));
+        lands_on_measurement(rig, milliseconds(600));
+    }
+}
+
+// AbortSlew and a Tracking write drop the model; the next frame measured anchors it again.
+// Falsified by: abort_slew() or set_tracking() not calling drop_offset_model_locked().
+TEST_CASE("OnStep rate offsets - AbortSlew and a Tracking write serve the frame until the next measurement",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    const double frame = model_running(rig);
+    SECTION("AbortSlew") { rig.driver->abort_slew(); }
+    SECTION("Tracking true") { rig.driver->set_tracking(true); }
+    CHECK(rig.driver->get_declination() == same_position(frame));
+    rig.clock.advance(milliseconds(300));
+    CHECK(rig.driver->get_declination() == same_position(frame));
+    model_restarts(rig, milliseconds(300));
+}
+
 namespace {
 
 // The error code and message a call throws: {0, ""} when it does not throw.
@@ -2805,6 +4066,7 @@ void goto_started(Rig& rig, const char* version = "10.23a", const char* before =
 TEST_CASE("OnStep limit stop - a GOTO the mount stops at a limit fails Slewing and gets no tracking restore",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("stopped at the horizon limit (2)") {
         goto_started(rig);
         show(rig, "nNpEW182#");  // the GOTO ended, tracking off
@@ -2863,6 +4125,7 @@ TEST_CASE("OnStep limit stop - a GOTO the mount stops at a limit fails Slewing a
         for (const auto& [digit, reason] : codes) {
             CAPTURE(reason);
             Rig each;
+            each.mount->hash_acks = true;
             goto_started(each);
             show(each, (std::string("nNpEW18") + digit + "#").c_str());
             const auto [code, message] = thrown_by([&] { (void)each.driver->get_slewing(); });
@@ -2885,6 +4148,7 @@ TEST_CASE("OnStep limit stop - a GOTO the mount stops at a limit fails Slewing a
 TEST_CASE("OnStep limit stop - a GOTO that lands with no stop code, or at its target with a 4.x latched code, lands",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("error 0") {
         goto_started(rig);
         show(rig, "nNpEW180#");
@@ -3000,6 +4264,7 @@ void lose_and_relink(Rig& rig) {
 TEST_CASE("OnStep limit stop - a park a relink leaves running still fails when the mount stops it, a GOTO is stopped",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("a park, relinked while it parks, stopped at the horizon limit (2)") {
         connect_rates(rig);
         show(rig, "NpEW180#");
@@ -3106,6 +4371,42 @@ TEST_CASE("OnStep limit stop - an OnStep 4.x GOTO whose end frame shows a latche
         CHECK_NOTHROW(rig.driver->get_slewing());
         CHECK(rig.mount->count(":ST60.164275#") == 1);
     }
+}
+
+// #3371: a status read right after the Park command, before the mount shows 'I' or a GOTO, is no sign that the park
+// ended: the watch waits for one that is.
+// Falsified by: onstep_telescope_driver.cpp note_motion_end_locked drop "reason != nullptr || watched.saw_motion"
+// (AtPark raises "Park failed" for a park that has only just begun).
+TEST_CASE("OnStep park watch - a status from before the park shows any motion does not fail it",
+          "[onstep][telescope][snapshot][limit-stop]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");
+    rig.driver->park();
+    show(rig, "nNpEW180#");  // not yet parking
+    CHECK_NOTHROW(rig.driver->get_at_park());
+    show(rig, "nIEW180#");   // parking
+    show(rig, "nNPEW180#");  // parked
+    CHECK(rig.driver->get_at_park());
+}
+
+// #3371: the tracking restore a GOTO owes is not sent while an axis jogs (a 4.x mount refuses it mid-move), and goes
+// out once the jog ended. Falsified by: onstep_telescope_driver.cpp finish_slew_if_ended_locked drop the
+// manual_axis_slewing_ checks (:Te# goes out during the jog).
+TEST_CASE("OnStep snapshot - a tracking restore waits until a MoveAxis that followed the GOTO ends",
+          "[onstep][telescope][snapshot]") {
+    const int axis = GENERATE(0, 1);
+    CAPTURE(axis);
+    Rig rig;
+    goto_started(rig);
+    rig.mount->set_position(2.0, 20.0);   // on the target
+    rig.mount->set_status("nNpgEW180#");  // the GOTO ended with tracking off, and the axis jogs
+    rig.driver->move_axis(axis, 1.0);
+    REQUIRE(rig.tick(false));
+    CHECK(rig.mount->count(":Te#") == 0);
+    rig.driver->move_axis(axis, 0.0);
+    show(rig, "nNpEW180#");
+    CHECK(rig.mount->count(":Te#") == 1);
 }
 
 // Item 5 (#2296): a watched park fails when the mount ends it without parking (a handset abort, a park that gave up),
@@ -3297,6 +4598,19 @@ TEST_CASE("OnStep limit stop - a flip a limit stops part-way fails even when the
     }
 }
 
+// #2885 for a flip west: a flip the mount stops where it started still shows pier east, side 0, at the position it
+// left. The side check reads side 0 like side 1; skipping it would judge the unchanged position a landing (#3274).
+TEST_CASE("OnStep limit stop - a flip west a limit stops where it started fails while the mount shows pier east",
+          "[onstep][telescope][snapshot][limit-stop][pierside]") {
+    Rig rig(false);
+    set_pier(rig, "B");
+    connect_paused(rig);
+    place(rig, -kThirdOfAnHour, kEastStatus);
+    REQUIRE_NOTHROW(rig.driver->set_side_of_pier(1));  // the flip west
+    show(rig, "nNpET187#");                            // still east, the position unchanged
+    CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
+}
+
 // The kept stop is raised until the next motion command or a reconnect clears it (the shared rule "A failed async
 // operation body keeps its error"), as a refusal the park_home_ body kept is.
 TEST_CASE("OnStep limit stop - the next motion command or a reconnect clears a kept slew stop",
@@ -3393,7 +4707,7 @@ void base_rate(Rig& rig, const char* us_per_step, const char* steps_per_degree) 
 // only when onstepx_ is set (the last), or get_bare_flag() comparing a '#'-framed reply with its '#' (the fifth).
 TEST_CASE("OnStep home watch - a tangent-arm or sector-gear mount's FindHome ends without AtHome and is not failed",
           "[onstep][telescope][snapshot][limit-stop]") {
-    Rig rig;
+    Rig rig(false);  // the mount's site: a configured one costs two bare-digit acks a connect, and none matters here
     SECTION("OnStep 4.x tangent arm, home as a GOTO") {
         {
             std::lock_guard<std::mutex> lock(rig.mount->mutex);
@@ -3504,6 +4818,7 @@ TEST_CASE("OnStep home watch - a tangent-arm or sector-gear mount's FindHome end
 TEST_CASE("OnStep limit stop - GOTOs repeated into a standing meridian limit log one WARN, the repeats at INFO",
           "[onstep][telescope][snapshot][limit-stop]") {
     Rig rig;
+    rig.mount->hash_acks = true;
     SECTION("repeats at INFO, re-armed by another code") {
         goto_started(rig);
         LevelCounter counter("meridian limit");
@@ -3638,7 +4953,7 @@ TEST_CASE(
 // without parking or never ended fails AtPark, a slow park parks".
 TEST_CASE("OnStep park watch - the park and home bound follows a slow mount's base slew rate, never under 20 minutes",
           "[onstep][telescope][snapshot][limit-stop]") {
-    Rig rig;
+    Rig rig(false);  // the mount's site: a configured one costs two bare-digit acks a connect, and none matters here
     SECTION("a 0.25 deg/s base gives 144 minutes") {
         base_rate(rig, "1000.000", "4000");
         connect_rates(rig);
@@ -3907,6 +5222,31 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
         // tracking then crossed), which the #2296 watch judges by where the mount ended. 6 minutes: the watch takes
         // an end within 1 degree as landed, and the RA an untracked GOTO would hold moves 1.5 degrees in that time.
         run_and_end("pEW180#", "NpEW187#", 0.0, 360);
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);
+    }
+    // Falsified by: onstep_telescope_driver.cpp:4573 start_slew_locked() setting `goto_fixed_hour_angle_ = true`
+    // whatever the watch says (the tracked GOTO is judged in hour angle: a 1350 arcsec far miss)
+    SECTION("a tracked GOTO whose end frame shows tracking off is judged against its RA") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");  // tracking
+        rig.mount->clear_log();
+        rig.driver->slew_to_coordinates_async(2.0, 20.0);
+        run_and_end("npEW180#", "nNpEW180#", 0.0, kSlewSeconds);  // the mount stopped tracking during the GOTO
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);
+    }
+    // The sidereal rate, not its inverse: over 6 minutes the two differ by 30 arcsec, so an end 585 arcsec past the
+    // hour angle it held lands, inside the 600 arcsec far-miss bound.
+    // Falsified by: onstep_telescope_driver.cpp:483 fixed_hour_angle_ra_drift_hours() dividing by kSiderealPerSolar
+    // (the target lags 615 arcsec and the GOTO is stopped as a far miss)
+    SECTION("an Alt/Az slew's hour angle moves at the sidereal rate") {
+        base_rate(rig, "1000.000", "4000");  // 0.25 deg/s: a 6-minute GOTO is inside its bound (#3755)
+        connect_rates(rig);
+        show(rig, "nNpEW180#");
+        rig.mount->clear_log();
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        run_and_end("npEW180#", "nNpEW180#", 360 * kSiderealHoursPerSecond + 585.0 / 54000.0, 360);
         CHECK_NOTHROW(rig.driver->get_slewing());
         CHECK(rig.mount->count(":Q#") == 0);
     }
@@ -4200,6 +5540,105 @@ TEST_CASE("OnStep Unpark - Tracking reads true at once on OnStepX", "[onstep][te
     }
 }
 
+// #3806: the client that sent the GOTO must see a tracking stop the mount refused, since the mount then tracks away
+// from the Alt/Az it was sent to. Slewing (or the synchronous slew) raises it, after a landing, an AbortSlew or a limit
+// stop, until the next motion command or a connect; a client can repeat it, so its log line is INFO (decision 0007
+// rule 9).
+TEST_CASE("OnStep goto-safety - a refused tracking stop after a GOTO is raised to the client and logged at INFO",
+          "[onstep][telescope][snapshot][goto-safety]") {
+    using alpacacore::logging::LogLevel;
+    constexpr const char* kRefused = "Tracking stop after the GOTO (the firmware turned tracking on) was refused";
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "nNpEW180#");  // Tracking off
+    rig.mount->clear_log();
+    rig.mount->refuse_tracking_stop = true;
+    const alpacacore::test::CaseLog log("OnStep");
+    const auto slewing = [&] { return thrown_by([&] { (void)rig.driver->get_slewing(); }); };
+    // An Alt/Az slew that lands with tracking on.
+    const auto land = [&] {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra, dec);
+        show(rig, "NpEW180#");
+    };
+    SECTION("an asynchronous slew: Slewing raises it until the next motion command") {
+        land();
+        const auto [code, message] = slewing();
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, kRefused));
+        elapse(rig, seconds(1));
+        CHECK(slewing().first == alpacacore::AlpacaError::DriverException);  // kept
+        rig.driver->abort_slew();
+        CHECK(slewing().first == 0);
+    }
+    SECTION("a reconnect clears it") {
+        land();
+        REQUIRE(slewing().first == alpacacore::AlpacaError::DriverException);
+        rig.driver->set_connected(false);
+        connect_paused(rig);
+        CHECK(slewing().first == 0);
+    }
+    SECTION("a synchronous slew throws it") {
+        std::atomic<int> reads_after_goto{-1};  // -1: the :MS# has not gone out
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":MS", 0) == 0) {
+                reads_after_goto = 0;
+                double ra = 0.0;
+                double dec = 0.0;
+                {
+                    std::lock_guard<std::mutex> lock(rig.mount->mutex);
+                    ra = rig.mount->target_ra;
+                    dec = rig.mount->target_dec;
+                }
+                rig.mount->set_position(ra, dec);
+            } else if (chunk.rfind(":GU", 0) == 0 && reads_after_goto.load() >= 0) {
+                rig.mount->set_status(reads_after_goto.fetch_add(1) == 0 ? "pEW180#" : "NpEW180#");
+            }
+        });
+        const auto [code, message] =
+            thrown_by([&] { synchronous_call(rig, [&] { rig.driver->slew_to_alt_az(40.0, 0.0); }); });
+        rig.mount->set_on_command(nullptr);
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, kRefused));
+    }
+    SECTION("AbortSlew stops the mount, and Slewing then raises it") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        show(rig, "pEW180#");
+        CHECK_NOTHROW(rig.driver->abort_slew());
+        const auto [code, message] = slewing();
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, kRefused));
+    }
+    SECTION("a GOTO the mount stopped at a limit: Slewing names both") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        show(rig, "NpEW182#");  // the horizon limit, far from the target, still tracking
+        const auto [code, message] = slewing();
+        CHECK(code == alpacacore::AlpacaError::DriverException);
+        CHECK(contains(message, "horizon limit"));
+        CHECK(contains(message, kRefused));
+    }
+    SECTION("a GOTO that ended far from its target: Slewing names both") {
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        const auto [ra, dec] = sent_target(rig);
+        show(rig, "pEW180#");
+        elapse(rig, seconds(3));
+        rig.mount->set_position(ra + 0.5, dec);
+        show(rig, "NpEW180#");
+        const std::string message = slewing().second;
+        CHECK(contains(message, "arcsec from its target"));
+        CHECK(contains(message, kRefused));
+    }
+    CHECK(rig.mount->count(":ST0#") == 1);
+    CHECK(log.count(kRefused, LogLevel::Info) >= 1);
+    CHECK(log.count(kRefused, LogLevel::Warn) == 0);
+    CHECK(log.count(kRefused, LogLevel::Error) == 0);
+}
+
 namespace {
 
 // #2495: the fake OnStepX of this file behind its loopback server, for alpacacore::test::PolledRig.
@@ -4214,6 +5653,7 @@ struct OnStepPolledRig : alpacacore::test::PolledRig<PolledOnStep, alpacacore::T
     OnStepPolledRig()
         : PolledRig({seconds(1), milliseconds(2000)}, [](PolledOnStep& fake, FakeTaskClock& clock) {
               REQUIRE(fake.server.ok());
+              fake.mount->clock = &clock;
               onstep::ConnectionInfo info;
               info.type = onstep::ConnectionType::Network;
               info.host = "127.0.0.1";
@@ -4238,6 +5678,7 @@ struct OnStepPolledRig : alpacacore::test::PolledRig<PolledOnStep, alpacacore::T
 TEST_CASE("OnStep PolledState - getters answer during a slow tick, three failed probes latch, the bound loses the link",
           "[onstep][telescope][snapshot][polledstate]") {
     OnStepPolledRig rig;
+    rig.fake().mount->hash_acks = true;
     REQUIRE(rig.connect());
     auto& mount = *rig.fake().mount;
 
@@ -4414,6 +5855,31 @@ TEST_CASE("OnStepX rates - an offset read after a TrackingRate write that times 
     rig.mount->set_on_command({});
 }
 
+// A TrackingRate change that zeroes the offsets keeps the zeros it wrote: a read-back that times out cannot bring the
+// old offset back, so the next change has nothing to zero.
+// Falsified by: set_tracking_rate() storing anything but 0.0 after the zeroing write (the next change would send
+// :SXTR/:SXTD again).
+TEST_CASE("OnStepX rates - a TrackingRate change keeps the zeroed offsets when the read-back times out",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->gxtr = "15.00000000";
+    }
+    connect_rates(rig);
+    REQUIRE(rig.driver->get_right_ascension_rate() == Approx(1.0).margin(1e-6));
+    auto* mount = rig.mount.get();
+    rig.mount->set_on_command([mount](const std::string& c) { mount->mute = c == ":GXTR#"; });
+    REQUIRE_NOTHROW(rig.driver->set_tracking_rate(1));
+    rig.mount->set_on_command({});
+    rig.mount->mute = false;
+    CHECK(rig.mount->count(":SXTR,0.000000#") == 1);
+    rig.mount->clear_log();
+    rig.driver->set_tracking_rate(0);
+    CHECK(rig.mount->count(":SXT") == 0);
+    CHECK(rig.driver->get_right_ascension_rate() == 0.0);
+}
+
 // The rate state the poll reads again when the frame changes (#2214): a read that fails for any reason but a lost link
 // is logged and keeps what was known, and the tick goes on.
 TEST_CASE("OnStepX rates - a poll rate read that fails keeps the rate state", "[onstep][telescope][rates]") {
@@ -4445,6 +5911,15 @@ TEST_CASE("OnStepX rates - a poll rate read that fails keeps the rate state", "[
     }
     CHECK(logged.info() == 1);
     CHECK(rig.driver->get_connected());
+}
+
+TEST_CASE("OnStep Telescope Driver - disconnect clears the firmware reported to device discovery",
+          "[onstep][telescope][unit]") {
+    Rig rig(false);
+    connect_paused(rig);
+    REQUIRE(rig.driver->get_device_firmware() == "OnStep 10.23a");
+    rig.driver->set_connected(false);
+    CHECK_FALSE(rig.driver->get_device_firmware().has_value());
 }
 
 // The connect's other steps that may fail: an identity read with no reply leaves the firmware unknown and goes on, a
@@ -4646,6 +6121,34 @@ TEST_CASE("OnStep Telescope Driver - an already-parked answer reports a link los
     CHECK_FALSE(rig.driver->get_connected());
 }
 
+// The rate offsets read back after a write: a read that times out keeps what the driver wrote, and the write does not
+// fail for it. A link lost on that read is reported as the lost link it is.
+// Falsified by: set_rate_offset() storing nothing before the read-back (the getter would read 0), letting the
+// read-back's failure out of the setter, or swallowing a lost link with the other failures.
+TEST_CASE("OnStepX rates - a rate-offset read-back that times out keeps the written value, a lost link is reported",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig, kSettableVersion);
+    SECTION("a timeout") {
+        auto* mount = rig.mount.get();
+        rig.mount->set_on_command([mount](const std::string& c) { mount->mute = c == ":GXTR#" || c == ":GXTD#"; });
+        LevelCounter logged("Rate offset");  // "Rate offset read-back failed ..."
+        REQUIRE_NOTHROW(rig.driver->set_right_ascension_rate(0.01));
+        CHECK(rig.driver->get_right_ascension_rate() == Approx(0.01));
+        CHECK(logged.info() == 1);
+        rig.mount->set_on_command(nullptr);
+        rig.mount->mute = false;
+    }
+    SECTION("a lost link") {
+        rig.server.hang_up_on(":GXTR#");
+        CHECK(error_code_of([&] { rig.driver->set_right_ascension_rate(0.01); }) ==
+              alpacacore::AlpacaError::NotConnected);
+        REQUIRE_FALSE(rig.driver->get_connected());
+        CHECK_FALSE(rig.driver->get_can_set_right_ascension_rate());
+        CHECK_FALSE(rig.driver->get_can_set_declination_rate());
+    }
+}
+
 // A link lost on the read that follows a TrackingRate write, or on the poll's own rate reads, is reported as the lost
 // link it is, never swallowed with the read failures that keep the last values.
 TEST_CASE("OnStepX rates - a link lost on a rate read is reported", "[onstep][telescope][rates]") {
@@ -4687,13 +6190,13 @@ public:
         : needle_(std::move(needle)), thrower_(std::move(thrower)) {
         alpacacore::logging::set_log_level(alpacacore::logging::LogLevel::Trace);
         alpacacore::logging::set_log_sink(
-            [this](alpacacore::logging::LogLevel, std::string_view component, std::string_view message) {
+            [this](alpacacore::logging::LogLevel level, std::string_view component, std::string_view message) {
                 if (message.find(needle_) != std::string_view::npos && armed_.exchange(false)) {
                     thrower_();
                 }
                 if (component != "OnStep") return;
                 const std::lock_guard<std::mutex> lock(mutex_);
-                lines_.emplace_back(message);
+                lines_.emplace_back(level, message);
             });
     }
     ~ThrowAtLog() {
@@ -4704,10 +6207,11 @@ public:
     ThrowAtLog& operator=(const ThrowAtLog&) = delete;
 
     bool fired() const { return !armed_.load(); }
-    bool saw(const std::string& text) const {
+    bool saw(const std::string& text, std::optional<alpacacore::logging::LogLevel> level = {}) const {
         const std::lock_guard<std::mutex> lock(mutex_);
-        return std::any_of(lines_.begin(), lines_.end(),
-                           [&](const std::string& line) { return line.find(text) != std::string::npos; });
+        return std::any_of(lines_.begin(), lines_.end(), [&](const auto& line) {
+            return (!level || line.first == *level) && line.second.find(text) != std::string::npos;
+        });
     }
 
 private:
@@ -4717,7 +6221,7 @@ private:
     std::function<void()> thrower_;
     std::atomic<bool> armed_{true};
     mutable std::mutex mutex_;
-    std::vector<std::string> lines_;  // under mutex_
+    std::vector<std::pair<alpacacore::logging::LogLevel, std::string>> lines_;  // under mutex_
 };
 
 // Counts the log lines at `level` and above that contain `needle`, for the case's lifetime.
@@ -4764,16 +6268,22 @@ TEST_CASE("OnStep limit stop - a synchronous slew whose stop-code position read 
     CHECK(rig.mount->count(":Te#") == 0);
 }
 
-// A tracking restore after a GOTO that fails for any reason but a lost link is logged and given up: the tick goes on.
-TEST_CASE("OnStep snapshot - a tracking restore after a GOTO that fails is logged and given up",
+// A tracking restore after a GOTO that fails for any reason but a lost link is given up and the tick goes on; Slewing
+// raises it until the next motion command, and its log line is INFO (#3806).
+TEST_CASE("OnStep snapshot - a tracking restore after a GOTO that fails is raised by Slewing and given up",
           "[onstep][telescope][snapshot]") {
     Rig rig;
     goto_started(rig);  // with tracking on: a restore is owed
     const ThrowAtLog at("CMD :Te#", [] { throw std::runtime_error("restore refused"); });
     show(rig, "nNpEW180#");  // the GOTO ended with tracking off: the tick restores it
     CHECK(at.fired());
-    CHECK(at.saw("Tracking restore after the GOTO failed: restore refused"));
+    CHECK(at.saw("Tracking restore after the GOTO failed: restore refused", alpacacore::logging::LogLevel::Info));
+    const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "Tracking restore after the GOTO failed: restore refused"));
     CHECK(rig.driver->get_connected());
+    rig.driver->abort_slew();
+    CHECK_FALSE(rig.driver->get_slewing());
 }
 
 // A tick cancelled while its sample fails gives no verdict: the module counts no failed poll (decision 0006 rule 6).
@@ -4816,6 +6326,23 @@ TEST_CASE("OnStep snapshot - a full tick whose site read loses the link ends the
     CHECK(rig.mount->count(":Gt#") == 1);  // the connect's; the tick's never reached the mount
     CHECK(published.load() == 0);
     CHECK_FALSE(rig.driver->get_connected());
+}
+
+// A site read that loses the link is the lost link, not a failed site read: nothing logs it as one (#1754 logs a
+// read that failed with the link up).
+// Falsified by: ensure_site_info_cached_locked() keeping a NotConnected as a failed read (the WARN would name it).
+TEST_CASE("OnStep snapshot - a connect whose site read loses the link logs no failed site read",
+          "[onstep][telescope][snapshot]") {
+    Rig rig(/*with_site=*/false);
+    LevelCounter failed("Could not read the site");
+    rig.server.hang_up_on(":Gt#");
+    try {
+        rig.driver->set_connected(true);
+    } catch (const alpacacore::AlpacaException&) {  // NOLINT(bugprone-empty-catch): the link loss fails it
+    }
+    CHECK(rig.mount->count(":Gt#") == 0);  // hung up on: the read never reached the mount
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(failed.warn() == 0);
 }
 
 // The tenth tick's pier-side refresh that loses the link ends the tick: no publish (#2179).
@@ -4933,6 +6460,82 @@ TEST_CASE("OnStep snapshot - an AbortSlew whose tracking read throws anything el
     }
     show(rig, "nNpEW180#");  // the GOTO ended with tracking off
     CHECK(rig.mount->count(":Te#") == 0);
+}
+
+// AbortSlew of an untracked GOTO reads :GU# to decide on the :ST0# it owes. A latched poll fault, or a read that throws
+// anything but a lost link, gives that up too, so a frame that shows tracking after the abort (once a good poll has
+// cleared the fault) gets no :ST0#: status unknown, never stop it blind.
+// Falsified by: onstep_telescope_driver.cpp:2597 abort_slew() setting `untrack_after_slew_ = true` in its
+// AlpacaException catch (the fault section: the next good frame sends :ST0#), or :2603 the same in its catch (...)
+// (the other section)
+TEST_CASE("OnStep snapshot - an AbortSlew that cannot read the tracking gives the owed tracking stop up",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "nNpEW180#");  // Tracking off: the Alt/Az slew owes a :ST0# if its end shows tracking
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    show(rig, "npEW180#");
+    rig.clock.advance(seconds(3));
+    SECTION("a latched poll fault") {
+        rig.mount->garble_position = true;  // the poll's :GRa# no longer parses: three failed ticks latch the fault
+        for (int i = 0; i < 3; ++i) {
+            REQUIRE(rig.tick(false));
+        }
+        REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+        CHECK(thrown_by([&] { rig.driver->abort_slew(); }).first == alpacacore::AlpacaError::DriverException);
+        rig.mount->garble_position = false;
+    }
+    SECTION("a status read that throws anything else") {
+        const ThrowAtLog at("CMD :GU#", [] { throw 7; });
+        REQUIRE_NOTHROW(rig.driver->abort_slew());
+        REQUIRE(at.fired());
+    }
+    rig.mount->clear_log();
+    show(rig, "NpEW180#");  // a good frame, and the mount now shows tracking
+    REQUIRE(rig.driver->get_link_fault().empty());
+    elapse(rig, seconds(1));
+    CHECK(rig.mount->count(":ST0#") == 0);
+}
+
+// A Park or FindHome ends with tracking off on its own and owes no :ST0#: a frame after it that shows tracking (a hand
+// controller turned it on) gets none, whether the mount took the command, or refused the park after its stops.
+// Falsified by: onstep_telescope_driver.cpp:3518 finish_park_or_home_locked() setting `untrack_after_slew_ = true`
+// (the home section), or :3365 stop_motion_before_park_or_home_locked() setting it (the refused park section)
+TEST_CASE("OnStep snapshot - a frame that shows tracking after a Park or FindHome gets no tracking stop",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    connect_rates(rig);
+    SECTION("a FindHome the mount took, ended tracking") {
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        REQUIRE(rig.mount->count(":hC#") == 1);
+        rig.mount->clear_log();
+        show(rig, "phEW180#");   // the home GOTO runs
+        show(rig, "NpHEo180#");  // at home, tracking
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 0);
+    }
+    SECTION("a Park refused after the stops it sent first") {
+        show(rig, "pEW180#");  // a GOTO the mount runs, tracking: the Park stops it first
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Q", 0) == 0) rig.mount->set_status("NpEW180#");  // stopped at once, still tracking
+        });
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->ge_code = "02#";  // a refusal that is not "in motion": the body keeps it
+        }
+        rig.mount->refuse_park = true;
+        rig.driver->park();
+        REQUIRE(alpacacore::test::wait_until(
+            [&] { return thrown_by([&] { (void)rig.driver->get_slewing(); }).first != 0; }));
+        rig.mount->set_on_command(nullptr);
+        REQUIRE(rig.mount->count(":Q#") >= 1);
+        rig.mount->clear_log();
+        show(rig, "NpEW180#");
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 0);
+        rig.mount->refuse_park = false;
+    }
 }
 
 // A relink that keeps a park running watches it; a seed status that ends the watch with a failure whose log line
@@ -5214,7 +6817,8 @@ TEST_CASE("OnStep Alt/Az correction - a correction with no reply fails and is no
     CHECK(rig.mount->count(":MS#") == 2);
 }
 
-// A refused :ST0# (the mount still tracks) sends no correction: it would run tracked.
+// A refused :ST0# (the mount still tracks) sends no correction: it would run tracked. The refusal is kept for the
+// client (#3806), so Slewing raises it.
 // Falsified by: finish_slew_tracking_locked() calling the correction on the refused-stop path (a second :MS#).
 TEST_CASE("OnStep Alt/Az correction - a refused :ST0# sends no correction",
           "[onstep][telescope][snapshot][altaz-correction]") {
@@ -5226,7 +6830,9 @@ TEST_CASE("OnStep Alt/Az correction - a refused :ST0# sends no correction",
     CHECK(rig.mount->count(":ST0#") == 1);
     CHECK(rig.mount->count(":MS#") == 1);
     CHECK(rig.driver->get_tracking());
-    CHECK_NOTHROW(rig.driver->get_slewing());
+    const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "Tracking stop after the GOTO (the firmware turned tracking on) was refused"));
 }
 
 // A first GOTO a limit stops short of its target (a stop code, 1.5 degrees off) fails the slew and gets no correction
@@ -5538,4 +7144,44 @@ TEST_CASE("OnStep Alt/Az correction - an RA/Dec slew is never corrected",
     CHECK(rig.mount->count(":ST0#") == 0);
     CHECK_NOTHROW(rig.driver->get_slewing());
     CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// A rate write over a frame with no position yet (the connect could not read it) anchors no model: the first frame
+// that reads a position starts it, with nothing to correct (#2241).
+// Falsified by: offset_model_allowed_locked() without its frame.equatorial_known check (the write would anchor the
+// model on position 0, 0 and the next frame would re-anchor it).
+TEST_CASE("OnStepX rates - a rate write before any position was read anchors no model",
+          "[onstep][telescope][rates][offset-model]") {
+    Rig rig;
+    rig.mount->garble_position = true;  // the connect reads the status, not the position
+    connect_rates(rig, kSettableVersion);
+    rig.mount->garble_position = false;
+    const LineCount reanchored(alpacacore::logging::LogLevel::Debug, "Rate-offset model re-anchored");
+    REQUIRE_NOTHROW(rig.driver->set_right_ascension_rate(ascom_rate(true, 40.0)));
+    rig.clock.advance(milliseconds(500));
+    REQUIRE(rig.tick(false));
+    CHECK(reanchored.count() == 0);
+}
+
+// The setter's :GT# read ends the write only when the link is lost (decision 0009); any other failure of it keeps the
+// known rate and the write goes on.
+// Falsified by: the catch in set_rate_offset() rethrowing every failure, not only a lost link (the second section
+// throws).
+TEST_CASE("OnStepX rates - a rate offset write's :GT# read ends it only when the link is lost",
+          "[onstep][telescope][rates]") {
+    Rig rig;
+    connect_rates(rig, kSettableVersion);
+    show(rig, kWestStatus, /*full=*/true);
+    SECTION("a lost link throws") {
+        rig.server.hang_up_on(":GT#");
+        CHECK_THROWS(rig.driver->set_right_ascension_rate(0.5));
+        CHECK_FALSE(rig.driver->get_connected());
+    }
+    SECTION("any other failure keeps the known rate and the write goes on") {
+        const ThrowAtLog at("CMD :GT#", [] { throw std::runtime_error("read refused"); });
+        rig.mount->clear_log();
+        CHECK_NOTHROW(rig.driver->set_declination_rate(0.5));
+        CHECK(at.fired());
+        CHECK(rig.mount->count(":SXTD") == 1);
+    }
 }

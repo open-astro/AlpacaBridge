@@ -102,9 +102,9 @@ const OFFERED = {
     dome: ['remotealpaca'],
     filterwheel: ['ioptron', 'playerone', 'qhy', 'remotealpaca', 'touptek', 'wandererastro', 'zwo'],
     focuser: ['astroasis', 'celestron', 'gemini', 'ifr', 'ioptron', 'onstep', 'primalucelab', 'qhy', 'remotealpaca', 'touptek', 'zwo'],
-    observingconditions: ['openweather', 'primalucelab', 'remotealpaca', 'weewx'],
+    observingconditions: ['allsky', 'openweather', 'primalucelab', 'remotealpaca', 'weewx'],
     rotator: ['ifr', 'onstep', 'primalucelab', 'remotealpaca', 'wandererastro', 'zwo'],
-    safetymonitor: ['jackery', 'remotealpaca'],
+    safetymonitor: ['conditions', 'jackery', 'remotealpaca'],
     switch: ['celestron', 'gemini', 'ioptron', 'jackery', 'onstep', 'playerone', 'remotealpaca', 'skywatcher', 'svbony', 'touptek', 'wandererastro', 'zwo'],
     telescope: ['bisque', 'celestron', 'ioptron', 'onstep', 'remotealpaca', 'skywatcher', 'synscan', 'zwo'],
 };

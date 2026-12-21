@@ -71,7 +71,7 @@ build-deps.
 Management routes (unauthenticated, trusted-LAN model, same as existing
 management endpoints), following the Sync Time pattern
 (`router.cpp` match_route → handle_management → handler; tests in
-`tests/test_routing.cpp`):
+`tests/test_routing_clock_check_wifi_and_responses.cpp`):
 
 | Method | Path | Purpose |
 |---|---|---|

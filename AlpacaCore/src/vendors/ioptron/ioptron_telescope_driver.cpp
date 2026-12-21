@@ -196,19 +196,7 @@ private:
             if (tl_state_poll_driver == &driver_) {
                 driver_.throw_if_poll_stopped();
             }
-            // Decision 0009 rule 3: the exchange that finds the link lost stamps it, once, on the task clock. A leaf
-            // lock only, after the exchange returned or threw. Not while a Connect is still publishing: that
-            // connect fails with NotConnected and the link was never Connected.
-            struct LossStamp {
-                const iOptronTelescopeDriver& driver;
-                const iOptronProtocolWrapper& wrapper;
-                const bool was_alive;
-                ~LossStamp() {
-                    if (was_alive && !wrapper.link_alive() && driver.published_connected_.load()) {
-                        driver.link_lost_at_.note(driver.clock_.now());
-                    }
-                }
-            } loss_stamp{driver_, wrapper, wrapper.link_alive()};
+            const LossStamp loss_stamp{driver_, wrapper, wrapper.link_alive()};
             return gate.exchange([&]() -> decltype(auto) { return f(wrapper); });
         }
 
@@ -336,6 +324,20 @@ private:
         }
 
     private:
+        // Decision 0009 rule 3: the exchange that finds the link lost stamps it, once, on the task clock. A leaf
+        // lock only, after the exchange returned or threw. Not while a Connect is still publishing: that
+        // connect fails with NotConnected and the link was never Connected.
+        struct LossStamp {
+            const iOptronTelescopeDriver& driver;
+            const iOptronProtocolWrapper& wrapper;
+            const bool was_alive;
+            ~LossStamp() {
+                if (was_alive && !wrapper.link_alive() && driver.published_connected_.load()) {
+                    driver.link_lost_at_.note(driver.clock_.now());
+                }
+            }
+        };
+
         const iOptronTelescopeDriver& driver_;
     };
 
@@ -841,8 +843,7 @@ public:
         sync_offset_ra_hours_ = 0.0;
         sync_offset_dec_degrees_ = 0.0;
         fast_cache_until_ = std::chrono::steady_clock::time_point{};
-        axis_move_active_primary_ = false;
-        axis_move_active_secondary_ = false;
+        clear_jogs_locked();
         tracking_state_before_move_.reset();
         park_override_until_ = std::chrono::steady_clock::time_point{};
         park_finalize_pending_ = false;
@@ -1552,22 +1553,20 @@ public:
         // gets here, and leaves the cap that was running.
         move_axis_cap_.cancel(axis);
         std::optional<util::MoveAxisCap::Ticket> cap;
+        // The operation lock keeps pulses out until the rate command has succeeded (#2522, #2503).
         if (rate == 0.0) {
-            if (axis == 0) {
-                axis_move_active_primary_ = false;
-            } else {
-                axis_move_active_secondary_ = false;
-            }
+            motion_owner_.set_jogging(axis, false);
+            (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = false;
             restore_tracking_when_axes_idle_locked();
+            motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         } else {
+            util::MotionOwner::JogStart jog;
+            jog.claim(motion_owner_, axis);
+            jog.confirm();
             // #2770: a new jog starts the floor afresh; a renewal keeps its baseline.
             if (!axis_move_active_locked(axis)) jog_floor_[axis] = JogFloor{clock_.now(), std::nullopt};
             jog_floor_[axis].direction = rate > 0.0 ? 1 : -1;
-            if (axis == 0) {
-                axis_move_active_primary_ = true;
-            } else {
-                axis_move_active_secondary_ = true;
-            }
+            (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = true;
             if (!was_any_axis_active && !tracking_state_before_move_.has_value()) {
                 tracking_state_before_move_ = known_status_locked().value_or(MountStatus{}).is_tracking;
             }
@@ -1578,13 +1577,6 @@ public:
         // goto failed.
         // A GOTO a status refresh already saw stopped is finished (issue #2063), not driver motion.
         const DriverMotion motion = (slew_in_progress_ && !goto_seen_stopped_) ? DriverMotion::Goto : driver_motion_;
-        // Issue #2522: a moving MoveAxis claims its own axis and a stop cancels it, so a slew, Park or FindHome body,
-        // which owns both axes, stands down either way; a PulseGuide claims nothing (see motion_owner_).
-        if (rate == 0.0) {
-            motion_owner_.cancel(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
-        } else {
-            motion_owner_.claim(util::MotionCommand::MoveAxis, axis);
-        }
         supersede_slew_dispatch_locked();
         clear_slew_hold_locked();  // MoveAxis starts no GOTO: Slewing follows the axis flags and the mount
         // open-astro#843: :qR#/:qD# stop arrow motion only ("other slewing and tracking are not affected",
@@ -1971,6 +1963,7 @@ public:
                 return;
             }
 
+            stop_jogs_before_motion_locked();
             const Wire protocol = wire();
             // ASCOM FindHome locates home with sensors: :MSH# on the verified zero-search models, otherwise :MH#
             // (go to zero by the position model).
@@ -2020,6 +2013,7 @@ public:
             return false;
         }
 
+        stop_jogs_before_motion_locked();
         const Wire protocol = wire();
         try {
             send_with_slew_hold_locked(kSlewStartGrace, [&] { protocol.park(hae29c_quirks_active()); });
@@ -2083,7 +2077,7 @@ public:
         // slew failure -- the client acted on the error, so the next Slewing
         // read must answer normally again. Clear unconditionally (a
         // soft-failed goto never set is_slewing).
-        motion_owner_.cancel(util::MotionOwner::kBothAxes);
+        motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);
         move_axis_cap_.cancel_all();
         invalidate_slew_error_locked();
         end_fast_cache_grace_locked();
@@ -2108,8 +2102,7 @@ public:
         reset_landing_sample_locked();
         note_unlanded_zero_search_locked();
         driver_motion_ = DriverMotion::None;
-        axis_move_active_primary_ = false;
-        axis_move_active_secondary_ = false;
+        clear_jogs_locked();
         tracking_state_before_move_.reset();
         clear_slew_hold_locked();
         // The stop took: a frame sampled before it must not keep saying slewing (a read right after sends nothing).
@@ -2157,12 +2150,7 @@ public:
         }
         const bool is_dec = (direction == 0 || direction == 1);
         const bool is_ra = (direction == 2 || direction == 3);
-        // Issue #2503: the pulse and a jog on its axis would drive one motor at once. The jog keeps running, and a
-        // pulse on the other axis is still accepted.
-        if (is_dec ? axis_move_active_secondary_ : axis_move_active_primary_) {
-            throw AlpacaException("PulseGuide is not allowed on an axis MoveAxis is moving",
-                                  AlpacaError::InvalidOperation);
-        }
+        motion_owner_.check_pulse_axis(is_dec ? 1 : 0);
 
         const Wire protocol = wire();
         // The pulse's baselines come from the frame the poll holds (0 when it holds no position yet).
@@ -2425,6 +2413,7 @@ public:
             phys_dec = physical_goto_dec_locked(dec_degrees, "SlewToAltAzAsync");
             refuse_goto_on_altitude_limit_locked("SlewToAltAzAsync");  // the same :MS1# as an equatorial GOTO
             previous_slew_error = last_slew_error_;
+            stop_jogs_before_motion_locked();
             claim_slew_locked();
             claim = slew_claim_;
             slew_in_progress_ = true;
@@ -2497,7 +2486,7 @@ public:
             throw AlpacaException(std::string("Failed to unpark mount: ") + e.what(),
                                   AlpacaError::DriverException);
         }
-        motion_owner_.cancel(util::MotionOwner::kBothAxes);  // ends a Park's claim, as a stop
+        motion_owner_.cancel_keep_jogs(util::MotionOwner::kBothAxes);  // ends a Park's claim, as a stop
         supersede_slew_dispatch_locked();
         write_motion_started_locked();
         park_override_until_ = clock_.now() + kUnparkGrace;
@@ -3037,6 +3026,7 @@ private:
         check_connected();
         ensure_not_parked_locked(label);
         if (supersede) {
+            stop_jogs_before_motion_locked();
             claim_slew_locked();
             slew_budget_ = goto_time_budget_locked(phys_ra, phys_dec);
         }
@@ -3099,12 +3089,24 @@ private:
     }
 
     // A slew, Park or FindHome (#2263, #2522): claims both axes before the command sets its flags (decision 0006
-    // rule 3), so every older slew body and waiter stands down, and clears the GOTO state it supersedes. The MoveAxis
-    // caps stay: a slew leaves the jog flags set, and the cap's :qR#/:qD# stops arrow motion only, so a jog under a
-    // GOTO still ends at its 60 s.
+    // rule 3), so every older slew body and waiter stands down, and clears the GOTO state it supersedes.
     void claim_slew_locked() {
         slew_claim_ = motion_owner_.claim(util::MotionCommand::Slew);
         supersede_slew_dispatch_locked();
+    }
+
+    // #3700: the firmware starts a GOTO, Park or FindHome without ending arrow motion, so a running MoveAxis is
+    // stopped first. A stop that cannot be sent throws: the command is refused and the jog keeps its flag and cap.
+    // Tracking is left as it is: :qR#/:qD# do not change it, and the new motion decides it.
+    void stop_jogs_before_motion_locked() {
+        for (int axis = 0; axis < 2; ++axis) {
+            if (axis_move_active_locked(axis)) wire().send_command_blind(axis == 0 ? ":qR#" : ":qD#");
+        }
+        if (axis_move_active_primary_ || axis_move_active_secondary_) {
+            move_axis_cap_.cancel_all();
+            clear_jogs_locked();
+            tracking_state_before_move_.reset();
+        }
     }
 
     void invalidate_slew_error_locked() { last_slew_error_.clear(); }
@@ -3256,7 +3258,7 @@ private:
     // NotConnected.
     void refresh_goto_deadline_locked(double phys_ra, double phys_dec, bool async) {
         if (!max_slew_deg_per_sec_) return;
-        const std::optional<double> speed = read_max_slew_speed_locked("before a GOTO");
+        const std::optional<double> speed = read_max_slew_speed_locked(/*on_connect=*/false);
         throw_if_link_lost();
         if (speed) max_slew_deg_per_sec_ = speed;
         const std::chrono::nanoseconds budget =
@@ -3273,14 +3275,15 @@ private:
     // on firmware that reports one as slewing, open-astro#843) or 4 (a meridian flip) would make the read after an
     // unanswered :MS1# look like confirmation, so it is recorded here. A pulse that reads 3 (the HAE29C, #2186)
     // confirms nothing either way. A failed read counts as moving: it confirms nothing, so an unanswered GOTO after
-    // it is stopped. A lost link throws NotConnected.
+    // it is stopped. Its line is INFO: a client can repeat the GOTO (decision 0007 rule 9, #3806), and a GOTO it left
+    // unconfirmed says so itself. A lost link throws NotConnected.
     bool mount_moving_before_goto_locked() const {
         try {
             const MountStatus status = wire().get_status();
             return status.system_status == 2 || status.system_status == 4;
         } catch (const std::exception& e) {
             throw_if_link_lost();
-            ALPACA_LOG_WARN("iOptron", std::string("Status read before a GOTO failed, so a GOTO without a clear :MS1# "
+            ALPACA_LOG_INFO("iOptron", std::string("Status read before a GOTO failed, so a GOTO without a clear :MS1# "
                                                    "reply will not be confirmed and the mount will be sent a stop: ") +
                                            e.what());
             return true;
@@ -3652,6 +3655,7 @@ private:
     // motion unbounded. A start the slot refuses is logged and leaves the router's client-silence watchdog as the
     // bound. The MoveAxis cap is not here: it is util::MoveAxisCap (move_axis_cap_).
     void start_motion_bound_watchdog() {
+        if (motion_bound_watchdog_before_start_hook_) motion_bound_watchdog_before_start_hook_();
         try {
             motion_bound_watchdog_.start([this](util::OperationContext& ctx) {
                 run_motion_bound_watchdog(ctx);
@@ -3734,8 +3738,7 @@ private:
         const std::optional<bool> restore_tracking = tracking_to_restore_after_stop_locked();
         slew_in_progress_ = false;
         equatorial_slew_ = false;
-        axis_move_active_primary_ = false;
-        axis_move_active_secondary_ = false;
+        clear_jogs_locked();
         move_axis_cap_.cancel_all();
         tracking_state_before_move_.reset();
         driver_motion_ = DriverMotion::None;
@@ -3997,6 +4000,13 @@ private:
         return std::nullopt;
     }
 
+    void clear_jogs_locked() const {
+        motion_owner_.set_jogging(0, false);
+        motion_owner_.set_jogging(1, false);
+        axis_move_active_primary_ = false;
+        axis_move_active_secondary_ = false;
+    }
+
     bool axis_move_active_locked(int axis) const {
         return axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_;
     }
@@ -4055,6 +4065,7 @@ private:
             return;
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
+        motion_owner_.cancel_jog(axis);              // the cap ends only arrow motion, even under a newer GOTO
         (axis == 0 ? axis_move_active_primary_ : axis_move_active_secondary_) = false;
         try {
             restore_tracking_when_axes_idle_locked();
@@ -4180,7 +4191,8 @@ private:
 
     // Issue #2766: the mount's altitude limit, read at connect and kept; the driver never writes it (:SAL). A failed
     // :GAL# leaves the limit "not verified": GOTOs and MoveAxis read it again (#3774) and fail closed without it. A
-    // failure at `on_connect` is a WARN; a command's is INFO, since a client can repeat it (decision 0007 rule 9).
+    // failure at `on_connect` is a WARN and a low limit an ERROR; a command's are INFO, since a client can send it
+    // (decision 0007 rule 9, #3806) and the refused command returns the error.
     void read_altitude_limit_locked(bool on_connect) {
         const Wire protocol = wire();
         try {
@@ -4202,9 +4214,10 @@ private:
         altitude_limit_warning_ = kNoLimitWarning;
         if (*altitude_limit_deg_ <= kLowAltitudeLimitDeg) {
             altitude_limit_warning_ = *altitude_limit_deg_;
-            ALPACA_LOG_ERROR("iOptron", low_altitude_limit_text(*altitude_limit_deg_) +
-                                            (accept_low_altitude_limit_.load() ? " (accepted by the device setting)"
-                                                                               : "; GOTOs are refused"));
+            alpacacore::logging::log(
+                on_connect ? alpacacore::logging::LogLevel::Error : alpacacore::logging::LogLevel::Info, "iOptron",
+                low_altitude_limit_text(*altitude_limit_deg_) +
+                    (accept_low_altitude_limit_.load() ? " (accepted by the device setting)" : "; GOTOs are refused"));
         }
     }
 
@@ -4227,24 +4240,29 @@ private:
         } catch (const std::exception& e) {
             ALPACA_LOG_WARN("iOptron", std::string("Meridian treatment (:GMT#) unavailable on connect: ") + e.what());
         }
-        max_slew_deg_per_sec_ = read_max_slew_speed_locked("on connect");
+        max_slew_deg_per_sec_ = read_max_slew_speed_locked(/*on_connect=*/true);
     }
 
     // Issue #2769: the hand controller can lower the maximum slewing speed; the GOTO deadline uses it. :GSR# answers 7
     // (256x), 8 (512x) or 9 (the maximum), the :SRn# steps of the AxisRates table. The model-dependent maximum is taken
     // as the table's 6 degree/s: the slowest documented one, 900x (CEM70, 3.76 degree/s), stays inside the deadline's
-    // factor 2. Read only; the driver never sends :MSRn#. Empty when the read failed or the reply is not one of these.
-    std::optional<double> read_max_slew_speed_locked(const char* when) const {
+    // factor 2. Read only; the driver never sends :MSRn#. Empty when the read failed or the reply is not one of these:
+    // a WARN at `on_connect`, INFO before a GOTO, which a client can repeat (decision 0007 rule 9, #3806).
+    std::optional<double> read_max_slew_speed_locked(bool on_connect) const {
+        const char* const when = on_connect ? "on connect" : "before a GOTO";
+        const auto level = on_connect ? alpacacore::logging::LogLevel::Warn : alpacacore::logging::LogLevel::Info;
         try {
             const std::string speed = wire().send_command(":GSR");
             if (speed == "7" || speed == "8" || speed == "9") {
                 return axis_rate_steps_deg_per_sec()[static_cast<std::size_t>(speed[0] - '1')];
             }
-            ALPACA_LOG_WARN("iOptron", std::string("Maximum slewing speed (:GSR#) reply ") + when +
-                                           " not understood; the GOTO deadline is 300 s");
+            alpacacore::logging::log(level, "iOptron",
+                                     std::string("Maximum slewing speed (:GSR#) reply ") + when +
+                                         " not understood; the GOTO deadline is 300 s");
         } catch (const std::exception& e) {
-            ALPACA_LOG_WARN("iOptron", std::string("Maximum slewing speed (:GSR#) unavailable ") + when +
-                                           "; the GOTO deadline is 300 s: " + e.what());
+            alpacacore::logging::log(level, "iOptron",
+                                     std::string("Maximum slewing speed (:GSR#) unavailable ") + when +
+                                         "; the GOTO deadline is 300 s: " + e.what());
         }
         return std::nullopt;
     }
@@ -4835,6 +4853,11 @@ public:
         motion_bound_watchdog_.set_spawn_for_testing(std::move(spawn));
     }
     bool motion_bound_watchdog_running_for_testing() const { return motion_bound_watchdog_.running(); }
+    void set_motion_bound_watchdog_before_start_hook_for_testing(std::function<void()> hook) {
+        motion_bound_watchdog_before_start_hook_ = std::move(hook);
+    }
+    bool slew_dispatch_live_for_testing() const { return slew_.live(); }
+    bool state_poll_stopping_for_testing() const { return poll_stop_.load(); }
     void set_jog_floor_check_hook_for_testing(std::function<void()> hook) { jog_floor_check_hook_ = std::move(hook); }
     void set_move_axis_cap_spawn_for_testing(const std::function<std::thread(std::function<void()>)>& spawn) {
         move_axis_cap_.set_spawn_for_testing(spawn);
@@ -5075,6 +5098,7 @@ private:
     mutable std::array<JogFloor, 2> jog_floor_{};
     mutable std::array<int, 2> jog_floor_stopped_{};  // #2967: per axis, the direction the floor stopped, or 0
     std::function<void()> jog_floor_check_hook_;  // test seam; set before the jog starts
+    std::function<void()> motion_bound_watchdog_before_start_hook_;
 
     mutable bool dec_guide_calibration_attempted_ = false;
     mutable bool dec_guide_calibrated_ = false;
@@ -5181,7 +5205,7 @@ private:
     // (claim_slew_locked(), kept in slew_claim_), a moving MoveAxis its own axis; MoveAxis(axis, 0) cancels its axis,
     // and AbortSlew, Unpark, a connect and a disconnect cancel both. The mount runs every motion itself, so no body
     // calls finished() and a PulseGuide claims nothing (the "Motion claims" bullet in ioptron.instructions.md).
-    util::MotionOwner motion_owner_;
+    mutable util::MotionOwner motion_owner_;
     util::MotionClaim slew_claim_;
     // Motion initiators waiting for the operation lock (InitiatorWaiting); the stop check holds a resend while any is.
     mutable std::atomic<int> motion_initiators_waiting_{0};
@@ -5495,6 +5519,22 @@ void set_move_axis_cap_spawn_for_testing(TelescopeDriver& driver,
     if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
         ioptron->set_move_axis_cap_spawn_for_testing(std::move(spawn));
     }
+}
+
+void set_motion_bound_watchdog_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver)) {
+        ioptron->set_motion_bound_watchdog_before_start_hook_for_testing(std::move(hook));
+    }
+}
+
+bool slew_dispatch_live_for_testing(TelescopeDriver& driver) {
+    const auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver);
+    return ioptron != nullptr && ioptron->slew_dispatch_live_for_testing();
+}
+
+bool state_poll_stopping_for_testing(TelescopeDriver& driver) {
+    const auto* ioptron = dynamic_cast<iOptronTelescopeDriver*>(&driver);
+    return ioptron != nullptr && ioptron->state_poll_stopping_for_testing();
 }
 
 bool motion_bound_watchdog_running_for_testing(TelescopeDriver& driver) {

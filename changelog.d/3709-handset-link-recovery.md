@@ -1,0 +1,8 @@
+### Fixed
+
+- **SynScan: a slew or Park that was running when the link dropped is now always stopped at the next Connect**, AlpacaCore, issue #3709. After a lost link the driver must stop whatever was still moving as soon as it reconnects. The slew or Park noticed the lost link first and forgot the motion, so a reconnect some seconds later sent no stop and the mount kept moving. The same happened to a blocking slew, to an AbortSlew whose stop was still being checked, and to an AbortSlew, Unpark or declination MoveAxis stop that met the lost link. The driver now records the motion when a command meets the lost link.
+- **SynScan and Celestron NexStar: a late or repeated reply from the hand controller no longer answers the next command**, AlpacaCore, issue #3710. One late reply shifted every reply after it, so Tracking or the position could read wrong and a slew was refused with "requires Tracking to be true" until the link was declared lost. The driver now drops leftover replies before each command, and after a reply timeout it first sends a short echo test to find its place again. Stop commands never wait for that test. Tested with simulated hand controllers only, not on a real mount.
+
+### Added (tests)
+
+- **Reconnect and late reply cases for the SynScan and Celestron NexStar mounts**, AlpacaCore, issues #3709 and #3710. New cases lose the link during each kind of motion and reconnect after the driver has given up on it, and send late, repeated and missing replies over both network and serial links. The random fault sequences for both mounts now run every kind of fault without exceptions.

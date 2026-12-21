@@ -364,7 +364,7 @@ TEST_CASE("ToupTek AFW Filter Wheel Driver - a Position fault standing for the s
     require_alpaca_error([&] { (void)wheel.driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(wheel.driver->get_connected());
     CHECK(wheel.driver->get_device_state().empty());
-    CHECK(wheel.driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(wheel.driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(wheel.fake.call_count("close_filter_wheel") == closes + 1);  // the wheel may still be attached
     require_alpaca_error([&] { wheel.driver->set_position(1); }, AlpacaError::NotConnected);
     wheel.clock.advance(5s);

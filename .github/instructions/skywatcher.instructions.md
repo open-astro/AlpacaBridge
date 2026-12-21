@@ -23,10 +23,10 @@ Protocol documentation: `AlpacaCore/external/SynScan/SkyWatcher_Motor_Controller
 
 Connection types: Serial (the mount's own USB port or an EQDIR-class adapter, 8N1; the scan probes
 9600 then 115200 per port, because an EQ board's built-in PL2303 port answers only at 115200,
-so a silent Prolific/FTDI/CH340-class port costs about 3.3 s per scan: 1.5 s at 9600, the
+so a silent Prolific/FTDI/CH340-class port takes about 3.3 s to probe: 1.5 s at 9600, the
 300 ms SynScan echo guard, 1.5 s at 115200, each read bounded by `poll(POLLIN)` against its
-deadline so a port that ignores `VTIME` cannot stretch it; multiplied by every such adapter on the
-rig; #403 records the measurement) and Network (built-in Wi-Fi module,
+deadline so a port that ignores `VTIME` cannot stretch it; `util::scan_serial_ports()` probes the
+ports concurrently, so several silent adapters do not add up; #403 records the measurement) and Network (built-in Wi-Fi module,
 **UDP** port 11880 — one command per datagram, one reply per datagram; AP-mode address
 192.168.4.1). The wrapper retransmits up to 3 times on UDP timeout and drains stale
 datagrams before each send so replies cannot get off-by-one.
@@ -229,8 +229,8 @@ datagrams before each send so replies cannot get off-by-one.
   stamp) ONLY when the status reports not-initialized — never re-stamp an aligned session.
 - **Wave USB port is STM32 CDC-ACM** (`0483:5740`, `/dev/ttyACM*`, by-id name
   `usb-STMicroelectronics_STM32_Virtual_ComPort_...`), NOT a ttyUSB bridge chip. The
-  auto-detect scan must include STM32/STMicroelectronics in the candidate filters and probe
-  `/dev/ttyACM0-9` as well as `/dev/ttyUSB0-9`. Baud rate is irrelevant on CDC-ACM.
+  auto-detect scan must include STM32/STMicroelectronics in the candidate filters and cover
+  `/dev/ttyACM*` as well as `/dev/ttyUSB*` (the shared scan lists every ttyUSB node before any ttyACM node). Baud rate is irrelevant on CDC-ACM.
   Hardware-verified: `:e1` on the Wave 100i replies `=033A44` (MC firmware 3.58.68).
 - **Park and MoveAxis(axis, 0) are asynchronous initiators** (ConformU 4.5 STANDARD timing,
   1 s target): a blocking park slew (19 s) and a blocking stop-and-wait in MoveAxis(0)
@@ -346,6 +346,11 @@ datagrams before each send so replies cannot get off-by-one.
   instead of waiting for it; the connect's own thread passes `check_connected()` because it holds `io_mutex_`.
   Tests: `test_skywatcher_getter_locks.cpp`. The `FakeTaskClock` goto pump (`skywatcher_fake_clock.h`) jumps only
   while the poll and a goto body are parked on the clock, since a getter no longer queues behind the dispatch.
+- **SlewSettleTime runs once per operation, after its last motion (open-astro#3669).** A goto settles after its
+  landing refinement, tracking restart and rate check (`settle_after_goto_locked()`), with Slewing still true; Park and
+  the count-frame FindHome settle after their landing. Never settle between a goto leg and its landing check: tracking
+  is off there, so the sky moves on, the check reads a miss and each re-goto settles again. The mount tracks in the
+  settle time, so the limit guard runs there (`tracking_restart_pending_locked()`).
 - **Slewing must be a STATE FLAG spanning the whole goto + landing refinement**
   (`goto_in_progress_`, same pattern as `parking_`/`homing_`), never a timed
   hold: the old 3 s timed slew window expired during a slow refine iteration
@@ -374,8 +379,9 @@ datagrams before each send so replies cannot get off-by-one.
   (decision 0006 rule 3, #2263, #2416; see the motion claims bullet below).
   Gate before ending it: a refused slew, MoveAxis or sync changes nothing.
 - **Motion claims: `util::MotionOwner` (#2263).** Every motion command claims the axes it moves under
-  `mutex_` (`claim_axis_locked()` one axis, `claim_both_axes_locked()` both), and every unlocked stop-wait
-  checks its claim (`claim_lost_locked()`); AbortSlew `cancel()`s both axes. The driver-wide
+  `mutex_`. `claim_axis_locked()` uses `AxisUpdate` for one-axis exchanges outside a slew. Only a non-zero
+  MoveAxis takes a jog claim. Every unlocked stop-wait checks its claim (`claim_lost_locked()`). AbortSlew
+  cancels both axes and clears the jogs when both stops succeed. The driver-wide
   `motion_generation_` and its per-axis follow hack (`pulse_owner_gen_`/`pulse_wait_gen_`) are gone: a
   one-axis claim is not lost to a command on the other axis alone (#1706, #2067), and a claim on both axes
   (goto, Park, sync, home, reconnect) or a newer same-axis claim takes it. Inside a slew, Park or FindHome
@@ -392,7 +398,7 @@ datagrams before each send so replies cannot get off-by-one.
   the body's first dispatch takes an axis from the slew claim (#2503). Those flags include `restoring_tracking_`,
   so a PulseGuide right after a GOTO is refused with `InvalidOperation` until the post-GOTO tracking restore ends
   (Slewing reads true until then). A PulseGuide on the axis a non-zero
-  MoveAxis drives, from its claim (`jog_pending_`, over its dispatch stop-wait) until its stop is sent, is
+  MoveAxis drives, from its claim (`MotionOwner::JogStart` spans the dispatch stop-wait) until its stop is sent, is
   refused with `InvalidOperation` before anything is sent, and the jog runs on; the other axis is not checked
   (#2503, the maintainer decision of 2026-11-22, as #2467 for SynScan and #2506 for ZWO). A moving MoveAxis supersedes its own axis's pulse
   (`supersede_pulse_locked()`: takes the pulse's state and sequence, `cancel()`s the slot, no join); the
@@ -470,6 +476,10 @@ datagrams before each send so replies cannot get off-by-one.
     `abort_braking_watch_` (the check's watch), and Slewing reads true until the check ends or a
     newer motion command or stop reaches them, so a client never reads a stopped mount that is still moving. A
     board that stops at once reads stopped there, and Slewing is false as AbortSlew returns, as before.
+    AbortSlew turns Tracking back on when it was on before, except after a Park or FindHome (#3749, ITelescopeV4: an
+    equatorial slew starts and ends with Tracking on). The restore waits for RA to stop with `mutex_` released, so
+    `abort_restoring_tracking_` holds Slewing true until AbortSlew returns: a braking RA axis is never read as stopped.
+    A cancelled goto body that wakes in that wait clears the slew flags, so the restore has its own flag.
   - *GoTo deadline* (#2699). A GoTo leg still running 180 s after it started (`wait_for_slew_complete()`'s
     `SlewTimedOut`; the deadline is unchanged, not `util::slew_time_budget()`'s 300 s) is stopped with the `:L` pair
     as before, and an answered pair then gets the same check (`start_deadline_stop_check()`, on the async body and
@@ -783,7 +793,7 @@ against its checklist, 2026-09-06:
   in the registry BEFORE opening it and releases it in `disconnect_locked()`. Since #1202
   every serial wrapper does this through `util::SerialLink`, and the probe holds a Probe
   claim for its whole duration, which closes the TOCTOU window the post-`open()` re-check
-  only narrowed.
+  only narrowed. Since #3582 the scan is `util::scan_serial_ports()`.
 - [x] Pier side / meridian handling for GEMs in the southern hemisphere — open-astro#261.
   Audit (2026-09-09, no hardware): unlike the RA/Dec direction bugs above, the branch that
   drives `SideOfPier`/`DestinationSideOfPier` is chosen purely from the sign of hour angle

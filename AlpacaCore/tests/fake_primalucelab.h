@@ -17,7 +17,7 @@
 // protocol of AlpacaCore/external/PrimaLuceLab/ESATTO-ARCO-protocol.md, one CRLF-terminated line per request:
 //
 //   get MODNAME / SN / SWVERS{SWAPP} / LEDBLINKSTATUS / ARCO / ARCO_SN / EXT_T     unit-wide values
-//   get MOT1 ABS_POS_STEP / STATUS{BUSY,MST} / CAL_MAXPOS / NTC_T                 focuser
+//   get MOT1 POSITION_STEP (or ABS_POS_STEP) / ABS_POS / STATUS{BUSY,MST} / CAL_MAXPOS / NTC_T  focuser
 //   get MOT2 POSITION_DEG / STATUS                                                ARCO, -180..+180
 //   cmd MOT1 {"GOTO":n}            -> {"res":{"cmd":{"MOT1":{"GOTO":"done"}}}}, ERROR outside 0..CAL_MAXPOS
 //   cmd MOT2 {"MOVE_ABS":{"DEG":d}} -> {"res":{"cmd":{"MOT2":{"DEG":"done"}}}} (the ARCO drops the MOVE_ABS level,
@@ -25,7 +25,7 @@
 //   cmd MOTn {"MOT_STOP":""}        -> done
 //   anything else                   -> {"res":{"<verb>":{...{"ERROR":"..."}}}}
 //
-// Motion advances on reads: the focuser on each ABS_POS_STEP read, the ARCO on each POSITION_DEG read (the driver's
+// Motion advances on reads: the focuser on each POSITION_STEP read, the ARCO on each POSITION_DEG read (the driver's
 // first read of a frame), reporting the motor moving and part of the way
 // (set_*_polls(), default 2), the last one at the target. Optional knobs reproduce what the drivers must cope
 // with: the vendor driver's #GS!/#GR!/#GW! markers, ERR: warning lines before a reply, BUSY 0 while MST is
@@ -165,6 +165,12 @@ public:
     void set_two_key_gets(bool on) { two_key_gets_.store(on); }
     /// Status reads after the last moving one that report BUSY 0 with MST still "dec" (the ESATTO's braking).
     void set_braking_polls(int polls) { braking_polls_.store(polls); }
+    /// The ESATTO after MOT_STOP (#3599): the next halt coasts @p coast steps on in the move's direction, but the
+    /// position keys keep the halt-time position, with the motor stopped, until a get of ABS_POS.
+    void set_halt_stale(int coast) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        halt_coast_ = coast;
+    }
     /// Status reads after an accepted command that still report stopped at the old place.
     void set_start_delay_polls(int polls) { start_delay_polls_.store(polls); }
     bool focuser_moving() const {
@@ -328,14 +334,22 @@ private:
             return error("unknown key");
         }
         if (verb == "get" && node == "MOT1") {
-            if (has(req, "\"ABS_POS_STEP\"")) {
+            if (has(req, "\"POSITION_STEP\"") || has(req, "\"ABS_POS_STEP\"")) {
+                const char* key = has(req, "\"POSITION_STEP\"") ? "POSITION_STEP" : "ABS_POS_STEP";
                 step_focuser_locked();  // the driver reads the position first: the frame then agrees with STATUS
                 if (two_key_gets_.load() && has(req, "\"STATUS\"")) {
                     return res(verb, node,
-                               "{\"ABS_POS_STEP\":" + std::to_string(foc_pos_) +
+                               std::string("{\"") + key + "\":" + std::to_string(foc_pos_) +
                                    ",\"STATUS\":" + focuser_status_locked() + "}");
                 }
-                return value("ABS_POS_STEP", std::to_string(foc_pos_));
+                return value(key, std::to_string(foc_pos_));
+            }
+            if (has(req, "\"ABS_POS\"")) {
+                if (foc_halt_pending_) {  // the get that makes a halted ESATTO report its real stop (#3599)
+                    foc_pos_ = foc_target_ = foc_halt_end_;
+                    foc_halt_pending_ = false;
+                }
+                return value("ABS_POS", std::to_string(foc_pos_));
             }
             if (has(req, "\"CAL_MAXPOS\"")) return value("CAL_MAXPOS", std::to_string(max_pos_));
             if (has(req, "\"NTC_T\"")) return value("NTC_T", quoted(ntc_t_));
@@ -357,6 +371,12 @@ private:
         }
         if (verb == "cmd" && has(req, "\"MOT_STOP\"")) {
             if (node == "MOT1") {
+                if (halt_coast_ != 0) {
+                    // Coasts on in the move's direction; the position reads catch up after the stale reads.
+                    foc_halt_end_ = foc_pos_ + (foc_target_ >= foc_start_ ? halt_coast_ : -halt_coast_);
+                    foc_halt_pending_ = true;
+                    halt_coast_ = 0;  // one shot
+                }
                 foc_target_ = foc_pos_;
                 foc_polls_left_ = foc_delay_left_ = 0;
             } else if (node == "MOT2") {
@@ -372,6 +392,10 @@ private:
         if (verb == "cmd" && node == "MOT1" && (is_goto || is_move_abs)) {
             const double t = number_after(req, is_goto ? "GOTO" : "STEP");
             if (!std::isfinite(t) || t < 0 || t > max_pos_) return error("position out of range");
+            if (foc_halt_pending_) {  // a new move starts from the real stop
+                foc_pos_ = foc_halt_end_;
+                foc_halt_pending_ = false;
+            }
             foc_start_ = foc_pos_;
             foc_target_ = static_cast<int>(t);
             foc_polls_left_ = foc_polls_.load();
@@ -411,6 +435,7 @@ private:
     int focuser_end_locked() const { return foc_pause_left_ > 0 ? foc_target_ - foc_move_short_ : foc_target_; }
 
     void step_focuser_locked() {
+        if (foc_halt_pending_) return;  // halted: stale until a get of ABS_POS
         if (foc_delay_left_ > 0) {
             if (--foc_delay_left_ > 0 || foc_polls_left_ > 0) return;
             foc_pos_ = focuser_end_locked();
@@ -497,6 +522,9 @@ private:
     int foc_move_short_ = 0;
     int foc_pause_polls_ = 0;
     int foc_pause_left_ = 0;
+    int halt_coast_ = 0;
+    int foc_halt_end_ = 0;
+    bool foc_halt_pending_ = false;
     int max_pos_ = 60000;
     double rot_pos_ = 10.0;
     double rot_start_ = 10.0;

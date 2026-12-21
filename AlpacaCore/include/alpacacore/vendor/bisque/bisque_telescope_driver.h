@@ -55,6 +55,8 @@ std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testi
 /// factories above; anything else is ignored.
 void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
 bool poll_status_now_for_testing(TelescopeDriver& driver);
+/// Run a probe with the poll paused. The hook runs after sampling and before publication, with no locks held.
+void probe_before_publish_for_testing(TelescopeDriver& driver, const std::function<void()>& hook);
 /// Runs `hook` on the SlewToCoordinates thread once IsSlewComplete has answered true and the position is published,
 /// before the wait applies Slewing false; no driver lock is held. An empty hook removes it.
 void set_slew_complete_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
@@ -93,8 +95,8 @@ bool slew_hold_active_for_testing(TelescopeDriver& driver);
 /// stood past util::kLinkStalenessBound (30 s), so the window has always expired by then and active() cannot show
 /// the lost-link Disconnect's clear; this reads the deadline itself.
 bool slew_hold_cleared_for_testing(TelescopeDriver& driver);
-/// Runs `hook` on the Park or FindHome caller after the command's state write, before its body starts on the
-/// operation slot; no driver lock is held. An empty hook removes it.
+/// Runs `hook` on the Park, FindHome or PulseGuide caller after the command's state write, before its body starts on
+/// the operation slot; no driver lock is held. An empty hook removes it.
 void set_motion_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
 } // namespace alpacacore::vendor::bisque

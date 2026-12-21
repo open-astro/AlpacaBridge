@@ -2983,6 +2983,35 @@ TEST_CASE("GPhoto camera fake - a second model's priming keeps the first model's
     again->set_connected(false);
 }
 
+// Issue #3371. Falsified by: gphoto_camera_driver.cpp store_cached_sensor_geometry() without its
+// `&& entry_model != model` (the unreadable line stays in the file beside the new one, for good)
+TEST_CASE("GPhoto camera fake - priming replaces the model's unreadable sensor cache line and keeps the others",
+          "[gphoto][camera][unit][fakesdk][issue3371]") {
+    ScopedWorkingDir cwd;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    const std::string model = fake.cameras[0].model;
+    const std::string other = "Canon EOS 250D\t6000\t4000\t0\t0\t16383";
+    std::filesystem::create_directory("config");
+    std::ofstream(kSensorCachePath) << '\n' << model << "\tnot a geometry\n" << other << '\n';
+    FakeRawDecoder decoder;
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder);
+    driver->set_connected(true);
+
+    CHECK(decoder.decode_call_count.load() == 1);  // the unreadable line is no geometry: a priming capture
+    const auto& frame = decoder.canned_frame;
+    CHECK(driver->get_camera_x_size() == frame.width);
+    driver->set_connected(false);
+
+    std::vector<std::string> lines;
+    std::ifstream in(kSensorCachePath);
+    for (std::string line; std::getline(in, line);) lines.push_back(line);
+    CHECK(lines == std::vector<std::string>{
+                       other, model + '\t' + std::to_string(frame.width) + '\t' + std::to_string(frame.height) + '\t' +
+                                  std::to_string(frame.bayer_offset_x) + '\t' + std::to_string(frame.bayer_offset_y) +
+                                  '\t' + std::to_string(frame.max_adu)});
+}
+
 TEST_CASE("GPhoto camera fake - a model name holding a tab primes but is never written to the sensor cache",
           "[gphoto][camera][unit][fakesdk]") {
     ScopedWorkingDir cwd;
@@ -3520,6 +3549,43 @@ TEST_CASE("GPhoto camera fake - StartExposure after AbortExposure waits for the 
     driver->set_connected(false);
 }
 
+// As above, with a body that the watchdog failed: the refusal names the exposure still finishing (InvalidOperation),
+// not the failure the session keeps for ImageReady (DriverException).
+// Falsified by: gphoto_camera_driver.cpp start_exposure() losing its `session_.failure() ||` check.
+TEST_CASE("GPhoto camera fake - StartExposure beside a failed body that outlasts the stop wait is InvalidOperation",
+          "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
+    reset_gphoto_sensor_cache();
+    alpacacore::test::FakeTaskClock clock;
+    FakeGPhotoSDK fake;
+    fake.cameras.push_back(make_camera());
+    FakeRawDecoder decoder;
+    HeldNativeCapture held;
+    held.install(fake);
+    auto driver = alpacacore::vendor::gphoto::create_gphoto_camera(0, 0, fake, decoder, clock);
+    driver->set_connected(true);
+
+    held.armed.store(true);
+    driver->start_exposure(1.0, true);  // a native shutter choice
+    REQUIRE(held.latch.wait_entered());
+    clock.advance(std::chrono::seconds(62));  // past 1 s + 60 s: the watchdog fails it, the body stays in the SDK
+    const auto waits = clock.wait_count();
+    auto second = std::async(std::launch::async, [&] {
+        return alpacacore::test::worker_code_of([&] { driver->start_exposure(0.01, true); });
+    });
+    const bool parked = clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5));
+    if (parked) clock.advance(kBodyStopWait);
+    const bool refused = parked && second.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    held.armed.store(false);
+    held.latch.release();
+    REQUIRE(refused);
+    CHECK(second.get() == alpacacore::AlpacaError::InvalidOperation);
+
+    start_once_body_returns(*driver, 0.01);
+    await_exposure_worker(*driver);
+    CHECK(driver->get_image_ready());
+    driver->set_connected(false);
+}
+
 // Decision 0020 rules 5 and 9 (#3331 review): a StartExposure waiting for the aborted native capture holds its
 // reservation, so an AbortExposure sent while it waits is recorded and no second exposure fires once the capture
 // returns.
@@ -3597,8 +3663,9 @@ TEST_CASE("GPhoto camera fake - StartExposure waiting for the native capture rai
 }
 
 // Decision 0020 rule 5 (#3331): a setting refused while the body is busy waits for the aborted body first, so a
-// client's Gain or NumX write right after AbortExposure is not refused. The ISO write never runs beside the capture.
-TEST_CASE("GPhoto camera fake - Gain and NumX after AbortExposure wait for the native capture",
+// client's Gain, NumX or BinX write right after AbortExposure is not refused. The ISO write never runs beside the
+// capture. Falsified by: gphoto_camera_driver.cpp set_bin() losing its wait_until_idle() call.
+TEST_CASE("GPhoto camera fake - Gain, NumX and BinX after AbortExposure wait for the native capture",
           "[gphoto][camera][unit][fakesdk][capture-session][taskclock]") {
     reset_gphoto_sensor_cache();
     alpacacore::test::FakeTaskClock clock;
@@ -3624,16 +3691,21 @@ TEST_CASE("GPhoto camera fake - Gain and NumX after AbortExposure wait for the n
         std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { driver->set_gain(2); }); });
     auto roi = std::async(std::launch::async,
                           [&] { return alpacacore::test::worker_code_of([&] { driver->set_num_x(num_x - 2); }); });
+    auto bin =
+        std::async(std::launch::async, [&] { return alpacacore::test::worker_code_of([&] { driver->set_bin_x(1); }); });
     const bool gain_waited = gain.wait_for(std::chrono::milliseconds(200)) == std::future_status::timeout;
     const bool roi_waited = roi.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout;
+    const bool bin_waited = bin.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout;
     const std::string iso_beside_capture = fake.cameras[0].choice_value.at("iso");
     held.armed.store(false);
     held.latch.release();
     CHECK(gain_waited);
     CHECK(roi_waited);
+    CHECK(bin_waited);
     CHECK(iso_beside_capture == "200");
     CHECK(gain.get() == 0);
     CHECK(roi.get() == 0);
+    CHECK(bin.get() == 0);
     CHECK(fake.cameras[0].choice_value.at("iso") == "400");
     CHECK(driver->get_num_x() == num_x - 2);
     driver->set_connected(false);

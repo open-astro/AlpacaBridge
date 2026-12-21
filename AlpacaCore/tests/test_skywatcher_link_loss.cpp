@@ -19,6 +19,7 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/util/logging.h>
 #include <alpacacore/util/motion_limits.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
@@ -28,11 +29,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <future>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 
 #include "catch2_compat.h"
@@ -40,12 +43,15 @@
 #include "fake_skywatcher_mount.h"
 #include "fake_skywatcher_serial_board.h"
 #include "fake_task_clock.h"
+#include "skywatcher_quiet_wire.h"
 
 namespace sw = alpacacore::vendor::skywatcher;
 using alpacacore::test::FakeSkyWatcherMount;
 using alpacacore::test::FakeSkyWatcherSerialBoard;
 using alpacacore::test::FakeTaskClock;
 using alpacacore::test::require_alpaca_error;
+using alpacacore::test::skywatcher_wire::quiet_wire_wrapper;
+using alpacacore::test::skywatcher_wire::QuietWire;
 
 namespace {
 
@@ -53,10 +59,11 @@ struct Transport {
     sw::ConnectionInfo info;
     std::function<void(bool)> silent;  // true: the board stops answering
     std::function<int()> traffic;      // frames the board has seen
+    QuietWire* wire = nullptr;         // the wrapper's seam, told when the board goes silent
 };
 
 void run_staleness_scenario(const Transport& t, FakeTaskClock& clock) {
-    auto owned = std::make_unique<sw::SkyWatcherProtocolWrapper>();
+    auto owned = quiet_wire_wrapper(*t.wire);
     auto* protocol = owned.get();
     auto driver = sw::create_skywatcher_telescope(0, t.info, 39.7, -104.9, 1609.0, std::move(owned), {}, clock);
     driver->set_connected(true);
@@ -64,6 +71,7 @@ void run_staleness_scenario(const Transport& t, FakeTaskClock& clock) {
 
     // Stage one: faulted. Connected stays true, the fault text is published.
     t.silent(true);
+    t.wire->quiet = true;
     for (int i = 0; i < 3; ++i) CHECK_THROWS(protocol->inquire_position(sw::kAxisRa));
     REQUIRE(protocol->link_faulted());
     const std::string fault = driver->get_link_fault();
@@ -93,6 +101,7 @@ void run_staleness_scenario(const Transport& t, FakeTaskClock& clock) {
     CHECK(driver->get_link_fault().find("consecutive failures") != std::string::npos);
 
     // No autonomous reconnect: the board comes back, nothing reopens the link.
+    t.wire->quiet = false;
     t.silent(false);
     const int traffic = t.traffic();
     clock.advance(std::chrono::seconds(120));
@@ -122,6 +131,8 @@ TEST_CASE("SkyWatcher link loss - UDP: a fault past the staleness bound loses th
     t.info.response_timeout_ms = 100;
     t.silent = [&](bool on) { mount.set_silent(on); };
     t.traffic = [&] { return mount.transactions_served(); };
+    QuietWire wire;
+    t.wire = &wire;
     run_staleness_scenario(t, clock);
 }
 
@@ -136,6 +147,8 @@ TEST_CASE("SkyWatcher link loss - serial: a fault past the staleness bound loses
     t.info.response_timeout_ms = 100;
     t.silent = [&](bool on) { board.set_muted(on); };
     t.traffic = [&] { return board.count_frames('j') + board.count_frames('e'); };
+    QuietWire wire;
+    t.wire = &wire;
     run_staleness_scenario(t, clock);
 }
 
@@ -148,14 +161,17 @@ TEST_CASE("SkyWatcher link loss - a fault that clears inside the bound is not a 
     info.host = "127.0.0.1";
     info.udp_port = mount.port();
     info.response_timeout_ms = 100;
-    auto owned = std::make_unique<sw::SkyWatcherProtocolWrapper>();
+    QuietWire wire;
+    auto owned = quiet_wire_wrapper(wire);
     auto* protocol = owned.get();
     auto driver = sw::create_skywatcher_telescope(0, info, 39.7, -104.9, 1609.0, std::move(owned), {}, clock);
     driver->set_connected(true);
     mount.set_silent(true);
+    wire.quiet = true;
     for (int i = 0; i < 3; ++i) CHECK_THROWS(protocol->inquire_position(sw::kAxisRa));
     REQUIRE(protocol->link_faulted());
     clock.advance(std::chrono::seconds(29));
+    wire.quiet = false;
     mount.set_silent(false);
     CHECK(protocol->inquire_position(sw::kAxisRa) != 0);
     CHECK_FALSE(protocol->link_faulted());
@@ -202,7 +218,8 @@ TEST_CASE("SkyWatcher link loss - UDP: a reachability error stays a fault until 
     info.host = "127.0.0.1";
     info.udp_port = mount->port();
     info.response_timeout_ms = 100;
-    auto owned = std::make_unique<sw::SkyWatcherProtocolWrapper>();
+    QuietWire wire;
+    auto owned = quiet_wire_wrapper(wire);
     auto* protocol = owned.get();
     auto driver = sw::create_skywatcher_telescope(0, info, 39.7, -104.9, 1609.0, std::move(owned), {}, clock);
     driver->set_connected(true);
@@ -211,6 +228,7 @@ TEST_CASE("SkyWatcher link loss - UDP: a reachability error stays a fault until 
     // The fake's socket goes away: loopback answers ICMP port-unreachable and
     // the next recv fails ECONNREFUSED. That is not a loss.
     mount.reset();
+    wire.quiet = true;
     for (int i = 0; i < 3; ++i) CHECK_THROWS(protocol->inquire_position(sw::kAxisRa));
     CHECK(driver->get_connected());
     REQUIRE(protocol->link_faulted());
@@ -222,11 +240,13 @@ TEST_CASE("SkyWatcher link loss - UDP: a reachability error stays a fault until 
     mount =
         std::make_unique<FakeSkyWatcherMount>(alpacacore::test::FakeMountProfile::wave_100i(), clock, info.udp_port);
     if (mount->ok()) {
+        wire.quiet = false;
         CHECK(protocol->inquire_position(sw::kAxisRa) != 0);
         CHECK_FALSE(protocol->link_faulted());
         CHECK(driver->get_connected());
         CHECK_FALSE(protocol->consume_link_lost_at().has_value());
         mount.reset();
+        wire.quiet = true;
         for (int i = 0; i < 3; ++i) CHECK_THROWS(protocol->inquire_position(sw::kAxisRa));
     }
 
@@ -278,6 +298,7 @@ namespace {
 struct SeveredSerial {
     FakeTaskClock clock;
     FakeSkyWatcherSerialBoard board;
+    QuietWire wire;
     sw::SkyWatcherProtocolWrapper* protocol = nullptr;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
@@ -287,11 +308,12 @@ struct SeveredSerial {
         info.port_path = board.slave_path();
         info.baud_rate = 9600;
         info.response_timeout_ms = 100;
-        auto owned = std::make_unique<sw::SkyWatcherProtocolWrapper>();
+        auto owned = quiet_wire_wrapper(wire);
         protocol = owned.get();
         driver = sw::create_skywatcher_telescope(0, info, 39.7, -104.9, 1609.0, std::move(owned), {}, clock);
         driver->set_connected(true);
         board.set_muted(true);
+        wire.quiet = true;
         for (int i = 0; i < 3; ++i) CHECK_THROWS(protocol->inquire_position(sw::kAxisRa));
         REQUIRE(protocol->link_faulted());
         board.sever_link();
@@ -326,7 +348,8 @@ struct StaleUdpLink {
     FakeTaskClock clock;
     FakeSkyWatcherMount mount{alpacacore::test::FakeMountProfile::wave_100i(), clock};
     sw::ConnectionInfo info;
-    sw::SkyWatcherProtocolWrapper protocol;
+    QuietWire wire;
+    sw::SkyWatcherProtocolWrapper protocol{{}, {}, {}, wire.os()};
 
     StaleUdpLink() {
         REQUIRE(mount.ok());
@@ -337,9 +360,11 @@ struct StaleUdpLink {
         protocol.set_task_clock(clock);
         REQUIRE(protocol.connect(info));
         mount.set_silent(true);
+        wire.quiet = true;
         for (int i = 0; i < 3; ++i) CHECK_THROWS(protocol.inquire_position(sw::kAxisRa));
         REQUIRE(protocol.link_faulted());
         clock.advance(alpacacore::util::kLinkStalenessBound);
+        wire.quiet = false;
         mount.set_silent(false);
     }
 
@@ -385,6 +410,25 @@ TEST_CASE("SkyWatcher link loss - a latched loss does not close a session relink
     s.protocol.disconnect();
 }
 
+// Falsified by: skywatcher_protocol_wrapper.cpp lose_stale_link() dropping `connected_.load() && link_lost_.load()`,
+// (the log reports a lost link for a session the client has closed itself).
+TEST_CASE("SkyWatcher link loss - a latched loss closes nothing once the client has disconnected",
+          "[skywatcher][linkloss][udp]") {
+    StaleUdpLink s;
+    std::atomic<int> closes{0};
+    const alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
+        if (message.find("; link closed") != std::string_view::npos) ++closes;
+    });
+    s.protocol.set_link_loss_hook_for_test([&](auto point) {
+        if (point == sw::SkyWatcherProtocolWrapper::LinkLossPoint::AfterStaleLatch) s.protocol.disconnect();
+    });
+    CHECK_FALSE(s.protocol.link_alive());  // latches, then the hook disconnects before the close
+    s.protocol.set_link_loss_hook_for_test({});
+    CHECK_FALSE(s.protocol.is_connected());
+    CHECK(s.protocol.link_fault().empty());
+    CHECK(closes == 0);
+}
+
 TEST_CASE("SkyWatcher link loss - serial: a node-gone verdict does not stamp or close a session relinked after it",
           "[skywatcher][linkloss][serial]") {
     FakeTaskClock clock;
@@ -424,6 +468,7 @@ namespace {
 struct RestartedBoardRig {
     FakeTaskClock clock;
     FakeSkyWatcherSerialBoard board{alpacacore::test::FakeMountProfile::wave_100i(), clock};
+    QuietWire wire;
     sw::SkyWatcherProtocolWrapper* protocol = nullptr;
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
@@ -437,7 +482,7 @@ struct RestartedBoardRig {
         info.port_path = board.slave_path();
         info.baud_rate = 9600;
         info.response_timeout_ms = 100;
-        auto owned = std::make_unique<sw::SkyWatcherProtocolWrapper>();
+        auto owned = quiet_wire_wrapper(wire);
         protocol = owned.get();
         driver =
             sw::create_skywatcher_telescope(0, info, -33.856784, 151.215297, 42.0, std::move(owned), limits, clock);
@@ -447,6 +492,14 @@ struct RestartedBoardRig {
     }
 
     ~RestartedBoardRig() { driver->set_connected(false); }
+
+    // The board stops (true) or starts (false) answering, and the wire seam knows it.
+    void mute(bool on) {
+        // Quiet only while nothing can answer: on after the mute, off before the board answers again.
+        if (!on) wire.quiet = false;
+        board.set_muted(on);
+        if (on) wire.quiet = true;
+    }
 
     // One poll tick of virtual time; returns once a woken task has registered its next wait, so the
     // exchange it ran (real time on the pty) is done.
@@ -462,11 +515,11 @@ struct RestartedBoardRig {
     // initialization cleared; the status poll turns that into the terminal
     // "restarted" fault.
     void restart_board() {
-        board.set_muted(true);
+        mute(true);
         for (int i = 0; i < 3; ++i) CHECK_THROWS(protocol->inquire_position(sw::kAxisRa));
         REQUIRE(protocol->link_faulted());
         board.set_init_done(false);
-        board.set_muted(false);
+        mute(false);
         for (int i = 0; i < 50 && driver->get_link_fault().find("restarted") == std::string::npos; ++i) step();
         REQUIRE(driver->get_link_fault().find("restarted") != std::string::npos);
     }
@@ -538,12 +591,15 @@ TEST_CASE("SkyWatcher link loss - a park started before the board restarted send
 TEST_CASE("SkyWatcher link loss - a pulse that ends after the board restarted does not restore the tracking drive",
           "[skywatcher][linkloss][serial]") {
     RestartedBoardRig r;
+    const std::size_t sent = r.board.frames().size();
     r.driver->pulse_guide(2, 12000);  // East: a live in-place rate change, restored at the end
-    r.step(60);                       // dispatch and its rate check are done; the hold is in flight
+    REQUIRE(alpacacore::test::wait_until([&] { return r.frames_since(sent, "I") >= 1; }, std::chrono::seconds(5)));
+    r.step(60);  // dispatch and its rate check are done; the hold is in flight
     r.restart_board();
     const std::size_t from = r.board.frames().size();
     r.step(80);  // past the end of the hold
 
+    CHECK(r.frames_since(from, "K") >= 1);  // the pulse ended after the restart; its stop is ungated
     CHECK(r.frames_since(from, "IJG") == 0);
 }
 
@@ -565,7 +621,9 @@ TEST_CASE("SkyWatcher link loss - a pulse sent with Tracking off and ended after
           "[skywatcher][linkloss][serial]") {
     RestartedBoardRig r;
     r.driver->set_tracking(false);
+    const std::size_t sent = r.board.frames().size();
     r.driver->pulse_guide(2, 12000);
+    REQUIRE(alpacacore::test::wait_until([&] { return r.frames_since(sent, "J") >= 1; }, std::chrono::seconds(5)));
     r.step(20);
     r.driver->set_tracking(true);  // lands mid-pulse: the end would normally put RA back on the drive
     r.restart_board();
@@ -583,10 +641,10 @@ TEST_CASE("SkyWatcher link loss - a MoveAxis stop checks for a board restart its
     r.board.hold_running(1, true);
     r.driver->move_axis(0, 0.0);
     sw::set_status_poll_paused_for_testing(*r.driver, true);  // only the stop task can notice the restart
-    r.board.set_muted(true);
+    r.mute(true);
     for (int i = 0; i < 3; ++i) CHECK_THROWS(r.protocol->inquire_position(sw::kAxisRa));
     r.board.set_init_done(false);
-    r.board.set_muted(false);
+    r.mute(false);
     for (int i = 0; i < 20 && r.protocol->link_faulted(); ++i) {
         try {
             r.protocol->inquire_status(sw::kAxisRa);  // the link recovers; the paused poll has not probed the board
@@ -609,10 +667,10 @@ TEST_CASE("SkyWatcher link loss - a MoveAxis stop checks for a board restart its
 namespace {
 
 void latch_fault_then_unmute(RestartedBoardRig& r) {
-    r.board.set_muted(true);
+    r.mute(true);
     for (int i = 0; i < 3; ++i) CHECK_THROWS(r.protocol->inquire_position(sw::kAxisRa));
     REQUIRE(r.protocol->link_faulted());
-    r.board.set_muted(false);
+    r.mute(false);
 }
 
 }  // namespace
@@ -633,11 +691,11 @@ TEST_CASE("SkyWatcher link loss - AbortSlew restores no tracking on a board that
           "[skywatcher][linkloss][serial][stop-while-faulted]") {
     RestartedBoardRig r;
     r.driver->move_axis(0, 1.0);
-    r.board.set_muted(true);
+    r.mute(true);
     for (int i = 0; i < 3; ++i) CHECK_THROWS(r.protocol->inquire_position(sw::kAxisRa));
     REQUIRE(r.protocol->link_faulted());
     r.board.set_init_done(false);
-    r.board.set_muted(false);  // no step(): the status poll never sees the restart
+    r.mute(false);  // no step(): the status poll never sees the restart
     const std::size_t from = r.board.frames().size();
     CHECK_NOTHROW(r.driver->abort_slew());
     CHECK(r.frames_since(from, "L") >= 1);
@@ -680,7 +738,7 @@ TEST_CASE("SkyWatcher link loss - a stop the silent board never acks throws the 
     RestartedBoardRig r;
     r.driver->move_axis(0, 1.0);
     latch_fault_then_unmute(r);
-    r.board.set_muted(true);  // still latched, and nothing answers the stop
+    r.mute(true);  // still latched, and nothing answers the stop
     const std::size_t from = r.board.frames().size();
     CHECK_THROWS_WITH(r.driver->abort_slew(), Catch::Matchers::ContainsSubstring("communications compromised"));
     CHECK(r.frames_since(from, "L") >= 1);
@@ -704,7 +762,7 @@ TEST_CASE("SkyWatcher link loss - MoveAxis(axis, 0) throws the fault when its st
     RestartedBoardRig r;
     r.driver->move_axis(0, 1.0);
     latch_fault_then_unmute(r);
-    r.board.set_muted(true);
+    r.mute(true);
     const std::size_t from = r.board.frames().size();
     CHECK_THROWS_WITH(r.driver->move_axis(0, 0.0), Catch::Matchers::ContainsSubstring("communications compromised"));
     CHECK(r.frames_since(from, "K") >= 1);
@@ -714,7 +772,7 @@ TEST_CASE("SkyWatcher link loss - Tracking=false throws the fault when its stop 
           "[skywatcher][linkloss][serial][stop-while-faulted]") {
     RestartedBoardRig r;
     latch_fault_then_unmute(r);
-    r.board.set_muted(true);
+    r.mute(true);
     const std::size_t from = r.board.frames().size();
     CHECK_THROWS_WITH(r.driver->set_tracking(false), Catch::Matchers::ContainsSubstring("communications compromised"));
     CHECK(r.frames_since(from, "K") >= 1);
@@ -745,7 +803,7 @@ TEST_CASE("SkyWatcher link loss - a limit-guard stop that failed is resent while
     r.board.jump_axis_degrees(1, 94.0);  // 16 min past the meridian
     for (int i = 0; i < 100 && r.frames_since(from, "K") == 0; ++i) r.step();
     REQUIRE(r.frames_since(from, "K") >= 1);
-    r.board.set_muted(true);
+    r.mute(true);
     const int at_mute = r.frames_since(from, "K");
     r.step(60);  // several guard ticks with every exchange failing
     CHECK(r.frames_since(from, "K") >= at_mute + 4);

@@ -329,7 +329,7 @@ TEST_CASE("ZWO EAF focuser - staleness losses race connects and reads behind Loc
     alpacacore::logging::set_log_sink(
         [&losses](alpacacore::logging::LogLevel level, std::string_view, std::string_view message) {
             if (level == alpacacore::logging::LogLevel::Warn &&
-                message.find("lost: status fault stood") != std::string_view::npos) {
+                message.find("gave no good status reply") != std::string_view::npos) {
                 losses.fetch_add(1);
             }
         });
@@ -704,7 +704,9 @@ TEST_CASE("ZWO mount - destruction with live pulse drains on both axes", "[zwo][
     configure_storm_mount(mount);
     REQUIRE(mount.ok());
 
-    for (int i = 0; i < 25; ++i) {
+    // Eight rounds, four of them with the disconnect teardown live: a destructor that waits a step out fails every
+    // round, and a round costs about 0.3 s of real time on the wire (#3274).
+    for (int i = 0; i < 8; ++i) {
         auto driver = alpacacore::vendor::zwo::create_zwo_telescope(0, zwo_endpoint(mount.port()));
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
         REQUIRE_NOTHROW(driver->pulse_guide(2, 3000));

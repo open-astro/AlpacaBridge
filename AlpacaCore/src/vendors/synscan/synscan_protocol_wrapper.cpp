@@ -13,11 +13,11 @@
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/nexstar_frame.h>
-#include <alpacacore/util/serial_by_id_scan.h>
 #include <alpacacore/util/serial_io.h>
 #include <alpacacore/util/serial_link.h>
 #include <alpacacore/util/serial_port_registry.h>
 #include <alpacacore/util/serial_read.h>
+#include <alpacacore/util/serial_scan.h>
 #include <alpacacore/util/synscan_handset_probe.h>
 #include <alpacacore/util/tcp_connect.h>
 #include <alpacacore/vendor/synscan/synscan_protocol_wrapper.h>
@@ -36,13 +36,13 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
-#include <filesystem>
 #include <functional>
 #include <iomanip>
 #include <mutex>
-#include <set>
+#include <optional>
 #include <sstream>
 #include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::synscan {
 
@@ -64,9 +64,9 @@ constexpr const char* kSerialOwner = "SynScan mount";
 void configure_synscan_line(struct termios& tty, speed_t speed) { util::make_raw_8n1(tty, speed); }
 
 // Probe a serial port for a SynScan hand controller using the echo command (Kx).
-// Returns HC firmware version string (e.g. "04.42.00") on success, empty on failure.
+// Returns HC firmware version string (e.g. "04.42.00") on success, nullopt on failure.
 // SynScan V command returns 6 hex-ASCII digits (e.g. "042A00#"), unlike NexStar binary format.
-std::string probe_synscan_port(const std::string& port_path) {
+std::optional<std::string> probe_synscan_port(const std::string& port_path) {
     // Probe claim, held for exactly this function: a connected device's port
     // is refused before it is opened, another scan's probe is waited for.
     std::string error;
@@ -75,7 +75,7 @@ std::string probe_synscan_port(const std::string& port_path) {
         [](struct termios& tty) { configure_synscan_line(tty, B9600); }, &error);
     if (!link) {
         ALPACA_LOG_DEBUG("SynScan", "Skipping " + port_path + ": " + error);
-        return "";
+        return std::nullopt;
     }
     const int fd = link.fd();
     tcflush(fd, TCIOFLUSH);
@@ -86,14 +86,14 @@ std::string probe_synscan_port(const std::string& port_path) {
     // '#'-terminated reply ahead of the real one instead of mistaking it for
     // silence.
     if (!util::exchange_synscan_echo_on_fd(fd, 3000)) {
-        return "";
+        return std::nullopt;
     }
 
     // Echo confirmed — query firmware version with "V" command.
     // SynScan returns 6 hex-ASCII digits + '#' (e.g. "042A00#" for 4.42.00).
     tcflush(fd, TCIOFLUSH);
     if (!util::tty_write_all(fd, std::string("V"))) {
-        return "";
+        return std::nullopt;
     }
 
     // Binary-safe (nothing skipped); a '#' or seven kept bytes ends the read.
@@ -146,127 +146,26 @@ std::string probe_synscan_port(const std::string& port_path) {
         return "unknown";
     }
 
-    return "";
+    return std::nullopt;
 }
 
-// The raw /dev/ttyUSBn fallback below has no by-id symlink name to filter
-// on, so without this check it would open EVERY serial device on the box --
-// unrelated FTDI dongles, GPS receivers, or a mount controller sharing the
-// ttyUSB namespace -- not just SynScan-shaped USB-serial hardware. Filters
-// the raw fallback exactly as narrowly as the by-id loop below.
-bool raw_port_looks_like_synscan_candidate(const std::string& port_path, const std::filesystem::path& tty_class_dir) {
-    auto descriptor = alpacacore::util::read_raw_tty_usb_descriptor(port_path, tty_class_dir);
-    if (!descriptor) return false;
-    return alpacacore::util::usb_tty_descriptor_matches(*descriptor, synscan_usb_tokens());
-}
+}  // namespace
 
-// Issue #1202: whether the scan may probe @p resolved. A port another
-// connected device holds is never opened. One a connected SynScan mount
-// holds is listed at its scan position without being probed (firmware
-// unknown), so a mount index stays stable; a driver that then picks it is
-// refused by its link claim, which names the holder.
-bool synscan_candidate_free(const std::string& resolved, const std::string& name,
-                            std::vector<SynScanPortInfo>& results) {
-    switch (alpacacore::util::serial_candidate_use(resolved, kSerialOwner)) {
-        case alpacacore::util::SerialCandidateUse::HeldByOther:
-            ALPACA_LOG_DEBUG("SynScan", "Skipping " + resolved + ": held by another connected device");
-            return false;
-        case alpacacore::util::SerialCandidateUse::HeldBySibling:
-            ALPACA_LOG_DEBUG("SynScan", "Listing " + resolved + " unprobed: a connected SynScan mount holds it");
-            results.push_back({resolved, name, ""});
-            return false;
-        case alpacacore::util::SerialCandidateUse::Free:
-            break;
-    }
-    return true;
-}
-
-SynScanScanHooks& scan_hooks() {
-    static SynScanScanHooks hooks;
-    return hooks;
-}
-
-} // anonymous namespace
-
-void set_synscan_scan_hooks_for_testing(SynScanScanHooks hooks) { scan_hooks() = std::move(hooks); }
-
-std::vector<SynScanPortInfo> enumerate_synscan_ports() {
-    const catalog::AttachedDeviceRoots& roots = scan_hooks().roots;
-    std::vector<SynScanPortInfo> results;
-
-    // Resolved (canonical) paths already probed via by-id, so the raw-node
-    // pass below never re-opens a port the by-id pass already tried.
-    std::set<std::string> probed;
-
-    const std::filesystem::path& serial_by_id = roots.serial_by_id;
-    if (alpacacore::util::path_exists(serial_by_id)) {
-        for (const auto& sym : alpacacore::util::list_serial_by_id(serial_by_id)) {
-            const std::string& name = sym.name;
-
-            bool is_candidate =
-                (name.find("Prolific") != std::string::npos) || (name.find("PL2303") != std::string::npos) ||
-                (name.find("067b") != std::string::npos) || (name.find("FTDI") != std::string::npos) ||
-                (name.find("CP210") != std::string::npos) || (name.find("USB_Serial") != std::string::npos) ||
-                (name.find("USB-Serial") != std::string::npos);
-            if (!is_candidate) continue;
-
-            // error_code overload: a device unplugged after the directory scan
-            // leaves a dangling symlink; skip it instead of aborting the
-            // enumeration.
-            std::error_code canon_ec;
-            std::string resolved = std::filesystem::canonical(sym.path, canon_ec).string();
-            if (canon_ec) continue;
-            probed.insert(resolved);
-            if (!synscan_candidate_free(resolved, name, results)) continue;
-            std::string message = "Probing ";
-            message.append(resolved).append(" (").append(name).append(")...");
-            ALPACA_LOG_INFO("SynScan", message);
-
-            std::string fw = probe_synscan_port(resolved);
-            if (!fw.empty()) {
-                message = "Found SynScan mount on ";
-                message.append(resolved).append(" (HC firmware ").append(fw).append(")");
-                ALPACA_LOG_INFO("SynScan", message);
-                results.push_back({resolved, name, fw});
-            }
+std::vector<SynScanPortInfo> enumerate_synscan_ports(const catalog::AttachedDeviceRoots& roots) {
+    const auto matches = [](const std::string&, const auto& descriptor) {
+        return descriptor && util::usb_tty_descriptor_matches(*descriptor, synscan_usb_tokens());
+    };
+    std::vector<SynScanPortInfo> ports;
+    for (auto& port : util::scan_serial_ports<std::string>(
+             roots, {kSerialOwner, synscan_usb_tokens(), matches, "SynScan mount", probe_synscan_port, "SynScan"})) {
+        if (port.info) {
+            std::string message = "Found SynScan mount on ";
+            message.append(port.path).append(" (HC firmware ").append(*port.info).append(")");
+            ALPACA_LOG_DEBUG("SynScan", message);
         }
+        ports.push_back({std::move(port.path), std::move(port.by_id_name), std::move(port.info).value_or("")});
     }
-
-    // Always also probe raw /dev/ttyUSB* nodes directly, not only when
-    // /dev/serial/by-id is absent. Generic Prolific/FTDI/CP210x adapters
-    // (used by SynScan's serial cable, and commonly also by other devices on
-    // the same box) can report identical descriptor strings with no
-    // per-device serial number, so when two such adapters are plugged in at
-    // once, udev's by-id naming collides and only ONE of them gets a symlink
-    // -- the other is silently absent from by-id even though the directory
-    // itself exists, so the loop above never sees it. Deduplicated by
-    // resolved canonical path so a port already tried via by-id isn't opened
-    // a second time.
-    for (int i = 0; i < 10; ++i) {
-        std::string port = (roots.dev / ("ttyUSB" + std::to_string(i))).string();
-        if (!alpacacore::util::path_exists(port)) continue;
-
-        std::error_code canon_ec;
-        std::string resolved = std::filesystem::canonical(port, canon_ec).string();
-        if (canon_ec) continue;
-        if (probed.count(resolved) != 0) continue;
-        if (!raw_port_looks_like_synscan_candidate(resolved, roots.tty_class)) continue;
-        probed.insert(resolved);
-        if (!synscan_candidate_free(resolved, "", results)) continue;
-
-        std::string message = "Probing ";
-        message.append(resolved).append("...");
-        ALPACA_LOG_INFO("SynScan", message);
-        std::string fw = probe_synscan_port(resolved);
-        if (!fw.empty()) {
-            message = "Found SynScan mount on ";
-            message.append(resolved).append(" (HC firmware ").append(fw).append(")");
-            ALPACA_LOG_INFO("SynScan", message);
-            results.push_back({resolved, "", fw});
-        }
-    }
-
-    return results;
+    return ports;
 }
 
 namespace {
@@ -339,6 +238,7 @@ public:
         last_connect_error_.clear();
         link_lost_.store(false);
         interrupt_.store(false);
+        reply_overdue_ = false;
         set_fault("");
 
         bool success = false;
@@ -404,15 +304,21 @@ public:
             throw AlpacaException("Not connected to mount");
         }
 
+        int timeout_ms = timeout_ms_override;
+        if (timeout_ms <= 0) {
+            timeout_ms = connection_info_.response_timeout_ms;
+        }
+        discard_input_locked();
+        // Nor does a `T` wait: the tracking mode is what ends an RA guide pulse or a landing nudge
+        // (ra_motor_rate_locked in the driver), so it is a stop here.
+        if (reply_overdue_ && !util::is_stop_command(command) && command.rfind('T', 0) != 0) {
+            resync_locked(timeout_ms);
+        }
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to mount");
         }
 
-        int timeout_ms = timeout_ms_override;
-        if (timeout_ms <= 0) {
-            timeout_ms = connection_info_.response_timeout_ms;
-        }
         // TRACE-only wire log: every handset command and its reply (or the
         // timeout). Without it a "commands time out" report cannot show
         // which command stalled or what the handset actually said. Unlike
@@ -424,8 +330,10 @@ public:
         // every single wire round trip (position reads, GOTOs, pulse-guide,
         // tracking - dozens of calls per second while a client polls). Only
         // pay that cost when TRACE is actually active.
+        const bool still_overdue = std::exchange(reply_overdue_, true);  // stays so when the read throws
         try {
             std::string response = read_response(require_hash_terminator, timeout_ms, binary_bytes);
+            reply_overdue_ = still_overdue;  // a stop's answer does not settle an earlier command's
             if (alpacacore::logging::get_log_level() == alpacacore::logging::LogLevel::Trace) {
                 ALPACA_LOG_TRACE("SynScan", "HC " + printable(command) + " -> " + printable(response));
             }
@@ -443,6 +351,9 @@ public:
         if (!connected_) {
             throw AlpacaException("Not connected to mount");
         }
+        // Sent at once even when a reply is overdue: every SynScan stop goes out here, and a stop never waits for the
+        // echo check. The next send_command() makes it.
+        discard_input_locked();
         if (!write_data(command)) {
             fail_link_if_gone_locked(errno);
             throw AlpacaException("Failed to send command to mount");
@@ -462,6 +373,43 @@ public:
         // TRACE cannot show which direction byte a move sent.
         if (alpacacore::logging::get_log_level() == alpacacore::logging::LogLevel::Trace) {
             ALPACA_LOG_TRACE("SynScan", "HC " + printable(command) + " (blind) -> " + printable(drained));
+        }
+    }
+
+    // A byte that is already here answers no command still to come: a reply sent twice, or one that came after its
+    // command gave up (#3710). Read errors are left for the exchange itself to report.
+    void discard_input_locked() {
+        if (connection_type_ == ConnectionType::Serial) {
+            (void)::tcflush(link_.fd(), TCIFLUSH);
+            return;
+        }
+        char stale[256];
+        while (::recv(socket_fd_, stale, sizeof(stale), MSG_DONTWAIT) > 0) {
+        }
+    }
+
+    // After a reply timeout the owed reply may still come, and replies carry no command name (#3710). One echo settles
+    // it: what comes before this echo's byte is stale. The byte changes each time, as an earlier echo may be owed too.
+    // No hex position, status or mode reply ends with it; a late binary reply (location, motor position) rarely can.
+    // A silent hand controller throws the timeout of the command that asked, and the next command tries again.
+    void resync_locked(int timeout_ms) {
+        echo_byte_ = echo_byte_ == 'z' ? 'g' : static_cast<char>(echo_byte_ + 1);
+        if (!write_data(std::string{'K', echo_byte_})) {
+            fail_link_if_gone_locked(errno);
+            throw AlpacaException("Failed to send command to mount");
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (true) {
+            const auto left =
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+            if (left.count() <= 0) {
+                throw AlpacaException("Timeout waiting for SynScan response");
+            }
+            const std::string token = read_response(true, static_cast<int>(left.count()));
+            if (!token.empty() && token.back() == echo_byte_) {  // a cut stale reply may stand in front of it
+                reply_overdue_ = false;
+                return;
+            }
         }
     }
 
@@ -910,17 +858,16 @@ private:
     // util::read_until_socket on the TCP fd. The wait is poll()-bounded, so the
     // old 10 ms pacing sleep is gone.
     util::ReadResult read_reply(const util::ReadSpec& spec, std::chrono::steady_clock::time_point deadline) {
-        if (connection_type_ == ConnectionType::Serial) {
-            return util::read_until(link_, spec, deadline);
+        const bool serial = connection_type_ == ConnectionType::Serial;
+        auto result =
+            serial ? util::read_until(link_, spec, deadline) : util::read_until_socket(socket_fd_, spec, deadline);
+        // Decision 0009 rule 2a: a lost port or a TCP close is a link loss, even while draining a binary terminator.
+        if (result.outcome == util::ReadOutcome::LinkDead) {
+            const auto reason = std::string("SynScan ") + (serial ? "serial" : "network") +
+                                " link lost (hangup): " + util::errno_string(result.err);
+            fail_link_locked(reason);
         }
-        return util::read_until_socket(socket_fd_, spec, deadline);
-    }
-
-    // A hangup on a read (decision 0009 rule 2a): the port is gone over serial, the peer closed or reset the stream
-    // over TCP (EOF reads as ECONNRESET). Either way the link is lost at once.
-    [[noreturn]] void throw_link_lost(int err) {
-        fail_link_locked(std::string("SynScan ") + (connection_type_ == ConnectionType::Serial ? "serial" : "network") +
-                         " link lost (hangup): " + util::errno_string(err));
+        return result;
     }
 
     // A failed write that says the link is gone (`err` the write's errno) loses it at once: over serial the
@@ -998,7 +945,6 @@ private:
             // read slice of the last (or of the timeout) is still payload.
             spec.late_byte_grace = read_slice();
             const auto r = read_reply(spec, deadline);
-            if (r.outcome == util::ReadOutcome::LinkDead) throw_link_lost(r.err);
             if (r.outcome == util::ReadOutcome::Cancelled) throw_interrupted();
             if (r.outcome != util::ReadOutcome::Length) {
                 if (!require_hash_terminator) return r.bytes;
@@ -1021,8 +967,6 @@ private:
         spec.late_byte_grace = read_slice();
         const auto r = read_reply(spec, deadline);
         switch (r.outcome) {
-            case util::ReadOutcome::LinkDead:
-                throw_link_lost(r.err);
             case util::ReadOutcome::Overflow:
                 throw AlpacaException("SynScan response too long");
             case util::ReadOutcome::Cancelled:
@@ -1043,8 +987,7 @@ private:
         spec.length = 1;
         spec.skip.clear();
         spec.cancel = &interrupt_;  // a cancelled drain leaves the payload valid, like a missing '#'
-        const auto r = read_reply(spec, deadline);
-        if (r.outcome == util::ReadOutcome::LinkDead) throw_link_lost(r.err);
+        (void)read_reply(spec, deadline);
     }
 
     void configure_network_timeouts() {
@@ -1071,6 +1014,10 @@ private:
     std::function<int(const std::string&)> send_fault_;
     ConnectionType connection_type_;
     ConnectionInfo connection_info_;
+    // The last command's reply never came or came broken: the next command but a stop resynchronises first (#3710).
+    // Cleared by a matched echo and the next connect(). Under mutex_.
+    bool reply_overdue_ = false;
+    char echo_byte_ = 'z';
 
     util::SerialLink link_;
     int serial_fd_;  // link_.fd() while connected over serial, else -1

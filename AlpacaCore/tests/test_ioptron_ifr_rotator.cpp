@@ -332,7 +332,8 @@ TEST_CASE("iOptron iFR Rotator Driver - a unit that stops answering faults, then
     require_alpaca_error([&] { rotator->move_absolute(90.0); }, AlpacaError::NotConnected);
     CHECK_FALSE(rotator->get_connected());
     CHECK_FALSE(focuser->get_connected());
-    CHECK(rotator->get_link_fault() == "iFR rotator status fault stood for 30 s with no good reply: " + fault);
+    CHECK(rotator->get_link_fault() ==
+          "iOptron iFR rotator gave no good status reply for 30 s (" + fault + "); Connect again when it answers");
     CHECK(rotator->get_link_fault() == focuser->get_link_fault());
 
     fake.set_silent(false);

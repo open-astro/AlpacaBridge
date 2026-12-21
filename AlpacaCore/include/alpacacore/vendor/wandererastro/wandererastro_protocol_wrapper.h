@@ -16,10 +16,8 @@
 #include <alpacacore/util/task_clock.h>
 
 #include <chrono>
-#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -64,10 +62,9 @@ struct WandererStatus {
  */
 struct ConnectionConfig {
     ConnectionType type = ConnectionType::Serial;
-    std::string serial_port;  // e.g., "/dev/ttyUSB0"; empty + auto_detect_index>=0 => enumerate at connect
+    std::string serial_port;  // e.g., "/dev/ttyUSB0"
     int baud_rate = 19200;    // WandererCover V4 fixed protocol baud
     int serial_timeout_s = 3;
-    int auto_detect_index = -1;  // >=0: enumerate ports at connect time and use this 0-based match
     // The frame the auto-detect scan read on serial_port, and when: it seeds the Connect while it is fresh
     // (detail::kScanFrameMaxAge), so the Connect does not wait for a second frame. Empty on a fixed port.
     std::optional<WandererStatus> scan_frame;
@@ -93,20 +90,12 @@ struct WandererPortInfo {
  *
  * Scans /dev/serial/by-id/ for CH340/CH341 USB-serial adapters (vendor 1a86),
  * then listens on each for the continuously-streamed status frame, accepting a
- * port whose status line reports a "WandererCover" model. Falls back to
- * /dev/ttyUSB0..9 if /dev/serial/by-id is absent.
+ * port whose status line reports a "WandererCover" model.
+ * Also checks matching raw ttyUSB and ttyACM nodes.
  *
  * @return Vector of detected WandererCover ports
- *
- * @param max_results Stop once this many entries are listed (a Connect for match n passes n + 1): a port
- *        probed after the match only delays the Connect, and ages the frame it seeds the Connect with.
  */
-std::vector<WandererPortInfo> enumerate_wanderer_ports(
-    std::size_t max_results = std::numeric_limits<std::size_t>::max());
-
-/// Test seam for enumerate_wanderer_ports(): @p roots is where the scan looks. A default-constructed value restores
-/// the real paths.
-void set_wanderer_cover_scan_roots_for_testing(catalog::AttachedDeviceRoots roots);
+std::vector<WandererPortInfo> enumerate_wanderer_ports(const catalog::AttachedDeviceRoots& roots = {});
 
 /// The USB descriptor tokens of a WandererCover adapter: the raw-node filter of the scan above
 /// matches them, and the catalog registers them as the device's USB identity

@@ -33,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -869,12 +870,12 @@ TEST_CASE("SVBONY SV241 scan - finds the box among CH340 ports and never probes 
 TEST_CASE("SVBONY SV241 scan - skips held and silent ports, counts a connected box, finds raw nodes",
           "[svbony][sv241][autodetect][fake]") {
     alpacacore::test::FakeUsbSerialTree tree;
-    FakeSvbonySv241 raw;      // no by-id name: found through /dev/ttyUSB1
+    FakeSvbonySv241 raw;      // no by-id name: found through /dev/ttyUSB12
     FakeSvbonySv241 held;     // another device's link: never opened
     FakeSvbonySv241 mute;     // never answers
     FakeSvbonySv241 session;  // a connected SV241 holds it: counted, never probed
     mute.set_muted(true);
-    tree.add_linked_port("ttyUSB1", raw.slave_path(), "1a86", "", "USB Serial");
+    tree.add_linked_port("ttyUSB12", raw.slave_path(), "1a86", "", "USB Serial");
     tree.add_by_id_link("usb-1a86_USB_Serial_HELD-if00-port0", held.slave_path());
     tree.add_by_id_link("usb-1a86_USB_Serial_MUTE-if00-port0", mute.slave_path());
     tree.add_by_id_link("usb-1a86_USB_Serial_SESS-if00-port0", session.slave_path());
@@ -888,7 +889,22 @@ TEST_CASE("SVBONY SV241 scan - skips held and silent ports, counts a connected b
     REQUIRE(alpacacore::test::connect_and_park(*driver, clock, kBound));
     const auto session_requests = session.requests().size();
 
+    std::atomic<int> found_lines{0};
+    std::atomic<bool> wrong_tag{false};
+    std::atomic<int> counted_lines{0};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info,
+        [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
+            if (message.starts_with("Found ")) {
+                ++found_lines;
+                if (tag != "SVBONY SV241") wrong_tag = true;
+            }
+            if (message.starts_with("Counted ")) ++counted_lines;
+        });
     const auto ports = sv::enumerate_sv241_ports(tree.roots());
+    CHECK(found_lines.load() == 1);
+    CHECK_FALSE(wrong_tag.load());
+    CHECK(counted_lines.load() == 1);
     CHECK(ports.size() == 2);
     CHECK(std::count_if(ports.begin(), ports.end(),
                         [&](const auto& p) { return p.port_path == canonical(raw.slave_path()) && !p.held; }) == 1);
@@ -1127,4 +1143,26 @@ TEST_CASE("SVBONY SV241 catalog - a serial entry with no port falls back to auto
     REQUIRE_NOTHROW(driver = catalog.create({"svbony", alpacacore::DeviceType::Switch}, config, 0));
     REQUIRE(driver != nullptr);
     CHECK_FALSE(driver->get_connected());
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp set_connected() without its record_disconnect_if_connect_in_flight()
+// check (the queued connect task runs after the client's Disconnect and connects).
+TEST_CASE("SVBONY SV241 Switch Driver - Connected = false while a connect task is queued cancels it",
+          "[svbony][sv241][switch][fake]") {
+    alpacacore::test::Latch held;
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&held](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "run_connection_task: entry connect=true") held.block();
+                                             });
+    const alpacacore::test::ReleaseLatchOnExit release{held};
+    rig.driver().connect();
+    REQUIRE(held.wait_entered());
+    rig.driver().set_connected(false);
+    CHECK(rig.driver().get_connecting());  // it returned with the connect task still held
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver().get_connecting(); }, kBound));
+    CHECK_FALSE(rig.driver().get_connected());
+    CHECK(rig.fake().requests().empty());
 }

@@ -765,6 +765,113 @@ TEST_CASE("iOptron iFR session - a pull whose loss log throws reads lost and rel
     ifr::reset_ifr_link_registry_for_testing();
 }
 
+// Issue #3481: the node check that latches an idle pull finds the I/O lock free and releases the port in that same
+// read; no second read is needed.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp:360 delete the close_locked() call
+// from lose_unplugged_link() (the port stays claimed until the next liveness read).
+TEST_CASE("iOptron iFR session - the node check that finds an idle pull releases the port in the same read",
+          "[ioptron][ifr][unit][link-lost][issue3481]") {
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    const std::string pts = fake.slave_path();
+    REQUIRE(alpacacore::util::is_serial_port_in_use(pts));
+
+    fake.unplug();
+    // The loop ends on the read that latched the loss: no other read has run since.
+    REQUIRE(alpacacore::test::wait_until([&] { return !link->link_alive(); }, std::chrono::seconds(2)));
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(link->link_fault() == alpacacore::util::serial_link_unplugged_text());
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+// Issue #3481: a release the node check owed because an exchange held the I/O lock is also taken by the next holder
+// of that lock: a command, which then fails with NotConnected, or a stale-fault check, which reports the loss.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp:323 delete the close_locked() call
+// from ensure_open_locked() (the command fails but the port stays claimed), and :261 the same in lose_link_if().
+TEST_CASE("iOptron iFR session - the next command or stale-fault check takes a release an exchange held off",
+          "[ioptron][ifr][unit][link-lost][issue3481]") {
+    const bool by_command = GENERATE(false, true);
+    CAPTURE(by_command);
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    const std::string pts = fake.slave_path();
+    {
+        alpacacore::test::Latch read_pause;
+        ifr_read_pause.store(&read_pause);
+        const ScopedTtySyscall<alpacacore::util::TtyReadFn> seam(alpacacore::util::tty_read_syscall_for_testing(),
+                                                                 &paused_ack_read);
+        auto halt = std::async(std::launch::async, [&] { return link->focuser_halt(); });
+        REQUIRE(read_pause.wait_entered());
+        fake.unplug();
+        REQUIRE(alpacacore::test::wait_until([&] { return !link->link_alive(); }, std::chrono::seconds(2)));
+        read_pause.release();
+        CHECK(halt.get() == ifr::IfrAck::Accepted);
+    }
+    REQUIRE(alpacacore::util::is_serial_port_in_use(pts));  // owed: nothing on the exchange's path released it
+
+    if (by_command) {
+        require_alpaca_error([&] { (void)link->focuser_status(); }, AlpacaError::NotConnected);
+    } else {
+        bool checked = false;
+        CHECK(link->lose_link_if(
+            [&] {
+                checked = true;
+                return true;
+            },
+            "status fault"));
+        CHECK_FALSE(checked);  // already lost: the check is not asked again
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(link->link_fault() == alpacacore::util::serial_link_unplugged_text());
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+// Issue #3481, decision 0009 rule 5: the node check finds the pull while a command holds the I/O lock, before its
+// write. The write then meets the dead fd; the loss was already latched, so the node check's reason and its one log
+// line stand, and the exchange only releases the port and fails with NotConnected.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp:337 latch_lost() latching again when
+// lost_ is already set (the fault becomes "iFR serial link lost (errno 5)" and the loss is logged twice).
+TEST_CASE("iOptron iFR session - a command that meets a pull the node check latched keeps the node check's reason",
+          "[ioptron][ifr][unit][link-lost][issue3481]") {
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    const std::string pts = fake.slave_path();
+    std::mutex errors_mutex;
+    std::vector<std::string> errors;
+    alpacacore::test::Latch command;
+    std::atomic<bool> held{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                                 // Before the write: hold the command inside the I/O lock.
+                                                 if (message.starts_with("iFR command (ack): ") && !held.exchange(true))
+                                                     command.block();
+                                                 if (level == alpacacore::logging::LogLevel::Error) {
+                                                     const std::lock_guard<std::mutex> lock(errors_mutex);
+                                                     errors.emplace_back(message);
+                                                 }
+                                             });
+    auto halt = std::async(std::launch::async,
+                           [&] { return alpacacore::test::error_code_of([&] { (void)link->focuser_halt(); }); });
+    REQUIRE(command.wait_entered());
+    fake.unplug();
+    REQUIRE(alpacacore::test::wait_until([&] { return !link->link_alive(); }, std::chrono::seconds(2)));
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));  // the command holds the I/O lock: the release is owed
+    command.release();
+
+    CHECK(halt.get() == static_cast<int>(AlpacaError::NotConnected));
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(link->link_fault() == alpacacore::util::serial_link_unplugged_text());
+    {
+        const std::lock_guard<std::mutex> lock(errors_mutex);
+        CHECK(errors == std::vector<std::string>{"iFR link lost: " + alpacacore::util::serial_link_unplugged_text() +
+                                                 " (port released when free)"});
+    }
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
 // Decision 0009 rule 2: a write that fails with EIO while the device node is still there (the adapter is going and
 // udev has not removed its node yet) is a loss the exchange finds, not the node check. Each command rethrows it as
 // NotConnected, and both devices read Connected false.
@@ -877,7 +984,8 @@ TEST_CASE("iOptron iFR - a unit that stops answering faults, then loses the link
     }
     CHECK_FALSE(focuser->get_connected());
     CHECK_FALSE(rotator->get_connected());
-    CHECK(focuser->get_link_fault() == "iFR focuser status fault stood for 30 s with no good reply: " + fault);
+    CHECK(focuser->get_link_fault() ==
+          "iOptron iFR focuser gave no good status reply for 30 s (" + fault + "); Connect again when it answers");
     CHECK(focuser->get_link_fault() == rotator->get_link_fault());  // rule 5: the one kept text
 
     // Rule 4: only Connect relinks, with a fresh handshake, once the unit answers again.
@@ -1114,6 +1222,9 @@ TEST_CASE("iOptron iFR catalog - auto builds the focuser by index and serial bui
 
 TEST_CASE("iOptron iFR scan - finds units by by-id name and raw node and counts a session's port without a probe",
           "[ioptron][ifr][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     FakeIoptronIfr by_id_unit;
     FakeIoptronIfr raw_unit;
@@ -1162,6 +1273,9 @@ TEST_CASE("iOptron iFR scan - finds units by by-id name and raw node and counts 
 
 TEST_CASE("iOptron iFR scan - resolve by index picks the port and refuses an index or a tree with none",
           "[ioptron][ifr][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     FakeIoptronIfr unit;
     tree.add_linked_port("ttyUSB0", unit.slave_path(), "067b", "Prolific Technology Inc.", "ATEN Serial Bridge");
@@ -1178,26 +1292,33 @@ TEST_CASE("iOptron iFR scan - resolve by index picks the port and refuses an ind
     CHECK(message == alpacacore::util::serial_auto_detect_failed_message("iOptron iFR"));
 }
 
-// Falsified by: scanning ttyUSB10 or treating a raw node with no USB descriptor as an iFR candidate.
-TEST_CASE("iOptron iFR scan requires raw descriptors and stops after ttyUSB9", "[ioptron][ifr][unit][fake]") {
+// Falsified by: dropping high raw ports or probing a node without a USB descriptor.
+TEST_CASE("iOptron iFR scan requires raw descriptors on ttyUSB10 and ttyACM0", "[ioptron][ifr][unit][fake]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
-    FakeIoptronIfr last_supported;
-    FakeIoptronIfr beyond_limit;
+    FakeIoptronIfr acm;
+    FakeIoptronIfr usb;
     FakeIoptronIfr missing_descriptor;
-    tree.add_linked_port("ttyUSB9", last_supported.slave_path(), "067b", "Prolific", "USB-Serial");
-    tree.add_linked_port("ttyUSB10", beyond_limit.slave_path(), "067b", "Prolific", "USB-Serial");
+    tree.add_linked_port("ttyACM0", acm.slave_path(), "067b", "Prolific", "USB-Serial");
+    tree.add_linked_port("ttyUSB10", usb.slave_path(), "067b", "Prolific", "USB-Serial");
     std::filesystem::create_symlink(missing_descriptor.slave_path(), tree.dev() / "ttyUSB0");
 
     const auto ports = ifr::enumerate_ifr_ports(tree.roots());
-    REQUIRE(ports.size() == 1);
-    CHECK(ports.front().port_path == std::filesystem::canonical(last_supported.slave_path()).string());
-    CHECK(last_supported.handshakes() == 1);
-    CHECK(beyond_limit.commands().empty());
+    REQUIRE(ports.size() == 2);
+    CHECK(ports.front().port_path == std::filesystem::canonical(usb.slave_path()).string());
+    CHECK(ports.back().port_path == std::filesystem::canonical(acm.slave_path()).string());
+    CHECK(acm.handshakes() == 1);
+    CHECK(usb.handshakes() == 1);
     CHECK(missing_descriptor.commands().empty());
 }
 
 // Falsified by: storing probe results in a fixed-size vector instead of one entry per candidate.
 TEST_CASE("iOptron iFR scan retains the result after 42 connected siblings", "[ioptron][ifr][unit][fake]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeUsbSerialTree tree;
     std::vector<alpacacore::util::SerialPortClaim> claims;
     for (int i = 0; i < 42; ++i) {
@@ -1221,6 +1342,9 @@ TEST_CASE("iOptron iFR scan retains the result after 42 connected siblings", "[i
 
 // Falsified by: ignoring a canonicalization error and adding the failed path to the probe queue.
 TEST_CASE("iOptron iFR skips serial paths that vanish during discovery", "[ioptron][ifr][unit][fake]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     const bool by_id = GENERATE(false, true);
     CAPTURE(by_id);
     alpacacore::test::FakeUsbSerialTree tree;
@@ -1537,6 +1661,9 @@ TEST_CASE("iOptron iFR session - a garbled handshake is retried and an unreadabl
 
 TEST_CASE("iOptron iFR session - a silent unit fails the open after its retries and an ack it never sends is Silent",
           "[ioptron][ifr][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     FakeIoptronIfr silent;
     silent.set_silent(true);
     std::string message;

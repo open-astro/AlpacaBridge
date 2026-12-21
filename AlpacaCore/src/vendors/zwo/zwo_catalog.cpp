@@ -23,6 +23,7 @@
 #include <alpacacore/vendor/zwo/zwo_camera_driver.h>
 #include <alpacacore/vendor/zwo/zwo_filterwheel_driver.h>
 #include <alpacacore/vendor/zwo/zwo_focuser_driver.h>
+#include <alpacacore/vendor/zwo/zwo_mount_protocol_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_rotator_driver.h>
 #include <alpacacore/vendor/zwo/zwo_sdk_wrapper.h>
 #include <alpacacore/vendor/zwo/zwo_switch_driver.h>
@@ -247,6 +248,8 @@ void register_zwo_factory(DeviceCatalog& catalog) {
     telescope.key = DeviceKey{"zwo", DeviceType::Telescope};
     telescope.create = create_telescope;
     catalog.add(std::move(telescope));
+    // The attacheddevices listing (#2312): the mount's USB identity is the token list its raw-node scan filter matches.
+    catalog.add_usb_serial_identity({DeviceKey{"zwo", DeviceType::Telescope}, vendor::zwo::zwo_mount_usb_tokens(), {}});
 
     Factory wheel;
     wheel.key = DeviceKey{"zwo", DeviceType::FilterWheel};
