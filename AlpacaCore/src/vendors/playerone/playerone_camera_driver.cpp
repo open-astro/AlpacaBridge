@@ -1332,7 +1332,12 @@ public:
                     // answers every call with success and readiness never turns true, so the exposure ends at its
                     // deadline with no SDK failure. A frame that never came from a renumbered camera is the lost
                     // link; the session keeps its own failure. A link a Disconnect or a relink already moved on is
-                    // left alone (mark_lost() compares the body's session).
+                    // left alone (mark_lost() compares the body's session). An exposure cancelled with no failure (an
+                    // AbortExposure: the watchdog's deadline also cancels, but keeps a failure) asks nothing: no call
+                    // failed, and the check reads any Player One device's replug as this one's.
+                    if (cancelled() && !session_.failure()) {
+                        return;
+                    }
                     std::lock_guard<std::mutex> lock(mutex_);
                     if (const std::string replugged = replug_reason(id); !replugged.empty()) {
                         if (link_.mark_lost(body_link, replugged, clock_.now())) {

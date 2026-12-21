@@ -3991,6 +3991,25 @@ TEST_CASE("Player One Camera Driver - an exposure that never readies after a sil
     driver->set_connected(false);
 }
 
+// An AbortExposure of a healthy exposure is no failure, so it asks no replug check: the check reads any Player One
+// device's replug (a Phoenix wheel on the same hub) as this camera's, and the camera must stay Connected.
+// Falsified by: playerone_camera_driver.cpp the exposure body's not-ready branch asking replug_reason() when cancelled.
+TEST_CASE("Player One Camera Driver - an aborted exposure asks no replug check and keeps the link (#3688)",
+          "[playerone][camera][unit][link][issue3688]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock, 80ms);
+
+    driver->start_exposure(0.020, true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    sdk.set_replugged_silently(true);  // another device of the vendor renumbered: the check would answer yes
+    driver->abort_exposure();          // cancels and joins the body
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
 // A replug check that fails is no evidence: the generic failure keeps the link (decision 0009).
 // Falsified by: replug_reason() reading a throwing camera_replugged() as a replug.
 TEST_CASE("Player One Camera Driver - a failed replug check is no evidence of a pull (#3688)",
