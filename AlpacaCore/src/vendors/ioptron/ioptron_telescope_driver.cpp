@@ -98,7 +98,8 @@ constexpr auto kStatePollPeriod = std::chrono::milliseconds(250);
 // showed motion does not end a GOTO, Park or FindHome until this long after the command, in case the firmware still
 // reports its old status. On the HAE29C (2026-12-20) the first `:GLS#` after `:MS1#`, `:MP1#`, `:MSH#` and `:MH#`
 // already read 2, 21 to 179 ms after the command; HEM and CEM firmware was not measured, so the grace keeps a margin
-// over that and over Wi-Fi latency. A status that showed motion ends the window on landing as before.
+// over that and over Wi-Fi latency. A status that showed motion ends the window on landing as before. It is the
+// length of slew_hold_, which the guard still reads, so rule 3 stays partial until the guard has its own start stamp.
 constexpr auto kSlewStartGrace = std::chrono::seconds(2);
 constexpr auto kSnapshotMaxAge = std::chrono::milliseconds(1000);
 constexpr int kStatePollFaultThreshold = 3;
