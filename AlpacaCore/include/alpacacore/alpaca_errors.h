@@ -35,6 +35,7 @@ namespace AlpacaError {
     constexpr int InvalidOperation = 0x40B;       // 1035
     constexpr int ActionNotImplemented = 0x40C;   // 1036
     constexpr int NotInCacheException = 0x40D;    // 1037
+    constexpr int OperationCancelled = 0x40E;     // 1038 (ISwitchV3 StateChangeComplete after CancelAsync)
     constexpr int UnspecifiedError = 0x4FF;       // 1279
     constexpr int DriverException = 0x500;        // 1280 (generic driver error)
 }

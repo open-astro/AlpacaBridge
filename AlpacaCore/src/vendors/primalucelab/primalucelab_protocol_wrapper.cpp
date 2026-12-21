@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "primalucelab_json.h"
+#include "primalucelab_scan.h"
 #include "primalucelab_transport.h"
 
 namespace alpacacore::vendor::primalucelab {
@@ -145,8 +146,9 @@ bool focuser_raw_node_matches(const util::UsbTtyDescriptor& descriptor) {
 }  // namespace
 
 std::vector<PrimaLucePortInfo> enumerate_primalucelab_ports(const catalog::AttachedDeviceRoots& roots) {
-    return detail::scan_ports(roots, {kSerialOwner, &primalucelab_usb_tokens(), focuser_raw_node_matches,
-                                      "a PrimaLuceLab focuser", probe_primalucelab_port});
+    return detail::scan_primaluce_ports<PrimaLucePortInfo>(roots, kSerialOwner, primalucelab_usb_tokens(),
+                                                           focuser_raw_node_matches, "a PrimaLuceLab focuser",
+                                                           probe_primalucelab_port);
 }
 
 // The focuser's connect checks on top of the shared request handling (detail::Transport).
@@ -381,8 +383,11 @@ bool PrimaLuceLink::lose_link_if(const std::function<bool()>& stale, const std::
     return impl_->io.lose_link_if(stale, reason);
 }
 
+// POSITION_STEP, not ABS_POS_STEP: after an ABS_POS read the ESATTO (firmware 3.05.28) has been seen with
+// ABS_POS_STEP one CAL_BKLASH off the real stop and POSITION_STEP on it; the SESTO SENSO 3 and the SC report the same
+// in both (fork rig 2026-12-19, #3599). After a Halt see focuser_refresh_position().
 PrimaLuceFocuserStatus PrimaLuceLink::focuser_status() {
-    auto [position, status] = impl_->io.get_pair("MOT1", "ABS_POS_STEP", "STATUS");
+    auto [position, status] = impl_->io.get_pair("MOT1", "POSITION_STEP", "STATUS");
     return parse_motor_status(position, status);
 }
 
@@ -428,6 +433,8 @@ PrimaLuceAck PrimaLuceLink::focuser_goto(std::int32_t position) {
     }
     return fallback;
 }
+
+void PrimaLuceLink::focuser_refresh_position() { (void)impl_->io.get("MOT1", "ABS_POS"); }
 
 PrimaLuceAck PrimaLuceLink::focuser_stop() { return impl_->io.command("cmd", "MOT1", "{\"MOT_STOP\":\"\"}"); }
 

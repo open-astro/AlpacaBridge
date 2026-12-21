@@ -415,6 +415,10 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         stop_worker_hook_for_testing_ = std::move(hook);
     }
+    void set_stop_start_hook_for_testing(std::function<void(util::OperationContext&)> hook) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        stop_start_hook_for_testing_ = std::move(hook);
+    }
     void set_coordinate_read_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> lock(mutex_);
         coordinate_read_hook_for_testing_ = std::move(hook);
@@ -726,8 +730,9 @@ private:
     // Test seam (set_stop_worker_hook_for_testing): runs at the top of stop_motion_worker_checked(), before it takes
     // motion_start_mutex_. Guarded by mutex_.
     std::function<void()> stop_worker_hook_for_testing_;
-    std::function<void()> coordinate_read_hook_for_testing_;  // guarded by mutex_
-    std::function<void()> stop_completion_hook_for_testing_;  // guarded by mutex_
+    std::function<void(util::OperationContext&)> stop_start_hook_for_testing_;  // guarded by mutex_
+    std::function<void()> coordinate_read_hook_for_testing_;                    // guarded by mutex_
+    std::function<void()> stop_completion_hook_for_testing_;                    // guarded by mutex_
     // Test seam (set_drain_hook_for_testing): runs in MotionTransition's guide handoff (the join of the pulse
     // bodies, or a slew, Park or FindHome's wait on the mount), with motion_start_mutex_ released. Guarded by mutex_.
     std::function<void()> drain_hook_for_testing_;
@@ -811,7 +816,11 @@ CelestronCgxTelescopeDriver::MotionTransition::MotionTransition(CelestronCgxTele
         throw AlpacaException("Celestron CGX is changing motion ownership", AlpacaError::InvalidOperation);
     }
     if (driver_.stop_slot_.running()) {
-        throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
+        // The motion_transition_ check above excludes a stop still waiting for transition_mutex_.
+        // Only publication remains. Sync, Tracking and TrackingRate may wait, never a new motion (#3621).
+        // The wait holds motion_start_mutex_, so an AbortSlew or Unpark arriving meanwhile waits up to 100 ms too.
+        if (supersede_motion || !driver_.stop_slot_.wait_for_return(std::chrono::milliseconds(100)))
+            throw AlpacaException("Celestron CGX stop is still finishing", AlpacaError::InvalidOperation);
     }
     if (!supersede_motion && driver_.motion_slot_.running()) {
         throw AlpacaException("Celestron CGX is already moving", AlpacaError::InvalidOperation);
@@ -1783,6 +1792,10 @@ void CelestronCgxTelescopeDriver::write_tracking_state_locked(bool tracking, int
     // Zero-rate cleanup remains available after a session fault.
     if (tracking && !reference_valid_locked())
         throw AlpacaException("Run FindHome before enabling Celestron CGX tracking", AlpacaError::InvalidOperation);
+    if (tracking) {
+        if (const auto failure = stop_slot_.last_failure())
+            throw AlpacaException("Celestron CGX stop failed: " + *failure, AlpacaError::DriverException);
+    }
     const auto hemisphere = hemisphere_locked();  // Read before the exchanges may drop mutex_.
     const auto previous_rate = tracking_rate_;
     // The exchanges run with the caller's mutex_ dropped, so the I/O lock is never taken under it (decision 0016).
@@ -2262,6 +2275,7 @@ void CelestronCgxTelescopeDriver::start_stop_operation(bool unpark) {
     motion_transition_ = true;
     try {
         stop_slot_.start([this](util::OperationContext& context) {
+            run_hook_for_testing(stop_start_hook_for_testing_, context);
             run_stop_operation(context);
             run_hook_for_testing(stop_completion_hook_for_testing_);
         });
@@ -3158,6 +3172,12 @@ void set_cgx_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::
 void set_stop_worker_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
         cgx->set_stop_worker_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_stop_start_hook_for_testing(TelescopeDriver& driver, std::function<void(util::OperationContext&)> hook) {
+    if (auto* cgx = dynamic_cast<CelestronCgxTelescopeDriver*>(&driver)) {
+        cgx->set_stop_start_hook_for_testing(std::move(hook));
     }
 }
 

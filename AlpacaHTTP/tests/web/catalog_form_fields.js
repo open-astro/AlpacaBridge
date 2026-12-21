@@ -32,7 +32,7 @@ function readWeb(file) {
 
 // The committed catalog fixture: the exact Value array the server's
 // GET /management/v1/devicecatalog answers in the all-vendors build
-// (test_routing.cpp compares the two byte for byte).
+// (test_routing_catalog_and_attached_devices.cpp compares the two byte for byte).
 function readCatalogFixture() {
     return JSON.parse(fs.readFileSync(CATALOG_FIXTURE, 'utf8'));
 }

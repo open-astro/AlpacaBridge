@@ -202,8 +202,16 @@ branded Name, snapshot, poll and link rules as the ObservingConditions device, w
   measures the upstream's change), and `SetSwitchName` replaces the name the Connect read.
 - **ISwitchV2 upstream.** It has no asynchronous members (`UpstreamProxy::upstream_interface_version()` says which the
   upstream is): `CanAsync` is false without asking it, `StateChangeComplete` is true, and `SetAsync` and
-  `SetAsyncValue` are `MethodNotImplemented` with nothing sent. `CancelAsync` is the router's `NotImplemented` for
-  every Switch driver.
+  `SetAsyncValue` are `MethodNotImplemented` with nothing sent, and so is `CancelAsync`.
+- **`CancelAsync`** (ISwitchV3, `PUT` only) is forwarded: the upstream runs the change, so only it can stop it. It
+  refuses a negative id, then `NotConnected`, then an id at or past `MaxSwitch`, then an ISwitchV2 upstream; it is
+  not refused while the link is faulted (a stop, like the Focuser's Halt), runs in the command slot in caller order,
+  and passes the upstream's refusal through unchanged. A switch whose `CanAsync` is false is forwarded too (the
+  member is mandatory, so the upstream answers it). For an asynchronous switch the write-through makes
+  `StateChangeComplete` raise `OperationCancelled` (`0x40E`) until the next `SetAsync` or `SetAsyncValue`; the poll
+  then serves the upstream's own answer. The router's `GET` on `cancelasync` (this server's extension) cancels
+  nothing: `NotImplemented`. Every other Switch driver answers `NotImplemented` from the `SwitchDriver::cancel_async()`
+  default after the id and connection checks.
 - A refused connection on a write is a lost link at once; another call with no reply is `DriverException`. Actions and
   `Command*` are not forwarded.
 
@@ -444,7 +452,8 @@ in `test_remotealpaca_concurrency_stress.cpp`) answer from `AlpacaUpstreamScript
 (`AlpacaCore/tests/alpaca_upstream_script.h`, a responder for `FakeHttpClient`; `Kind::SafetyMonitor` scripts a
 SafetyMonitor upstream, `Kind::Rotator` a Rotator whose moves run until `finish_move()` or a Halt, `Kind::FilterWheel`
 a FilterWheel whose Position write reads -1 until `finish_wheel_move()`, `Kind::Switch` a Switch keyed by `Id` whose
-asynchronous writes run until `finish_async()` (`set_call_hook()` gives each upstream call a duration on the fake
+asynchronous writes run until `finish_async()` or a CancelAsync, after which `StateChangeComplete` raises
+`OperationCancelled` (`set_call_hook()` gives each upstream call a duration on the fake
 clock), `Kind::Telescope` a German mount whose slews land at once or, with
 `hold_motion(true)`, run until `finish_motion()` or AbortSlew, `Kind::Focuser` a Focuser whose Move runs until
 `finish_move()` or a Halt in unit tests and reaches its target on the task clock in the ConformU host, `Kind::CoverCalibrator` a CoverCalibrator whose cover commands run until `finish_cover()` or

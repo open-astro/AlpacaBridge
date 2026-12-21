@@ -122,6 +122,7 @@ See the [Development Guide](development.md) for step-by-step implementation.
 | Jackery | SafetyMonitor (battery charge threshold), Switch (read-only power station gauges), both sharing one Bluetooth LE session (Explorer 1000 v2) | Protocol wrapper (BlueZ over the system D-Bus) | Production |
 | WeeWX | ObservingConditions | HTTP client | Production |
 | OpenWeather | ObservingConditions | HTTP client | Production |
+| Allsky camera (`allsky`) | ObservingConditions (CloudCover from the star count in the camera's published image) | HTTP client, JPEG decoder (stb_image) | In development |
 | Remote Alpaca (`remotealpaca`) | ObservingConditions, SafetyMonitor, Rotator, FilterWheel, Switch, Telescope, Focuser, CoverCalibrator, Dome and Camera of an upstream Alpaca server, served as proxied devices | Upstream Alpaca client over `util::HttpClient` | In development (fake evidence only) |
 | Bisque | Telescope | Script/protocol | In development |
 | gphoto (DSLR/mirrorless) | Camera (Canon, Nikon, Sony via libgphoto2) | SDK wrapper (bundled libgphoto2 built from source, system libraw) | Production |
@@ -242,7 +243,7 @@ AlpacaBridge/
 |   |   |   +- zwo/ qhy/ ioptron/    # One directory per vendor
 |   |   |   +- synscan/ celestron/
 |   |   |   +- playerone/ svbony/ touptek/ altair/
-|   |   |   +- gemini/ wandererastro/ weewx/ openweather/ bisque/
+|   |   |   +- gemini/ wandererastro/ weewx/ openweather/ allsky/ bisque/
 |   |   |   +- gphoto/                # libgphoto2 tarball is under external/libgphoto2; libraw is a system package
 |   |   +- management/               # Device registry
 |   +- external/                      # Vendor SDKs and protocol docs
@@ -295,6 +296,7 @@ Use these names in issues, PRs and records. Domain terms are defined in
 | State snapshot | Device state measured once and served to getters and DeviceState without a device transaction | Utility landed (#998); the drivers served from it are the Adoption table of [decision 0010](decisions/0010-snapshot-served-state.md) |
 | Polled state | One value a poll-fed driver owns: the poll cadence, the fault latch, stale-to-lost and the frame served to getters, composed from the state snapshot, the link-health latch and an async operation slot | Utility landed (#1597); Astroasis and QHY focusers on it, the rest are `PolledState` rows in the Adoption table of [decision 0010](decisions/0010-snapshot-served-state.md) as they move |
 | Lost-link latch | An SDK driver's lost link as one value: the link epoch word, the loss reason and the loss stamp, latched once per outage and cleared by Connect or Disconnect in the same step (`util::LostLinkLatch`, `util/link_epoch.h`); the driver keeps its loss evidence, reason text, log line and after-loss action | Module landed ([#3308](https://github.com/open-astro/AlpacaBridge/issues/3308)); the ZWO focuser, rotator and filter wheel and the Player One camera on it; the ZWO camera and dew heater switch, the SVBONY camera and the QHY integrated wheel are next |
+| Stale-fault loss | Decision 0009 rule 2(b) for a driver with no poll: a status fault that stood for the staleness bound becomes a lost link, with one reason wording, the fault text sanitised, and one latch, log and close order (`util::stale_fault_reason`, `util::latch_lost_link`, `util::lose_link_if_fault_stale`, `util/stale_fault_loss.h`); the driver keeps its unit label and its close step | Module landed ([#3776](https://github.com/open-astro/AlpacaBridge/issues/3776)); the eight `LostLinkLatch` drivers latch through it, and the ZWO dew heater, the iOptron iEFW and iFR, the PrimaLuceLab units and the Gemini PDH take its reason wording |
 | MoveAxis cap | A telescope's per-axis MoveAxis time limit: two slots, the start guard, the deadline run, the outcome handed to the driver as a value and the fail-closed stop of a refused start (`util::MoveAxisCap`, `util/move_axis_cap.h`); the driver keeps its stop hooks, ownership check and state | Module landed ([#3304](https://github.com/open-astro/AlpacaBridge/issues/3304)); all seven native mount drivers on it (Bisque, OnStep, NexStar, iOptron, SynScan, Sky-Watcher, ZWO); an optional early stop serves the iOptron altitude floor |
 | SDK seams | An abstract SDK interface per vendor library with real, fake and locked adapters, so driver paths test without hardware | The seams in place are the Adoption table of [decision 0015](decisions/0015-sdk-seams.md); rules in [the testing instructions](../.github/instructions/testing.instructions.md#hardware-free-driver-tests-via-the-sdk-seam-touptek-qhy-gphoto-and-svbony-camera--extend-to-other-vendors) |
 

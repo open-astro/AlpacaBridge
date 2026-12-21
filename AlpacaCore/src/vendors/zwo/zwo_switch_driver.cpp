@@ -16,6 +16,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/thermal_camera_choice.h>
 #include <alpacacore/util/ttl_status_cache.h>
@@ -513,23 +514,20 @@ private:
         }
         const std::string reason = loss == HeaterLoss::Removed
                                        ? label + ": the camera was removed from USB; Connect again when it is back"
-                                       : label + ": the heater did not answer for " +
-                                             std::to_string(util::kLinkStalenessBound.count()) + " s (" +
-                                             printable(std::string(detail)) + "); Connect again when it answers";
+                                       : util::stale_fault_reason(label, std::string(detail));
         if (!link_.mark_lost(captured, reason, clock_.now())) return;
         if (loss == HeaterLoss::Removed) {
             open_link_ = 0;  // the shared open table already retired this camera
             ALPACA_LOG_WARN("ZWO", label + " lost (" + printable(std::string(detail)) + ")");
         } else {
-            ALPACA_LOG_WARN("ZWO", label + " lost: heater read fault stood for " +
-                                       std::to_string(util::kLinkStalenessBound.count()) + " s");
+            ALPACA_LOG_WARN("ZWO", reason);
             release_open_locked(true);  // the camera may still answer; close just the heater's open
         }
     }
 
     // A Connect that won io_mutex_ reset the cache, so its fault cannot be stale.
     void lose_link_if_fault_stale_locked() const {
-        if (status_cache_.fault_stale()) lose_link_locked(HeaterLoss::Stale, status_cache_.fault());
+        if (const auto fault = status_cache_.stale_fault()) lose_link_locked(HeaterLoss::Stale, *fault);
     }
 
     // Caller holds mutex_.

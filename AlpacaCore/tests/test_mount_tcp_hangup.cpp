@@ -321,7 +321,7 @@ alpacacore::test::FakeMountServer::Responder handset_responder() {
 
 }  // namespace
 
-// Falsified by: synscan_protocol_wrapper.cpp throw_link_lost() and fail_link_if_gone_locked() failing the link over
+// Falsified by: synscan_protocol_wrapper.cpp read_reply() and fail_link_if_gone_locked() failing the link over
 // serial only (the poll meets the reset and throws a DriverException; Connected stays true until the 30 s bound)
 TEST_CASE("SynScan mount - a TCP hangup loses the link at once",
           "[synscan][telescope][network][link-lost][issue2718]") {
@@ -343,7 +343,7 @@ TEST_CASE("SynScan mount - a TCP hangup loses the link at once",
     CHECK_FALSE(driver->get_link_fault().empty());
 }
 
-// Falsified by: synscan_protocol_wrapper.cpp throw_link_lost() failing the link over serial only (a hangup while a
+// Falsified by: synscan_protocol_wrapper.cpp read_reply() failing the link over serial only (a hangup while a
 // command waits for its reply throws a DriverException and the wrapper stays linked)
 TEST_CASE("SynScan mount - a TCP hangup while a command waits for its reply is NotConnected",
           "[synscan][network][link-lost][issue2718]") {
@@ -377,7 +377,7 @@ TEST_CASE("SynScan mount - a send on a reset TCP connection is NotConnected",
     CHECK_FALSE(wrapper.link_alive());
 }
 
-// Falsified by: synscan_protocol_wrapper.cpp throw_link_lost() or fail_link_if_gone_locked() treating a reply timeout
+// Falsified by: synscan_protocol_wrapper.cpp read_reply() or fail_link_if_gone_locked() treating a reply timeout
 // as a gone link (the wrapper would latch the loss and answer NotConnected)
 TEST_CASE("SynScan mount - a reply timeout over TCP stays a failed exchange", "[synscan][network][issue2718]") {
     auto mute = std::make_shared<std::atomic<bool>>(false);

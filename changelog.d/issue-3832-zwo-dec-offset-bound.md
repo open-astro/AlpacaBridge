@@ -1,0 +1,2 @@
+### Changed
+- **ZWO mount: one bound for the Declination offset** (AlpacaCore, issue #3832): the driver's offset between the mount's raw Declination and the one it reports was clamped to ±180° when a pulse was queued, to ±90° on Sync, and not at all when a pulse was reconciled. All three now use one ±90° bound. Nothing changes for an offset within ±90°, which covers normal use: the sync offset limit is at most 30°.

@@ -485,7 +485,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a Position fault standing for the
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
-    CHECK(driver->get_link_fault().find("did not answer for 30 s") != std::string::npos);
+    CHECK(driver->get_link_fault().find("gave no good status reply for 30 s") != std::string::npos);
     CHECK(fake.call_count("close_wheel") == closes + 1);  // the wheel may still be attached
     require_alpaca_error([&] { driver->set_position(1); }, AlpacaError::NotConnected);
     clock.advance(5s);
@@ -514,6 +514,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a wheel gone from USB is lost at 
     namespace AlpacaError = alpacacore::AlpacaError;
     alpacacore::test::FakeTaskClock clock;
     alpacacore::test::FakePlayerOnePWSDK fake;
+    fake.set_identity(0, "FakePhoenixWheel", "fake-pw-0");  // 0 is a handle the loss must close too
     auto driver = create_playerone_filterwheel(0, 0, fake, clock);
     driver->set_connected(true);
     CHECK(driver->get_position() == 0);
@@ -527,6 +528,7 @@ TEST_CASE("Player One PW Filter Wheel Driver - a wheel gone from USB is lost at 
     CHECK(driver->get_link_fault().find("Player One PW was removed") != std::string::npos);
     CHECK(driver->get_link_fault().find("no longer on USB") != std::string::npos);
     CHECK(fake.call_count("close_wheel") == closes + 1);
+    CHECK(fake.open_count() == 0);
     const int reads = fake.call_count("get_position");
     clock.advance(kPastTtl);
     require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);

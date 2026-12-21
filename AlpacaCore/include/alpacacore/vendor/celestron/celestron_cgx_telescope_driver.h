@@ -13,6 +13,7 @@
 #pragma once
 
 #include <alpacacore/telescope_driver.h>
+#include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/task_clock.h>
 
 #include <chrono>
@@ -58,6 +59,9 @@ void set_cgx_stop_spawn_for_testing(TelescopeDriver& driver, std::function<std::
 /// Runs `hook` on the body's thread before a checked stop takes the motion-start lock. A test can start a newer
 /// command between the body's two supersede checks. Pass an empty function to clear the hook.
 void set_stop_worker_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+/// Runs `hook` on the stop body's thread before it takes any driver lock, passed the body's context: a case waits on it
+/// to hold the body until it is cancelled. Pass an empty function to clear it.
+void set_stop_start_hook_for_testing(TelescopeDriver& driver, std::function<void(util::OperationContext&)> hook);
 /// Runs after both encoder replies and before the coordinate reader reacquires the state lock.
 void set_coordinate_read_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 /// Runs after the stop body releases the driver locks and before the slot marks the stop finished.

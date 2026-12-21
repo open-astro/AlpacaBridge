@@ -91,9 +91,11 @@
                         <!-- TODO: re-enable when drivers are ready
                         <option value="bisque">Bisque (Paramount / TheSkyX)</option>
                         -->
+                        <option value="allsky">Allsky camera</option>
                         <option value="altair">Altair</option>
                         <option value="astroasis">Astroasis</option>
                         <option value="celestron">Celestron</option>
+                        <option value="conditions">Conditions safety</option>
                         <option value="deepskydad">Deep Sky Dad</option>
                         <option value="gemini">Gemini</option>
                         <option value="gphoto">DSLR / Mirrorless</option>
@@ -2122,6 +2124,56 @@
 
                 </div>
 
+                <!-- Conditions safety: rules over ObservingConditions devices of this bridge (SafetyMonitor) -->
+                <div id="conditions-config" data-vendor="conditions" data-device-type="safetymonitor" class="vendor-config" style="display: none;">
+                    <h3>Conditions safety (rules over ObservingConditions devices)</h3>
+                    <p><small>Measures nothing itself: reads rain, wind, gusts and humidity from a weather device (OpenWeather,
+                       WeeWX, ...) and the cloud cover from a cloud device (an allsky camera at night), or from the weather
+                       device when the cloud device has none. Unsafe at once when a limit is exceeded or a reading is missing
+                       or too old; safe again only after the hold-off. Connecting it connects both devices.</small></p>
+                    <div class="form-group">
+                        <label for="conditions-weather-device">Weather device (ObservingConditions device number):</label>
+                        <input type="number" id="conditions-weather-device" name="conditionsWeatherDevice" data-config-key="weatherDevice" value="0" min="0" max="999" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-cloud-device">Cloud device (ObservingConditions device number, -1 for none):</label>
+                        <input type="number" id="conditions-cloud-device" name="conditionsCloudDevice" data-config-key="cloudDevice" value="-1" min="-1" max="999" step="1" data-config-blank="default">
+                        <small>For example the allsky camera. Leave -1 to judge clouds from the weather device only.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-cloud">Maximum cloud cover (%):</label>
+                        <input type="number" id="conditions-max-cloud" name="conditionsMaxCloud" data-config-key="maxCloudCover" value="50" min="0" max="100" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-wind">Maximum wind speed (m/s):</label>
+                        <input type="number" id="conditions-max-wind" name="conditionsMaxWind" data-config-key="maxWindSpeed" value="10" min="0" max="60" step="0.5" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-gust">Maximum gust (m/s):</label>
+                        <input type="number" id="conditions-max-gust" name="conditionsMaxGust" data-config-key="maxWindGust" value="15" min="0" max="80" step="0.5" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-max-humidity">Maximum humidity (%):</label>
+                        <input type="number" id="conditions-max-humidity" name="conditionsMaxHumidity" data-config-key="maxHumidity" value="95" min="0" max="100" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-hold-off">Hold-off before safe (minutes):</label>
+                        <input type="number" id="conditions-hold-off" name="conditionsHoldOff" data-config-key="holdOffMinutes" value="15" min="0" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-weather-age">Oldest weather reading (minutes):</label>
+                        <input type="number" id="conditions-weather-age" name="conditionsWeatherAge" data-config-key="maxWeatherAgeMinutes" value="30" min="1" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-cloud-age">Oldest cloud reading (minutes):</label>
+                        <input type="number" id="conditions-cloud-age" name="conditionsCloudAge" data-config-key="maxCloudAgeMinutes" value="15" min="1" max="240" step="1" data-config-blank="default">
+                    </div>
+                    <div class="form-group">
+                        <label for="conditions-poll">Check interval (seconds):</label>
+                        <input type="number" id="conditions-poll" name="conditionsPollInterval" data-config-key="pollIntervalSeconds" value="30" min="5" max="600" step="1" data-config-blank="default">
+                    </div>
+                </div>
+
                 <!-- WeeWX ObservingConditions Configuration -->
                 <div id="weewx-config" data-vendor="weewx" data-device-type="observingconditions" class="vendor-config" style="display: none;">
                     <h3>WeeWX Observing Conditions</h3>
@@ -2167,6 +2219,55 @@
                     <div class="form-group">
                         <label for="openweather-timeout">HTTP Timeout (ms):</label>
                         <input type="number" id="openweather-timeout" name="openweatherTimeoutMs" data-config-key="timeoutMs" value="5000" min="1" max="60000" data-config-blank="omit">
+                    </div>
+                </div>
+
+                <!-- Allsky camera cloud cover, ObservingConditions (issue #3761) -->
+                <div id="allsky-config" data-vendor="allsky" data-device-type="observingconditions" class="vendor-config" style="display: none;">
+                    <h3>Allsky camera (cloud cover)</h3>
+                    <p><small>Counts the stars in the allsky camera's latest published image and reports CloudCover from the
+                       stars that moved over 5 minutes. Measured only at night (sun below -6 degrees): in daylight and twilight,
+                       and until two frames 5 minutes apart have arrived, CloudCover has no value.</small></p>
+                    <div class="form-group">
+                        <label for="allsky-image-url">Image URL:</label>
+                        <input type="text" id="allsky-image-url" name="allskyImageUrl" data-config-key="imageUrl" placeholder="https://example.org/allsky/image.jpg" autocomplete="off" data-config-save="raw" data-config-blank="default">
+                        <small>The latest frame the camera publishes as a JPEG (http or https), for the Allsky software its image.jpg.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-clear-sky-stars">Stars on a clear night:</label>
+                        <input type="number" id="allsky-clear-sky-stars" name="allskyClearSkyStars" data-config-key="clearSkyStars" value="200" min="10" max="5000" step="1" data-config-blank="omit">
+                        <small>Cloud cover is 0 % at or above this count of moved stars. Read it from the log on a clear moonless night (see the allsky calibration notes).</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-center-x">Sky circle centre x (fraction of the width):</label>
+                        <input type="number" id="allsky-roi-center-x" name="allskyRoiCenterX" data-config-key="roiCenterX" value="0.47" min="0" max="1" step="0.01" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-center-y">Sky circle centre y (fraction of the height):</label>
+                        <input type="number" id="allsky-roi-center-y" name="allskyRoiCenterY" data-config-key="roiCenterY" value="0.5" min="0" max="1" step="0.01" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-roi-radius">Sky circle radius (fraction of the height):</label>
+                        <input type="number" id="allsky-roi-radius" name="allskyRoiRadius" data-config-key="roiRadius" value="0.36" min="0.05" max="1" step="0.01" data-config-blank="omit">
+                        <small>Only stars inside this circle count: keep the horizon, trees, overlay text and the dome edge outside it.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-latitude">Latitude (degrees, north positive):</label>
+                        <input type="number" id="allsky-latitude" name="allskyLatitude" data-config-key="latitude" value="0" min="-90" max="90" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-longitude">Longitude (degrees, east positive):</label>
+                        <input type="number" id="allsky-longitude" name="allskyLongitude" data-config-key="longitude" value="0" min="-180" max="180" step="any" data-config-blank="omit">
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-poll-interval">Image interval (seconds):</label>
+                        <input type="number" id="allsky-poll-interval" name="allskyPollIntervalSeconds" data-config-key="pollIntervalSeconds" value="60" min="30" max="3600" data-config-blank="omit">
+                        <small>Each poll asks whether there is a new frame: an unchanged one is not downloaded again.</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="allsky-timeout">Request timeout (seconds):</label>
+                        <input type="number" id="allsky-timeout" name="allskyTimeoutSeconds" data-config-key="timeoutSeconds" value="60" min="5" max="600" data-config-blank="omit">
+                        <small>How long one frame may take. A full frame is several MB: over a slow link raise this to a few minutes and the interval to 300 s or more.</small>
                     </div>
                 </div>
 

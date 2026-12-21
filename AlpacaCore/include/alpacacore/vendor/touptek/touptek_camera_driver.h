@@ -67,6 +67,11 @@ std::unique_ptr<CameraDriver> create_toupcam_family_camera(int device_number, in
 /// not a ToupTek-family camera ignores it.
 void set_disconnect_gap_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
 
+/// Test seam (issue #3371): `hook` runs on the exposure body's thread after it published its frame and before it
+/// returns, with no driver lock held, so a case can act while ImageReady is true and the body still runs. Set before
+/// the StartExposure; a driver that is not a ToupTek-family camera ignores it.
+void set_frame_published_hook_for_testing(CameraDriver& driver, std::function<void()> hook);
+
 /// Test seam (issue #3254): reads and clears the loss stamp (decision 0009 rule 3) of a ToupTek-family camera;
 /// throws std::bad_cast for any other driver.
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(CameraDriver& driver);

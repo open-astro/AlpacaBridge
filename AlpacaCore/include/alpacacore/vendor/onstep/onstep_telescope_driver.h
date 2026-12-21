@@ -44,6 +44,9 @@ std::unique_ptr<TelescopeDriver> create_onstep_telescope_deferred(
     std::optional<double> site_latitude_deg = std::nullopt, std::optional<double> site_longitude_deg = std::nullopt,
     std::optional<double> site_elevation_m = std::nullopt, std::optional<bool> sync_time_on_connect = std::nullopt);
 
+/// Replace the resolver's whole scan. Install and clear only while no connect is running.
+void set_onstep_scan_for_testing(std::function<std::vector<OnStepPortInfo>()> scan);
+
 /// The serial scan behind create_onstep_telescope_auto(); throws when nothing answers.
 ConnectionInfo resolve_onstep_serial_auto(int mount_index);
 
@@ -127,6 +130,8 @@ bool status_poll_link_lost_for_testing(const TelescopeDriver& driver);
 void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 /// False once the current pulse-end body has returned, or when none was started.
 bool pulse_measurement_running_for_testing(const TelescopeDriver& driver);
+/// The same, and false once that body was told to stop, even while it is still sampling (#3371).
+bool pulse_measurement_live_for_testing(const TelescopeDriver& driver);
 /// Runs in PulseGuide after it releases the driver locks and before the pulse-end body starts, with no driver
 /// lock held: the gap in which an earlier pulse's body can take the operation lock. Pass an empty function to
 /// clear it.
@@ -143,6 +148,11 @@ void set_move_axis_resend_before_send_hook_for_testing(TelescopeDriver& driver, 
 /// rate command goes out, so a case can pass the cap's deadline while a renewal is on the wire. `driver` must come
 /// from the factories above; anything else is ignored.
 void set_move_axis_send_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
+
+/// Test seam (#3371): runs on the thread of a non-zero MoveAxis, with the driver locks released and its re-send body
+/// not yet started, so a case can land a Disconnect in that window. Pass an empty function to clear it. `driver` must
+/// come from the factories above; anything else is ignored.
+void set_move_axis_resend_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 
 /// Test seam (issue #2651): runs on the thread of a non-zero MoveAxis, after the re-send start, with the driver locks
 /// released and the axis's cap body not yet started, so a case can land a second MoveAxis on the axis in that window.

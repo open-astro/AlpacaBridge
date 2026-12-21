@@ -260,6 +260,9 @@ TEST_CASE("iOptron auto-detection distinguishes an empty scan from an invalid mo
 
 TEST_CASE("iOptron network sweep - known addresses then gateway then subnet find a loopback mount once",
           "[ioptron][telescope][unit]") {
+    // A retry, probe or port loop that never ends runs in the driver call on this thread, where no wait in the
+    // case can bound it (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeIoptronMount mount("0012", 0.0);
     const int closed = closed_loopback_port();
     const auto route = std::filesystem::temp_directory_path() / ("2884-route-" + std::to_string(::getpid()));

@@ -167,6 +167,27 @@ public:
     virtual bool get_state_change_complete(int id) const = 0;
 
     /**
+     * @brief Cancel an in-progress asynchronous state change (ISwitchV3 CancelAsync).
+     *
+     * The default is the answer of a driver with no asynchronous switch: the id is
+     * checked through get_can_async() (InvalidValue), then the connection
+     * (NotConnected; some drivers answer CanAsync while disconnected), then
+     * NotImplemented, since nothing can be running to cancel (#576). A driver
+     * whose switches can be asynchronous overrides it (the remotealpaca proxy
+     * forwards it to its upstream).
+     *
+     * @param id Switch ID (0-based)
+     */
+    virtual void cancel_async(int id) {
+        (void)get_can_async(id);
+        if (!get_connected()) {
+            throw AlpacaException("Switch is not connected", AlpacaError::NotConnected);
+        }
+        throw AlpacaException("Switch does not support cancelling an asynchronous operation",
+                              AlpacaError::NotImplemented);
+    }
+
+    /**
      * @brief Get the switch name.
      *
      * @param id Switch ID (0-based)

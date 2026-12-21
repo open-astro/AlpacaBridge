@@ -12,9 +12,9 @@
 
 // The Jackery Explorer power gauges as a read-only Switch (decision 0028) over FakeJackeryUnit / FakeJackeryBle, with
 // the poll on the fake task clock (decision 0005). Fake evidence only: no bus, no radio. Cases 3 and 4 (and part of
-// 6) of the required set come from the driver's contract_sweep.h entry; case 9 is in AlpacaHTTP/tests/test_routing.cpp.
-// The cases the Switch shares with the SafetyMonitor on one unit (one session, one query per period, one loss for
-// both) are here too.
+// 6) of the required set come from the driver's contract_sweep.h entry; case 9 is in
+// AlpacaHTTP/tests/test_routing_vendor_config_round_trips.cpp. The cases the Switch shares with the SafetyMonitor on
+// one unit (one session, one query per period, one loss for both) are here too.
 //
 // Every Rig checks at its end that the unit saw no write other than the status query and no second session (decision
 // 0028 rule 7), that every bus it opened was closed, and that no seam call is still running.
@@ -613,6 +613,26 @@ TEST_CASE("Jackery Switch Driver - BlueZ's loss evidence loses both devices at t
     CHECK(rig.unit->opens() == 2);
     CHECK(sm.get_is_safe());
     sm.set_connected(false);
+    rig.driver->set_connected(false);
+}
+
+// #3371: the other holder of the session found the loss first, so the Switch's poll starts on a link already lost.
+// Falsified by: jackery_switch_driver.cpp probe() not calling state_.lose_link() when it finds the link down (its poll
+// runs on every period for a lost link).
+TEST_CASE("Jackery Switch Driver - a poll that starts on a link already lost sends nothing and ends the poll",
+          "[jackery][switch][unit][link]") {
+    Rig rig;
+    rig.connect();
+    const auto sibling = jackery::JackeryLink::acquire(
+        {kSerial, alpacacore::test::fake_jackery_ble_factory(rig.unit), fast_timing()}, nullptr);
+    sibling->declare_link_lost("lost by the sibling");
+    const auto queries = rig.unit->queries();
+    rig.poll();
+    CHECK(rig.unit->queries() == queries);
+    CHECK(rig.clock.waiter_count() == 0);
+    CHECK_FALSE(rig.driver->get_connected());
+    CHECK(rig.driver->get_link_fault() == "lost by the sibling");
+    sibling->detach();
     rig.driver->set_connected(false);
 }
 

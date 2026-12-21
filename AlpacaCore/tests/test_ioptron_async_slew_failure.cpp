@@ -82,6 +82,8 @@ using alpacacore::test::advance_polling;
 using alpacacore::test::age_past_connect_grace;
 using alpacacore::test::require_alpaca_error;
 
+// Declare it before the driver: the driver's destructor joins the worker held here, and ~WorkerGate reports the order
+// wait only once that worker is joined.
 class WorkerGate {
 public:
     void arm(bool reject_after_release = false, bool accept_second = false) {
@@ -97,6 +99,9 @@ public:
     // The paused (stale) worker turns rejection on once released; the second worker turns it off, and only after
     // the stale worker's rejection is on. Without that order the second worker's reset could land first and leave
     // its own GOTO rejected (CI, 2026-12-10).
+    // Both waits are bounded, as Latch::block() is: a case whose REQUIRE fails while a worker is held here unwinds
+    // into the driver's destructor, which joins that worker, so an unbounded wait hung the binary (#3149). A wait that
+    // runs out is reported by name on the test thread: the hold by release(), the order wait by the destructor (#3618).
     void before_worker_lock(alpacacore::test::FakeIoptronMount& mount) {
         std::unique_lock<std::mutex> lock(mutex_);
         const int call = ++calls_;
@@ -105,11 +110,15 @@ public:
         if (pause) {
             entered_ = true;
             cv_.notify_all();
-            cv_.wait(lock, [&] { return released_; });
+            if (!cv_.wait_for(lock, kHold, [&] { return released_; })) hold_timed_out_ = true;
         }
         const bool reject = pause && reject_after_release_;
         const bool accept = !pause && call == 2 && accept_second_;
-        if (accept) cv_.wait(lock, [&] { return !reject_after_release_ || reject_applied_; });
+        if (accept) {
+            if (!cv_.wait_for(lock, kHold, [&] { return !reject_after_release_ || reject_applied_; })) {
+                order_timed_out_ = true;
+            }
+        }
         lock.unlock();
         if (reject) {
             mount.set_reject_goto(true);
@@ -126,12 +135,27 @@ public:
     }
 
     void release() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        released_ = true;
-        cv_.notify_all();
+        bool late = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            released_ = true;
+            late = hold_timed_out_;
+            cv_.notify_all();
+        }
+        if (late) FAIL_CHECK("WorkerGate: the held worker ran on after its 20 s hold, before release()");
+    }
+
+    ~WorkerGate() {
+        bool late = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            late = order_timed_out_;
+        }
+        if (late) FAIL_CHECK("WorkerGate: the second worker waited 20 s for the stale worker's rejection");
     }
 
 private:
+    static constexpr std::chrono::seconds kHold{20};  // long: a loaded runner can deschedule the releasing thread
     std::mutex mutex_;
     std::condition_variable cv_;
     int calls_ = 0;
@@ -141,6 +165,8 @@ private:
     bool accept_second_ = false;
     bool entered_ = false;
     bool released_ = false;
+    bool hold_timed_out_ = false;
+    bool order_timed_out_ = false;
 };
 
 class SlewHandoffGate {
@@ -158,7 +184,9 @@ public:
         if (reaps_ == 1) {
             first_reap_entered_ = true;
             cv_.notify_all();
-            cv_.wait(lock, [&] { return release_first_; });
+            // Bounded as WorkerGate's hold is, so a case that fails before release_first() cannot hang (#3149);
+            // release_first() reports a hold that ran out (#3618).
+            if (!cv_.wait_for(lock, std::chrono::seconds(20), [&] { return release_first_; })) first_timed_out_ = true;
         }
     }
 
@@ -178,9 +206,14 @@ public:
     }
 
     void release_first() {
-        std::lock_guard<std::mutex> lock(mutex_);
-        release_first_ = true;
-        cv_.notify_all();
+        bool late = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            release_first_ = true;
+            late = first_timed_out_;
+            cv_.notify_all();
+        }
+        if (late) FAIL_CHECK("SlewHandoffGate: the first reap ran on after its 20 s hold, before release_first()");
     }
 
 private:
@@ -190,6 +223,7 @@ private:
     int reaps_ = 0;
     bool first_reap_entered_ = false;
     bool release_first_ = false;
+    bool first_timed_out_ = false;
 };
 
 // Threw only for the driver-specific DriverException (0x500) the #575 contract
@@ -284,8 +318,8 @@ TEST_CASE("iOptron async AltAz retry clears its prior error before worker prepar
     CHECK(read_slewing(*driver) == SlewingRead::Threw);
 
     mount.set_reject_goto(false);
-    mount.set_system_status(0);               // an Alt/Az slew needs Tracking off (#1377)
-    age_past_connect_grace(clock);            // past the connect fast-cache grace and the status TTL
+    mount.set_system_status(0);     // an Alt/Az slew needs Tracking off (#1377)
+    age_past_connect_grace(clock);  // past the connect fast-cache grace and the status TTL
     gate.arm();
     REQUIRE_NOTHROW(driver->slew_to_alt_az_async(30.0, 90.0));
     const bool worker_paused = gate.wait_until_entered();
@@ -592,6 +626,8 @@ TEST_CASE("iOptron async - a newer initiator cannot be reaped by an older handof
 // after lowering :SAL / :SMT.
 TEST_CASE("iOptron - a refused GOTO never writes the altitude limit or meridian treatment (#763)",
           "[ioptron][telescope][slewfailure]") {
+    // A refusal taken as success runs the synchronous slew, which waits on a clock this case never steps (#3149).
+    alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
     REQUIRE(mount.ok());
     alpacacore::test::FakeTaskClock clock;
@@ -754,8 +790,8 @@ TEST_CASE("iOptron goto-safety - a GOTO refused on :MS1# is never re-aimed count
         REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
         wait_for_ioptron_connect_parked(clock);
         if (initiator.alt_az) {
-            mount.set_system_status(0);               // an Alt/Az slew needs Tracking off (#1377)
-            age_past_connect_grace(clock);            // past the connect fast-cache grace and the status TTL
+            mount.set_system_status(0);     // an Alt/Az slew needs Tracking off (#1377)
+            age_past_connect_grace(clock);  // past the connect fast-cache grace and the status TTL
         }
 
         IoptronLogCapture logs;
@@ -913,7 +949,32 @@ TEST_CASE("iOptron SlewToTarget returns after the mount lands on the stored coor
     driver->set_target_right_ascension(5.5);
     driver->set_target_declination(20.0);
 
-    const auto error = run_stepping_clock(clock, [&] { driver->slew_to_target(); });
+    // The poll is paused and its ticks run here, each while the caller waits on the clock (#3149). Stepped by
+    // run_stepping_clock(), the poll's tick and the caller's end ran in either order on the last step: a tick after
+    // the end cleared slew_in_progress_ again, so a SlewToTarget that returned with Slewing still true passed in 1 of 3
+    // Mull runs. Now no tick runs after the caller's end, and the read below sees what the slew left.
+    namespace io = alpacacore::vendor::ioptron;
+    io::set_state_poll_paused_for_testing(*driver, true);
+    std::atomic<bool> returned{false};
+    std::exception_ptr error;
+    std::thread caller([&] {
+        try {
+            driver->slew_to_target();
+        } catch (...) {
+            error = std::current_exception();
+        }
+        returned = true;
+    });
+    const auto caller_id = caller.get_id();
+    for (int step = 0; step < 200 && !returned.load(); ++step) {
+        if (!wait_until([&] { return returned.load() || clock.waiter_threads().count(caller_id) != 0; })) break;
+        if (returned.load()) break;
+        io::poll_state_now_for_testing(*driver);  // lands the GOTO once its 5 s window has closed
+        clock.advance(std::chrono::milliseconds(250));
+        static_cast<void>(clock.wait_for_woken_settled(std::chrono::seconds(5)));
+    }
+    if (!returned.load()) clock.drain_until([&] { return returned.load(); }, std::chrono::milliseconds(250), 10s);
+    caller.join();
     REQUIRE_FALSE(error);
     CHECK(mount.count(":MS1#") == 1);
     CHECK(mount.ra_hours() == Catch::Approx(5.5));
@@ -1078,22 +1139,39 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO whose landing position canno
     // The poll reads the position too, and three failed polls would latch a fault that Slewing reports before the wait
     // reaches its landing reads. So the poll is paused and ticked by hand: once the 2 s hold is over, one tick samples
     // the stopped mount (Slewing ends), and only then do the position reads start to fail, for the wait's own three
-    // direct reads alone.
+    // direct reads alone. The clock moves only while the call waits on it: a slow call thread would let
+    // it pass the paused poll's 30 s staleness bound.
     alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, true);
     const bool stop_write_fails = GENERATE(false, true);
     alpacacore::test::SendFaultGuard<alpacacore::vendor::ioptron::iOptronProtocolWrapper> fault(
         EHOSTUNREACH, [](const std::string& command) { return command == ":Q#"; });
     if (stop_write_fails) fault.arm();
     bool armed = false;
-    const std::exception_ptr error = run_stepping_clock(
-        clock, [&] { driver->slew_to_coordinates(5.5, 20.0); },
-        [&](std::chrono::nanoseconds stepped) {
-            if (!armed && stepped >= std::chrono::seconds(6)) {
-                armed = true;
-                alpacacore::vendor::ioptron::poll_state_now_for_testing(*driver);
-                mount.fail_next_position_reads(3);
-            }
-        });
+    std::exception_ptr error;
+    std::atomic<bool> done{false};
+    std::thread caller([&] {
+        try {
+            driver->slew_to_coordinates(5.5, 20.0);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        done = true;
+    });
+    const auto finished = [&] { return done.load(); };
+    CHECK(alpacacore::test::wait_for_caller(clock, caller.get_id(), finished));
+    const auto began = clock.now();  // the wait for the sent GOTO is parked on the clock
+    alpacacore::test::step_until(clock, finished,
+                                 {.step = std::chrono::milliseconds(500),
+                                  .on_thread = caller.get_id(),
+                                  .advance = [&](std::chrono::nanoseconds step) {
+                                      if (!armed && clock.now() - began >= std::chrono::seconds(6)) {
+                                          armed = true;
+                                          alpacacore::vendor::ioptron::poll_state_now_for_testing(*driver);
+                                          mount.fail_next_position_reads(3);
+                                      }
+                                      clock.advance(step);
+                                  }});
+    alpacacore::test::join_or_abort(caller, finished, clock, std::chrono::milliseconds(500));
     int code = 0;
     const std::string message = message_of(error, &code);
     CHECK(code == alpacacore::AlpacaError::DriverException);

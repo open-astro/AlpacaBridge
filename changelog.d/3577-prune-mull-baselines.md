@@ -1,0 +1,4 @@
+### Fixed (tests)
+
+- **The GPhoto and Player One mutation baselines list only real survivors** (AlpacaCore, issue #3577). The weekly job now runs the C API test suites, so the entries that blamed a missing test binary are gone. A stale entry could hide a new test gap on the same line. New GPhoto checks cover a StartExposure beside a failed exposure that is still finishing, and a BinX write after AbortExposure. New Player One checks cover a camera lost during an exposure, SDK id 0 and a reading of exactly absolute zero.
+- **The mount sequence tests model two SynScan and Sky-Watcher cases correctly** (AlpacaCore, issue #3549). The fake SynScan handset ends a variable-rate RA move when a GOTO or a cancel takes the axis. The fake Sky-Watcher board keeps a one-time bad reply until it sends a reply.

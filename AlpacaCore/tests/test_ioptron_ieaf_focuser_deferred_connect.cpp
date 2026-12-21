@@ -18,9 +18,12 @@
 // deferred_connect_cases.h; this file supplies the fake and the seam.
 
 #include <alpacacore/vendor/ioptron/ioptron_ieaf_focuser_driver.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "catch2_compat.h"
 #include "deferred_connect_cases.h"
@@ -39,10 +42,33 @@ Info endpoint(const std::string& path) {
     return config;
 }
 
-Info spawn(std::unique_ptr<Fake>& fake) {
+// The pty numbers of the fakes a case replaced, held to its end. An open slave keeps /dev/pts/N allocated once its
+// fake has closed the master, while the node is gone, so the driver's retry of the old endpoint finds it missing (a
+// stale endpoint). A freed number goes to the next pty opened on the host: another test process's iEAF fake took it
+// and answered the retry, which then connected with no new scan (#3149).
+class RetiredPtys {
+public:
+    RetiredPtys() = default;
+    RetiredPtys(const RetiredPtys&) = delete;
+    RetiredPtys& operator=(const RetiredPtys&) = delete;
+    ~RetiredPtys() {
+        for (const int fd : fds_) ::close(fd);
+    }
+    void hold(const std::string& slave_path) {
+        const int fd = ::open(slave_path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+        REQUIRE(fd >= 0);
+        fds_.push_back(fd);
+    }
+
+private:
+    std::vector<int> fds_;
+};
+
+Info spawn(std::unique_ptr<Fake>& fake, RetiredPtys& retired) {
     // No ok() check as the socket fakes have: PtyPair throws from the fake's
     // constructor when the pty cannot be set up (fake_pty_write.h, #387).
     auto next = std::make_unique<Fake>();
+    if (fake) retired.hold(fake->slave_path());
     fake = std::move(next);
     return endpoint(fake->slave_path());
 }
@@ -62,13 +88,15 @@ TEST_CASE("iOptron iEAF focuser auto-detect - a failed scan refuses the connect,
 
 TEST_CASE("iOptron iEAF focuser auto-detect - resolves at connect and reuses the endpoint",
           "[ioptron][focuser][unit]") {
+    RetiredPtys retired;
     std::unique_ptr<Fake> fake;
-    alpacacore::test::check_deferred_connect_reuses_endpoint<Info>(make_driver(), [&fake] { return spawn(fake); });
+    alpacacore::test::check_deferred_connect_reuses_endpoint<Info>(make_driver(), [&] { return spawn(fake, retired); });
 }
 
 TEST_CASE("iOptron iEAF focuser auto-detect - re-scans when the resolved endpoint dies", "[ioptron][focuser][unit]") {
+    RetiredPtys retired;
     std::unique_ptr<Fake> fake;
-    alpacacore::test::check_deferred_connect_re_resolves<Info>(make_driver(), [&fake] { return spawn(fake); });
+    alpacacore::test::check_deferred_connect_re_resolves<Info>(make_driver(), [&] { return spawn(fake, retired); });
 }
 
 TEST_CASE("iOptron iEAF focuser auto-detect - the production factory constructs with no hardware",

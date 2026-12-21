@@ -178,16 +178,21 @@ The answer drives the web UI slot-count selector in Step 6 — the select must l
 exactly the manufacturer's offered slot counts (with model names in the labels where
 known) plus a Custom option. See "FilterWheel vendors — required web UI" in `.github/instructions/http-integration.instructions.md`.
 
-### Question 5: Protocol documentation
+### Question 5: Where the protocol comes from (ask in this order)
 
-Ask: "Do you have protocol docs, a PDF, or SDK headers to reference? If so, where are they?"
+First check `AlpacaCore/external/<vendor>/` for an SDK, headers, libraries or docs already in
+the repo and report what you find. If the SDK is there, use it and skip the rest of Question 5.
 
-Also check `AlpacaCore/external/<vendor>/` for existing docs, headers, or libraries and report what you find.
+If it is not, ask the user these one at a time, and stop at the first "yes":
 
-**If the user does NOT have an SDK or protocol docs**, look for the vendor's own Windows ASCOM
-driver FIRST (Question 5a), and only fall back to INDI/INDIGO (Question 5b) when that yields nothing.
+1. **SDK:** "Is a vendor SDK available for this device? If so, where can I get it?"
+2. **ASCOM driver:** "Does the vendor publish a Windows ASCOM driver or control app?" If yes,
+   decompile it (Question 5a).
+3. **Vendor documentation:** "Is there any vendor documentation, such as a protocol PDF, a
+   command list or a serial spec?"
+4. **Only if all three are "no":** search INDI and INDIGO (Question 5b), with the caution there.
 
-### Question 5a: Decompile the vendor's Windows ASCOM driver (preferred over INDI)
+### Question 5a: Decompile the vendor's Windows ASCOM driver
 
 The vendor's shipped ASCOM driver is the only reference that matches the exact firmware in the
 box — INDI/INDIGO drivers are written by third parties against whatever unit they had, and
@@ -239,13 +244,26 @@ Lite and the Gemini Power & Data Hub Advanced 3 drivers were built.
    unconfirmed" until ConformU/hardware validation.
 
 5. If the driver is native C++ (`file` says "PE32 executable" without "Mono/.Net"), a
-   decompile is not practical — fall through to Question 5b and treat INDI as primary.
+   decompile is not practical — go on to the vendor-documentation question.
 
-Even when the decompile succeeds, still run the INDI/INDIGO search below as a cross-check:
-where INDI and the vendor driver disagree, the vendor driver wins on framing/commands and
-INDI usually wins on documented quirks.
+### Question 5b: Search INDI/INDIGO (last resort, for understanding only)
 
-### Question 5b: Search INDI/INDIGO for a reference implementation
+Use this only when there is no SDK, no vendor ASCOM driver and no vendor documentation.
+
+**Tread lightly.** INDI and INDIGO drivers are written by third parties against whatever unit
+they had, and they do not always work on the hardware in front of us. Read them to understand
+how the device talks, never as a recipe to copy:
+
+- Never copy a connect, init or homing sequence from them as is.
+- Mark every command, value and timing learned from them "per INDI/INDIGO, unconfirmed" in the
+  protocol notes and the code comments, and confirm each one on real hardware before release.
+- When the hardware disagrees with them, the hardware wins.
+
+**Example of what goes wrong (ToupTek AFW, #3420):** our AFW filter
+wheel driver copied INDI's `indi_toupwheel` connect, which sends a home command. On the AFW-M
+that home command made the wheel jingle in place instead of turning, and the next move hung.
+ToupTek's own ASCOM driver never homes at connect; the wheel homes itself at power-up. The fix
+was to stop sending it. See the AFW notes in `.github/instructions/touptek.instructions.md`.
 
 Search the INDI project for a reference implementation:
 
@@ -289,14 +307,14 @@ Search the INDI project for a reference implementation:
    - If a match is found in INDI or INDIGO, tell the user: "I found a likely reference driver at [URL]. Can you confirm this is the right one?"
    - If no match is found in either project, tell the user: "No reference driver found in INDI or INDIGO for this vendor. We'll need protocol documentation or an SDK to proceed."
 
-6. If a match is confirmed, use WebFetch to read the driver source files and extract:
+6. If a match is confirmed, use WebFetch to read the driver source files and extract (each one marked unconfirmed, per the caution above):
    - Command/response protocol details (byte formats, command strings)
    - Device capability flags and supported features
    - Any known quirks or workarounds noted in the code
 
-Store these findings and use them as a protocol reference throughout the implementation.
+Store these findings as unconfirmed notes for understanding the device, and confirm each one on hardware before relying on it.
 
-After all questions are answered, summarize the plan (including the decompiled vendor driver and/or any INDI reference found) and confirm with the user before proceeding.
+After all questions are answered, summarize the plan (including which source the protocol came from: SDK, decompiled vendor driver, vendor docs, or INDI/INDIGO) and confirm with the user before proceeding.
 
 ### Create the feature branch
 
