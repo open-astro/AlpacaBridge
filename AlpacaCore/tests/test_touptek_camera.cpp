@@ -83,7 +83,7 @@ TEST_CASE("ToupTek Camera Driver - Disconnected state", "[touptek][camera][unit]
 
     require_alpaca_error([&]() { (void)driver->get_camera_state(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_image_ready(); }, alpacacore::AlpacaError::NotConnected);
-    CHECK(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(driver->get_can_abort_exposure() == true);
     CHECK(driver->get_can_stop_exposure() == true);
     CHECK(driver->get_can_asymmetric_bin() == false);
@@ -142,7 +142,7 @@ TEST_CASE("ToupTek Camera Driver - State Machine Contracts", "[touptek][camera][
 
     require_alpaca_error([&]() { (void)driver->get_camera_state(); }, alpacacore::AlpacaError::NotConnected);
     require_alpaca_error([&]() { driver->get_image_ready(); }, alpacacore::AlpacaError::NotConnected);
-    REQUIRE(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     REQUIRE(driver->get_can_abort_exposure() == true);
     REQUIRE(driver->get_can_stop_exposure() == true);
 }
@@ -567,7 +567,7 @@ TEST_CASE("ToupTek Camera Driver - a superseded pulse timer leaves the new pulse
     driver->set_connected(false);
 }
 
-TEST_CASE("ToupTek Camera Driver - disconnect mid-pulse reports no pulse and the destructor ends the parked timer",
+TEST_CASE("ToupTek Camera Driver - disconnect mid-pulse answers NotConnected and the destructor ends the parked timer",
           "[touptek][camera][unit][taskclock]") {
     alpacacore::test::FakeTaskClock clock;
     auto fake = make_fake_camera(true);
@@ -580,14 +580,14 @@ TEST_CASE("ToupTek Camera Driver - disconnect mid-pulse reports no pulse and the
 
     auto work = std::async(std::launch::async, [&] {
         driver->set_connected(false);
-        const bool guiding = driver->get_is_pulse_guiding();
+        const int code = error_code_of([&] { (void)driver->get_is_pulse_guiding(); });
         driver.reset();  // the destructor cancels and joins the parked pulse timer
-        return guiding;
+        return code;
     });
     const bool ready = work.wait_for(5s) == std::future_status::ready;
     for (int i = 0; !ready && i < 200 && work.wait_for(10ms) != std::future_status::ready; ++i) clock.advance(20s);
     REQUIRE(ready);
-    CHECK_FALSE(work.get());
+    CHECK(work.get() == alpacacore::AlpacaError::NotConnected);
 }
 
 TEST_CASE("ToupTek Camera Driver - the thermal poll stops on disconnect and restarts on reconnect",
@@ -937,6 +937,19 @@ TEST_CASE("ToupTek Camera Driver - A set point beyond the int range is InvalidVa
         INFO("disconnected set point " << setpoint);
         require_alpaca_error([&] { driver->set_set_ccd_temperature(setpoint); }, alpacacore::AlpacaError::InvalidValue);
     }
+
+    // A non-finite set point is refused by the check every camera shares, with its text.
+    std::string message;
+    CHECK(error_code_of([&] { driver->set_set_ccd_temperature(inf); }, &message) ==
+          alpacacore::AlpacaError::InvalidValue);
+    CHECK(message.find("must be finite") != std::string::npos);
+
+    // The last tenths that fit an int are in range: they reach the connection check.
+    for (const int tenths : {std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
+        INFO("boundary tenths " << tenths);
+        require_alpaca_error([&] { driver->set_set_ccd_temperature(tenths / 10.0); },
+                             alpacacore::AlpacaError::NotConnected);
+    }
 }
 
 TEST_CASE("ToupTek Camera Driver - A camera without a TEC refuses cooler on", "[touptek][camera][unit]") {
@@ -1157,6 +1170,7 @@ TEST_CASE("ToupTek Camera Driver - a disconnect during an exposure stops the SDK
 TEST_CASE("ToupTek Camera Driver - a StartExposure during an exposure is refused and the first frame still arrives",
           "[touptek][camera][unit][capture-session]") {
     auto fake = make_fake_camera();
+    fake.cameras[0].supports_blacklevel = true;
     fake.deliver_frame = true;
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
     driver->set_connected(true);
@@ -1169,6 +1183,13 @@ TEST_CASE("ToupTek Camera Driver - a StartExposure during an exposure is refused
     CHECK(driver->get_camera_state() == alpacacore::CameraState::Exposing);
     CHECK(fake.call_count("stop") == stops);
     CHECK(fake.call_count("trigger") == 1);
+    // Sensor register writes are refused too and reach no register: they would change the frame being integrated.
+    const int invalid_operation = alpacacore::AlpacaError::InvalidOperation;
+    require_alpaca_error([&] { driver->set_gain(driver->get_gain_min()); }, invalid_operation);
+    require_alpaca_error([&] { driver->set_offset(0); }, invalid_operation);
+    require_alpaca_error([&] { driver->set_readout_mode(0); }, invalid_operation);
+    CHECK(fake.call_count("put_gain") == 0);
+    CHECK(fake.call_count("put_blacklevel") == 0);
 
     fake.release_wait_image();
     REQUIRE(wait_until([&] { return frame_ready(*driver); }));
@@ -2426,6 +2447,77 @@ TEST_CASE("ToupTek Camera Driver - an AbortExposure during the frame read drops 
     driver->set_connected(false);
 }
 
+// Issue #3371. ImageReady is true a moment before the body returns, so a client's next StartExposure can meet a body
+// that is only returning. Its stream is clean: the start keeps it, and an AbortExposure recorded while that start waits
+// leaves nothing to set up again.
+// Falsified by: touptek_camera_driver.cpp start_exposure() `session_.busy() && stop_unclean_stream_locked()` becomes
+// `session_.busy()`, or restore_unstarted() setting format_dirty_ or roi_dirty_ true whatever the start had (the next
+// exposure restarts the stream, or writes the ROI, for nothing)
+TEST_CASE("ToupTek Camera Driver - a StartExposure while the last frame's body is returning keeps the stream",
+          "[touptek][camera][unit][capture-session][taskclock][issue3371]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    alpacacore::test::Latch published;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    alpacacore::vendor::touptek::set_frame_published_hook_for_testing(*driver, [&] { published.block(); });
+    driver->set_connected(true);
+    driver->start_exposure(0.01, true);
+    alpacacore::test::ReleaseLatchOnExit release{published};
+    REQUIRE(published.wait_entered());
+    REQUIRE(driver->get_image_ready());
+    const int stops = fake.call_count("stop");
+    const int restarts = fake.call_count("start_pull_mode");
+    const int rois = fake.call_count("put_roi");
+    const int triggers = fake.call_count("trigger");
+
+    // Waits in the session for the returning body, its settings snapshot taken.
+    auto start = alpacacore::test::async_on_clock(
+        clock, [&] { return worker_code_of([&] { driver->start_exposure(0.01, true); }); });
+    driver->abort_exposure();
+    published.release();
+    CHECK(start.get() == 0);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK_FALSE(driver->get_image_ready());
+    CHECK(fake.call_count("trigger") == triggers);  // the aborted start ran no body
+
+    driver->start_exposure(0.01, true);
+    REQUIRE(wait_until([&] { return frame_ready(*driver); }));
+    CHECK(fake.call_count("stop") == stops);
+    CHECK(fake.call_count("start_pull_mode") == restarts);
+    CHECK(fake.call_count("put_roi") == rois);
+    driver->set_connected(false);
+}
+
+// Issue #3371. Falsified by: touptek_camera_driver.cpp stop_exposure() `exposing` without its
+// `|| state == CameraState::Download` (AbortExposure returns with CameraState still Download, and the stopped exposure
+// is then kept as a failure that ImageReady raises)
+TEST_CASE("ToupTek Camera Driver - an AbortExposure during the download drops the frame without a failure",
+          "[touptek][camera][unit][capture-session][issue3371]") {
+    alpacacore::test::Latch downloading;
+    // The body logs the frame it read in CameraState Download, before it publishes it.
+    alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message.starts_with("Frame ")) downloading.block();
+    });
+    auto fake = make_fake_camera();
+    fake.deliver_frame = true;
+    // The abort's SDK stop runs under the driver lock the body needs to publish, so the stop always comes first.
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "stop") downloading.release();
+    };
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    driver->start_exposure(0.01, true);
+    alpacacore::test::ReleaseLatchOnExit release{downloading};
+    REQUIRE(downloading.wait_entered());
+    REQUIRE(driver->get_camera_state() == alpacacore::CameraState::Download);
+
+    driver->abort_exposure();
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    CHECK(error_code_of([&] { CHECK_FALSE(driver->get_image_ready()); }) == 0);
+    driver->set_connected(false);
+}
+
 namespace {
 
 // The text of the NotConnected a call raises; fails the case when it raises anything else.
@@ -2601,15 +2693,17 @@ TEST_CASE("ToupTek Camera Driver - destroying a lost camera closes its handle (#
 TEST_CASE("ToupTek Camera Driver - a StartExposure that meets a loss after its connection check is refused (#3254)",
           "[touptek][camera][unit][link][issue3254]") {
     auto fake = make_fake_camera();
+    std::atomic<bool> armed{false};
+    // Set before the driver is made and switched by `armed`: the thermal poller reads the hook on its own thread.
+    fake.before_call = [&](const std::string& fn) {
+        if (armed && fn == "get_exposure_range") fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
+    };
     auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
     driver->set_connected(true);
-    fake.before_call = [&](const std::string& fn) {
-        if (fn == "get_exposure_range") fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
-    };
+    armed = true;
 
     CHECK(not_connected_text([&] { driver->start_exposure(0.01, true); }).find("disconnected") != std::string::npos);
     CHECK_FALSE(driver->get_connected());
-    fake.before_call = nullptr;
     CHECK(fake.call_count("trigger") == 0);
 }
 
@@ -2628,4 +2722,121 @@ TEST_CASE("ToupTek Camera Driver - a loss during a Disconnect's teardown still c
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
     CHECK(fake.call_count("close_camera") == 1);
+}
+
+// The setters hold readout_mutex_ across their SDK calls; a removal code from one of them is loss evidence like any
+// other device call's, and so is one on the ReadoutMode read and on an abort's stream stop. The clock is never
+// advanced, so the thermal poller cannot find the pull first.
+TEST_CASE("ToupTek Camera Driver - a removal code on a register write, ReadoutMode or a stop is a lost link (#3689)",
+          "[touptek][camera][unit][link][issue3689]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto fake = make_fake_camera();
+    fake.cameras[0].supports_cg = true;
+    fake.cameras[0].supports_high_fullwell = true;
+    fake.cameras[0].supports_blacklevel = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    REQUIRE(clock.wait_for_wait_count(1, 5s));  // the poller's first tick is over
+    const int gain = driver->get_gain_min();
+
+    const auto check_lost = [&](auto&& call) {
+        fake.set_device_gone(true);
+        const std::string reason = not_connected_text(call);
+        CHECK(reason.find("device not found") != std::string::npos);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(driver->get_link_fault() == reason);
+    };
+    SECTION("Gain") {
+        check_lost([&] { driver->set_gain(gain); });
+    }
+    SECTION("Offset") {
+        check_lost([&] { driver->set_offset(0); });
+    }
+    SECTION("ReadoutMode write") {
+        check_lost([&] { driver->set_readout_mode(0); });
+    }
+    SECTION("ReadoutMode read") {
+        check_lost([&] { (void)driver->get_readout_mode(); });
+    }
+    SECTION("AbortExposure") {
+        fake.hold_wait_image(true);
+        driver->start_exposure(100.0, true);
+        REQUIRE(wait_until([&] { return fake.call_count("trigger") == 1; }, 5s));
+        fake.set_device_gone(true);
+        CHECK_NOTHROW(driver->abort_exposure());  // the exposure is over either way
+        CHECK_FALSE(driver->get_connected());
+        CHECK(driver->get_link_fault().find("device not found") != std::string::npos);
+    }
+
+    fake.set_device_gone(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+    CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
+}
+
+// A write that reaches the lock after the link was lost, with the dead handle still open, must not reach the SDK.
+TEST_CASE("ToupTek Camera Driver - ReadoutMode on a lost camera is refused before the SDK (#3689)",
+          "[touptek][camera][unit][link][issue3689]") {
+    alpacacore::test::FakeTaskClock clock;  // never advanced: the poller does not close the dead handle
+    auto fake = make_fake_camera();
+    fake.cameras[0].supports_cg = true;
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
+    const int writes = fake.call_count("put_cg");
+
+    CHECK(not_connected_text([&] { driver->set_readout_mode(0); }) == driver->get_link_fault());
+    CHECK(fake.call_count("put_cg") == writes);
+}
+
+TEST_CASE("ToupTek Camera Driver - a removal code in the exposure body is a lost link (#3689)",
+          "[touptek][camera][unit][link][issue3689]") {
+    alpacacore::test::FakeTaskClock clock;  // never advanced: only the body can find the pull
+    auto fake = make_fake_camera();
+    // The last call before the trigger: the link is open when the exposure starts and the body meets the pull. The
+    // stream stop after it answers with success, so the body's own error is the only evidence.
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "put_exposure_us") fake.set_device_gone(true);
+        if (fn == "stop") fake.set_device_gone(false);
+    };
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake, clock);
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));  // the poller's first tick is over
+    driver->start_exposure(0.01, true);
+
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }, 5s));
+    const std::string reason = driver->get_link_fault();
+    CHECK(reason.find("device not found") != std::string::npos);
+    CHECK(not_connected_text([&] { (void)driver->get_image_ready(); }) == reason);
+
+    driver->set_connected(false);  // joins the body
+    fake.before_call = nullptr;
+    fake.set_device_gone(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Idle);
+    driver->set_connected(false);
+    CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
+}
+
+TEST_CASE("ToupTek Camera Driver - an SDK disconnected event during Connect is a lost link (#3689)",
+          "[touptek][camera][unit][link][issue3689]") {
+    auto fake = make_fake_camera();
+    fake.after_start_pull_mode = [&] { fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected); };
+    auto driver = alpacacore::vendor::touptek::create_touptek_camera(0, 0, fake);
+    driver->set_connected(true);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault() == "ToupTek camera disconnected (SDK event)");
+    CHECK(wait_until([&] { return fake.call_count("close_camera") == 1; }, 5s));  // the poller closes the handle
+
+    fake.after_start_pull_mode = nullptr;
+    driver->set_connected(true);  // the earlier event does not count against a new open
+    REQUIRE(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+    CHECK(fake.call_count("open_camera_by_id") == fake.call_count("close_camera"));
 }

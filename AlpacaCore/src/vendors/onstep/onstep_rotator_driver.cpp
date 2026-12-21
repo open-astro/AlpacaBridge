@@ -577,11 +577,13 @@ private:
     // another device's declaration, the poll's latch); the first sight by an operation, a Connect or the poll stamps it
     // (decision 0009 rule 3). Connected reads link_live() and never stamps, so it stays lock-free (decision 0016).
     bool link_live() const {
+        detail::run_link_read_hook();  // a test lands a Disconnect here
         const auto link = link_.load();
         return link && link->link_alive() && !state_.link_lost();
     }
 
     bool link_up() const {
+        detail::run_link_read_hook();  // a test lands a Disconnect here
         const auto link = link_.load();
         const bool up = link && link->link_alive() && !state_.link_lost();
         if (!up && link && connected_.load()) {

@@ -64,6 +64,9 @@ bool DeviceRegistry::register_device(std::shared_ptr<AlpacaDriver> device) {
 }
 
 bool DeviceRegistry::unregister_device(DeviceType device_type, int device_number) {
+    // Declared before the lock, so the device is destroyed after the lock is released: a destructor that joins a
+    // thread which looks a device up (a conditions safety monitor's poll or connect) would otherwise never return.
+    std::shared_ptr<AlpacaDriver> removed;
     std::lock_guard<std::mutex> lock(g_registry_mutex);
 
     auto it = std::find_if(devices_.begin(), devices_.end(),
@@ -75,6 +78,7 @@ bool DeviceRegistry::unregister_device(DeviceType device_type, int device_number
         return false;
     }
 
+    removed = std::move(it->device);
     devices_.erase(it);
     ALPACA_LOG_INFO("DeviceRegistry",
         "Unregistered device: " + std::string(device_type_to_string(device_type)) +
@@ -156,8 +160,10 @@ std::vector<DeviceCapabilities> DeviceRegistry::get_all_device_capabilities() co
 }
 
 void DeviceRegistry::clear() {
+    // As in unregister_device(): the devices are destroyed after the lock is released.
+    std::vector<DeviceEntry> removed;
     std::lock_guard<std::mutex> lock(g_registry_mutex);
-    devices_.clear();
+    removed.swap(devices_);
     ALPACA_LOG_INFO("DeviceRegistry", "Cleared all registered devices");
 }
 

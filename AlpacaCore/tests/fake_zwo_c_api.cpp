@@ -556,9 +556,9 @@ EAF_ERROR_CODE EAFGetType(int ID, EAF_TYPE* pEAFType) {
     });
 }
 
-const char* EAFGetSDKVersion() {
+char* EAFGetSDKVersion() {
     enter(eaf(), "EAFGetSDKVersion", -1);
-    return eaf().sdk_version;
+    return const_cast<char*>(eaf().sdk_version);  // NOLINT(cppcoreguidelines-pro-type-const-cast): the C signature
 }
 
 // ---- EFW_filter.h ----------------------------------------------------------------------------------------------

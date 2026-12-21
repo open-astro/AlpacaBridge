@@ -487,6 +487,24 @@ TEST_CASE("CaptureSession - wait_for_signal returns at the signal, keeps an earl
     CHECK(h.session->camera_state() == CameraState::Idle);
 }
 
+// Falsified by: capture_session.h wait_for_signal() waiting an hour instead of to the deadline (the body of an event
+// that never comes stays in the wait, and the exposure's thread with it).
+TEST_CASE("CaptureSession - wait_for_signal gives up at the deadline when no signal comes", "[util][capture-session]") {
+    Harness h;
+    auto p = std::make_shared<Probe>();
+    h.session->start(1.0, [p](CaptureControl& c) {
+        p->entered = true;
+        p->wait_result = c.wait_for_signal() ? 1 : 0;
+        p->exited = true;
+    });
+    REQUIRE(wait_until([&] { return p->entered.load(); }));
+    REQUIRE(h.clock.wait_for_waiters(1, kBound));
+    h.clock.advance(1s + kMargin);  // no getter runs, so the waiting body itself finds the deadline
+    REQUIRE(wait_until([&] { return p->exited.load(); }));
+    CHECK(p->wait_result == 0);
+    CHECK(error_code_of([&] { (void)h.session->image_ready(); }) == AlpacaError::DriverException);
+}
+
 TEST_CASE("CaptureSession - start while exposing is refused and leaves the exposure running",
           "[util][capture-session]") {
     Harness h;
@@ -611,6 +629,45 @@ TEST_CASE("CaptureSession - a body reads Cancelled once cancel takes its exposur
     REQUIRE(wait_until([&] { return published->exited.load(); }));
     CHECK(published->accepted == 1);
     CHECK(published->reason == StopReason::None);
+}
+
+// Falsified by: capture_session.h start_locked() refusing after its wait on running_ > 0 alone (the new exposure
+// starts under the cancel, which then cancels it).
+TEST_CASE("CaptureSession - start refuses after kStartTimeout when a cancel is still running after its body ended",
+          "[util][capture-session]") {
+    alpacacore::test::Latch gap;
+    std::atomic<bool> returned{false};
+    Harness h;
+    h.session->set_cancel_gap_for_testing([&] { gap.block(); });
+    h.session->set_spawn_for_testing([&returned](std::function<void()> body) {
+        return std::thread([&returned, body = std::move(body)] {
+            body();
+            returned = true;
+        });
+    });
+    auto p = std::make_shared<Probe>();
+    auto sdk = h.gate();
+    h.session->start(10.0, sdk_blocked_body(p, sdk));
+    REQUIRE(wait_until([&] { return p->entered.load(); }));
+    auto cancel = std::async(std::launch::async, [&] { h.session->cancel(); });
+    const alpacacore::test::ReleaseLatchOnExit release{gap};
+    REQUIRE(gap.wait_entered());
+    sdk->open();
+    REQUIRE(wait_until([&] { return returned.load(); }));  // only the cancel keeps the session busy now
+
+    auto next = std::make_shared<Probe>();
+    auto work = std::async(std::launch::async, [&] { h.session->start(1.0, instant_body(next, 3)); });
+    REQUIRE(h.clock.wait_for_waiters(1, kBound));
+    h.clock.advance(CaptureSession::kStartTimeout);
+    REQUIRE(work.wait_for(kBound) == std::future_status::ready);
+    CHECK(error_code_of([&] { work.get(); }) == AlpacaError::InvalidOperation);
+    CHECK_FALSE(next->entered);
+
+    gap.release();
+    cancel.get();
+    CHECK_FALSE(h.session->busy());
+    CHECK(error_code_of([&] { h.session->start(1.0, instant_body(next, 4)); }) == 0);
+    CHECK(wait_until([&] { return h.session->image_ready(); }));
 }
 
 // Falsified by: capture_session.h start() waiting the kStartTimeout constant instead of the bound the session was
@@ -1629,8 +1686,8 @@ TEST_CASE("CaptureSession - a start with the reservation publishes Exposing and 
 }
 
 // Issue #2627: a body that published its frame may still be returning (its last log line, the slot's unwind) when
-// the client reads the frame and writes BinX then BinY. The first write drops the frame; the second must not be
-// refused as "during an exposure", because nothing is exposing and nothing failed.
+// the client reads the frame, the driver drops it (ToupTek's idle AbortExposure) and the client writes a setting. That
+// write must not be refused as "during an exposure", because nothing is exposing and nothing failed.
 TEST_CASE("CaptureSession - a dropped frame does not lock the settings while its body is still returning",
           "[util][capture-session][reserve]") {
     Harness h;
@@ -1644,9 +1701,9 @@ TEST_CASE("CaptureSession - a dropped frame does not lock the settings while its
     REQUIRE(wait_until([&] { return h.session->image_ready(); }));
     REQUIRE(h.session->busy());
     CHECK_FALSE(h.session->settings_locked());
-    h.session->discard_image();  // the first geometry write
+    h.session->discard_image();  // ToupTek's idle AbortExposure
     CHECK_FALSE(h.session->settings_locked());
-    CHECK(error_code_of([&] { h.session->ensure_settings_unlocked(); }) == 0);  // the second one
+    CHECK(error_code_of([&] { h.session->ensure_settings_unlocked(); }) == 0);  // the write after it
     returning->open();
     REQUIRE(wait_until([&] { return !h.session->busy(); }));
     CHECK_FALSE(h.session->settings_locked());

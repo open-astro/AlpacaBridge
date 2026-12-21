@@ -433,3 +433,34 @@ TEST_CASE("driver_rig - call_stepping holds the clock while the call is busy in 
     });
     CHECK(moved == std::chrono::nanoseconds(0));
 }
+
+// #3808: hold_in_link_loss_gap() holds only its own worker. Another thread that reaches the seam during the hold passes
+// it, so the held thread is always one the helper joins. The getter waits until the other thread has passed the
+// installed seam, so a hook that holds any thread would hold that one instead and stop its count.
+// Falsified by: driver_rig.h hold_first_in_link_loss_gap() without its thread id check.
+TEST_CASE("driver_rig - hold_in_link_loss_gap holds only its own worker (#3808)", "[driver_rig]") {
+    std::atomic<bool> stop{false};
+    std::atomic<int> passes{0};
+    std::thread other([&] {
+        while (!stop.load()) {
+            alpacacore::util::link_loss_recheck_gap();
+            passes.fetch_add(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    bool other_passed_during_hold = false;
+    const bool held = hold_in_link_loss_gap(
+        [&] {
+            const int base = passes.load();
+            (void)wait_until([&] { return passes.load() >= base + 3; }, std::chrono::seconds(2));
+            alpacacore::util::link_loss_recheck_gap();
+        },
+        [&] {
+            const int base = passes.load();
+            other_passed_during_hold = wait_until([&] { return passes.load() >= base + 3; }, std::chrono::seconds(2));
+        });
+    stop.store(true);
+    other.join();
+    CHECK(held);
+    CHECK(other_passed_during_hold);
+}

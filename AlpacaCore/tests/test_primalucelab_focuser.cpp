@@ -296,12 +296,115 @@ TEST_CASE("PrimaLuceLab Focuser Driver - State machine", "[primalucelab][focuser
         CHECK(driver->get_position() == 4466);
     }
 
-    SECTION("Halt ends the hold and stops the motor") {
+    SECTION("Halt ends the hold, stops the motor, and IsMoving waits for the stopped position to hold") {
         fake.set_start_delay_polls(1 << 20);
         driver->move(4000);
         driver->halt();
         CHECK(fake.count("{\"req\":{\"cmd\":{\"MOT1\":{\"MOT_STOP\":\"\"}}}}") == 1);
+        CHECK(driver->get_is_moving() == true);  // stopped at 3000, not held for 500 ms yet
+        clock.advance(std::chrono::milliseconds(600));
         CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == 3000);
+    }
+
+    SECTION("Halt with no move of ours in flight answers stopped at once") {
+        driver->halt();
+        CHECK(fake.count("\"MOT_STOP\"") == 1);
+        CHECK(driver->get_is_moving() == false);
+    }
+
+    SECTION("a move after a Halt is watched as a move, not as the halt") {
+        fake.set_start_delay_polls(1 << 20);
+        driver->move(4000);
+        driver->halt();
+        CHECK(driver->get_is_moving() == true);
+        fake.set_start_delay_polls(0);
+        driver->move(3500);
+        CHECK(driver->get_is_moving() == true);  // running
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == false);  // arrived: no halt wait left over
+        CHECK(driver->get_position() == 3500);
+    }
+
+    SECTION("braking frames after a Halt keep IsMoving true and the 500 ms counts from the first stopped frame") {
+        // Falsified by: get_is_moving() taking a braking frame after a Halt (MST "dec") as stopped.
+        fake.set_braking_polls(2);
+        driver->move(9000);
+        next_poll(clock);
+        REQUIRE(driver->get_is_moving() == true);
+        const auto at_halt = driver->get_position();
+        driver->halt();
+        CHECK(driver->get_is_moving() == true);  // MST "dec"
+        clock.advance(std::chrono::milliseconds(600));
+        CHECK(driver->get_is_moving() == true);  // MST "dec", 600 ms after the Halt
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);  // the first stopped frame: the ABS_POS get, then 500 ms to hold
+        CHECK(fake.count("\"ABS_POS\"") == 1);
+        clock.advance(std::chrono::milliseconds(600));
+        CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == at_halt);
+    }
+}
+
+// An ESATTO 2" LP and an ESATTO 2 (firmware 3.05.28) halted mid-move: every position key (ABS_POS_STEP,
+// POSITION_STEP, alone or with STATUS) stayed on a stale value, the start of a short move included, until one get of
+// ABS_POS after the motor stopped; from then on all read the real stop (fork rig 2026-12-19, #3599). Falsified by:
+// primalucelab_focuser_driver.cpp get_is_moving() not sending the ABS_POS get on the first stopped frame after a Halt,
+// or answering false before stopped frames have shown one position for 500 ms.
+TEST_CASE("PrimaLuceLab Focuser Driver - Position after a Halt is the real stop", "[primalucelab][focuser][unit]") {
+    FakePrimaLuceLab fake;
+    FakeTaskClock clock;
+    clock.set_sleeps_advance(true);
+    fake.set_focuser_polls(4);
+    auto driver = connected_focuser(fake, clock);
+    CHECK(fake.count("\"POSITION_STEP\"") >= 1);
+    CHECK(fake.count("\"ABS_POS_STEP\"") == 0);
+
+    driver->move(9000);  // from 1000
+    next_poll(clock);
+    REQUIRE(driver->get_is_moving() == true);
+    const int at_halt = driver->get_position();
+    REQUIRE(at_halt > 1000);
+    REQUIRE(at_halt < 9000);
+    CHECK(fake.count("\"ABS_POS\"") == 0);  // a move reads no ABS_POS
+
+    SECTION("the first stopped frame sends one ABS_POS get, and the real stop holds") {
+        fake.set_halt_stale(534);
+        driver->halt();
+        CHECK(driver->get_is_moving() == true);  // the real stop just came in: its 500 ms start now
+        CHECK(fake.count("\"ABS_POS\"") == 1);
+        CHECK(driver->get_position() == at_halt + 534);
+        next_poll(clock);
+        CHECK(driver->get_is_moving() == true);
+        clock.advance(std::chrono::milliseconds(400));
+        CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == at_halt + 534);
+        CHECK(fake.focuser_position() == at_halt + 534);
+        CHECK(fake.count("\"ABS_POS\"") == 1);  // once per Halt
+    }
+
+    SECTION("a refused ABS_POS get leaves the stale position, and the Halt still ends") {
+        fake.set_halt_stale(534);
+        fake.refuse_key("ABS_POS");
+        driver->halt();
+        CHECK(driver->get_is_moving() == true);
+        clock.advance(std::chrono::milliseconds(600));
+        CHECK(driver->get_is_moving() == false);
+        CHECK(driver->get_position() == at_halt);
+    }
+
+    SECTION("a position still changing 5 s after the Halt is reported stopped") {
+        const auto halted_at = clock.now();
+        driver->halt();
+        bool moving = true;
+        for (int i = 1; i <= 30 && moving; ++i) {
+            fake.set_focuser_position(at_halt + i);  // stopped, but a new position every read
+            next_poll(clock);
+            moving = driver->get_is_moving();
+        }
+        CHECK(moving == false);
+        CHECK(clock.now() - halted_at >= std::chrono::milliseconds(5000));
+        CHECK(clock.now() - halted_at < std::chrono::milliseconds(5500));
     }
 }
 
@@ -552,6 +655,7 @@ TEST_CASE("PrimaLuceLab - a unit that stops answering faults, then loses the lin
     require_alpaca_error([&] { (void)focuser->get_position(); }, AlpacaError::NotConnected);
     CHECK_FALSE(focuser->get_connected());
     CHECK_FALSE(rotator->get_connected());
+    CHECK(focuser->get_link_fault().rfind("PrimaLuceLab focuser gave no good status reply for 30 s (", 0) == 0);
     CHECK(focuser->get_link_fault() == rotator->get_link_fault());
 
     fake.set_silent(false);
@@ -639,7 +743,7 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a status frame is one request where the
         next_poll(clock);
         CHECK(driver->get_position() == 1000);
         CHECK(fake.count("\"MOT1\"") == before + 2);
-        CHECK(fake.count("{\"ABS_POS_STEP\":\"\",\"STATUS\":\"\"}") == 1);  // tried once, at connect
+        CHECK(fake.count("{\"POSITION_STEP\":\"\",\"STATUS\":\"\"}") == 1);  // tried once, at connect
     }
 }
 
@@ -669,14 +773,14 @@ TEST_CASE("PrimaLuceLab Focuser Driver - a garbled reply is asked again", "[prim
         fake.set_two_key_gets(two_key);
         auto driver = connected_focuser(fake, clock);
         next_poll(clock);
-        const int before = fake.count("\"ABS_POS_STEP\"");
+        const int before = fake.count("\"POSITION_STEP\"");
         fake.garble_next_reply(65);
         const auto state = driver->get_device_state();
         bool has_is_moving = false;
         for (const auto& s : state) has_is_moving = has_is_moving || s.name == "IsMoving";
         CHECK(has_is_moving);
         CHECK(driver->get_position() == 1000);
-        CHECK(fake.count("\"ABS_POS_STEP\"") == before + 2);  // the garbled get, then the same get again
+        CHECK(fake.count("\"POSITION_STEP\"") == before + 2);  // the garbled get, then the same get again
     }
 }
 
@@ -692,12 +796,12 @@ TEST_CASE("PrimaLuceLab Focuser Driver - an unanswered get is asked again", "[pr
         auto driver = connected_focuser(fake, clock);
         driver->move(1500);
         next_poll(clock);
-        const int before = fake.count("\"ABS_POS_STEP\"");
+        const int before = fake.count("\"POSITION_STEP\"");
         fake.drop_next_reply();
         const auto started = std::chrono::steady_clock::now();
         CHECK_NOTHROW(driver->get_position());
         CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(900));  // not the 1 s wait
-        CHECK(fake.count("\"ABS_POS_STEP\"") == before + 2);
+        CHECK(fake.count("\"POSITION_STEP\"") == before + 2);
         CHECK(driver->get_connected());
     }
 }
@@ -873,7 +977,7 @@ TEST_CASE("PrimaLuceLab scan - finds units by by-id name and raw node, counts a 
     const char* bridge = "CP2102N USB to UART Bridge Controller";
     tree.add_linked_port("ttyUSB4", by_id_unit.slave_path(), "10c4", cp210x, bridge,
                          "usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_A1-if00-port0");
-    tree.add_linked_port("ttyUSB1", raw_unit.slave_path(), "10c4", cp210x, bridge);
+    tree.add_linked_port("ttyUSB12", raw_unit.slave_path(), "10c4", cp210x, bridge);
     tree.add_linked_port("ttyUSB2", foreign.slave_path(), "10c4", cp210x, bridge);
     tree.add_linked_port("ttyUSB3", session.slave_path(), "10c4", cp210x, bridge);
     tree.add_linked_port("ttyUSB5", held.slave_path(), "10c4", cp210x, bridge);

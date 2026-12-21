@@ -92,6 +92,15 @@ public:
     }
 
     FakeMountMotionModel& motion() { return model_; }
+    /// The model's state with a MoveAxis told from a pulse: this fake runs both as model pulses.
+    FakeMountMotionModel::State state() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto s = model_.state();
+        const TimePoint now = model_.now();
+        for (int axis : {0, 1}) s.axis_moving[axis] = now < move_until_[axis];
+        s.pulse_active = pulsing_locked();
+        return s;
+    }
 
     /// The function a FakeMountServer hands each received chunk to.
     FakeMountServer::Responder responder() {

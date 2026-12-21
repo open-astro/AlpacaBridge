@@ -910,10 +910,12 @@ struct DewScanTree {
         cgx.act_as_cgx(true);
         tree.add_by_id_link("usb-Celestron_USB__CGX_v1-if00", cgx.slave_path());
         tree.add_by_id_link("usb-Celestron_USB__CGX_v1-if00-port1", real.slave_path());
+        // A serial number containing the controller's VID is not a Celestron by-id name.
+        tree.add_by_id_link("usb-1a86_USB_Serial_15a2-if00-port0", unrelated.slave_path());
         tree.add_linked_port("ttyACM3", unrelated.slave_path(), "1a86", "", "USB Serial");
         celestron::CelestronDewHeaterScanHooks hooks;
         hooks.on_probe = [this](const std::string& path) { probes.add(path); };
-        hooks.roots = tree.roots();
+        hooks.enumerate = [this] { return celestron::enumerate_celestron_dew_heater_ports(tree.roots()); };
         celestron::set_celestron_dew_heater_scan_hooks_for_testing(std::move(hooks));
     }
 };
@@ -929,8 +931,19 @@ TEST_CASE("Celestron Dew Heater scan - finds only the controller among Celestron
     REQUIRE(rig.real.ok());
     REQUIRE(rig.unrelated.ok());
 
+    std::atomic<int> found_lines{0};
+    std::atomic<bool> wrong_tag{false};
+    alpacacore::test::CaseLogSink sink(
+        alpacacore::logging::LogLevel::Info,
+        [&](alpacacore::logging::LogLevel, std::string_view tag, std::string_view message) {
+            if (message.starts_with("Found ")) {
+                ++found_lines;
+                if (tag != "Celestron dew heater") wrong_tag = true;
+            }
+        });
     const auto ports = celestron::enumerate_celestron_dew_heater_ports(rig.tree.roots());
-
+    CHECK(found_lines.load() == 1);
+    CHECK_FALSE(wrong_tag.load());
     REQUIRE(ports.size() == 1);
     CHECK(ports[0] == canonical(rig.real.slave_path()));
     CHECK(rig.probes.saw(canonical(rig.cgx.slave_path())));
@@ -1165,6 +1178,28 @@ TEST_CASE("Celestron Dew Heater scan - a corrupt bus frame cannot hide a valid i
     CHECK(info.firmware == "1.1.1270");
 }
 
+// #3371: the 300 ms of one exchange is over before the first read (a busy host): the probe ends without a read.
+// Falsified by: celestron_dew_heater_scan.cpp probe_exchange() dropping `if (remaining.count() <= 0)` (the probe reads
+// the reply that waits on the port and lists the controller after its deadline).
+TEST_CASE("Celestron Dew Heater scan - a probe past its reply deadline reads nothing and finds no controller",
+          "[celestron][dewheater][autodetect][fake]") {
+    FakeCelestronDewHeater fake;
+    REQUIRE(fake.ok());
+    int clock_reads = 0;
+    celestron::CelestronDewHeaterScanHooks hooks;
+    // The first read of the clock sets the deadline. At the second one the request is answered and the deadline is now.
+    hooks.now = [&] {
+        if (++clock_reads == 2) REQUIRE(alpacacore::test::wait_until([&] { return !fake.requests().empty(); }, kBound));
+        return std::chrono::steady_clock::time_point{} + std::chrono::milliseconds(300) * (clock_reads - 1);
+    };
+    celestron::set_celestron_dew_heater_scan_hooks_for_testing(std::move(hooks));
+    DewScanReset reset;
+    celestron::CelestronDewHeaterInfo info;
+    CHECK_FALSE(celestron::probe_celestron_dew_heater_port(fake.slave_path(), info));
+    CHECK(clock_reads == 2);
+    CHECK(fake.requests().size() == 1);
+}
+
 TEST_CASE("Celestron Dew Heater scan - identity failures release the port",
           "[celestron][dewheater][autodetect][fake]") {
     FakeCelestronDewHeater fake;
@@ -1209,8 +1244,11 @@ TEST_CASE("Celestron Dew Heater scan - an unaliased raw controller is listed onc
     FakeCelestronDewHeater fake;
     REQUIRE(fake.ok());
     alpacacore::test::FakeUsbSerialTree tree;
-    tree.add_linked_port("ttyACM2", fake.slave_path(), "15a2", "Celestron", "Dew heater");
-    const auto ports = celestron::enumerate_celestron_dew_heater_ports(tree.roots());
+    SECTION("native CDC") { tree.add_linked_port("ttyACM2", fake.slave_path(), "15a2", "Celestron", "Dew heater"); }
+    SECTION("usbserial without a by-id link") {
+        tree.add_linked_port("ttyUSB12", fake.slave_path(), "15a2", "", "Dew heater");
+    }
+    const auto ports = celestron::scan_celestron_dew_heater_ports(tree.roots());
     REQUIRE(ports.size() == 1);
     CHECK(ports.front() == canonical(fake.slave_path()));
 }

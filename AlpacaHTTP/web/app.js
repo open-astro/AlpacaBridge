@@ -3430,6 +3430,10 @@ document.getElementById('vendor').addEventListener('change', function() {
         document.getElementById('weewx-config').style.display = 'block';
     } else if (vendor === 'openweather') {
         document.getElementById('openweather-config').style.display = 'block';
+    } else if (vendor === 'conditions') {
+        document.getElementById('conditions-config').style.display = 'block';
+    } else if (vendor === 'allsky') {
+        document.getElementById('allsky-config').style.display = 'block';
     } else if (vendor === 'remotealpaca') {
         document.getElementById('remotealpaca-config').style.display = 'block';
         updateRemoteAlpacaConfigFields();
@@ -5661,7 +5665,7 @@ async function wifiRenderNetworks(rescan) {
     try {
         networks = await wifiApi('/scan');
     } catch (e) {
-        list.innerHTML = '<p class="wifi-substatus">Scan failed: ' + e.message + '</p>';
+        list.innerHTML = '<p class="wifi-substatus">Scan failed: ' + escapeHtml(e.message) + '</p>';
         return;
     }
     const profiles = wifiState.profiles || [];

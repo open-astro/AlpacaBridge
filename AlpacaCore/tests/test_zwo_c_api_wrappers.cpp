@@ -1202,3 +1202,254 @@ TEST_CASE("ZWO C API - an ASI property timeout after discovery leaves the camera
     driver->set_connected(false);
     CHECK_NOTHROW(fz::reset());
 }
+
+namespace {
+
+// One wrapper call and the C function it must report the failure of.
+template <class Sdk>
+struct Failing {
+    const char* fn;
+    std::function<void(Sdk&)> call;
+};
+
+// Scripts @p code on each call's C function in turn and checks that the call throws @p alpaca with the function's
+// name and @p code_name in its message.
+template <class LinkT, class Sdk, class State>
+void check_each_call_fails(LinkT& link, Sdk& sdk, State& state, int code, const std::string& code_name, int alpaca,
+                           const std::vector<Failing<Sdk>>& calls) {
+    for (const auto& c : calls) {
+        INFO(c.fn);
+        state.script(c.fn, {code});
+        std::string message;
+        CHECK(link.code([&] { c.call(sdk); }, &message) == alpaca);
+        CHECK(message == std::string(c.fn) + ": " + code_name);
+        CHECK(state.scripted[c.fn].empty());  // the call reached the SDK
+    }
+}
+
+}  // namespace
+
+TEST_CASE("ZWO C API camera - every per-device call reports its own SDK failure", "[zwo][zwo-c-api][mutation]") {
+    fz::reset();
+    auto& camera = add_camera(3, "ZWO ASI533MC Pro", 0x01);
+    camera.controls.push_back(ASI_CONTROL_CAPS{});
+    CameraLink link(camera_sdk(), 3);
+    std::vector<std::uint8_t> buffer(8);
+    long value = 0;
+    bool is_auto = false;
+    using Sdk = ZWOSDKWrapper;
+    check_each_call_fails<CameraLink, Sdk>(
+        link, camera_sdk(), fz::asi(), ASI_ERROR_TIMEOUT, "ASI_ERROR_TIMEOUT", AlpacaError::DriverException,
+        {
+            {"ASIGetSerialNumber", [](Sdk& sdk) { sdk.get_serial_number(3); }},
+            {"ASIGetNumOfControls", [](Sdk& sdk) { sdk.get_control_caps(3); }},
+            {"ASIGetControlCaps", [](Sdk& sdk) { sdk.get_control_caps(3); }},
+            {"ASISetControlValue", [](Sdk& sdk) { sdk.set_control_value(3, ZWOControlType::Gain, 1, false); }},
+            {"ASIGetROIFormat", [](Sdk& sdk) { sdk.get_roi_format(3); }},
+            {"ASISetROIFormat", [](Sdk& sdk) { sdk.set_roi_format(3, 64, 32, 1, ZWOImageType::Raw8); }},
+            {"ASIGetStartPos", [](Sdk& sdk) { sdk.get_start_pos(3); }},
+            {"ASISetStartPos", [](Sdk& sdk) { sdk.set_start_pos(3, 0, 0); }},
+            {"ASIStartExposure", [](Sdk& sdk) { sdk.start_exposure(3, false); }},
+            {"ASIStopExposure", [](Sdk& sdk) { sdk.stop_exposure(3); }},
+            {"ASIGetExpStatus", [](Sdk& sdk) { sdk.get_exposure_status(3); }},
+            {"ASIGetDataAfterExp", [&](Sdk& sdk) { sdk.get_data_after_exposure(3, buffer.data(), 8); }},
+            {"ASIPulseGuideOn", [](Sdk& sdk) { sdk.pulse_guide_on(3, ZWOGuideDirection::East); }},
+            {"ASIPulseGuideOff", [](Sdk& sdk) { sdk.pulse_guide_off(3, ZWOGuideDirection::East); }},
+        });
+    // A removal code from the value read throws; any other refusal is "not readable".
+    fz::asi().script("ASIGetControlValue", {ASI_ERROR_CAMERA_CLOSED});
+    std::string message;
+    CHECK(link.code([&] { camera_sdk().get_control_value(3, ZWOControlType::Gain, value, is_auto); }, &message) ==
+          AlpacaError::NotConnected);
+    CHECK(message == "ASIGetControlValue: ASI_ERROR_CAMERA_CLOSED");
+    CHECK_FALSE(camera.open);
+}
+
+TEST_CASE("ZWO C API camera - a refused control read on an unlisted camera stays not readable without a rescan",
+          "[zwo][zwo-c-api][mutation]") {
+    fz::reset();
+    auto& camera = add_camera(4, "ZWO ASI2600MM Pro", 0x01);
+    camera.controls.push_back(ASI_CONTROL_CAPS{});  // ASI_GAIN
+    CameraLink link(camera_sdk(), 4);
+    long value = 0;
+    bool is_auto = false;
+    bool readable = false;
+    fz::asi().calls.clear();
+    link.in([&] { readable = camera_sdk().get_control_value(4, ZWOControlType::Gain, value, is_auto); });
+    CHECK(readable);
+    CHECK(fz::asi().count("ASIGetNumOfConnectedCameras") == 0);  // a read that succeeded is never checked
+
+    // Only a generic code asks the enumeration: a named refusal is "not readable" even on a camera no longer listed.
+    camera.listed = false;
+    fz::asi().script("ASIGetControlValue", {ASI_ERROR_INVALID_CONTROL_TYPE});
+    readable = true;
+    CHECK(link.code([&] { readable = camera_sdk().get_control_value(4, ZWOControlType::Gain, value, is_auto); }) == 0);
+    CHECK_FALSE(readable);
+    CHECK(camera.open);
+    CHECK(fz::asi().count("ASIGetNumOfConnectedCameras") == 0);
+    camera.listed = true;
+}
+
+TEST_CASE("ZWO C API camera - a lookup by id reads only the slots the SDK counts", "[zwo][zwo-c-api][mutation]") {
+    fz::reset();
+    fz::asi().cameras.reserve(2);
+    add_camera(4, "ZWO ASI183MM", 0x01);
+    add_camera(6, "ZWO ASI533MC", 0x02);
+    alpacacore::vendor::zwo::ZWOCameraInfo info;
+
+    fz::asi().script("ASIGetNumOfConnectedCameras", {1});
+    CHECK_FALSE(camera_sdk().get_camera_info_by_id(6, info));  // slot 1 is past the count
+    fz::asi().script("ASIGetNumOfConnectedCameras", {0});
+    CHECK_FALSE(camera_sdk().get_camera_info_by_id(4, info));
+    fz::asi().calls.clear();
+    REQUIRE(camera_sdk().get_camera_info_by_id(6, info));
+    CHECK(info.slot_index == 1);
+    CHECK(fz::asi().count("ASIGetCameraProperty") == 2);
+}
+
+TEST_CASE("ZWO C API accessories - every per-device call reports its own SDK failure", "[zwo][zwo-c-api][mutation]") {
+    fz::reset();
+    add_unit(fz::eaf().units, 1, "EAF", 10000, 0x01);
+    add_unit(fz::efw().units, 1, "EFW", 7, 0x01);
+    add_unit(fz::caa().units, 1, "CAA", 360, 0x01);
+    {
+        EafLink link(eaf_sdk(), 1);
+        using Sdk = ZWOEAFSDKWrapper;
+        check_each_call_fails<EafLink, Sdk>(
+            link, eaf_sdk(), fz::eaf(), EAF_ERROR_GENERAL_ERROR, "EAF_ERROR_GENERAL_ERROR",
+            AlpacaError::DriverException,
+            {
+                {"EAFGetSerialNumber", [](Sdk& sdk) { sdk.get_serial_number(1); }},
+                {"EAFIsMoving", [](Sdk& sdk) { sdk.is_moving(1); }},
+                {"EAFGetPosition", [](Sdk& sdk) { sdk.get_position(1); }},
+                {"EAFMove", [](Sdk& sdk) { sdk.move(1, 100); }},
+                {"EAFStop", [](Sdk& sdk) { sdk.stop(1); }},
+                {"EAFResetPostion", [](Sdk& sdk) { sdk.reset_position(1, 5); }},
+                {"EAFGetMaxStep", [](Sdk& sdk) { sdk.get_max_step(1); }},
+                {"EAFSetMaxStep", [](Sdk& sdk) { sdk.set_max_step(1, 9000); }},
+                {"EAFStepRange", [](Sdk& sdk) { sdk.get_step_range(1); }},
+                {"EAFGetTemp", [](Sdk& sdk) { sdk.get_temperature(1); }},
+                {"EAFGetFirmwareVersion", [](Sdk& sdk) { sdk.get_firmware_version(1); }},
+                {"EAFGetType", [](Sdk& sdk) { sdk.get_type(1); }},
+            });
+    }
+    {
+        EfwLink link(efw_sdk(), 1);
+        using Sdk = ZWOEFWSDKWrapper;
+        check_each_call_fails<EfwLink, Sdk>(
+            link, efw_sdk(), fz::efw(), EFW_ERROR_GENERAL_ERROR, "EFW_ERROR_GENERAL_ERROR",
+            AlpacaError::DriverException,
+            {
+                {"EFWGetSerialNumber", [](Sdk& sdk) { sdk.get_serial_number(1); }},
+                {"EFWGetPosition", [](Sdk& sdk) { sdk.get_position(1); }},
+                {"EFWSetPosition", [](Sdk& sdk) { sdk.set_position(1, 2); }},
+                {"EFWSetDirection", [](Sdk& sdk) { sdk.set_unidirectional(1, true); }},
+                {"EFWGetDirection", [](Sdk& sdk) { sdk.get_unidirectional(1); }},
+                {"EFWCalibrate", [](Sdk& sdk) { sdk.calibrate(1); }},
+                {"EFWGetHWErrorCode", [](Sdk& sdk) { sdk.get_hardware_error_code(1); }},
+                {"EFWGetFirmwareVersion", [](Sdk& sdk) { sdk.get_firmware_version(1); }},
+            });
+    }
+    {
+        CaaLink link(caa_sdk(), 1);
+        using Sdk = ZWOCAASDKWrapper;
+        check_each_call_fails<CaaLink, Sdk>(
+            link, caa_sdk(), fz::caa(), CAA_ERROR_GENERAL_ERROR, "CAA_ERROR_GENERAL_ERROR",
+            AlpacaError::DriverException,
+            {
+                {"CAAGetSerialNumber", [](Sdk& sdk) { sdk.get_serial_number(1); }},
+                {"CAAIsMoving", [](Sdk& sdk) { sdk.get_motion_status(1); }},
+                {"CAAGetDegree", [](Sdk& sdk) { sdk.get_degree(1); }},
+                {"CAAMove", [](Sdk& sdk) { sdk.move_relative(1, 5.0); }},
+                {"CAAMoveTo", [](Sdk& sdk) { sdk.move_absolute(1, 5.0); }},
+                {"CAAMoveToMechanical", [](Sdk& sdk) { sdk.move_mechanical(1, 5.0); }},
+                {"CAAStop", [](Sdk& sdk) { sdk.stop(1); }},
+                {"CAACurDegree", [](Sdk& sdk) { sdk.sync_degree(1, 5.0); }},
+                {"CAAGetMaxDegree", [](Sdk& sdk) { sdk.get_max_degree(1); }},
+                {"CAAGetTemp", [](Sdk& sdk) { sdk.get_temperature(1); }},
+                {"CAAGetReverse", [](Sdk& sdk) { sdk.get_reverse(1); }},
+                {"CAASetReverse", [](Sdk& sdk) { sdk.set_reverse(1, true); }},
+                {"CAAGetFirmwareVersion", [](Sdk& sdk) { sdk.get_firmware_version(1); }},
+                {"CAAGetType", [](Sdk& sdk) { sdk.get_rotator_type(1); }},
+            });
+    }
+    CHECK_FALSE(fz::eaf().units[0].open);
+    CHECK_FALSE(fz::efw().units[0].open);
+    CHECK_FALSE(fz::caa().units[0].open);
+}
+
+TEST_CASE("ZWO C API accessories - a unit that reports no serial opens with none, and its serial read fails",
+          "[zwo][zwo-c-api][mutation]") {
+    fz::reset();
+    add_unit(fz::eaf().units, 1, "EAF", 10000, 0x01).has_serial = false;
+    add_unit(fz::efw().units, 1, "EFW", 7, 0x01).has_serial = false;
+    add_unit(fz::caa().units, 1, "CAA", 360, 0x01).has_serial = false;
+    std::string message;
+    {
+        EafLink link(eaf_sdk(), 1);
+        CHECK(link.opened.serial.empty());
+        CHECK(link.code([] { eaf_sdk().get_serial_number(1); }, &message) == AlpacaError::NotImplemented);
+        CHECK(message == "EAFGetSerialNumber: EAF_ERROR_NOT_SUPPORTED");
+    }
+    {
+        EfwLink link(efw_sdk(), 1);
+        CHECK(link.opened.serial.empty());
+        CHECK(link.code([] { efw_sdk().get_serial_number(1); }, &message) == AlpacaError::NotImplemented);
+        CHECK(message == "EFWGetSerialNumber: EFW_ERROR_NOT_SUPPORTED");
+    }
+    {
+        CaaLink link(caa_sdk(), 1);
+        CHECK(link.opened.serial.empty());
+        CHECK(link.code([] { caa_sdk().get_serial_number(1); }, &message) == AlpacaError::NotImplemented);
+        CHECK(message == "CAAGetSerialNumber: CAA_ERROR_NOT_SUPPORTED");
+    }
+}
+
+TEST_CASE("ZWO C API accessories - a lookup by slot keeps the unit's name and size", "[zwo][zwo-c-api][mutation]") {
+    fz::reset();
+    fz::eaf().units.reserve(2);
+    fz::caa().units.reserve(2);
+    fz::efw().units.reserve(2);
+    add_unit(fz::eaf().units, 4, "EAF", 5000, 0x01);
+    add_unit(fz::eaf().units, 6, "EAF N", 6000, 0x02);
+    add_unit(fz::caa().units, 4, "CAA", 360, 0x01);
+    add_unit(fz::caa().units, 6, "CAA M54", 270, 0x02);
+    add_unit(fz::efw().units, 4, "EFW", 5, 0x01);
+    add_unit(fz::efw().units, 6, "EFW 7", 7, 0x02);
+
+    alpacacore::vendor::zwo::ZWOEAFFocuserInfo focuser;
+    REQUIRE(eaf_sdk().get_focuser_info_by_index(1, focuser));
+    CHECK(focuser.focuser_id == 6);
+    CHECK(focuser.name == "EAF N");
+    CHECK(focuser.max_step == 6000);
+    CHECK(focuser.slot_index == 1);
+
+    alpacacore::vendor::zwo::ZWOCAARotatorInfo rotator;
+    REQUIRE(caa_sdk().get_rotator_info_by_index(1, rotator));
+    CHECK(rotator.rotator_id == 6);
+    CHECK(rotator.name == "CAA M54");
+    CHECK(rotator.max_degree == 270.0);
+    CHECK(rotator.slot_index == 1);
+
+    EfwLink link(efw_sdk(), 6);  // open, so slotNum is not 0
+    alpacacore::vendor::zwo::ZWOEFWInfo wheel;
+    REQUIRE(efw_sdk().get_wheel_info_by_index(1, wheel));
+    CHECK(wheel.wheel_id == 6);
+    CHECK(wheel.name == "EFW 7");
+    CHECK(wheel.slot_count == 7);
+    CHECK(wheel.slot_index == 1);
+}
+
+TEST_CASE("ZWO C API CAA - a mechanical move reaches the SDK with its angle", "[zwo][zwo-c-api][mutation]") {
+    fz::reset();
+    auto& unit = add_unit(fz::caa().units, 2, "CAA", 360, 0x01);
+    CaaLink link(caa_sdk(), 2);
+    fz::caa().calls.clear();
+    link.in([] { caa_sdk().move_mechanical(2, 180.0); });
+    CHECK(fz::caa().count("CAAMoveToMechanical") == 1);
+    CHECK(unit.moving);
+    link.in([] { caa_sdk().stop(2); });
+    std::string message;
+    CHECK(link.code([] { caa_sdk().move_mechanical(2, 400.0); }, &message) == AlpacaError::InvalidValue);
+    CHECK(message == "CAAMoveToMechanical: CAA_ERROR_OUT_RANGE");
+}

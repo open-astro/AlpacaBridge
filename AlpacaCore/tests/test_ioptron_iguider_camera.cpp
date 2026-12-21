@@ -29,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -63,6 +64,9 @@ thread_local alpacacore::test::Latch* pending_image_allocation = nullptr;
 // The fake behind the locked decorator, and a driver over them. The camera is
 // declared last, so it is destroyed (and its stream worker joined) first.
 struct Rig {
+    // A stream worker that never ends or never hands its frame over blocks the case's getter or the camera's join,
+    // where no wait in the case can bound it (#3149). First, so it outlives the camera's teardown.
+    alpacacore::test::CaseWatchdog watchdog{std::chrono::seconds(60)};
     FakeIGuiderV4L2 fake;
     alpacacore::test::LockedIGuiderV4L2 v4l2{fake};
     std::unique_ptr<alpacacore::CameraDriver> camera;
@@ -1289,6 +1293,38 @@ TEST_CASE("iOptron iGuider Camera Driver - an exposure whose body cannot start l
     CHECK_FALSE(c.get_image_ready());
 
     expose(c, 0.01);  // the retry spawns normally
+}
+
+// Decision 0020 rule 9: an AbortExposure that comes while a StartExposure still waits for the previous exposure's body
+// ends that start too: no frame follows. The first body is held, so the second start waits with its reservation taken.
+// Falsified by: ioptron_iguider_camera_driver.cpp abort_exposure delete the record_abort() line (the abort returns and
+// the second exposure runs on: CameraState reads Exposing).
+TEST_CASE("iOptron iGuider Camera Driver - an AbortExposure during a waiting StartExposure ends that exposure",
+          "[ioptron][iguider][camera][unit]") {
+    alpacacore::test::Latch first_body;
+    alpacacore::test::FakeTaskClock clock;
+    Rig rig("", clock);
+    const alpacacore::test::ReleaseLatchOnExit release{first_body};
+    auto& c = *rig.camera;
+    c.set_connected(true);
+    alpacacore::vendor::ioptron::set_iguider_exposure_spawn_for_testing(
+        c, [&, held = false](std::function<void()> body) mutable {
+            if (std::exchange(held, true)) return std::thread(std::move(body));
+            return alpacacore::test::spawn_held_by(first_body)(std::move(body));
+        });
+    c.start_exposure(0.01, true);
+    REQUIRE(first_body.wait_entered());
+    auto first_abort = std::async(std::launch::async, [&] { c.abort_exposure(); });  // it joins the held body
+    REQUIRE(wait_until([&] { return c.get_camera_state() == CameraState::Idle; }));
+    const auto waits = clock.wait_count();
+    auto second = std::async(std::launch::async, [&] { c.start_exposure(0.01, true); });
+    REQUIRE(clock.wait_for_wait_count(waits + 1, std::chrono::seconds(5)));  // it waits for the first body to return
+    c.abort_exposure();
+    first_body.release();
+    REQUIRE_NOTHROW(first_abort.get());
+    REQUIRE_NOTHROW(second.get());
+    CHECK(c.get_camera_state() == CameraState::Idle);
+    CHECK_FALSE(c.get_image_ready());
 }
 
 TEST_CASE("iOptron iGuider Camera Driver - a throw from the destructor's disconnect is logged and the camera closed",

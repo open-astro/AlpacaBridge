@@ -1,0 +1,1 @@
+{"coord":{"lon":0.0,"lat":0.0},"weather":[{"id":803,"main":"Clouds","description":"broken clouds"}],"base":"stations","main":{"temp":10.0,"feels_like":8.9,"pressure":1021,"humidity":50,"sea_level":1021,"grnd_level":962},"visibility":10000,"wind":{"speed":3.5,"deg":220,"gust":7.25},"rain":{"1h":0.8},"clouds":{"all":40},"dt":1700000000,"sys":{"country":"XX"},"cod":200}

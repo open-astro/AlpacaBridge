@@ -36,6 +36,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "connect_hold_gate.h"
 #include "fake_skywatcher_board.h"
@@ -127,6 +128,14 @@ public:
     /// recv() on the client's socket reads as 0 bytes.
     void send_empty_datagram_first() { empty_datagram_first_.store(true); }
 
+    /// One shot: `edit` turns the next reply into the datagrams that are sent
+    /// instead, none or several included. It runs on the fake's thread, after
+    /// the board has acted on the frame.
+    void edit_next_reply(std::function<std::vector<std::string>(const std::string& reply)> edit) {
+        std::lock_guard<std::mutex> lock(hook_mutex_);
+        edit_reply_ = std::move(edit);
+    }
+
     /// Transactions the fake has finished, answered or dropped by set_silent().
     int transactions_served() const { return served_.load(); }
 
@@ -161,9 +170,16 @@ private:
             const bool drop = silent_.load();
             served_.fetch_add(1);
             if (drop) continue;
+            std::function<std::vector<std::string>(const std::string&)> edit;
+            {
+                // After the drop: a silent board keeps the edit for its next reply.
+                std::lock_guard<std::mutex> lock(hook_mutex_);
+                edit = std::exchange(edit_reply_, nullptr);
+            }
             if (empty_datagram_first_.exchange(false))
                 ::sendto(fd_, reply.data(), 0, 0, reinterpret_cast<sockaddr*>(&peer), plen);
-            ::sendto(fd_, reply.data(), reply.size(), 0, reinterpret_cast<sockaddr*>(&peer), plen);
+            for (const auto& datagram : edit ? edit(reply) : std::vector<std::string>{reply})
+                ::sendto(fd_, datagram.data(), datagram.size(), 0, reinterpret_cast<sockaddr*>(&peer), plen);
         }
     }
 
@@ -178,6 +194,7 @@ private:
     std::atomic<int> served_{0};
     std::mutex hook_mutex_;
     std::function<void()> reply_hook_;
+    std::function<std::vector<std::string>(const std::string&)> edit_reply_;
 };
 
 }  // namespace alpacacore::test

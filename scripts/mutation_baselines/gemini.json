@@ -1,80 +1,5 @@
 [
   {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
-    "at": 47,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(focuser));",
-    "identity": [
-      1,
-      5,
-      0,
-      36,
-      "((void)(catalog), (void)(std::move(focuser)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
-    "at": 69,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(panel));",
-    "identity": [
-      1,
-      5,
-      0,
-      34,
-      "((void)(catalog), (void)(std::move(panel)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - register_builtin_factories makes the Gemini devices available only when built' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
-    "at": 90,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add_usb_serial_identity(",
-    "identity": [
-      1,
-      5,
-      1,
-      101,
-      "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::Focuser}), (void)(vendor::gemini::gemini_focuser_usb_tokens()))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
-    "at": 92,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add_usb_serial_identity(",
-    "identity": [
-      2,
-      5,
-      1,
-      111,
-      "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::CoverCalibrator}), (void)(vendor::gemini::gemini_flatpanel_usb_tokens()))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
-    "at": 94,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add_usb_serial_identity(",
-    "identity": [
-      3,
-      5,
-      1,
-      96,
-      "((void)(catalog), (void)(DeviceKey{\"gemini\", DeviceType::Switch}), (void)(vendor::gemini::gemini_pdh_usb_tokens()))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - Gemini publishes the USB scan tokens for each device' on arm64. Restoring it passes."
-  },
-  {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
     "at": 412,
     "mutator": "cxx_assign_const",
@@ -571,126 +496,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 167,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({resolved, name});",
-    "identity": [
-      1,
-      13,
-      0,
-      51,
-      "((void)(candidates), (void)(resolved), (void)(name))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing `candidates.push_back({resolved, name})` (line 167) leaves by-id candidates unprobed while still in `probed`, so the raw pass skips them too. test_gemini_focuser.cpp:740 'Gemini focuser scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused' fails at line 785 REQUIRE(ports.size() == 3) (ports A and the sibling vanish), and 'Gemini focuser auto-detect - resolves the focuser at its index' (test_gemini_focuser.cpp:803, by-id link only) fails at its resolve_gemini_focuser_by_index(0) with NotConnected. docs/development.md:241 documents remove_void_call survivors killed by existing cases when applied by hand."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 186,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (canon_ec) continue;",
-    "identity": [
-      2,
-      13,
-      0,
-      21,
-      "((void)(canon_ec), false)"
-    ],
-    "classification": "equivalent",
-    "reason": "Line 186 `if (canon_ec) continue;` forced false: reachable only when path_exists() is true yet canonical() fails (symlink loop, race). resolved is then '' and the next check, read_raw_tty_usb_descriptor('', tty_class) (serial_by_id_scan.h:164-168), looks up tty_class/''/device which does not exist, returns nullopt and the loop continues. Same outcome."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 190,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({resolved, \"\"});",
-    "identity": [
-      1,
-      9,
-      0,
-      45,
-      "((void)(candidates), (void)(resolved), (void)(\"\"))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the raw-node `candidates.push_back({resolved, \"\"})` (line 190) drops the raw focuser. test_gemini_focuser.cpp:740 'Gemini focuser scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused' expects ports[2] == found_raw (a raw node, FTDI-named by-id link not a candidate) and REQUIRE(ports.size() == 3) at line 785, and found_raw.count(\":03#\") == 1 at 798. Fails with the mutant. Mull reporting artifact for remove_void_call (docs/development.md:241)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 205,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "workers.reserve(candidates.size());",
-    "identity": [
-      1,
-      21,
-      0,
-      38,
-      "((void)(candidates), 0)"
-    ],
-    "classification": "equivalent",
-    "reason": "Line 205 workers.reserve(0): capacity only; vector grows by itself and the join loop at 223 sees the same threads."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 205,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "workers.reserve(candidates.size());",
-    "identity": [
-      1,
-      21,
-      0,
-      38,
-      "((void)(candidates), 42)"
-    ],
-    "classification": "equivalent",
-    "reason": "Line 205 workers.reserve(42): capacity only; emplace_back reallocation would move std::thread objects safely anyway. Not observable."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 210,
-    "mutator": "cxx_assign_const",
-    "line": "skipped[i] = 1;",
-    "identity": [
-      1,
-      24,
-      0,
-      25,
-      "= 0;"
-    ],
-    "classification": "equivalent",
-    "reason": "Line 210 `skipped[i] = 1` to 0 for a HeldByOther port: the candidate then reaches the results loop (225-235) with skipped false, sibling false and firmware[i] still 0 (no worker was started because of `continue` at 212), so `if (firmware[i] <= 0) continue;` drops it. Same results; only the loop work differs."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 229,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({c.path, c.name, 0});  // firmware unknown without I/O",
-    "identity": [
-      1,
-      13,
-      0,
-      51,
-      "((void)(results), (void)(c.path), (void)(c.name), (void)(0))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing `results.push_back({c.path, c.name, 0})` for a sibling-held port (line 229) loses the counted port. test_gemini_focuser.cpp:740 'Gemini focuser scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused' requires ports[1].port_path == sibling.slave_path() with firmware 0 (lines 786-790) and size 3 (785). Fails with the mutant. Mull reporting artifact for remove_void_call (docs/development.md:241)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 234,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({c.path, c.name, firmware[i]});",
-    "identity": [
-      1,
-      9,
-      0,
-      57,
-      "((void)(results), (void)(c.path), (void)(c.name), (void)(firmware[i]))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing `results.push_back({c.path, c.name, firmware[i]})` (line 234) returns no ports at all. test_gemini_focuser.cpp:740 'Gemini focuser scan - by-id and raw nodes in order, a held port counted or skipped, the rest refused' REQUIRE(ports.size() == 3) at line 785, and 'Gemini focuser auto-detect - resolves the focuser at its index' (test_gemini_focuser.cpp:803) expects 'Focuser index 1 out of range (detected 1)'. Both fail with the mutant. Mull reporting artifact (docs/development.md:241)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
     "at": 245,
     "mutator": "cxx_remove_void_call",
     "line": "disconnect();",
@@ -763,36 +568,6 @@
     ],
     "classification": "equivalent",
     "reason": "Line 293 whole tcflush replaced by 42: equals removing it; redundant with discard_stale_input_locked() at 680 inside the following send_command_locked(\":03#\") (297). The sibling zr mutant at 293:17 was reported Killed although it is the same edit, so the kill is noise."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 324,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(\":16#\");",
-    "identity": [
-      1,
-      13,
-      0,
-      46,
-      "(void)(\":16#\")"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (CHECK(fake.count(\":16#\") == 2) at AlpacaCore/tests/test_gemini_focuser.cpp:559, one from connect; the mutant leaves 1)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 337,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(\":1502#\");",
-    "identity": [
-      1,
-      13,
-      0,
-      48,
-      "(void)(\":1502#\")"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini Focuser Driver - concurrent set_connected(true) is one transition (#333)' (CHECK(fake.connects() == 1) at AlpacaCore/tests/test_gemini_focuser.cpp:198; connects() counts ':1502#' (fake_gemini_focuser.h), which the mutant never sends so it reads 0. Also test_gemini_focuser_snapshot.cpp:769)."
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
@@ -961,186 +736,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 505,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(cmd);",
-    "identity": [
-      1,
-      9,
-      0,
-      39,
-      "(void)(cmd)"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini Focuser Driver - connected, StepSize is PropertyNotImplemented and a Move below 0 goes to 0' (test_gemini_focuser.cpp:729-730 wait_until(count(\":05\")==1); the mutant sends no ':05' command)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 513,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(cmd);",
-    "identity": [
-      2,
-      9,
-      0,
-      39,
-      "(void)(cmd)"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":07040000#\") == 1); the mutant sends nothing)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 521,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(cmd);",
-    "identity": [
-      3,
-      9,
-      0,
-      39,
-      "(void)(cmd)"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":121#\") == 1); the mutant sends nothing)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 529,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(cmd);",
-    "identity": [
-      4,
-      9,
-      0,
-      39,
-      "(void)(cmd)"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":141#\") == 1); the mutant sends nothing)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 535,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(\":16#\");",
-    "identity": [
-      2,
-      9,
-      0,
-      42,
-      "(void)(\":16#\")"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (CHECK(fake.count(\":16#\") == 2) at AlpacaCore/tests/test_gemini_focuser.cpp:559; the mutant sends only the connect's one)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 543,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(cmd);",
-    "identity": [
-      5,
-      9,
-      0,
-      39,
-      "(void)(cmd)"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":225#\") == 1); the mutant sends nothing)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 551,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(cmd);",
-    "identity": [
-      6,
-      9,
-      0,
-      39,
-      "(void)(cmd)"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini Focuser Snapshot' case at test_gemini_focuser_snapshot.cpp:170-177 (CHECK(wire_saw(rig.fake(), \":231#\")) after driver.set_temp_comp(true); the mutant sends no ':23' command)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 557,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(\":27#\");",
-    "identity": [
-      1,
-      9,
-      0,
-      42,
-      "(void)(\":27#\")"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini Focuser Snapshot' halt case at test_gemini_focuser_snapshot.cpp:258-262 (CHECK(wire_saw(rig.fake(), \":27#\")); also CHECK(count(\":27#\") == 1) at :795)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 563,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(\":28#\");",
-    "identity": [
-      1,
-      9,
-      0,
-      42,
-      "(void)(\":28#\")"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":28#\") == 1))."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 571,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(cmd);",
-    "identity": [
-      7,
-      9,
-      0,
-      39,
-      "(void)(cmd)"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":304#\") == 1); the mutant sends nothing)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 579,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(cmd);",
-    "identity": [
-      8,
-      9,
-      0,
-      39,
-      "(void)(cmd)"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":311234#\") == 1); the mutant sends nothing)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
-    "at": 587,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(cmd);",
-    "identity": [
-      9,
-      9,
-      0,
-      39,
-      "(void)(cmd)"
-    ],
-    "classification": "misreport",
-    "reason": "Existing case would fail with the mutant: 'Gemini protocol wrapper - every query and setting goes out as its own command' (the loop at AlpacaCore/tests/test_gemini_focuser.cpp:555-558 does CHECK(fake.count(\":1501#\") == 1); the mutant sends nothing)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
     "at": 598,
     "mutator": "cxx_init_const",
     "line": "speed_t baud = B9600;",
@@ -1201,36 +796,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
-    "at": 43,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(schema));",
-    "identity": [
-      1,
-      5,
-      0,
-      35,
-      "((void)(catalog), (void)(std::move(schema)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
-    "at": 49,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_schema(catalog, DeviceType::Focuser, \"Gemini Focuser\", gemini_focuser_fields());",
-    "identity": [
-      1,
-      5,
-      0,
-      88,
-      "((void)(catalog), (void)(DeviceType::Focuser), (void)(\"Gemini Focuser\"), (void)(gemini_focuser_fields()))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
     "at": 50,
     "mutator": "cxx_remove_void_call",
     "line": "add_schema(catalog, DeviceType::CoverCalibrator, \"Gemini Flat Panel\", gemini_flatpanel_fields());",
@@ -1240,21 +805,6 @@
       0,
       101,
       "((void)(catalog), (void)(DeviceType::CoverCalibrator), (void)(\"Gemini Flat Panel\"), (void)(gemini_flatpanel_fields()))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_schema.cpp",
-    "at": 51,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_schema(catalog, DeviceType::Switch, \"Gemini Power & Data Hub\", gemini_switch_fields(), normalize_gemini_switch);",
-    "identity": [
-      1,
-      5,
-      0,
-      120,
-      "((void)(catalog), (void)(DeviceType::Switch), (void)(\"Gemini Power & Data Hub\"), (void)(gemini_switch_fields()), (void)(normalize_gemini_switch))"
     ],
     "classification": "misreport",
     "reason": "Removing this call by hand fails 'Builtin catalog - every registry entry of a catalog vendor has a descriptor' on arm64. Restoring it passes."
@@ -1395,156 +945,6 @@
     "reason": "The extra iteration reads the std::string terminator and appends it to the final field. An accepted frame already has at least 17 fields, so only the final numeric field can be affected. strtod stops at the same NUL, and fields beyond the first 17 are ignored."
   },
   {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "at": 395,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({resolved, name});",
-    "identity": [
-      1,
-      13,
-      0,
-      51,
-      "((void)(candidates), (void)(resolved), (void)(name))"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay removed the by-id candidate. The scan test failed its expected port list."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "at": 411,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({resolved, \"\"});",
-    "identity": [
-      1,
-      9,
-      0,
-      45,
-      "((void)(candidates), (void)(resolved), (void)(\"\"))"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay removed the raw-node candidate. The scan test failed its expected port list."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "at": 445,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({candidates[i].path, candidates[i].name});",
-    "identity": [
-      1,
-      9,
-      0,
-      68,
-      "((void)(results), (void)(candidates[i].path), (void)(candidates[i].name))"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay removed publication of a found port. The scan test failed its expected port list."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "at": 515,
-    "mutator": "cxx_remove_void_call",
-    "line": "unlisted_model_.store(strip_frame(reply) != kPdhHandshakeReply);",
-    "identity": [
-      1,
-      25,
-      0,
-      88,
-      "((void)(unlisted_model_), (void)(strip_frame(reply) != kPdhHandshakeReply))"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay removed the unlisted model update. The generic identity test failed its device name assertion."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "at": 639,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command((on ? \">O\" : \">C\") + std::to_string(channel) + \"#\");",
-    "identity": [
-      1,
-      9,
-      0,
-      73,
-      "(void)((on ? \">O\" : \">C\") + std::to_string(channel) + \"#\")"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay removed the output command. The write test failed its captured wire-command assertion."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "at": 648,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command((channel == kPdhDewChannelFirst ? \">X\" : \">Y\") + std::to_string(percent) + \"#\");",
-    "identity": [
-      1,
-      9,
-      0,
-      101,
-      "(void)((channel == kPdhDewChannelFirst ? \">X\" : \">Y\") + std::to_string(percent) + \"#\")"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay removed the dew PWM command. The write test failed its captured wire-command assertion."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "at": 654,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command(\">Z\" + std::to_string(channel - 5) + (on ? \"1\" : \"0\") + \"#\");",
-    "identity": [
-      1,
-      9,
-      0,
-      82,
-      "(void)(\">Z\" + std::to_string(channel - 5) + (on ? \"1\" : \"0\") + \"#\")"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay removed the dew enable command. The write test failed its captured wire-command assertion."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "at": 660,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command(\">M\" + std::to_string(channel - 5) + std::to_string(static_cast<int>(mode)) + \"#\");",
-    "identity": [
-      1,
-      9,
-      0,
-      104,
-      "(void)(\">M\" + std::to_string(channel - 5) + std::to_string(static_cast<int>(mode)) + \"#\")"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay removed the dew mode command. The write test failed its captured wire-command assertion."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "at": 663,
-    "mutator": "cxx_remove_void_call",
-    "line": "void request_status() { send_command(\">G#\"); }",
-    "identity": [
-      1,
-      29,
-      0,
-      48,
-      "(void)(\">G#\")"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay removed the post-write status query. The test failed to observe the scripted failure after the write."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "at": 711,
-    "mutator": "cxx_remove_void_call",
-    "line": "latch_loss_locked(lost_text(err));",
-    "identity": [
-      1,
-      13,
-      0,
-      46,
-      "(void)(lost_text(err))"
-    ],
-    "classification": "misreport",
-    "reason": "The exact ARM64 replay removed the loss latch. The test failed because the wrapper still reported a live link."
-  },
-  {
     "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
     "at": 70,
     "mutator": "cxx_sub_to_add",
@@ -1605,21 +1005,6 @@
     "reason": "Every writable switch has minimum zero. For every validated finite write value, replacing subtraction of zero with addition of zero leaves the rounded command unchanged."
   },
   {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_catalog.cpp",
-    "at": 86,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add(std::move(hub));",
-    "identity": [
-      1,
-      5,
-      0,
-      32,
-      "((void)(catalog), (void)(std::move(hub)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the hub registration makes 'Builtin catalog - Gemini PDH connects to the configured hub index' fail on native arm64 before the fake hub can be connected."
-  },
-  {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
     "at": 89,
     "mutator": "cxx_remove_void_call",
@@ -1678,36 +1063,6 @@
     ],
     "classification": "equivalent",
     "reason": "The explicit factory supplies a port with auto_detect_index left at minus one. The indexed factory supplies an index with an empty port, so the empty-port predicate does not distinguish any constructible configuration."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 475,
-    "mutator": "cxx_remove_void_call",
-    "line": "cover_op_.set_spawn_for_testing(",
-    "identity": [
-      1,
-      13,
-      1,
-      97,
-      "((void)(cover_op_), (void)([spawn](std::function<void()> body) { return spawn(\"cover\", std::move(body)); }))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the cover spawn hook fails 'Gemini Flat Panel Slots - a cover start the OS refuses rolls back and the next start runs' on native arm64."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 477,
-    "mutator": "cxx_remove_void_call",
-    "line": "calibrator_op_.set_spawn_for_testing(",
-    "identity": [
-      1,
-      13,
-      1,
-      102,
-      "((void)(calibrator_op_), (void)([spawn](std::function<void()> body) { return spawn(\"calibrator\", std::move(body)); }))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the calibrator spawn hook fails 'Gemini Flat Panel Slots - a calibrator start the OS refuses takes its command back' on native arm64."
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
@@ -1948,36 +1303,6 @@
     ],
     "classification": "equivalent",
     "reason": "The first probe attempt flushes both queues after its boot wait. The probe neither reads nor writes between opening the port and that flush."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
-    "at": 373,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "workers.reserve(candidates.size());",
-    "identity": [
-      1,
-      21,
-      0,
-      38,
-      "((void)(candidates), 42)"
-    ],
-    "classification": "equivalent",
-    "reason": "Reserving 42 thread slots instead of the candidate count changes only the vector allocation strategy. The loop still starts and joins one worker for each candidate it probes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
-    "at": 373,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "workers.reserve(candidates.size());",
-    "identity": [
-      1,
-      21,
-      0,
-      38,
-      "((void)(candidates), 0)"
-    ],
-    "classification": "equivalent",
-    "reason": "Reserving zero thread slots instead of the candidate count changes only the vector allocation strategy. The loop still starts and joins one worker for each candidate it probes."
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
@@ -2236,36 +1561,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 805,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_cover_task([this] { protocol_.open_cover(); });",
-    "identity": [
-      1,
-      9,
-      0,
-      61,
-      "(void)([this] { protocol_.open_cover(); })"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the open-cover body start fails the existing cover spawn-refusal test with the exact source mutation on native arm64."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
-    "at": 810,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_cover_task([this] { protocol_.close_cover(); });",
-    "identity": [
-      1,
-      9,
-      0,
-      62,
-      "(void)([this] { protocol_.close_cover(); })"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the close-cover body start fails the existing HaltCover-during-motion test with the exact source mutation on native arm64."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_driver.cpp",
     "at": 921,
     "mutator": "cxx_remove_void_call",
     "line": "calibrator_idle_cv_.notify_all();",
@@ -2338,66 +1633,6 @@
     ],
     "classification": "equivalent",
     "reason": "The remaining digit checks on the motor, light and cover positions reject short replies. When a tagged digit position equals the string size the const string subscript supplies the terminating zero, which is not a digit."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
-    "at": 319,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({resolved, name});",
-    "identity": [
-      1,
-      13,
-      0,
-      51,
-      "((void)(candidates), (void)(resolved), (void)(name))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the by-id candidate insertion fails the existing by-id and raw scan test with the exact source mutation on native arm64."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
-    "at": 355,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (canon_ec) continue;",
-    "identity": [
-      2,
-      17,
-      0,
-      25,
-      "((void)(canon_ec), false)"
-    ],
-    "classification": "equivalent",
-    "reason": "Canonicalization failure yields an empty path. With the Linux tty class layout, its descriptor lookup cannot pass and the scan still skips the node."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
-    "at": 359,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({port, \"\"});",
-    "identity": [
-      1,
-      13,
-      0,
-      45,
-      "((void)(candidates), (void)(port), (void)(\"\"))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the raw candidate insertion fails the existing by-id and raw scan test with the exact source mutation on native arm64."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
-    "at": 396,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({candidates[i].path, candidates[i].name});",
-    "identity": [
-      1,
-      9,
-      0,
-      68,
-      "((void)(results), (void)(candidates[i].path), (void)(candidates[i].name))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing a found candidate from the returned list fails the existing by-id and raw scan test with the exact source mutation on native arm64."
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_switch_driver.cpp",
@@ -2488,51 +1723,6 @@
     "at": 275,
     "classification": "equivalent",
     "reason": "The remaining start and command marker checks already reject empty and short frames. Reading a const string at its size returns the terminating zero."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (ec) continue;",
-    "identity": [
-      1,
-      13,
-      0,
-      15,
-      "((void)(ec), false)"
-    ],
-    "at": 407,
-    "classification": "equivalent",
-    "reason": "Canonicalization failure returns an empty path. It has no USB descriptor in the Linux tty class tree, so the remaining raw-device filter still skips it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "workers.reserve(candidates.size());",
-    "identity": [
-      1,
-      21,
-      0,
-      38,
-      "((void)(candidates), 42)"
-    ],
-    "at": 423,
-    "classification": "equivalent",
-    "reason": "Reserving 42 thread entries changes vector capacity only. The loop starts and joins a worker for each free candidate regardless of the reserved count."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "workers.reserve(candidates.size());",
-    "identity": [
-      1,
-      21,
-      0,
-      38,
-      "((void)(candidates), 0)"
-    ],
-    "at": 423,
-    "classification": "equivalent",
-    "reason": "Omitting thread capacity preallocation changes vector growth only. The loop starts and joins a worker for each free candidate."
   },
   {
     "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
@@ -2683,5 +1873,61 @@
     "at": 1019,
     "classification": "equivalent",
     "reason": "Teardown closes the fd and the published link status is cleared separately. A new open moves in a fresh SerialLink before any code can consult its local loss flag."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 270,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "results.reserve(ports.size());",
+    "classification": "equivalent",
+    "reason": "reserve(42) changes only the capacity the result vector starts with; push_back grows it, so the returned ports are the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 270,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "results.reserve(ports.size());",
+    "classification": "equivalent",
+    "reason": "reserve(0) changes only the capacity the result vector starts with; push_back grows it, so the returned ports are the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_flatpanel_protocol_wrapper.cpp",
+    "at": 399,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "} else if (link_.lost()) {",
+    "classification": "equivalent",
+    "reason": "Always calls release_lost_port() when note_unplugged() did not latch. That function re-checks link_.lost() under its try_lock, so on a live link it takes and drops the lock and changes nothing."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 367,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "results.reserve(ports.size());",
+    "classification": "equivalent",
+    "reason": "reserve(42) changes only the capacity the result vector starts with; push_back grows it, so the returned ports are the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_pdh_protocol_wrapper.cpp",
+    "at": 367,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "results.reserve(ports.size());",
+    "classification": "equivalent",
+    "reason": "reserve(0) changes only the capacity the result vector starts with; push_back grows it, so the returned ports are the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 134,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "results.reserve(ports.size());",
+    "classification": "equivalent",
+    "reason": "reserve(42) changes only the capacity the result vector starts with; push_back grows it, so the returned ports are the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/gemini/gemini_protocol_wrapper.cpp",
+    "at": 134,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "results.reserve(ports.size());",
+    "classification": "equivalent",
+    "reason": "reserve(0) changes only the capacity the result vector starts with; push_back grows it, so the returned ports are the same."
   }
 ]

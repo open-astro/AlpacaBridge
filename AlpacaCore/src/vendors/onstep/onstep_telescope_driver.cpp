@@ -32,6 +32,7 @@
 #include <alpacacore/util/move_axis_cap.h>
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
+#include <alpacacore/util/rate_offset_model.h>
 #include <alpacacore/util/raw_command_policy.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
@@ -45,6 +46,7 @@
 #include <atomic>
 #include <cassert>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -117,7 +119,7 @@ constexpr auto kStopSettleTimeout = std::chrono::seconds(6);
 constexpr auto kStopSettlePoll = std::chrono::milliseconds(100);
 constexpr auto kInMotionRetryWindow = std::chrono::seconds(3);
 constexpr auto kInMotionRetryPoll = std::chrono::milliseconds(200);
-// OnStepX :GE# codes (docs/reference/COMMAND_REFERENCE.md, "Command Error Codes").
+// OnStepX :GE# codes (docs/reference/commands.md, "Command Error Codes").
 constexpr int kCeNone = 0;
 // The longest PulseGuide the :Mg[nsew]#### command can carry (#1478).
 constexpr int kMaxPulseGuideMs = 9999;
@@ -256,12 +258,67 @@ bool firmware_answers_product_description(const std::string& version) {
     return patch >= 'b' && patch <= 'z';
 }
 
+// Whether the firmware takes a client-set RA/Dec rate offset (:SXTR/:SXTD) and applies it at once (#3815). OnStepX
+// before the fix eased a small change in over about 20 s (hjd1964/OnStepX#159), so a write could not be verified and
+// the driver left the offsets read-only (#3734). OnStepX 79d8e42de makes :SXTR/:SXTD call update(), and a changed
+// offset skips the easing. That commit sat for 10 minutes in builds still numbered 10.30c (the patch-level bump to
+// 10.30d came 10 minutes later), so those builds stay read-only, which is safe. The rule: 10.30 with a patch letter
+// from 'd' on, 10.31 and later, and a major above 10. Not 10.30 with no letter, 10.30c and older, OnStep 4.x, or a
+// version that does not parse. No OnStepX command reports the fix, so the version is the only signal.
+bool rate_offsets_settable_version(const std::string& version) {
+    // Require the whole M.mm reply, optionally followed by one lowercase patch letter.
+    const char* begin = version.data();
+    const char* end = begin + version.size();
+    unsigned major = 0;
+    unsigned minor = 0;
+    const auto [dot, major_error] = std::from_chars(begin, end, major);
+    if (major_error != std::errc{} || dot - begin > 4 || dot == end || *dot != '.') return false;
+    const auto [suffix, minor_error] = std::from_chars(dot + 1, end, minor);
+    if (minor_error != std::errc{} || suffix - (dot + 1) > 4) return false;
+    if (suffix != end && (suffix + 1 != end || *suffix < 'a' || *suffix > 'z')) return false;
+    return major > 10 || (major == 10 && (minor > 30 || (minor == 30 && suffix != end && *suffix >= 'd')));
+}
+
 // GuideRate until the mount has answered :GX90# (and for firmware that never does): half the sidereal rate, OnStep's
 // default pulse-guide rate. CanSetGuideRates is false, so the driver never writes a rate; once :GX90# answers, the
 // mount's own pulse-guide rate (a multiple of sidereal) replaces this on both axes.
 constexpr double kInformationalGuideRateDegPerSec = (15.0411 / 3600.0) * 0.5;
 // The sidereal rate in arcseconds per SI second, the unit of :GX90#'s multiple.
 constexpr double kSiderealArcsecPerSecond = 15.0410686;
+
+// #2241: while a rate offset runs, RightAscension and Declination (and so DeviceState) serve the commanded model, the
+// anchor plus the offsets times the sidereal seconds since it, instead of the frame, which is up to a poll period old
+// and moves in the mount's whole steps. Each poll compares its :GRa#/:GDe# with the model at the time of that read and
+// re-anchors on the measurement when either axis is more than kOffsetModelGuardArcsec off (four 0.5 arcsec steps of
+// the TeSeek HM-17; a mount with larger steps needs at least four of its own), so a stalled axis shows within one poll
+// at 40 arcsec/s and within about 40 s at 0.05 arcsec/s, and after kOffsetModelHold without a re-anchor anyway. RA is
+// compared in RA-axis arcseconds (hours x kRaAxisArcsecPerHour), the unit the offset and the mount's steps are in.
+constexpr double kOffsetModelGuardArcsec = 2.0;
+constexpr auto kOffsetModelHold = std::chrono::minutes(30);
+constexpr double kRaAxisArcsecPerHour = 15.0 * 3600.0;
+
+// The model's anchor: a position and the task-clock time it holds for (the shared model, util/rate_offset_model.h).
+using OffsetAnchor = util::RateOffsetAnchor;
+
+// The anchor plus the offsets (arcseconds per sidereal second, :SXTR/:SXTD; RA in RA-axis arcseconds) times the
+// sidereal seconds from the anchor to `at`: the task clock runs in SI seconds, kSiSecondsPerSiderealSecond each, so the
+// offsets go to the shared model in hours and degrees per SI second. RA wraps into [0, 24) hours and Dec is clamped to
+// +/-90 degrees (util::rate_offset_position()).
+Position offset_model_position(const OffsetAnchor& anchor, double ra_offset_arcsec, double dec_offset_arcsec,
+                               util::TaskClock::clock::time_point at) {
+    const util::RateOffsetRates rates{ra_offset_arcsec / kRaAxisArcsecPerHour / kSiSecondsPerSiderealSecond,
+                                      dec_offset_arcsec / 3600.0 / kSiSecondsPerSiderealSecond};
+    const OffsetAnchor position = util::rate_offset_position(anchor, rates, at);
+    return Position{position.ra_hours, position.dec_degrees};
+}
+
+// The guard: a measured position more than kOffsetModelGuardArcsec from the model on either axis (RA the short way
+// round, in RA-axis arcseconds).
+bool offset_model_disagrees(const Position& model, double ra_hours, double dec_degrees) {
+    const double ra_arcsec = std::fabs(util::shortest_ra_delta_hours(ra_hours, model.ra_hours)) * kRaAxisArcsecPerHour;
+    const double dec_arcsec = std::fabs(dec_degrees - model.dec_degrees) * 3600.0;
+    return ra_arcsec > kOffsetModelGuardArcsec || dec_arcsec > kOffsetModelGuardArcsec;
+}
 
 // :GT# in Hz (Mount.command.cpp af1d26bf: 60.164 sidereal, 57.900 lunar, 60.000 solar, 60.136 King) as DriveRates
 // 0-3, within 0.01 Hz; nullopt for a rate that is none of them (and for 0, not tracking).
@@ -311,6 +368,9 @@ struct PolledFrame {
     double ra_hours = 0.0;
     double dec_degrees = 0.0;
     bool equatorial_known = false;
+    // The task-clock time the :GRa#/:GDe# pair stands for (the middle of its exchange), the time the rate-offset
+    // model is checked at (#2241).
+    util::TaskClock::clock::time_point position_at{};
     double alt_degrees = 0.0;
     double az_degrees = 0.0;
     bool altaz_known = false;
@@ -1029,6 +1089,7 @@ public:
             pier_settings_.reset();
             reset_rate_state_locked();
             onstepx_ = is_onstepx_version(firmware_version);
+            rate_offsets_settable_ = rate_offsets_settable_version(firmware_version);
             firmware_identified_ = !firmware_version.empty();
             if (onstepx_) {
                 try {
@@ -1051,6 +1112,8 @@ public:
             // onstepx_ and firmware_identified_ set, so FindHome sends no bare-digit read of its own. A reply that
             // is neither digit or a failed read leaves them unknown (FindHome reads them again); a lost link is
             // not decided here either, as for the reads above: the link check after the seed fails the connect.
+            // The helper logs any other failure at INFO and returns, so this catch sees only a lost link, logged
+            // once at WARN.
             try {
                 read_home_geometry_locked();
             } catch (const std::exception& ex) {
@@ -1352,11 +1415,15 @@ public:
         return guiding;
     }
 
-    // The rate offsets are read-only: OnStepX eases a small change of :SXTR/:SXTD in firmware, so a client write
-    // cannot be verified, and the driver offers none (#3614). RightAscensionRate / DeclinationRate report what the
-    // mount runs.
-    bool get_can_set_declination_rate() const override { return false; }
-    bool get_can_set_right_ascension_rate() const override { return false; }
+    // The rate offsets (:SXTR/:SXTD) are settable on OnStepX 10.30d and later only, which apply a write at once
+    // (rate_offsets_settable_version(), #3815); OnStep 4.x, older OnStepX and unknown firmware keep both false, and so
+    // does a driver that is not connected (the firmware is not known). Answers from the driver's state, no I/O.
+    bool get_can_set_declination_rate() const override { return can_set_rate_offsets(); }
+    bool get_can_set_right_ascension_rate() const override { return can_set_rate_offsets(); }
+    bool can_set_rate_offsets() const {
+        StateLock lock(lock_gate_, StateLock::Mode::State);
+        return rate_offsets_settable_ && get_connected();
+    }
     bool get_can_set_guide_rates() const override { return false; }
     bool get_can_set_park() const override { return true; }
     // True only on OnStepX, on a German mount, with the meridian flips on and a preferred-side letter read from
@@ -1375,15 +1442,15 @@ public:
     bool get_can_sync() const override { return true; }
     bool get_can_unpark() const override { return true; }
 
-    // RightAscension and Declination: the polled frame (decision 0010); DeviceState calls these getters, so it
-    // serves the same value.
+    // RightAscension and Declination: the frame, or while a rate offset runs the model (#2241,
+    // served_sky_position_locked()); DeviceState calls these getters, so it serves the same value.
     double get_declination() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
-        return served_position_locked().dec_degrees;
+        return served_sky_position_locked().dec_degrees;
     }
 
-    // The rate offsets are driver state, read from the mount at connect, after a TrackingRate write and when the polled
+    // The rate offsets are driver state, read from the mount at connect, after each write and when the polled
     // frame shows a change (read_rate_offsets_locked()); a getter asks the mount nothing (decision 0016). ITelescopeV4:
     // a read is 0 unless TrackingRate is driveSidereal. A stale frame is served as it is (decision 0010 rule 6); a
     // latched fault throws (decision 0009 rule 1, as Sky-Watcher's rate getters).
@@ -1396,11 +1463,8 @@ public:
         return rate_offset_dec_arcsec_ / kSiSecondsPerSiderealSecond;
     }
 
-    // CanSetDeclinationRate is false: connected, then PropertyNotImplemented; nothing is sent to the mount.
     void set_declination_rate(double rate) override {
-        (void)rate;
-        check_connected_lock_free();
-        throw AlpacaException("DeclinationRate is read-only on OnStep", AlpacaError::PropertyNotImplemented);
+        set_rate_offset("DeclinationRate", rate, kSiSecondsPerSiderealSecond, /*ra=*/false);
     }
 
     bool get_tracking() const override {
@@ -1440,6 +1504,7 @@ public:
         }
         // Write-through (decision 0010): the next Tracking read sees it before the next poll.
         write_status_locked([tracking](MountStatus& status) { status.is_tracking = tracking; });
+        drop_offset_model_locked();  // #2241: a frame measured from here anchors it again
         // The client has said what it wants; a pending GOTO restore must not
         // override it when the slew ends (#1230), nor the stop an untracked one owes.
         tracking_before_slew_ = false;
@@ -1487,7 +1552,7 @@ public:
     double get_right_ascension() const override {
         StateLock lock(lock_gate_, StateLock::Mode::State);
         check_connected();
-        return served_position_locked().ra_hours;
+        return served_sky_position_locked().ra_hours;
     }
 
     double get_right_ascension_rate() const override {
@@ -1499,11 +1564,66 @@ public:
         return rate_offset_ra_arcsec_ / kRaArcsecPerRaSecond;
     }
 
-    // CanSetRightAscensionRate is false: connected, then PropertyNotImplemented; nothing is sent to the mount.
     void set_right_ascension_rate(double rate) override {
-        (void)rate;
-        check_connected_lock_free();
-        throw AlpacaException("RightAscensionRate is read-only on OnStep", AlpacaError::PropertyNotImplemented);
+        set_rate_offset("RightAscensionRate", rate, kRaArcsecPerRaSecond, /*ra=*/true);
+    }
+
+    // ITelescopeV4 RightAscensionRate / DeclinationRate write (OnStepX 10.30d and later, rate_offsets_settable_):
+    // `rate` times `to_firmware` is the offset in arcseconds per sidereal second that :SXTR/:SXTD take. Order: the
+    // value (InvalidValue, before the connection check: the firmware clamps silently at +/-1800, so a larger request
+    // is refused instead), connected, the firmware (older OnStepX and OnStep 4.x do not apply a write at once),
+    // a latched fault, then TrackingRate not sidereal (InvalidOperation, ITelescopeV4), judged after a :GT# read. A
+    // refusal throws with the :GE# reason (#1379).
+    void set_rate_offset(const char* who, double rate, double to_firmware, bool ra) {
+        util::check_rate_offset_arguments(
+            kCommandLimits, ra ? util::RateOffsetAxis::RightAscension : util::RateOffsetAxis::Declination, rate);
+        const double offset = rate * to_firmware;
+        StateLock lock(lock_gate_);
+        check_connected();
+        if (!rate_offsets_settable_) {
+            throw AlpacaException(std::string(who) + " is read-only on this firmware; OnStepX 10.30d or later takes it",
+                                  AlpacaError::PropertyNotImplemented);
+        }
+        refuse_while_faulted_locked(who);
+        // The frame never shows King's letter, so a King set at the hand controller or the web page, or a King mount
+        // the bridge connected to while it was not tracking, reads as sidereal there: ask :GT# before the check, and
+        // let its answer (within 0.01 Hz, 0 keeps the known rate) replace the known rate. Only a lost link ends the
+        // write here; any other failure keeps what was known.
+        try {
+            read_tracking_rate_hz_locked();
+        } catch (const std::exception& ex) {
+            if (is_link_lost(ex)) {
+                throw;
+            }
+            ALPACA_LOG_INFO("OnStep", std::string("Tracking rate not read before a rate offset write: ") + ex.what());
+        }
+        if (tracking_rate_served_locked() != 0) {
+            throw AlpacaException(std::string(who) + " can only be set while TrackingRate is driveSidereal",
+                                  AlpacaError::InvalidOperation);
+        }
+        const Wire protocol = wire();
+        // #2241: the model runs on under the old offset up to the write, which the mount applies as it takes it; a
+        // refused write leaves the offsets, and the model with them, as they were.
+        reanchor_offset_model_locked();
+        // The reply, then :GE# for its code, with no sibling device's exchange between them (#2223).
+        const auto sequence = protocol.hold_sequence();
+        if (!(ra ? protocol.set_rate_offset_ra(offset) : protocol.set_rate_offset_dec(offset))) {
+            if (const auto code = refusal_code_locked(who)) {
+                throw mount_refused(who, *code);
+            }
+        }
+        // What the mount took, read back (it may differ by the firmware's float precision); the written value
+        // stands until the read answers.
+        (ra ? rate_offset_ra_arcsec_ : rate_offset_dec_arcsec_) = offset;
+        try {
+            read_rate_offsets_locked();
+        } catch (const std::exception& ex) {
+            if (is_link_lost(ex)) {
+                throw;
+            }
+            ALPACA_LOG_INFO("OnStep",
+                            std::string("Rate offset read-back failed; the written value is kept: ") + ex.what());
+        }
     }
 
     int get_side_of_pier() const override {
@@ -1805,8 +1925,9 @@ public:
     }
 
     // The rate OnStepX tracks at: driver state the poll keeps current from the :GU# letter ('(' lunar, 'O' solar,
-    // 'k' King, none sidereal; decision 0010 OnStep row, #2214); no I/O. The letters are written only while tracking
-    // compensation is off: with it on the driver's own writes and :GT# answer (tracking_rate_served_locked()).
+    // 'k' King, none sidereal unless King is known; decision 0010 OnStep row, #2214); no I/O. The letters are written
+    // only while tracking compensation is off, and OnStepX never writes 'k': with compensation on, or King known and no
+    // letter, the driver's own writes and :GT# answer (tracking_rate_served_locked()).
     // Always sidereal on OnStep 4.x. A stale frame keeps the last letter seen (decision 0010 rule 6); a latched fault
     // throws (decision 0009 rule 1).
     int get_tracking_rate() const override {
@@ -1836,6 +1957,7 @@ public:
             rate != tracking_rate_served_locked()) {
             const Wire protocol = wire();
             for (const bool ra : {true, false}) {
+                reanchor_offset_model_locked();  // #2241: the position holds where the old offsets took it
                 const auto sequence = protocol.hold_sequence();  // the reply and its :GE# together (#2223)
                 if (!(ra ? protocol.set_rate_offset_ra(0.0) : protocol.set_rate_offset_dec(0.0))) {
                     if (const auto code = refusal_code_locked("TrackingRate")) {
@@ -1971,15 +2093,8 @@ public:
         util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
         refuse_pulse_during_slew_locked();        // #2504: after the parked and fault checks, before anything is sent
         const int axis = direction >= 2 ? 0 : 1;  // East/West is axis 0, North/South axis 1
-        // #2503 (the #2467 rule): a pulse on the axis a non-zero MoveAxis drives would run into the jog, so it is
-        // refused and the jog runs on. The other axis is not checked. MoveAxis sets the flag under the operation lock
-        // this call holds, so no jog lands between the check and the send.
-        if (manual_axis_slewing_[axis]) {
-            throw AlpacaException("PulseGuide is not allowed on an axis MoveAxis is moving",
-                                  AlpacaError::InvalidOperation);
-        }
-        // #2522: the pulse claims its axis, after the jog check (motion_owner.h). The owner refuses it while the
-        // driver's own slew, Park or FindHome holds its claim, with the #2504 text; nothing has been sent.
+        // The owner refuses the pulse during a jog on this axis or a slew, Park or FindHome (#2503, #2522).
+        // The operation lock keeps a new jog out through the send.
         (void)motion_owner_.claim(util::MotionCommand::PulseGuide, axis);
         // Hardware pulse guide: the mount times the pulse internally
         // (:Mgn####/:Mgs####/:Mge####/:Mgw####), so unlike a software-timed
@@ -2002,6 +2117,7 @@ public:
             throw;
         }
         drop_poll_in_flight_locked();  // the position changes: a tick that sampled before the pulse is dropped
+        drop_offset_model_locked();    // #2241: the next frame measured after the pulse anchors it again
         if (other_ends_later) {
             return;
         }
@@ -2137,6 +2253,7 @@ public:
             frame.dec_degrees = dec;
             frame.equatorial_known = true;
         });
+        anchor_offset_model_at_sync_locked(ra, dec);  // #2241: a running offset goes on from the synced position
         publish_measurement_locked("After-sync");
     }
 
@@ -2191,8 +2308,9 @@ public:
         util::check_move_axis_state(kCommandLimits, /*stop=*/!moving, GateChecks{*this, "MoveAxis"});
         // #2522: a move claims its axis, which supersedes a slew, Park or FindHome (they own both); a stop cancels
         // its axis. Either ends a Park or FindHome still to be sent (#1430).
+        util::MotionOwner::JogStart jog;
         if (moving) {
-            (void)claim_motion_locked(util::MotionCommand::MoveAxis, axis);
+            claim_motion_locked(&jog, axis);
         } else {
             cancel_motion_locked(util::MotionOwner::axes_of(util::MotionCommand::MoveAxis, axis));
         }
@@ -2208,6 +2326,12 @@ public:
             const std::string stop_error = stop_axis_locked(axis);
             if (!stop_error.empty()) {
                 throw AlpacaException("MoveAxis stop failed: " + stop_error, AlpacaError::DriverException);
+            }
+            motion_owner_.set_jogging(axis, false);
+            // #2241: a stop that ends a move or a pulse drops the rate-offset model, so a tick that sampled the
+            // motion does not anchor it (the pulse's hold, which would have kept it out, is cleared below).
+            if (manual_axis_slewing_[axis] || pulse_guiding_active_[axis]) {
+                drop_offset_model_locked();
             }
             move_axis_cap_.cancel(axis);  // the stop went out: nothing is left for the cap to stop
             // :Qe#/:Qw# and :Qn#/:Qs# end every guide on that axis, a pulse
@@ -2226,6 +2350,7 @@ public:
             const int dir = rate > 0.0 ? positive_dir : negative_dir;
             run_move_axis_send_hook();
             protocol.move_axis_start(dir, std::abs(rate));
+            jog.confirm();
             // This axis's cap sends no stop from here on (decision 0006 rules 3 and 6; #2651): its stop runs under
             // the operation lock this call holds and checks its stop reason there. A move command that threw never
             // gets here, and leaves the cap that was running.
@@ -2241,6 +2366,9 @@ public:
             manual_axis_resend_due_[axis] = clock_.now() + kMoveAxisResendInterval;
             status_read_since_move_ = false;  // a :GU# from before the move must not end it (#1378)
             drop_poll_in_flight_locked();     // nor a poll tick that sampled before it
+            // A backup: the MoveAxis stop's drop and the manual_axis_slewing_ refusal cover the same ground, so no
+            // test fails without this one.
+            drop_offset_model_locked();  // #2241: a frame measured after the move anchors it again
         }
 
         manual_axis_slewing_[axis] = moving;
@@ -2258,6 +2386,7 @@ public:
         // found nothing to re-send may still read as running while it exits.
         // The new one supersedes it.
         lock.unlock();  // start() without mutex_: decision 0006 rule 4, async_operation.h rule 10
+        run_move_axis_resend_before_start_hook();
         try {
             start_move_axis_resend();
         } catch (const AlpacaException& ex) {
@@ -2358,6 +2487,7 @@ public:
         }
         std::string stop_error = stop_axis_locked(axis);
         if (stop_error.empty()) {
+            motion_owner_.cancel_jog(axis);
             manual_axis_slewing_[axis] = false;
             move_axis_cap_.cancel(axis);
         }
@@ -2436,6 +2566,8 @@ public:
         // run_abort_verify()).
         request_abort_verify_locked();
         drop_poll_in_flight_locked();  // a tick that sampled the motion before the stops is dropped
+        // #2241: and the rate-offset model with it.
+        drop_offset_model_locked();
         // ASCOM: after AbortSlew, tracking returns to its state before the
         // slew. Decide now instead of at a later slew end the driver may never
         // see (#1230). Only an aborted GOTO costs the extra :GU#. A latched
@@ -2568,6 +2700,11 @@ public:
         move_axis_cap_before_outcome_hook_ = std::move(hook);
     }
 
+    void set_move_axis_resend_before_start_hook_for_testing(std::function<void()> hook) {
+        std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
+        move_axis_resend_before_start_hook_ = std::move(hook);
+    }
+
     void set_move_axis_cap_before_start_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
         move_axis_cap_before_start_hook_ = std::move(hook);
@@ -2654,6 +2791,8 @@ public:
 
     // False once the pulse-end body has returned (or none was started).
     bool pulse_measurement_running_for_testing() const { return pulse_measurement_.running(); }
+    // False too once it was told to stop, even while it is still sampling.
+    bool pulse_measurement_live_for_testing() const { return pulse_measurement_.live(); }
 
     void set_pulse_guide_gap_hook_for_testing(std::function<void()> hook) {
         std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
@@ -2692,6 +2831,17 @@ private:
         {
             std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
             hook = move_axis_cap_before_outcome_hook_;
+        }
+        if (hook) {
+            hook();
+        }
+    }
+
+    void run_move_axis_resend_before_start_hook() const {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> hook_lock(disconnect_hook_mutex_);
+            hook = move_axis_resend_before_start_hook_;
         }
         if (hook) {
             hook();
@@ -2810,10 +2960,11 @@ private:
     }
 
     void clear_manual_motion_locked() const {
-        manual_axis_slewing_[0] = false;
-        manual_axis_slewing_[1] = false;
-        manual_axis_resend_[0] = false;
-        manual_axis_resend_[1] = false;
+        for (int axis = 0; axis < 2; ++axis) {
+            motion_owner_.set_jogging(axis, false);
+            manual_axis_slewing_[axis] = false;
+            manual_axis_resend_[axis] = false;
+        }
         move_axis_resend_.cancel();
         move_axis_cap_.cancel_all();
     }
@@ -3060,6 +3211,7 @@ private:
             return;
         }
         move_axis_leases().note_axis_stopped(axis);  // #2856: the book's MoveAxis ends with the driver's jog
+        motion_owner_.cancel_jog(axis);
         manual_axis_slewing_[axis] = false;
         ALPACA_LOG_INFO("OnStep", bound_error_);
         if (!manual_axis_slewing_[0] && !manual_axis_slewing_[1]) {
@@ -3146,7 +3298,7 @@ private:
     void start_park_or_home_locked(StateLock& lock, const char* who, bool home) {
         // #2522: both axes, superseding whatever ran on them (an earlier Park or FindHome too, #1430). Given up on
         // the way out unless the mount took it or the body below was handed it.
-        const util::MotionClaim claim = claim_motion_locked(util::MotionCommand::Slew);
+        const util::MotionClaim claim = claim_motion_locked();
         slew_claim_ = SlewClaim{claim, home ? MotionKind::Home : MotionKind::Park, false};
         UntakenSlewClaim give_up{this, claim};
         const bool stopped = stop_motion_before_park_or_home_locked(who);
@@ -3372,6 +3524,8 @@ private:
         if (!home || !home_moves_one_axis_.value_or(false)) {
             watch_motion_locked(home ? MotionKind::Home : MotionKind::Park, home ? "FindHome" : "Park");
         }
+        // #2241: the mount moves away from the rate-offset model.
+        drop_offset_model_locked();
         write_status_locked([home](MountStatus& status) {  // decision 0010 write-through
             status.is_at_home = false;
             status.is_slewing = true;
@@ -3471,14 +3625,16 @@ private:
     // finishing ends without sending anything, and its kept failure is dropped, as is the watch on a motion the
     // driver started (#1430, #2296). Each call ends the Park or FindHome: a slew, Park or FindHome owns both axes, so
     // any claim or stop reaches it. cancel() never blocks, so mutex_ may be held (rule 10).
-    util::MotionClaim claim_motion_locked(util::MotionCommand command, int axis = 0) {
-        const util::MotionClaim claim = motion_owner_.claim(command, axis);
+    util::MotionClaim claim_motion_locked(util::MotionOwner::JogStart* jog = nullptr, int axis = 0) {
+        // A refused slew leaves any jog running. Clear it with the manual flags once the mount takes over.
+        const util::MotionClaim claim = jog ? jog->claim(motion_owner_, axis) : motion_owner_.claim_slew_keep_jogs();
         end_park_or_home_locked();
         return claim;
     }
 
     void cancel_motion_locked(std::uint8_t axes) {
-        motion_owner_.cancel(axes);
+        // A failed stop and an Unpark leave the jog running. Clear it only once the stop goes out.
+        motion_owner_.cancel_keep_jogs(axes);
         end_park_or_home_locked();
     }
 
@@ -3531,10 +3687,13 @@ private:
     // Raises a failure kept for a motion (a refusal the park_home_ body met, or an end note_motion_end_locked()
     // found): any for Slewing, only a park's for AtPark and a home's for AtHome. A park or home past its bound fails
     // here first, so a getter sees the bound without waiting for a poll tick (no I/O: the task clock and mutex_ only).
+    // Slewing also names a failure kept beside it: a GOTO stopped at a limit whose tracking stop failed (#3806).
     void raise_motion_error_locked(std::optional<MotionKind> motion) const {
         expire_watched_motion_locked();
         if (motion_error_ && (!motion || *motion == motion_error_->motion)) {
-            throw AlpacaException(motion_error_->message, motion_error_->code);
+            const bool both = !motion && !bound_error_.empty();
+            throw AlpacaException(both ? motion_error_->message + "; " + bound_error_ : motion_error_->message,
+                                  motion_error_->code);
         }
     }
 
@@ -3897,6 +4056,7 @@ private:
         refraction_from_firmware_.reset();
         pier_settings_.reset();
         onstepx_ = false;
+        rate_offsets_settable_ = false;
         firmware_identified_ = false;
         reset_rate_state_locked();
         {
@@ -4097,11 +4257,12 @@ private:
 
     // TrackingRate as the getters serve it: tracking_rate_known_, driver state, no I/O; a latched fault throws.
     // OnStep 4.x is always sidereal. On OnStepX the :GU# letter updates it from every status the driver sees while
-    // tracking compensation is off (none: sidereal); with it on the frame carries 'r' or 't' and no letter, so the
-    // last rate the driver knew answers: its own writes, the letter while it last showed one, and the :GT# reads
-    // (connect, and the slow poll tick while compensation is on and the mount tracks). On OnStepX with no status
-    // seen since the connect it throws DriverException (decision 0010 rule 8), as does everything built on it (the
-    // rate offset getters). Caller holds mutex_.
+    // tracking compensation is off (none: sidereal, unless King is known); with it on the frame carries 'r' or 't' and
+    // no letter, and OnStepX never sends King's 'k', so then the last rate the driver knew answers: its own writes,
+    // the letter while it last showed one, and the :GT# reads (connect, a rate offset write, and the slow poll tick
+    // while the mount tracks and compensation is on or King is known and the frame shows no letter). On OnStepX with no
+    // status seen since the connect it throws DriverException (decision 0010 rule 8), as does everything built on it
+    // (the rate offset getters). Caller holds mutex_.
     int tracking_rate_served_locked() const {
         throw_if_faulted_locked();
         if (!onstepx_) {
@@ -4141,9 +4302,14 @@ private:
         set_rate_offsets_locked(ra.value_or(rate_offset_ra_arcsec_), dec.value_or(rate_offset_dec_arcsec_));
     }
 
-    // Stores what the mount reports: the connect's read, an offset change the poll finds, the read after a
-    // TrackingRate write. Caller holds mutex_.
+    // Every change of the stored offsets but the write's own (set_rate_offset() re-anchors before its send): the read
+    // back, an offset change the poll finds, the connect's read. The model re-anchors under the old offsets first
+    // (#2241). Caller holds mutex_.
     void set_rate_offsets_locked(double ra, double dec) {
+        if (ra == rate_offset_ra_arcsec_ && dec == rate_offset_dec_arcsec_) {
+            return;
+        }
+        reanchor_offset_model_locked();
         rate_offset_ra_arcsec_ = ra;
         rate_offset_dec_arcsec_ = dec;
     }
@@ -4171,6 +4337,7 @@ private:
         mount_type_seen_.reset();
         rate_offset_ra_arcsec_ = 0.0;
         rate_offset_dec_arcsec_ = 0.0;
+        offset_model_.reset();
         guide_rate_multiple_.reset();
         guide_rate_digit_read_ = -1;
         rate_watch_.reset();
@@ -4247,10 +4414,10 @@ private:
 
     // One poll tick's rate bookkeeping, from the frame it sampled (the operation lock is held). The pulse-guide rate
     // is read again when its :GU# digit changes. On OnStepX the frame's letter keeps the last known tracking rate
-    // current while it shows one; while tracking compensation hides it, the slow tick asks :GT# once the mount
-    // tracks. The rate offsets are read again when the rate, the compensation or the tracking, parked or at-home
-    // flags differ from the previous frame's. Any failure but a lost link keeps what was known (a read that gets
-    // no reply is not tried again until the frame changes again).
+    // current while it shows one; while tracking compensation hides it, or a known King rate shows none (the firmware
+    // never sends 'k'), the slow tick asks :GT# once the mount tracks. The rate offsets are read again when the rate,
+    // the compensation or the tracking, parked or at-home flags differ from the previous frame's. Any failure but a
+    // lost link keeps what was known (a read that gets no reply is not tried again until the frame changes again).
     void refresh_rate_state_locked(const MountStatus& status, bool full) {
         if (status.pulse_guide_rate_select >= 0 && status.pulse_guide_rate_select != guide_rate_digit_read_) {
             guide_rate_digit_read_ = status.pulse_guide_rate_select;
@@ -4268,7 +4435,10 @@ private:
         }
         // Taken here too, before the watch below compares: this frame publishes only at the end of the tick.
         note_status_seen_locked(status);
-        if (status.tracking_compensation && full && status.is_tracking) {
+        // A frame with no letter while King is known (note_status_seen_locked()) asks :GT# the same way: 60.136 Hz
+        // keeps King, 60.164 is sidereal again (a hand controller).
+        const bool king_unconfirmed = tracking_rate_known_ == 3 && status.tracking_rate == 0;
+        if ((status.tracking_compensation || king_unconfirmed) && full && status.is_tracking) {
             try {
                 read_tracking_rate_hz_locked();
             } catch (const std::exception& ex) {
@@ -4348,7 +4518,7 @@ private:
         refuse_while_goto_running_locked(context);  // before anything is cancelled or sent (#1379)
         // #2522: the GOTO claims both axes, superseding whatever ran on them (a Park or FindHome too, #1430); a GOTO
         // the mount does not take gives the claim up on the way out.
-        slew_claim_ = SlewClaim{claim_motion_locked(util::MotionCommand::Slew), MotionKind::Slew, false};
+        slew_claim_ = SlewClaim{claim_motion_locked(), MotionKind::Slew, false};
         const UntakenSlewClaim give_up{this, slew_claim_->claim};
         begin_motion_command_locked();
         const Wire protocol = wire();
@@ -4379,6 +4549,7 @@ private:
         // Write-through (decision 0010): Slewing reads true past the grace until a poll sampled after the GOTO
         // says otherwise; a tick that sampled before it is dropped.
         write_status_locked([](MountStatus& status) { status.is_slewing = true; });
+        drop_offset_model_locked();  // #2241: a frame measured after the GOTO anchors it again
     }
 
     void start_slew_locked(double ra, double dec, const char* context, TargetWrites targets) {
@@ -4454,8 +4625,9 @@ private:
     // outlives a stop code and a far miss, which clear the restore: stopping
     // tracking is safe past a limit, and the :Q# of a far miss leaves it on.
     //
-    // A restore or stop that fails is logged and given up, except a lost link,
-    // which is reported (NotConnected): it is no longer swallowed (#1783).
+    // A restore or stop that fails is given up and kept for the client (#3806,
+    // keep_tracking_failure_locked()), except a lost link, which is reported
+    // (NotConnected): it is no longer swallowed (#1783).
     // `tracking_now` is what that read says; the tracking state the driver sent is returned (nullopt when it sent
     // nothing, or the mount refused the stop), and the caller writes it through (the poll into the frame it is about
     // to publish, which a write would drop).
@@ -4473,7 +4645,9 @@ private:
                 return true;
             }
             if (!wire().set_tracking_checked(false, onstepx_)) {
-                ALPACA_LOG_WARN("OnStep", "Tracking stop after the GOTO (the firmware turned tracking on): refused");
+                keep_tracking_failure_locked(
+                    "Tracking stop after the GOTO (the firmware turned tracking on) was refused; the mount is still "
+                    "tracking");
                 return std::nullopt;
             }
             ALPACA_LOG_INFO("OnStep",
@@ -4483,10 +4657,18 @@ private:
             if (is_link_lost(ex)) {
                 throw;
             }
-            ALPACA_LOG_WARN("OnStep", std::string(restore_tracking ? "Tracking restore" : "Tracking stop") +
-                                          " after the GOTO failed: " + ex.what());
+            keep_tracking_failure_locked(std::string(restore_tracking ? "Tracking restore" : "Tracking stop") +
+                                         " after the GOTO failed: " + ex.what());
             return std::nullopt;
         }
+    }
+
+    // #3806: the client that sent the GOTO must see that the mount was left in the wrong tracking state, so Slewing
+    // (the synchronous slew too) raises it until the next motion command or connect, after a failure already kept for
+    // the same GOTO (a far miss). INFO: a client can repeat it (decision 0007 rule 9).
+    void keep_tracking_failure_locked(const std::string& text) const {
+        bound_error_ = bound_error_.empty() ? text : bound_error_ + "; " + text;
+        ALPACA_LOG_INFO("OnStep", text);
     }
 
     // finish_slew_tracking_locked() on the frame's status, written through.
@@ -4548,6 +4730,11 @@ private:
         // one the driver stopped for a far miss gave it up (#2406). The tracking stop such a slew still owes (it
         // threw above) goes out on the next poll tick's frame.
         finish_slew_tracking_from_frame_locked();
+        // #3806: the call above sets bound_error_ when the restore or the stop failed.
+        // cppcheck-suppress identicalConditionAfterEarlyExit
+        if (!bound_error_.empty()) {
+            throw AlpacaException(bound_error_, AlpacaError::DriverException);
+        }
         if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
             lock.unlock();
             clock_.sleep_for(std::chrono::seconds(settle_seconds));
@@ -4643,9 +4830,14 @@ private:
 
     // Every status the driver learns, from the poll or a control-path read, updates the mount settings it keeps
     // (decision 0010 OnStep row, #2214): the mount type, and on OnStepX the rate letter while compensation shows it.
+    // OnStepX never shows the King letter 'k': Status.command.cpp (10.23a and 10.30e alike) emits it only when
+    // fequal(siderealToHz(trackingRate), 60.136F), a difference under SmallestFloat (0.0000005F), but trackingRate is
+    // a float and converts back to 60.1359978 Hz, 3.8e-6 off. So a frame with no letter can be sidereal or King, and
+    // a known King rate stays until a :GT# read (the poll's, or a rate offset write's) says otherwise. The lunar '('
+    // and solar 'O' letters do show, and replace it at once.
     void note_status_seen_locked(const MountStatus& status) const {
         mount_type_seen_ = status.mount_type;
-        if (onstepx_ && !status.tracking_compensation) {
+        if (onstepx_ && !status.tracking_compensation && !(status.tracking_rate == 0 && tracking_rate_known_ == 3)) {
             tracking_rate_known_ = status.tracking_rate;
         }
     }
@@ -4719,6 +4911,132 @@ private:
         return AltAz{frame.alt_degrees, frame.az_degrees};
     }
 
+    // ── The rate-offset position model (#2241) ─────────────────────────────────────────────────────────────────
+
+    bool rate_offsets_set_locked() const { return rate_offset_ra_arcsec_ != 0.0 || rate_offset_dec_arcsec_ != 0.0; }
+
+    // Whether the model may run for `frame` at `now`: firmware that applies a client-set offset at once only
+    // (rate_offsets_settable_, #3815); a frame that says the mount tracks and is not
+    // slewing, pulse guiding, moving an axis ('g'), homing, parking or parked; none of the driver's own motion the
+    // frame may not show yet (a MoveAxis, the slew grace, a pending Park or FindHome, a pulse); and, while an offset is
+    // set, TrackingRate sidereal (ITelescopeV4: the offsets read 0 on another rate, and the model has no lunar, solar
+    // or King term). Caller holds mutex_.
+    bool offset_model_allowed_locked(const PolledFrame& frame, util::TaskClock::clock::time_point now) const {
+        if (!rate_offsets_settable_ || !frame.status_known || !frame.equatorial_known) {
+            return false;
+        }
+        const MountStatus& status = frame.status;
+        if (!status.is_tracking || status.is_slewing || status.is_pulse_guide_active || status.is_guide_active ||
+            status.is_homing || status.is_parking || status.is_parked) {
+            return false;
+        }
+        if (manual_axis_slewing_[0] || manual_axis_slewing_[1] || slew_hold_.active(now) || park_home_request_ ||
+            pulse_hold_[0].active(now) || pulse_hold_[1].active(now)) {
+            return false;
+        }
+        return !rate_offsets_set_locked() || tracking_rate_known_ == 0;
+    }
+
+    // The model's position now, when it is served: anchored, inside kOffsetModelHold, allowed for the held frame, and
+    // that frame no older than kSnapshotMaxAge. Past that bound the link has stalled and the frame is served as it is
+    // (decision 0010 rule 6), never a position extrapolated from a dead link. Snapshot data and driver state only, no
+    // I/O (decision 0010 rule 1, decision 0016). Caller holds mutex_.
+    std::optional<Position> offset_model_position_locked() const {
+        const auto& anchor = offset_model_.anchor();
+        if (!anchor) {
+            return std::nullopt;
+        }
+        const auto reading = polled_.read();
+        const auto now = clock_.now();
+        if (!reading || reading->stale || now - anchor->at >= kOffsetModelHold ||
+            !offset_model_allowed_locked(reading->value, now)) {
+            return std::nullopt;
+        }
+        return offset_model_position(*anchor, rate_offset_ra_arcsec_, rate_offset_dec_arcsec_, now);
+    }
+
+    // What RightAscension and Declination serve: the frame's refusals first (a latched fault, no frame, no position
+    // read), then the model while it runs, else the frame as read.
+    Position served_sky_position_locked() const {
+        const Position frame = served_position_locked();
+        return offset_model_position_locked().value_or(frame);
+    }
+
+    // Before a stored offset changes: the model re-anchors at now on the position under the old offsets, the model
+    // when it is served, else the held frame's measurement carried forward from its read (a frame no older than
+    // kSnapshotMaxAge), so a new rate never applies to the time before it. In a state the model does not run in, the
+    // anchor is dropped and the next poll's measurement starts it. Caller holds mutex_.
+    void reanchor_offset_model_locked() const {
+        // Each way out makes now the floor: a tick that sampled before this change never anchors, keeps or drops
+        // the model.
+        const auto now = clock_.now();
+        if (const auto model = offset_model_position_locked()) {
+            offset_model_.reanchor(now, OffsetAnchor{model->ra_hours, model->dec_degrees, now});
+            return;
+        }
+        const auto reading = polled_.read();
+        if (!reading || reading->stale || !offset_model_allowed_locked(reading->value, now)) {
+            offset_model_.reanchor(now, std::nullopt);
+            return;
+        }
+        const PolledFrame& frame = reading->value;
+        const OffsetAnchor measured{frame.ra_hours, frame.dec_degrees, frame.position_at};
+        const Position position = offset_model_position(measured, rate_offset_ra_arcsec_, rate_offset_dec_arcsec_, now);
+        offset_model_.reanchor(now, OffsetAnchor{position.ra_hours, position.dec_degrees, now});
+    }
+
+    // A sync: a running offset goes on from the synced position. Caller holds mutex_.
+    void anchor_offset_model_at_sync_locked(double ra, double dec) const {
+        const auto reading = polled_.read();
+        const auto now = clock_.now();
+        if (rate_offsets_set_locked() && reading && offset_model_allowed_locked(reading->value, now)) {
+            offset_model_.reanchor(now, OffsetAnchor{ra, dec, now});
+        } else {
+            offset_model_.reanchor(now, std::nullopt);
+        }
+    }
+
+    // A command that moves the mount on its own (a GOTO, a park or home, a MoveAxis start or stop, a pulse, the
+    // stops) or turns Tracking: the model stops, and the next frame measured after the command that it may run for
+    // anchors it again (a tick that sampled before it does not). Caller holds mutex_.
+    void drop_offset_model_locked() const { offset_model_.drop(clock_.now()); }
+
+    // A frame the poll (or the synchronous slew's end read) has just published: the guard. A frame whose :GRa#/:GDe#
+    // read is older than the model's last driver-side change (the model's floor: a re-anchor before an offset
+    // change, a sync, a drop) changes nothing: it predates what the driver knows, so it neither ends the hold of a
+    // position whose offsets went to zero nor anchors under offsets the mount did not run then. Otherwise, with no
+    // offset set, or in a state the model does not run in, or a frame sampled before a pulse was over, the model
+    // stops; the first frame in a state it runs in anchors it; one kOffsetModelHold or more after the anchor
+    // re-anchors on the measurement; and one that disagrees with the model at its read by more than
+    // kOffsetModelGuardArcsec on either axis re-anchors on the measurement. Caller holds mutex_.
+    void adopt_offset_model_frame_locked(const PolledFrame& frame) const {
+        if (offset_model_.predates(frame.position_at)) {
+            return;
+        }
+        const bool after_pulses = !pulse_hold_[0].active(frame.sampled_at - kPulseGuideSettle) &&
+                                  !pulse_hold_[1].active(frame.sampled_at - kPulseGuideSettle);
+        if (!rate_offsets_set_locked() || !after_pulses || !offset_model_allowed_locked(frame, clock_.now())) {
+            offset_model_.stop();
+            return;
+        }
+        const OffsetAnchor measured{frame.ra_hours, frame.dec_degrees, frame.position_at};
+        const auto& anchor = offset_model_.anchor();
+        if (!anchor) {
+            offset_model_.anchor_on(measured);
+            return;
+        }
+        if (frame.position_at - anchor->at >= kOffsetModelHold) {
+            offset_model_.anchor_on(measured);
+            return;
+        }
+        const Position model =
+            offset_model_position(*anchor, rate_offset_ra_arcsec_, rate_offset_dec_arcsec_, frame.position_at);
+        if (offset_model_disagrees(model, frame.ra_hours, frame.dec_degrees)) {
+            ALPACA_LOG_DEBUG("OnStep", "Rate-offset model re-anchored: the mount is more than 2 arcsec from it");
+            offset_model_.anchor_on(measured);
+        }
+    }
+
     // Decision 0010 rule 5: DeviceState's TimeStamp is when the poll measured. Task-clock age; takes only the
     // snapshot's own mutex.
     std::optional<std::chrono::nanoseconds> device_state_age() const override { return polled_.age(); }
@@ -4734,7 +5052,9 @@ private:
         frame.sample_seq = ++sample_seq_;
         frame.status = protocol.get_status();
         frame.status_known = true;
+        const auto position_asked = clock_.now();
         const Position position = protocol.get_position();
+        frame.position_at = position_asked + (clock_.now() - position_asked) / 2;
         frame.ra_hours = position.ra_hours;
         frame.dec_degrees = position.dec_degrees;
         frame.equatorial_known = true;
@@ -4766,6 +5086,7 @@ private:
             const PolledFrame frame = sample_locked(previous ? previous->value : PolledFrame{}, true);
             if (publish_sample_locked(token, frame)) {
                 note_status_measured_locked(frame.status);
+                adopt_offset_model_frame_locked(frame);
             }
         } catch (const std::exception& ex) {
             if (is_link_lost(ex)) {
@@ -4799,7 +5120,9 @@ private:
             frame.status_known = true;
         });
         read([&] {
+            const auto position_asked = clock_.now();
             const Position position = protocol.get_position();
+            frame.position_at = position_asked + (clock_.now() - position_asked) / 2;
             frame.ra_hours = position.ra_hours;
             frame.dec_degrees = position.dec_degrees;
             frame.equatorial_known = true;
@@ -4840,11 +5163,11 @@ private:
     // One poll tick, the probe's or the pulse-end measurement's. Its exchanges hold the operation lock, like a
     // command's, so they never land inside a command's sequence (:hC# then :GE#), and mutex_ is dropped for each one
     // (decision 0016); the frame is published under mutex_ alone through PolledState::publish(), so a client write
-    // between the sample and the publish drops it (decision 0010 point 4), and the status note takes only a frame
-    // whose publish took. The tick ends at its first failed exchange, which it throws; a lost link, one its own stops
-    // found included (lose_link_if_gone_locked()), is reported to the module first (PolledState::lose_link(), decision
-    // 0009 rule 2a). It returns with nothing done when the connection is gone or `stopped()` (a cancel, decision 0006
-    // rule 6).
+    // between the sample and the publish drops it (decision 0010 point 4), and the status note and the rate-offset
+    // model take only a frame whose publish took. The tick ends at its first failed exchange, which it throws; a lost
+    // link, one its own stops found included (lose_link_if_gone_locked()), is reported to the module first
+    // (PolledState::lose_link(), decision 0009 rule 2a). It returns with nothing done when the connection is gone or
+    // `stopped()` (a cancel, decision 0006 rule 6).
     template <typename Stopped>
     void poll_tick(const Stopped& stopped, int tick) {
         // A stop a GOTO bound or a far miss sent here is checked (#2698).
@@ -4929,6 +5252,7 @@ private:
         }
         if (publish_sample_locked(token, frame)) {
             note_status_measured_locked(frame.status);
+            adopt_offset_model_frame_locked(frame);
         }
     }
 
@@ -5600,7 +5924,7 @@ private:
 
     // Decision 0022: Slewing reads true while it is active, kSlewForceGrace from the :MS#. Under mutex_.
     mutable util::HoldWindow slew_hold_;
-    mutable bool manual_axis_slewing_[2] = {false, false};
+    mutable std::array<bool, 2> manual_axis_slewing_{};
     // The running MoveAxis per axis, for the re-send (#1378). Under mutex_.
     int manual_axis_dir_[2] = {0, 0};
     double manual_axis_rate_[2] = {0.0, 0.0};
@@ -5638,7 +5962,8 @@ private:
     // #2406: a sync went out since the connect, so the next one is bounded (sync_locked()). Under mutex_.
     bool synced_this_session_ = false;
     // #2406: a motion the driver had to stop itself (a GOTO past its bound, a MoveAxis past its cap, a mount
-    // still moving after its stop check, util::kStopNotVerifiedText). Slewing raises it as DriverException until the
+    // still moving after its stop check, util::kStopNotVerifiedText), or the tracking restore or stop a GOTO owed that
+    // failed (#3806). Slewing raises it as DriverException until the
     // next motion command, AbortSlew or connect (an async failure keeps its error, ascom-contract). Under mutex_.
     mutable std::string bound_error_;
     // #2698: a stop asked for its check (request_abort_verify_locked()); read without a lock by
@@ -5656,6 +5981,10 @@ private:
     // whether :GVN# numbered the firmware 10 or later. Both under mutex_, cleared with the session state.
     std::optional<PierSettings> pier_settings_;
     bool onstepx_ = false;
+    // Whether :GVN# at connect named a firmware that applies a client-set rate offset at once
+    // (rate_offsets_settable_version()); false while disconnected, on OnStep 4.x and on unknown firmware. Under
+    // mutex_, cleared with the session state.
+    bool rate_offsets_settable_ = false;
     // Whether :GVN# gave a version at connect, so a false onstepx_ means OnStep 4.x rather than unknown firmware.
     bool firmware_identified_ = false;
     // The rate state (see tracking_rate_served_locked()), under mutex_, cleared with the session state: the last
@@ -5668,6 +5997,11 @@ private:
     mutable std::optional<MountType> mount_type_seen_;
     double rate_offset_ra_arcsec_ = 0.0;
     double rate_offset_dec_arcsec_ = 0.0;
+    // The rate-offset model (#2241, offset_model_position_locked()): its anchor, empty while no model runs, and its
+    // floor, the task-clock time of its last driver-side change (a re-anchor, a sync, a drop), so a frame whose
+    // :GRa#/:GDe# read is older never changes the model (adopt_offset_model_frame_locked()). Under mutex_, cleared
+    // with the rate state.
+    mutable util::RateOffsetModel offset_model_;
     std::optional<double> guide_rate_multiple_;
     int guide_rate_digit_read_ = -1;
     std::optional<RateWatch> rate_watch_;
@@ -5680,7 +6014,7 @@ private:
 
     // Per axis (0 East/West, 1 North/South): a pulse is pending, and its hold window for the pulse's duration
     // (decision 0022). IsPulseGuiding is true while either axis's pulse runs or is not yet measured. Under mutex_.
-    mutable bool pulse_guiding_active_[2] = {false, false};
+    mutable std::array<bool, 2> pulse_guiding_active_{};
     mutable std::array<util::HoldWindow, 2> pulse_hold_;
     // Numbers each sample (PolledFrame::sample_seq); under mutex_, taken with the operation lock held.
     mutable std::uint64_t sample_seq_ = 0;
@@ -5793,6 +6127,7 @@ private:
     std::function<void()> pulse_guide_gap_hook_;
     std::function<bool()> move_axis_resend_before_send_hook_;
     std::function<void()> move_axis_send_hook_;
+    std::function<void()> move_axis_resend_before_start_hook_;
     std::function<void()> move_axis_cap_before_start_hook_;
     std::function<void()> move_axis_cap_before_outcome_hook_;
     std::function<void(const char*)> abort_verify_hook_;  // under disconnect_hook_mutex_ (#2698)
@@ -5873,8 +6208,16 @@ std::unique_ptr<TelescopeDriver> create_onstep_telescope_deferred(
                                                    std::move(connection_resolver));
 }
 
+namespace {
+std::function<std::vector<OnStepPortInfo>()> scan_for_testing;
+}  // namespace
+
+void set_onstep_scan_for_testing(std::function<std::vector<OnStepPortInfo>()> scan) {
+    scan_for_testing = std::move(scan);
+}
+
 ConnectionInfo resolve_onstep_serial_auto(int mount_index) {
-    auto ports = enumerate_onstep_ports();
+    auto ports = scan_for_testing ? scan_for_testing() : enumerate_onstep_ports();
     if (ports.empty()) {
         throw AlpacaException(util::serial_auto_detect_failed_message("OnStep mount"));
     }
@@ -5924,6 +6267,12 @@ void set_move_axis_send_hook_for_testing(TelescopeDriver& driver, std::function<
 void set_move_axis_cap_before_outcome_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
     if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
         onstep->set_move_axis_cap_before_outcome_hook_for_testing(std::move(hook));
+    }
+}
+
+void set_move_axis_resend_before_start_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
+    if (auto* onstep = dynamic_cast<OnStepTelescopeDriver*>(&driver)) {
+        onstep->set_move_axis_resend_before_start_hook_for_testing(std::move(hook));
     }
 }
 
@@ -6007,6 +6356,11 @@ void set_status_poll_after_sample_hook_for_testing(TelescopeDriver& driver, std:
 bool pulse_measurement_running_for_testing(const TelescopeDriver& driver) {
     const auto* onstep = dynamic_cast<const OnStepTelescopeDriver*>(&driver);
     return onstep != nullptr && onstep->pulse_measurement_running_for_testing();
+}
+
+bool pulse_measurement_live_for_testing(const TelescopeDriver& driver) {
+    const auto* onstep = dynamic_cast<const OnStepTelescopeDriver*>(&driver);
+    return onstep != nullptr && onstep->pulse_measurement_live_for_testing();
 }
 
 void set_pulse_guide_gap_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {

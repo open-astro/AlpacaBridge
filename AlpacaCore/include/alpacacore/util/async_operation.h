@@ -179,7 +179,8 @@ public:
         // Rule 2: join every stale body that has already returned. Joining
         // under the lock is safe: a body publishes `returned` as the last
         // thing its thread does under the lock, and after that the thread
-        // only releases the lock and exits.
+        // only releases the lock, calls clock_.task_returned(), which must
+        // not take this lock, and exits.
         reap_returned_locked();
 
         // Rule 3: at most kMaxStaleBodies replaced bodies still running. If
@@ -219,6 +220,7 @@ public:
             next = std::make_unique<OperationContext::Body>();
             OperationContext::Body* raw = next.get();
             next->thread = spawn_([this, raw, fn = std::move(body)]() mutable { run(*raw, fn); });
+            clock_.task_started(next->thread.get_id());  // before the body can run: it waits for mutex_ first
         } catch (const std::system_error& e) {
             throw AlpacaException(name_ + ": could not start a background thread: " + e.what(),
                                   AlpacaError::DriverException);
@@ -312,6 +314,13 @@ public:
         --draining_;
     }
 
+    /// Wait for publication without cancelling or removing the body. The caller must
+    /// exclude start() and cancel_all_and_join() and hold no lock the body still needs.
+    bool wait_for_return(std::chrono::milliseconds timeout) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return clock_.wait_for(lock, cv_, timeout, [this] { return !current_ || current_->returned; });
+    }
+
     /// True while the current body has not returned. May be called with the
     /// driver mutex held (rule 10).
     bool running() const {
@@ -397,6 +406,11 @@ private:
 
     // The thread function.
     void run(OperationContext::Body& b, std::function<void(OperationContext&)>& fn) {
+        // Destroyed last, after `returned` is set: a test clock must not settle a body that still reads as running.
+        struct TellClock {
+            TaskClock& clock;
+            ~TellClock() { clock.task_returned(); }
+        } const tell_clock{clock_};
         // Wait for start() to finish its bookkeeping (see start()).
         { std::lock_guard<std::mutex> started(mutex_); }
         std::optional<std::string> failure;

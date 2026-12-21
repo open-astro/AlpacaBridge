@@ -19,9 +19,12 @@
 
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/link_health.h>
+#include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
+#include <sys/socket.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -93,6 +96,39 @@ void step_poll(FakeTaskClock& clock, std::thread::id poll, std::chrono::nanoseco
     clock.advance(d);
     clock.wait_for_woken_settled(std::chrono::seconds(10));
 }
+
+// A protocol wrapper whose UDP reply waits end at their first empty read
+// (#3274), through the wrapper's own seam (SkyWatcherOsCalls, #2889): each
+// blocking recv() that times out moves the seam's clock on by a second, past
+// any reply, settle or resync window the wrapper is waiting out. A silent
+// board then fails an exchange in a few short reads instead of the 1.5 s of
+// windows a timed-out exchange spends; the attempts, the resync probes and the
+// fault count are the same. These cases pin what a silent link does to the
+// driver, not how long the wrapper waits for it.
+class QuickWireWaits {
+public:
+    QuickWireWaits() {
+        os_.now = [this] { return std::chrono::steady_clock::now() + std::chrono::seconds(skew_s_.load()); };
+        os_.recv = [this](int fd, char* buf, std::size_t len, int flags) -> std::ptrdiff_t {
+            const auto n = ::recv(fd, buf, len, flags);
+            const int saved = errno;
+            if (n < 0 && flags == 0 && (saved == EAGAIN || saved == EWOULDBLOCK)) {
+                skew_s_.fetch_add(1);
+            }
+            errno = saved;
+            return n;
+        };
+    }
+    std::unique_ptr<sw::SkyWatcherProtocolWrapper> wrapper() const {
+        return std::make_unique<sw::SkyWatcherProtocolWrapper>(sw::SkyWatcherProtocolWrapper::SerialRead{},
+                                                               sw::SkyWatcherProtocolWrapper::SerialWrite{},
+                                                               sw::SkyWatcherProtocolWrapper::UdpSend{}, os_);
+    }
+
+private:
+    std::atomic<long> skew_s_{0};
+    sw::SkyWatcherOsCalls os_;
+};
 
 using alpacacore::test::require_alpaca_error;
 
@@ -318,7 +354,7 @@ TEST_CASE("SkyWatcher snapshot - asynchronous initiators make no position read",
     // No poll runs after the connect's first one: the clock never moves.
     REQUIRE(clock.wait_for_waiters(1, kRendezvous));
     // The slew bodies never run, so only each initiator's own traffic counts.
-    sw::set_slew_spawn_for_testing(*driver, [](std::function<void()>) { return std::thread([] {}); });
+    sw::set_slew_spawn_for_testing(*driver, [&clock](std::function<void()>) { return clock.spawn_without_body(); });
 
     const auto position_reads = [&](const std::function<void()>& initiator) {
         const int before = mount.frames_seen('j');
@@ -571,7 +607,8 @@ TEST_CASE("SkyWatcher snapshot - UDP link pulled past the window, then relinked:
     REQUIRE(mount.ok());
     sw::ConnectionInfo info = endpoint(mount);
     info.response_timeout_ms = 100;
-    auto driver = sw::create_skywatcher_telescope(0, info, 39.7392, -104.9903, 1609.0, {}, {}, clock);
+    const QuickWireWaits wire;
+    auto driver = sw::create_skywatcher_telescope(0, info, 39.7392, -104.9903, 1609.0, wire.wrapper(), {}, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     driver->set_tracking(true);  // RA axis turns
@@ -620,7 +657,8 @@ TEST_CASE("SkyWatcher snapshot - a faulted link refuses guide-rate writes and a 
     REQUIRE(mount.ok());
     sw::ConnectionInfo info = endpoint(mount);
     info.response_timeout_ms = 100;
-    auto driver = sw::create_skywatcher_telescope(0, info, 39.7392, -104.9903, 1609.0, {}, {}, clock);
+    const QuickWireWaits wire;
+    auto driver = sw::create_skywatcher_telescope(0, info, 39.7392, -104.9903, 1609.0, wire.wrapper(), {}, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     driver->set_guide_rate({0.001, 0.002});
@@ -663,7 +701,8 @@ TEST_CASE("SkyWatcher snapshot - a faulted or lost link refuses the targets and 
     REQUIRE(mount.ok());
     sw::ConnectionInfo info = endpoint(mount);
     info.response_timeout_ms = 100;
-    auto driver = sw::create_skywatcher_telescope(0, info, 39.7392, -104.9903, 1609.0, {}, {}, clock);
+    const QuickWireWaits wire;
+    auto driver = sw::create_skywatcher_telescope(0, info, 39.7392, -104.9903, 1609.0, wire.wrapper(), {}, clock);
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     driver->set_target_right_ascension(5.0);  // declination stays unset

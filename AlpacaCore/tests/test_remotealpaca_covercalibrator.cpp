@@ -861,3 +861,31 @@ TEST_CASE(
     }
     CHECK(inside);
 }
+
+// #3787: the fake ConformU row failed when the timed cover ended just as ConformU read it. ConformU halts after half
+// the open time it measured, which the driver's poll rounds up.
+TEST_CASE("Remote Alpaca CoverCalibrator Driver - the timed upstream cover still moves at half the open time measured",
+          "[remotealpaca][covercalibrator][unit]") {
+    Rig rig;
+    rig.upstream.set_cover_completion_clock(rig.clock);
+    rig.driver = remote::create_remotealpaca_covercalibrator(0, Rig::config(remote::kDefaultPollPeriod),
+                                                             rig.http.client(), {}, rig.clock);
+    rig.connect();
+    const auto step = [&] {
+        rig.clock.advance(std::chrono::milliseconds(500));
+        REQUIRE(rig.clock.wait_for_woken_settled(kRendezvous));
+    };
+    step();  // between two polls, so the poll that sees the cover open comes late
+    rig.driver->open_cover();
+    std::chrono::milliseconds open_time{0};
+    for (; rig.driver->get_cover_moving() && open_time < std::chrono::seconds(30);
+         open_time += std::chrono::milliseconds(500)) {
+        step();
+    }
+    REQUIRE(rig.driver->get_cover_state() == CoverState::Open);
+
+    rig.driver->close_cover();
+    for (std::chrono::milliseconds spent{0}; spent < open_time / 2; spent += std::chrono::milliseconds(500)) step();
+    CHECK(rig.driver->get_cover_moving());
+    CHECK(rig.driver->get_cover_state() == CoverState::Moving);
+}

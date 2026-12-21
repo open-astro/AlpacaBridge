@@ -64,6 +64,10 @@ void set_write_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> 
 /// ToupTek thermal switch is a bad_cast.
 void set_read_gap_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
 
+// Test seam: `hook` runs in a write after its connected/handle check, holding only the I/O lock. Ignored for any
+// other driver. Not for production use.
+void set_after_connected_check_hook_for_testing(SwitchDriver& driver, std::function<void()> hook);
+
 /**
  * @brief Every attached ToupTek camera for a thermal switch's camera picker:
  * enumeration index, display name, and whether its flags show a dew heater or

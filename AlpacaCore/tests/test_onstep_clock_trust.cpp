@@ -145,12 +145,13 @@ struct Rig {
     std::unique_ptr<alpacacore::TelescopeDriver> driver;
 
     // A site in the config, so the connect writes :St#/:Sg#; the poll is paused, so the frame is the connect's.
-    explicit Rig(bool sync_time_on_connect = true) {
+    // A case that lets the mount go silent may pass a shorter reply timeout, so each unanswered exchange costs less.
+    explicit Rig(bool sync_time_on_connect = true, int response_timeout_ms = 1000) {
         onstep::ConnectionInfo info;
         info.type = onstep::ConnectionType::Network;
         info.host = "127.0.0.1";
         info.tcp_port = server.port();
-        info.response_timeout_ms = 1000;
+        info.response_timeout_ms = response_timeout_ms;
         driver =
             onstep::create_onstep_telescope_with_site(0, info, 40.5, -74.0, std::nullopt, sync_time_on_connect, clock);
         onstep::set_status_poll_paused_for_testing(*driver, true);
@@ -187,6 +188,17 @@ bool near_host_now(std::chrono::system_clock::time_point utc) {
 }
 
 }  // namespace
+
+TEST_CASE("OnStep host clock - a client UTCDate write sends UTC time and date with zero offset", "[onstep][clock]") {
+    using namespace std::chrono;
+    Rig rig(false);
+    rig.connect();
+    // The getter serves the requested UTC even if the mount received different fields.
+    rig.driver->set_utc_date(sys_days{year{2026} / March / day{4}} + hours{5} + minutes{6} + seconds{7});
+    CHECK(rig.mount->count(":SL05:06:07#") == 1);
+    CHECK(rig.mount->count(":SC03/04/26#") == 1);
+    CHECK(rig.mount->count(":SG+0#") == 1);
+}
 
 TEST_CASE("OnStep host clock - an untrusted connect sends no time write and keeps the site writes", "[onstep][clock]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
@@ -442,7 +454,8 @@ TEST_CASE("OnStep host clock - a re-sync against a faulted mount or a refused ti
           "[onstep][clock]") {
     alpacacore::test::HostClockTrustGuard untrusted(false);
     OnStepLog log;
-    Rig rig;
+    // Three probes time out to latch the fault: 200 ms each, not the Rig's 1 s (#3274).
+    Rig rig(/*sync_time_on_connect=*/true, /*response_timeout_ms=*/200);
     rig.connect();
     alpacacore::util::HostClockTrust::mark_set("test step");
     SECTION("faulted") {
