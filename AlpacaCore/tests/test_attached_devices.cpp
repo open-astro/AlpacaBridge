@@ -311,6 +311,41 @@ TEST_CASE("Attached devices: a configured index-bound camera names its device", 
     CHECK(list.devices[1].configured_as[0].type == DeviceType::Camera);
 }
 
+// #3868: an index that is not an integer, saved or declared, and a descriptor with no index field, name no camera.
+// Falsified by: attached_devices.cpp int_value() reading a non-integer value as index 0.
+TEST_CASE("Attached devices: a camera entry with no integer index names nothing", "[attached_devices]") {
+    static const Field<std::string> kTextIndex{
+        .key = "cameraIndex", .default_value = "first", .role = Role::EnumerationIndex};
+    static const std::vector<FieldRef> int_index{kCameraIndex.ref()};
+    static const std::vector<FieldRef> text_index{kTextIndex.ref()};
+    static const Field<std::string> kName{.key = "cameraName", .default_value = ""};
+    static const std::vector<FieldRef> no_index{kName.ref()};
+    const DeviceKey int_camera{"eta", DeviceType::Camera};
+    const DeviceKey text_camera{"theta", DeviceType::Camera};
+    const DeviceKey plain_camera{"iota", DeviceType::Camera};
+    test::FakeUsbSerialTree tree;
+    DeviceCatalog catalog;
+    add_schema(catalog, int_camera, int_index);
+    add_schema(catalog, text_camera, text_index);
+    add_schema(catalog, plain_camera, no_index);
+    for (const char* vendor : {"eta", "theta", "iota"}) {
+        catalog.add_camera_lister(vendor, [] { return std::vector<AttachedCamera>{{0, "Camera", ""}}; });
+    }
+
+    std::vector<ConfiguredDevice> configured;
+    DeviceConfig text_value;  // a saved index that is not an integer
+    text_value.set("cameraIndex", std::string("0"));
+    configured.push_back({int_camera, 1, text_value});
+    configured.push_back({text_camera, 2, DeviceConfig{}});   // the declared default is not an integer
+    configured.push_back({plain_camera, 3, DeviceConfig{}});  // no index field at all
+
+    const AttachedDeviceList list = list_attached_devices(catalog, configured, tree.roots());
+    REQUIRE(list.devices.size() == 3);
+    for (const auto& device : list.devices) {
+        CHECK(device.configured_as.empty());
+    }
+}
+
 TEST_CASE("Attached devices: a throwing lister leaves the other vendors' results", "[attached_devices]") {
     test::FakeUsbSerialTree tree;
     tree.add_port("ttyUSB0", "1a86", "", "USB Serial", "usb-1a86_USB_Serial-if00-port0");
