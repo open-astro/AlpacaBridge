@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -185,8 +186,10 @@ public:
      *
      * The evidence a pull and replug leaves: the camera is listed again, but the kernel renumbered its device, so
      * the open handle is dead. Reads only sysfs. False for a camera that is not open, and when sysfs cannot be read.
-     * Not matched to this camera alone: a replug of another QHY USB device reads the same. Ask only after a call
-     * failed.
+     * Not matched to this camera alone: a replug of another QHY USB device reads the same. The camera driver asks it
+     * only after a call failed; the integrated wheel also asks it from an idle Position read, at most once a second
+     * (#3526), so it never waits behind an open or an SDK call. move_cfw() and get_cfw_position() ask it before they
+     * reach the SDK and throw NotConnected when it answers true (#3878).
      */
     virtual bool camera_replugged(const std::string& camera_id) = 0;
 
@@ -355,6 +358,8 @@ public:
     std::vector<QHYCameraInfo> enumerate_cameras() override;
     bool is_camera_listed(const std::string& camera_id) override;
     bool camera_replugged(const std::string& camera_id) override;
+    /// Test-only: read the USB snapshots under @p root instead of /sys, for opens from now on (#3878).
+    void set_sysfs_root_for_testing(const std::filesystem::path& root);
     bool get_camera_model(const std::string& camera_id, std::string& model) override;
 
     void open_camera(const std::string& camera_id) override;

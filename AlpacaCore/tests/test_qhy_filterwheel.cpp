@@ -1018,6 +1018,7 @@ TEST_CASE("QHY Filter Wheel Driver - A generic move error from a camera gone fro
     LossWarnCounter warns;
     driver->set_connected(true);
 
+    fake.set_no_usb_snapshot(true);  // the evidence when the open found no QHY device in sysfs (#3878)
     fake.set_pulled(true);
     require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(driver->get_connected());
@@ -1045,8 +1046,13 @@ TEST_CASE("QHY Filter Wheel Driver - A generic move error after a pull and replu
     LossWarnCounter warns;
     driver->set_connected(true);
 
-    fake.set_replugged(true);
+    // The replug lands inside the order (#3878): the wrapper's check before the SDK passed, so only the generic error
+    // and the driver's look at the list and the replug check after it can find the loss.
+    fake.before_call = [&](const std::string& fn) {
+        if (fn == "move_cfw") fake.set_replugged(true);
+    };
     require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);
+    fake.before_call = nullptr;
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_device_state().empty());
     CHECK(driver->get_link_fault().find("unplugged and plugged back in") != std::string::npos);
@@ -1091,6 +1097,201 @@ TEST_CASE("QHY Filter Wheel Driver - A failed camera list is no evidence of a pu
     CHECK(driver->get_link_fault().empty());
     fake.throw_from.clear();
     driver->set_connected(false);
+}
+
+// Issue #3526 (rig, miniCam8M, 2026-12-21): a wheel at rest kept Connected true and answered its last slot for minutes
+// after a pull, until a move. A settled Position read now asks the wrapper's sysfs check, with no move and no SDK call
+// on the shared handle, and releases the wheel's count.
+// Falsified by: qhy_filterwheel_driver.cpp get_position() serving the cache without lose_if_left_usb().
+TEST_CASE("QHY Filter Wheel Driver - An idle wheel finds a pull with no move sent (#3526)",
+          "[qhy][filterwheel][unit][issue3526]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    LossWarnCounter warns;
+    driver->set_connected(true);
+    CHECK(driver->get_position() == 0);
+    const int reads = fake.call_count("get_cfw_position");
+
+    fake.set_pulled(true);
+    clock.advance(std::chrono::seconds(1));
+    require_alpaca_error([&] { static_cast<void>(driver->get_position()); }, alpacacore::AlpacaError::NotConnected);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_device_state().empty());
+    CHECK(driver->get_link_fault().find("left USB") != std::string::npos);
+    CHECK(warns.warns.load() == 1);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);  // the wheel's count on the shared handle is released
+    CHECK(fake.call_count("move_cfw") == 0);
+    CHECK(fake.call_count("get_cfw_position") == reads);
+    CHECK(fake.cfw_calls_refused() == 0);
+    CHECK(alpacacore::vendor::qhy::consume_integrated_wheel_link_lost_at_for_testing(*driver).has_value());
+
+    fake.set_pulled(false);
+    driver->set_connected(true);  // the replug and a Connect relink it
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// The check is sysfs reads, but a client polls Position many times a second: it runs at most once per interval, and a
+// camera still on USB keeps the link.
+// Falsified by: qhy_filterwheel_driver.cpp cached_or_id() not advancing next_usb_check_, so every read checks.
+TEST_CASE("QHY Filter Wheel Driver - The idle USB check runs at most once a second and keeps a present camera",
+          "[qhy][filterwheel][unit][issue3526]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    driver->set_connected(true);
+    const int checks = fake.call_count("camera_replugged");
+    CHECK(driver->get_position() == 0);
+    CHECK(driver->get_position() == 0);
+    CHECK(fake.call_count("camera_replugged") == checks + 1);
+    clock.advance(std::chrono::milliseconds(999));
+    CHECK(driver->get_position() == 0);
+    CHECK(fake.call_count("camera_replugged") == checks + 1);
+    clock.advance(std::chrono::milliseconds(1));
+    CHECK(driver->get_position() == 0);
+    CHECK(fake.call_count("camera_replugged") == checks + 2);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// Falsified by: qhy_filterwheel_driver.cpp lose_if_left_usb() reading a throwing camera_replugged() as a pull.
+TEST_CASE("QHY Filter Wheel Driver - A failed idle USB check is no evidence of a pull (#3526)",
+          "[qhy][filterwheel][unit][issue3526]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk);
+    driver->set_connected(true);
+    fake.throw_from.insert("camera_replugged");
+    CHECK(driver->get_position() == 0);
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    fake.throw_from.clear();
+    driver->set_connected(false);
+}
+
+// The paired camera's call holds the shared handle (an exposure arming or downloading). The idle check makes no SDK
+// call on the handle, so Position answers at once and still finds a pull. The bare fake, not LockedQHYSDK: that
+// decorator serialises every call under one mutex, which the real wrapper's sysfs check does not take (it holds only
+// its usb_mutex leaf). The camera's body is parked inside before_call for the whole check, so the fake sees one
+// thread at a time.
+// Falsified by: qhy_filterwheel_driver.cpp lose_if_left_usb() probing the handle (get_param, is_control_available).
+TEST_CASE("QHY Filter Wheel Driver - The idle USB check makes no call on the handle while the camera exposes (#3526)",
+          "[qhy][filterwheel][unit][issue3526]") {
+    auto fake = make_fake();
+    auto& sdk = fake;
+    alpacacore::test::FakeTaskClock clock;
+    auto camera = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    auto wheel = alpacacore::vendor::qhy::create_qhy_filterwheel(1, "fake-qhy-0", sdk, clock);
+    camera->set_connected(true);
+    wheel->set_connected(true);
+
+    std::promise<void> armed;
+    std::promise<void> release;
+    auto release_gate = release.get_future().share();
+    // A failed REQUIRE below must still let the parked camera body go, or the teardown joins it forever.
+    struct ReleaseOnExit {
+        std::promise<void>& gate;
+        bool released = false;
+        void now() {
+            if (!released) gate.set_value();
+            released = true;
+        }
+        ~ReleaseOnExit() { now(); }
+    } release_on_exit{release};
+    std::atomic<bool> gated{false};
+    const auto main_thread = std::this_thread::get_id();
+    std::vector<std::string> wheel_calls;
+    fake.before_call = [&](const std::string& fn) {
+        if (std::this_thread::get_id() == main_thread) {
+            wheel_calls.push_back(fn);
+        } else if (fn == "start_single_frame" && !gated.exchange(true)) {
+            armed.set_value();
+            release_gate.wait();
+        }
+    };
+    auto started = std::async(std::launch::async, [&] { camera->start_exposure(1.0, true); });
+    armed.get_future().wait();  // the exposure's SDK call is in flight
+
+    wheel_calls.clear();
+    CHECK(wheel->get_position() == 0);
+    CHECK(wheel_calls == std::vector<std::string>{"camera_replugged"});
+
+    fake.set_pulled(true);
+    clock.advance(std::chrono::seconds(1));
+    wheel_calls.clear();
+    require_alpaca_error([&] { static_cast<void>(wheel->get_position()); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(wheel_calls == std::vector<std::string>{"camera_replugged", "close_camera"});
+    CHECK_FALSE(wheel->get_connected());
+
+    release_on_exit.now();
+    started.get();
+    camera->set_connected(false);
+    fake.before_call = nullptr;
+    fake.set_pulled(false);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+    CHECK(fake.underflow_closes == 0);
+}
+
+// Issue #3878 (rig, miniCam8M, 2 of 2 pulls): a pull during a move crashed the server inside the SDK's wheel status
+// read. A wheel call on a camera that left USB is refused before the SDK, and the move ends as a lost link.
+// Falsified by: fake_qhy_sdk.h / qhy_sdk_wrapper.cpp get_cfw_position() reaching the SDK without refuse_if_left_usb().
+TEST_CASE("QHY Filter Wheel Driver - A pull during a move is a lost link with no status read sent (#3878)",
+          "[qhy][filterwheel][unit][issue3878]") {
+    auto fake = make_fake();
+    fake.cfw_reads_per_slot = 3;
+    LockedQHYSDK sdk(fake);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::qhy::create_qhy_filterwheel(0, "fake-qhy-0", sdk, clock);
+    LossWarnCounter warns;
+    driver->set_connected(true);
+    driver->set_position(3);
+    CHECK(driver->get_position() == -1);
+    const int reads = fake.call_count("get_cfw_position");
+
+    fake.set_pulled(true);
+    require_alpaca_error([&] { static_cast<void>(driver->get_position()); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(fake.call_count("get_cfw_position") == reads);  // refused before the SDK
+    CHECK(fake.cfw_calls_refused() == 1);
+    CHECK_FALSE(driver->get_connected());
+    CHECK(driver->get_link_fault().find("left USB") != std::string::npos);
+    CHECK(warns.warns.load() == 1);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+
+    require_alpaca_error([&] { driver->set_position(1); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(fake.cfw_calls_refused() == 1);  // lost: the driver refuses before the wrapper
+    fake.set_pulled(false);
+    driver->set_connected(false);
+}
+
+// After the loss a replug and a Connect of the camera alone opens a new handle: the wheel let go of the dead one
+// (rig, #3526: with the wheel still holding its count, the camera's Connect failed with "InitQHYCCD failed").
+// Falsified by: qhy_filterwheel_driver.cpp lose_if_left_usb() latching the loss without lose_link().
+TEST_CASE("QHY Filter Wheel Driver - After an idle pull the camera alone reconnects on a new handle (#3526)",
+          "[qhy][filterwheel][unit][issue3526]") {
+    auto fake = make_fake();
+    LockedQHYSDK sdk(fake);
+    auto camera = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk);
+    auto wheel = alpacacore::vendor::qhy::create_qhy_filterwheel(1, "fake-qhy-0", sdk);
+    wheel->set_connected(true);
+    REQUIRE(fake.physical_opens == 1);
+
+    fake.set_pulled(true);
+    require_alpaca_error([&] { static_cast<void>(wheel->get_position()); }, alpacacore::AlpacaError::NotConnected);
+    CHECK(fake.ref_count("fake-qhy-0") == 0);
+    CHECK(fake.physical_closes == 1);
+
+    fake.set_pulled(false);  // plugged back in
+    camera->set_connected(true);
+    CHECK(camera->get_connected());
+    CHECK(fake.physical_opens == 2);  // a new handle, not the dead one
+    camera->set_connected(false);
+    wheel->set_connected(false);
+    CHECK(fake.underflow_closes == 0);
 }
 
 // The wrapper answers -1 for a failed status read, so a pulled wheel reads as one that never arrives: at the move's

@@ -45,6 +45,10 @@ constexpr int kSettleMinReads = 3;
 // move (roughly 1 s per slot on the 8-slot miniCam8M wheel).
 constexpr std::chrono::seconds kMoveDeadlineFloor{15};
 constexpr std::chrono::seconds kMoveTimePerSlot{2};
+// How often a settled Position read asks whether the camera left USB (issue #3526). The check reads only sysfs, so
+// it makes no SDK call on the shared handle and is safe while the paired camera exposes (rig, miniCam8M,
+// 2026-12-21: a wheel at rest otherwise kept answering its last slot for minutes after a pull).
+constexpr std::chrono::seconds kIdleUsbCheckInterval{1};
 
 class QHYFilterWheelDriver : public FilterWheelDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -184,7 +188,11 @@ public:
         // it from cache.
         std::string id;
         util::LostLinkLatch::Word word = 0;
-        if (const auto cached = cached_or_id(id, word)) {
+        bool usb_check_due = false;
+        if (const auto cached = cached_or_id(id, word, &usb_check_due)) {
+            if (usb_check_due) {
+                lose_if_left_usb(id, word);
+            }
             return *cached;
         }
         // The live read runs under the I/O lock, not mutex_. set_connected(false)
@@ -351,10 +359,11 @@ private:
 
     [[noreturn]] void throw_not_connected() const { link_.throw_not_connected("Filter wheel not connected"); }
 
-    // Under mutex_: the connection check, then the settled-position cache, else
-    // the id and link word for a live read. Throws NotConnected (also for a
-    // disconnect or a loss since the caller's ensure_connected()).
-    std::optional<int> cached_or_id(std::string& id, util::LostLinkLatch::Word& word) const {
+    // Under mutex_: the connection check, the id and link word, then the settled-position cache, else nullopt for a
+    // live read. Throws NotConnected (also for a disconnect or a loss since the caller's ensure_connected()). With
+    // @p usb_check_due, a cached answer also says whether the idle USB check is due (#3526), in the same lock.
+    std::optional<int> cached_or_id(std::string& id, util::LostLinkLatch::Word& word,
+                                    bool* usb_check_due = nullptr) const {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!get_connected() || !camera_id_.has_value()) {
             throw_not_connected();
@@ -362,11 +371,18 @@ private:
         if (!move_failure_.empty()) {
             throw AlpacaException(move_failure_, AlpacaError::DriverException);
         }
-        if (cached_position_.has_value() && !pending_target_.has_value()) {
-            return cached_position_;
-        }
         id = camera_id_.value();
         word = link_.load();
+        if (cached_position_.has_value() && !pending_target_.has_value()) {
+            if (usb_check_due != nullptr) {
+                const auto now = clock_.now();
+                *usb_check_due = now >= next_usb_check_;
+                if (*usb_check_due) {
+                    next_usb_check_ = now + kIdleUsbCheckInterval;
+                }
+            }
+            return cached_position_;
+        }
         return std::nullopt;
     }
 
@@ -422,6 +438,31 @@ private:
         return reason;
     }
 
+    // Issue #3526: a settled Position is served from the cache and the wheel has no poll, so a pulled camera was found
+    // only by the next move. At most once per kIdleUsbCheckInterval this read asks the wrapper's sysfs snapshot
+    // whether the camera left USB: no SDK call, no bus scan. Skipped when the I/O lock is busy (a move or a live read
+    // holds it, and those find the loss themselves), so the read never waits. A loss latches like a removal code,
+    // releases the wheel's count on the shared handle and throws NotConnected with the reason. Caller holds no lock.
+    void lose_if_left_usb(const std::string& id, util::LostLinkLatch::Word word) const {
+        std::unique_lock<std::mutex> io(io_mutex_, std::try_to_lock);
+        if (!io.owns_lock()) {
+            return;
+        }
+        bool left = false;
+        try {
+            left = sdk_.camera_replugged(id);
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a check that failed is no evidence
+        }
+        if (!left) {
+            return;
+        }
+        const std::string reason = detail::left_usb_reason(id);
+        if (link_.mark_lost(word, reason, clock_.now())) {
+            lose_link(reason);
+        }
+        throw_not_connected();
+    }
+
     // The link is lost (decision 0009 point 3; the latch kept the reason for
     // get_link_fault() until the next Connect or Disconnect), and the wheel's one
     // reference on the shared handle is released here, so the teardown later has
@@ -470,6 +511,7 @@ private:
             pending_target_.reset();
             rest_candidate_.reset();
             move_failure_.clear();
+            next_usb_check_ = {};
             connected_.store(false);
         }
         if (close_id.has_value()) {
@@ -644,6 +686,8 @@ private:
     // from then until the next move or teardown (guarded by mutex_, issue #2052).
     util::TaskClock::clock::time_point move_deadline_{};
     mutable std::string move_failure_;
+    // When a settled Position read next asks whether the camera left USB (guarded by mutex_, issue #3526).
+    mutable util::TaskClock::clock::time_point next_usb_check_{};
     std::atomic<bool> connected_;
     // Connected's link half (decision 0009, issue #1985): opened last in a
     // connect, closed by a loss or a transition; the loss reason (rule 5) and the loss stamp (rule 3) with it (issue

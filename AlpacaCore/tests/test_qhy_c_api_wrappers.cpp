@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -764,5 +765,56 @@ TEST_CASE("QHY C API wrapper - the replug check reads no replug unless an open c
         CHECK_FALSE(sdk().camera_replugged("QHY600M-1"));  // open, and /sys is as it was at the open
     }
     CHECK_FALSE(sdk().camera_replugged("QHY600M-1"));  // closed again
+    fq::reset();
+}
+
+// Issue #3878: libqhyccd crashed the server when a pull landed in GetQHYCCDCFWStatus (rig, miniCam8M). The wheel calls
+// ask the open's sysfs snapshot first: a QHY device gone from the bus, or back under a new device number, is
+// NotConnected with no SDK call. The snapshot is the open's own, so a second shared open does not refresh it.
+// Falsified by: qhy_sdk_wrapper.cpp get_cfw_position() or move_cfw() reaching the SDK without refuse_if_left_usb().
+TEST_CASE("QHY C API wrapper - a wheel call on a camera that left USB is refused before the SDK (#3878)",
+          "[qhy][qhy-c-api][issue3878]") {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / ("ab-qhy-sysfs-" + std::to_string(::getpid()));
+    const fs::path device = root / "bus" / "usb" / "devices" / "8-1";
+    const auto plug = [&](const char* devnum) {
+        fs::create_directories(device);
+        std::ofstream(device / "idVendor") << "1618\n";
+        std::ofstream(device / "devnum") << devnum << '\n';
+    };
+    plug("2");
+    fq::reset();
+    sdk().set_sysfs_root_for_testing(root);
+    auto& camera = add_camera("QHYminiCam8M-3", "QHYminiCam8M");
+    {
+        Open open("QHYminiCam8M-3");
+        camera.cfw_status = "4";
+        CHECK(sdk().get_cfw_position("QHYminiCam8M-3") == 4);
+        CHECK_FALSE(sdk().camera_replugged("QHYminiCam8M-3"));
+
+        fs::remove_all(device);  // pulled
+        const auto status_reads = fq::qhy().count("GetQHYCCDCFWStatus");
+        auto [code, message] = failure_of([] { (void)sdk().get_cfw_position("QHYminiCam8M-3"); });
+        CHECK(code == AlpacaError::NotConnected);
+        CHECK(message == "QHY camera QHYminiCam8M-3 left USB since it was connected");
+        CHECK(fq::qhy().count("GetQHYCCDCFWStatus") == status_reads);
+        std::tie(code, message) = failure_of([] { sdk().move_cfw("QHYminiCam8M-3", 1); });
+        CHECK(code == AlpacaError::NotConnected);
+        CHECK(fq::qhy().count("SendOrder2QHYCCDCFW") == 0);
+        CHECK(sdk().camera_replugged("QHYminiCam8M-3"));
+
+        plug("3");  // back, renumbered: the open handle is still the old plug's
+        std::tie(code, message) = failure_of([] { (void)sdk().get_cfw_position("QHYminiCam8M-3"); });
+        CHECK(code == AlpacaError::NotConnected);
+        CHECK(fq::qhy().count("GetQHYCCDCFWStatus") == status_reads);
+    }
+    {
+        Open fresh("QHYminiCam8M-3");  // a fresh open snapshots the new plug
+        CHECK(sdk().get_cfw_position("QHYminiCam8M-3") == 4);
+        CHECK_FALSE(sdk().camera_replugged("QHYminiCam8M-3"));
+    }
+    sdk().set_sysfs_root_for_testing("/sys");
+    std::error_code ec;
+    fs::remove_all(root, ec);
     fq::reset();
 }
