@@ -6716,7 +6716,8 @@ TEST_CASE("OnStep Alt/Az correction - a correction with no reply fails and is no
     CHECK(rig.mount->count(":MS#") == 2);
 }
 
-// A refused :ST0# (the mount still tracks) sends no correction: it would run tracked.
+// A refused :ST0# (the mount still tracks) sends no correction: it would run tracked. The refusal is kept for the
+// client (#3806), so Slewing raises it.
 // Falsified by: finish_slew_tracking_locked() calling the correction on the refused-stop path (a second :MS#).
 TEST_CASE("OnStep Alt/Az correction - a refused :ST0# sends no correction",
           "[onstep][telescope][snapshot][altaz-correction]") {
@@ -6728,7 +6729,9 @@ TEST_CASE("OnStep Alt/Az correction - a refused :ST0# sends no correction",
     CHECK(rig.mount->count(":ST0#") == 1);
     CHECK(rig.mount->count(":MS#") == 1);
     CHECK(rig.driver->get_tracking());
-    CHECK_NOTHROW(rig.driver->get_slewing());
+    const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "Tracking stop after the GOTO (the firmware turned tracking on) was refused"));
 }
 
 // A first GOTO a limit stops short of its target (a stop code, 1.5 degrees off) fails the slew and gets no correction
