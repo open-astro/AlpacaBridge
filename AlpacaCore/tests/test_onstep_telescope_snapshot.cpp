@@ -110,6 +110,11 @@ struct SnapshotMount {
     std::atomic<bool> refuse_park{false};      // :hP# answers 0 and :GE# 22, "mount still in motion"
     std::atomic<bool> refuse_unpark{false};    // :hR# answers 0; set ge_code for the :GE# code
     std::atomic<bool> refuse_tracking_stop{false};  // :ST0# answers 0: the mount refuses to stop tracking
+    // The GOTO follows the firmware (OnStepX Goto.cpp): :MS# shows a GOTO running, with tracking on for the first one
+    // after a boot (first_goto_tracks, used once) and off otherwise; :ST0# and :Te# change the tracking the status
+    // shows. Its end is the test's (end_goto()).
+    std::atomic<bool> follow_goto{false};
+    std::atomic<bool> first_goto_tracks{false};
     std::atomic<bool> garble_position{false};  // :GRa# answers something that does not parse
     std::atomic<bool> garble_altaz{false};     // :GA# answers something that does not parse
     std::atomic<bool> block_status{false};     // :GU# holds its reply until this is cleared
@@ -169,6 +174,17 @@ struct SnapshotMount {
     void set_status(const std::string& s) {
         std::lock_guard<std::mutex> lock(mutex);
         status = s;
+    }
+    // The GOTO ends, with the tracking the status shows.
+    void end_goto() {
+        std::lock_guard<std::mutex> lock(mutex);
+        status = status.rfind('n', 0) == 0 ? "nNpEW180#" : "NpEW180#";
+    }
+    // Where :GA# and :GZ# say the mount is.
+    void set_alt_az(const std::string& alt, const std::string& az) {
+        std::lock_guard<std::mutex> lock(mutex);
+        alt_text = alt;
+        az_text = az;
     }
     std::size_t count(const std::string& prefix) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -311,6 +327,11 @@ struct SnapshotMount {
         if (chunk.rfind(":hP", 0) == 0 && refuse_park.load()) return "0";
         if (chunk.rfind(":hR", 0) == 0 && refuse_unpark.load()) return "0";
         if (chunk == ":ST0#" && refuse_tracking_stop.load()) return "0";
+        if (chunk == ":ST0#" && follow_goto.load()) {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (status.rfind('n', 0) != 0) status = "n" + status;
+            return "1";
+        }
         if (chunk.rfind(":CM", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
             if (!std::isnan(target_ra) && !std::isnan(target_dec)) {
@@ -321,9 +342,18 @@ struct SnapshotMount {
             if (!sync_az_text.empty()) az_text = sync_az_text;
             return "N/A#";
         }
-        if (chunk.rfind(":Te", 0) == 0) return "1";  // tracking enable (OnStepX): a bare digit
+        if (chunk.rfind(":Te", 0) == 0) {  // tracking enable (OnStepX): a bare digit
+            if (follow_goto.load()) {
+                std::lock_guard<std::mutex> lock(mutex);
+                if (status.rfind('n', 0) == 0) status.erase(0, 1);
+            }
+            return "1";
+        }
         if (chunk.rfind(":MS", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
+            if (follow_goto.load() && ms_reply == "0") {
+                status = first_goto_tracks.exchange(false) ? "pEW180#" : "npEW180#";
+            }
             return ms_reply;
         }
         if (chunk.rfind(":MN", 0) == 0) {
@@ -3958,6 +3988,7 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
     }
     SECTION("a synchronous SlewToAltAz returns with :ST0# sent when the end frame showed tracking") {
         std::atomic<int> reads_after_goto{-1};  // -1: the :MS# has not gone out
+        rig.mount->set_alt_az("+40*00#", "000*00#");  // on the request: no Alt/Az correction follows the :ST0#
         rig.mount->set_on_command([&](const std::string& chunk) {
             if (chunk.rfind(":MS", 0) == 0) {
                 reads_after_goto = 0;
@@ -4951,4 +4982,560 @@ TEST_CASE("OnStep snapshot - a synchronous slew whose end read loses the link re
     const auto [code, message] = thrown_by([&] { synchronous_slew(rig, 2.0, 20.0); });
     rig.mount->set_on_command(nullptr);
     CHECK(code == alpacacore::AlpacaError::NotConnected);
+}
+
+namespace {
+
+constexpr double kSiderealHoursPerSecondAltAz = 1.00273790935 / 3600.0;
+
+// The :Sr/:Sd target the mount holds (the last GOTO's).
+std::pair<double, double> mount_target(Rig& rig) {
+    std::lock_guard<std::mutex> lock(rig.mount->mutex);
+    return {rig.mount->target_ra, rig.mount->target_dec};
+}
+
+// A rig that follows the firmware's GOTO (SnapshotMount::follow_goto), connected with Tracking off. `first` makes the
+// next GOTO the first after a boot (OnStepX turns tracking on for it). The mount's Alt/Az start where a GOTO that held
+// its RA ends: 660 arcsec low and 540 arcsec east of Alt 40, Az 0.
+void altaz_rig(Rig& rig, bool first = true) {
+    connect_rates(rig);
+    show(rig, "nNpEW180#");
+    rig.mount->follow_goto = true;
+    rig.mount->first_goto_tracks = first;
+    rig.mount->set_alt_az("+39*49#", "000*09#");
+    rig.mount->clear_log();
+}
+
+// The first GOTO of an Alt/Az slew ends on its RA, tracking: the tick that sees it sends :ST0# and the correction.
+void land_first_goto(Rig& rig) {
+    const auto [ra, dec] = mount_target(rig);
+    REQUIRE(rig.tick());  // the GOTO runs
+    elapse(rig, seconds(30));
+    rig.mount->set_position(ra, dec);
+    rig.mount->end_goto();
+    REQUIRE(rig.tick());
+}
+
+}  // namespace
+
+// OnStepX turns tracking on for the first GOTO after a boot or a home reset (Goto.cpp, firstGoto), and an Alt/Az GOTO
+// holds the RA converted when its :MS# went out, so after the :ST0# the mount sits 0.15-0.2 degrees from the Alt/Az on
+// a long slew. The driver reads the Alt/Az then, converts the request again at the current time and sends one more
+// GOTO, which runs untracked. The frame the tick publishes shows that GOTO (Slewing, tracking off) itself: the hold
+// window is run out before it is read, so a frame that did not carry it would read idle. Falsified by:
+// finish_slew_tracking_locked() not calling send_alt_az_correction_locked() (no second :MS#);
+// send_alt_az_correction_locked() reusing the RA of the first :MS# instead of converting at the current time; reading
+// the polled frame's Alt/Az instead of :GA#/:GZ# (no :GA# after the :ST0#); finish_slew_if_ended_locked() not setting
+// is_slewing in the frame (Slewing reads false once the hold has run out); its frame keeping tracking on (the
+// tracking read); send_goto_locked() not judging the correction in hour angle (the last check: a far miss :Q#).
+TEST_CASE("OnStep Alt/Az correction - the first GOTO after a boot gets one correcting GOTO",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    const auto first = mount_target(rig);
+    land_first_goto(rig);
+
+    const auto commands = rig.mount->commands();
+    const auto st0 = index_of(commands, ":ST0#");
+    const auto read = index_of(commands, ":GA#", st0);
+    const auto second_ms = index_of(commands, ":MS#", st0);
+    REQUIRE(second_ms < commands.size());
+    CHECK(st0 < read);  // a fresh read after the stop
+    CHECK(read < second_ms);
+    CHECK(rig.mount->count(":MS#") == 2);
+    CHECK(rig.mount->count(":ST0#") == 1);
+    const auto second = mount_target(rig);
+    // 30 s of sidereal time later
+    CHECK(std::remainder(second.first - first.first, 24.0) == Approx(30.0 * kSiderealHoursPerSecondAltAz).margin(2e-4));
+    CHECK(second.second == Approx(first.second).margin(1e-3));
+
+    rig.clock.advance(seconds(3));  // the hold window has run out: the frame itself says it
+    CHECK(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_tracking());
+
+    elapse(rig, seconds(5));  // the correction runs, untracked, and ends on its hour angle
+    rig.mount->set_alt_az("+40*00#", "000*00#");
+    rig.mount->set_position(second.first + 5.0 * kSiderealHoursPerSecondAltAz, second.second);
+    rig.mount->end_goto();
+    REQUIRE(rig.tick());
+    CHECK_NOTHROW(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_tracking());
+    CHECK(rig.mount->count(":MS#") == 2);  // one correction, never a loop
+    CHECK(rig.mount->count(":ST0#") == 1);
+    CHECK(rig.mount->count(":Q#") == 0);
+}
+
+// Only the first GOTO after a boot is tracked by the firmware; any other Alt/Az slew ends untracked and gets neither
+// the :ST0# nor a correction, however far it ended.
+// Falsified by: finish_slew_tracking_locked() sending the correction for an end frame that shows tracking off (a
+// second :MS#), or alt_az_correction_ being set for a slew that owes no :ST0# and sent whatever the tracking.
+TEST_CASE("OnStep Alt/Az correction - a second Alt/Az slew is not corrected",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig, /*first=*/false);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    const auto target = mount_target(rig);
+    REQUIRE(rig.tick());
+    elapse(rig, seconds(30));
+    rig.mount->set_position(target.first + 30.0 * kSiderealHoursPerSecondAltAz, target.second);
+    rig.mount->end_goto();
+    REQUIRE(rig.tick());
+    CHECK(rig.mount->count(":ST0#") == 0);
+    CHECK(rig.mount->count(":MS#") == 1);
+    CHECK_NOTHROW(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_slewing());
+}
+
+// A failed Alt/Az read after the :ST0# (the link is up) does not skip the correction: it is sent without the 60 arcsec
+// check, Slewing stays true until it lands, and the end is no error.
+// Falsified by: send_alt_az_correction_locked() returning false when the Alt/Az read fails (no second :MS#).
+TEST_CASE("OnStep Alt/Az correction - a failed Alt/Az read still sends the correction",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.mount->garble_altaz = true;
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    land_first_goto(rig);
+    CHECK(rig.mount->count(":ST0#") == 1);
+    CHECK(rig.mount->count(":MS#") == 2);
+    rig.clock.advance(seconds(3));  // the hold window has run out
+    CHECK(rig.driver->get_slewing());
+
+    const auto second = mount_target(rig);
+    elapse(rig, seconds(5));
+    rig.mount->set_position(second.first + 5.0 * kSiderealHoursPerSecondAltAz, second.second);
+    rig.mount->end_goto();
+    REQUIRE(rig.tick());
+    CHECK_NOTHROW(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK(rig.mount->count(":MS#") == 2);
+}
+
+// A landing within kAltAzCorrectionSkipArcsec (60 arcsec) on both axes sends the :ST0# and nothing more; 61 arcsec on
+// either axis is corrected. The azimuth is measured on the sky (times cos of the requested altitude): near the zenith a
+// raw azimuth difference far over 60 arcsec is a landing within it.
+// Falsified by: send_alt_az_correction_locked() not comparing against kAltAzCorrectionSkipArcsec (the first two
+// sections send a second :MS#) or comparing only one axis (the 61 arcsec ones), or not scaling the azimuth by
+// cos(altitude) (the "near the zenith" section sends a second :MS#, the 40 degree azimuth ones go the other way).
+TEST_CASE("OnStep Alt/Az correction - a landing within 60 arcsec is not corrected",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    const auto run = [&](const char* alt, const char* az, double request_alt = 40.0) {
+        rig.mount->set_alt_az(alt, az);
+        rig.driver->slew_to_alt_az_async(request_alt, 0.0);
+        land_first_goto(rig);
+    };
+    SECTION("on the request") {
+        run("+40*00#", "000*00#");
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK(rig.mount->count(":MS#") == 1);
+        CHECK_FALSE(rig.driver->get_slewing());
+    }
+    SECTION("60 arcsec low and 60 arcsec east") {
+        run("+39*59#", "000*01'18#");  // 78 arcsec of azimuth, 59.8 on the sky at 40 degrees
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK(rig.mount->count(":MS#") == 1);
+    }
+    SECTION("61 arcsec low is corrected") {
+        run("+39*58'59#", "000*00#");
+        CHECK(rig.mount->count(":MS#") == 2);
+    }
+    SECTION("61 arcsec in azimuth, across north, is corrected") {
+        run("+40*00#", "359*58'41#");  // 79 arcsec of azimuth, 60.5 on the sky at 40 degrees
+        CHECK(rig.mount->count(":MS#") == 2);
+    }
+    SECTION("near the zenith, 600 arcsec of azimuth is 52 on the sky and is not corrected") {
+        run("+85*00#", "000*10#", 85.0);
+        CHECK(rig.mount->count(":ST0#") == 1);
+        CHECK(rig.mount->count(":MS#") == 1);
+    }
+    SECTION("near the zenith, 700 arcsec of azimuth is 61 on the sky and is corrected") {
+        run("+85*00#", "000*11'40#", 85.0);
+        CHECK(rig.mount->count(":MS#") == 2);
+    }
+}
+
+// A correction the mount refuses (the :MS# digit) is kept for the client like a GOTO the driver stopped: Slewing
+// raises it, with the arcsec the mount is off, until the next motion command.
+// Falsified by: send_alt_az_correction_locked() swallowing the refusal (Slewing reads false, no error), or keeping it
+// without the distance; stop_goto_locked()-style stops being sent for it (:Q#).
+TEST_CASE("OnStep Alt/Az correction - a refused correction is raised by Slewing until the next command",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->ms_reply = "1";  // below the horizon limit: refused from here on
+    }
+    land_first_goto(rig);
+    CHECK(rig.mount->count(":MS#") == 2);
+    const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "Alt/Az GOTO correction refused"));
+    CHECK(contains(message, "below the horizon limit"));
+    CHECK(contains(message, "arcsec from the requested Alt/Az"));
+    CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
+    CHECK(rig.mount->count(":Q#") == 0);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->ms_reply = "0";
+    }
+    rig.mount->set_alt_az("+40*00#", "000*00#");
+    rig.mount->follow_goto = false;
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);  // a new motion command ends the kept failure
+    CHECK_NOTHROW(rig.driver->get_slewing());
+}
+
+// A correction :MS# that gets no reply before its timeout is sent :Q# (the mount may have started it) and kept as a
+// failure, not a refusal: Slewing raises "failed", the :MS# is not sent again.
+// Falsified by: send_alt_az_correction_locked() naming a timeout "refused" (the text check), or send_goto_locked() not
+// sending :Q# after the correction's silent :MS#, or the correction being retried (the :MS# count).
+TEST_CASE("OnStep Alt/Az correction - a correction with no reply fails and is not retried",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    {
+        std::lock_guard<std::mutex> lock(rig.mount->mutex);
+        rig.mount->ms_reply = "";  // no digit before the reply timeout
+    }
+    land_first_goto(rig);
+    CHECK(rig.mount->count(":MS#") == 2);
+    CHECK(rig.mount->count(":Q#") == 1);
+    const auto [code, message] = thrown_by([&] { (void)rig.driver->get_slewing(); });
+    CHECK(code == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(message, "Alt/Az GOTO correction failed"));
+    CHECK_FALSE(contains(message, "refused"));
+    CHECK(contains(message, "arcsec from the requested Alt/Az"));
+    CHECK(rig.mount->count(":MS#") == 2);
+}
+
+// A refused :ST0# (the mount still tracks) sends no correction: it would run tracked.
+// Falsified by: finish_slew_tracking_locked() calling the correction on the refused-stop path (a second :MS#).
+TEST_CASE("OnStep Alt/Az correction - a refused :ST0# sends no correction",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.mount->refuse_tracking_stop = true;
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    land_first_goto(rig);
+    CHECK(rig.mount->count(":ST0#") == 1);
+    CHECK(rig.mount->count(":MS#") == 1);
+    CHECK(rig.driver->get_tracking());
+    CHECK_NOTHROW(rig.driver->get_slewing());
+}
+
+// A first GOTO a limit stops short of its target (a stop code, 1.5 degrees off) fails the slew and gets no correction
+// toward the same target. The poll never saw the GOTO running, so the far-miss check does not judge it.
+// Falsified by: fail_watched_motion_locked() not clearing alt_az_correction_ (a second :MS#).
+TEST_CASE("OnStep Alt/Az correction - a GOTO stopped by a stop code is not corrected",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    const auto [ra, dec] = mount_target(rig);
+    rig.mount->set_position(ra + 0.1, dec);  // 1.5 degrees short
+    rig.mount->set_status("NpEW187#");       // stopped by the meridian limit, tracking
+    REQUIRE(rig.tick());
+    elapse(rig, seconds(1));
+    CHECK(rig.mount->count(":MS#") == 1);
+    CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::DriverException);
+}
+
+// AbortSlew ends the request: before the first GOTO lands, and during the correction (no further :MS#).
+// Falsified by: abort_slew() not clearing alt_az_correction_ (begin_motion_command_locked()) so its :ST0# is followed
+// by a correction (the first section), or the tick sending another GOTO after the abort (the second).
+TEST_CASE("OnStep Alt/Az correction - AbortSlew sends no correction",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    SECTION("while the first GOTO runs") {
+        REQUIRE(rig.tick());
+        rig.driver->abort_slew();
+        rig.mount->end_goto();
+        REQUIRE(rig.tick());
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":MS#") == 1);
+    }
+    SECTION("while the correction runs") {
+        land_first_goto(rig);
+        REQUIRE(rig.mount->count(":MS#") == 2);
+        rig.driver->abort_slew();
+        rig.mount->end_goto();
+        REQUIRE(rig.tick());
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":MS#") == 2);
+        CHECK(rig.mount->count(":Q#") >= 1);
+    }
+}
+
+// A client Tracking write, a Park or a disconnect during the first GOTO ends the request with the :ST0# it belongs to.
+// Falsified by: set_tracking() not clearing untrack_after_slew_ (the first section: a :ST0# and a correction after the
+// client's write).
+TEST_CASE("OnStep Alt/Az correction - a Tracking write, a Park or a disconnect ends the request",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    REQUIRE(rig.tick());
+    SECTION("a Tracking write") {
+        rig.driver->set_tracking(true);
+        land_first_goto(rig);
+    }
+    SECTION("a Park") {
+        rig.mount->end_goto();
+        rig.driver->park();
+        rig.mount->set_status("nIEW180#");
+        REQUIRE(rig.tick());
+        rig.mount->set_status("nNPEW180#");
+        REQUIRE(rig.tick());
+    }
+    SECTION("a disconnect and a reconnect") {
+        rig.driver->set_connected(false);
+        rig.driver->set_connected(true);
+        REQUIRE(rig.driver->get_connected());
+        rig.mount->set_status("NpEW180#");
+        REQUIRE(rig.tick());
+        elapse(rig, seconds(1));
+    }
+    CHECK(rig.mount->count(":MS#") == 1);
+    CHECK(rig.mount->count(":ST0#") == 0);
+}
+
+// A synchronous SlewToAltAz waits for both GOTOs and returns at the requested Alt/Az. Each GOTO has its own bound: the
+// two run 62 s each, past the 120 s floor of the first, and the wait is not failed at 120 s.
+// The first GOTO's end is seen by a poll tick, which sends the correction inside the wait's one call.
+// Falsified by: wait_for_condition_locked() measuring from its own start instead of the current goto_deadline_ (the
+// call fails with "did not end within 120 s").
+TEST_CASE("OnStep Alt/Az correction - a synchronous SlewToAltAz waits for the correction, under its own bound",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    std::atomic<int> gotos{0};
+    std::atomic<std::int64_t> started_ns{0};
+    const auto now_ns = [&] {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(rig.clock.now().time_since_epoch()).count();
+    };
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":MS", 0) != 0) return;
+        started_ns = now_ns();
+        if (gotos.fetch_add(1) == 1) rig.mount->set_alt_az("+40*00#", "000*00#");  // the correction lands
+    });
+    std::string failure = "did not return";
+    std::atomic<bool> done{false};
+    std::thread slew([&] {
+        failure = thrown_by([&] { rig.driver->slew_to_alt_az(40.0, 0.0); }).second;
+        done = true;
+    });
+    auto last_tick = rig.clock.now();
+    int ended = 0;  // the GOTO whose end the mount has shown
+    const auto give_up = std::chrono::steady_clock::now() + seconds(60);
+    while (!done.load() && std::chrono::steady_clock::now() < give_up) {
+        if (!rig.clock.wait_for_waiters(1, milliseconds(50))) continue;
+        const int running = gotos.load();
+        if (running > ended && now_ns() - started_ns.load() >= std::chrono::nanoseconds(seconds(62)).count()) {
+            // The GOTO ends while the wait sleeps, and the poll tick is first to see it: the correction goes out
+            // from the tick, inside the wait's one call.
+            const auto [ra, dec] = mount_target(rig);
+            rig.mount->set_position(ra + (running == 2 ? 62.0 * kSiderealHoursPerSecondAltAz : 0.0), dec);
+            rig.mount->end_goto();
+            ended = running;
+            (void)rig.tick(false);
+            last_tick = rig.clock.now();
+        } else if (rig.clock.now() - last_tick >= seconds(29)) {  // a frame no tick refreshes for 30 s is a lost link
+            (void)rig.tick(false);
+            last_tick = rig.clock.now();
+        }
+        rig.clock.advance(milliseconds(250));
+        (void)rig.clock.wait_for_woken_settled(seconds(5));
+    }
+    slew.join();
+    rig.mount->set_on_command(nullptr);
+    INFO(failure);
+    REQUIRE(done.load());
+    CHECK(failure.empty());
+    CHECK(rig.mount->count(":MS#") == 2);
+    CHECK(rig.mount->count(":ST0#") == 1);
+    CHECK(rig.mount->count(":Q#") == 0);
+    CHECK_NOTHROW(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_tracking());
+}
+
+// A synchronous SlewToAltAz whose own wait read sees the first GOTO end (no poll tick) sends the correction itself,
+// shows it as Slewing in the frame it writes, and waits on for it: the call returns once the correction lands.
+// Falsified by: wait_for_slew_complete_locked() leaving its loop when finish_slew_tracking_from_frame_locked() started
+// the correction (the call returns before the second GOTO lands: ended stays 1).
+TEST_CASE("OnStep Alt/Az correction - a synchronous SlewToAltAz sends the correction from its own wait read",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    std::atomic<int> gotos{0};
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":MS", 0) != 0) return;
+        if (gotos.fetch_add(1) == 1) rig.mount->set_alt_az("+40*00#", "000*00#");  // the correction lands
+    });
+    std::string failure = "did not return";
+    std::atomic<bool> done{false};
+    std::thread slew([&] {
+        failure = thrown_by([&] { rig.driver->slew_to_alt_az(40.0, 0.0); }).second;
+        done = true;
+    });
+    int ended = 0;  // the GOTO whose end the mount has shown
+    auto started = rig.clock.now();
+    auto last_tick = started;
+    const auto give_up = std::chrono::steady_clock::now() + seconds(60);
+    while (!done.load() && std::chrono::steady_clock::now() < give_up) {
+        if (!rig.clock.wait_for_waiters(1, milliseconds(50))) continue;
+        const int running = gotos.load();
+        if (running == 0 || (running == 2 && ended == 1 && started < last_tick)) {
+            started = rig.clock.now();
+            last_tick = started;
+        } else if (running > ended && rig.clock.now() - started >= seconds(10)) {
+            const auto [ra, dec] = mount_target(rig);
+            rig.mount->set_position(ra, dec);
+            rig.mount->end_goto();  // the wait's own :GU# is first to see it; no poll tick runs
+            ended = running;
+            started = rig.clock.now();
+        } else if (rig.clock.now() - last_tick >= seconds(29)) {  // a frame no tick refreshes is a lost link
+            (void)rig.tick(false);
+            last_tick = rig.clock.now();
+        }
+        rig.clock.advance(milliseconds(250));
+        (void)rig.clock.wait_for_woken_settled(seconds(5));
+    }
+    slew.join();
+    rig.mount->set_on_command(nullptr);
+    INFO(failure);
+    REQUIRE(done.load());
+    CHECK(failure.empty());
+    CHECK(ended == 2);  // the call returned only after the correction landed
+    CHECK(rig.mount->count(":MS#") == 2);
+    CHECK(rig.mount->count(":ST0#") == 1);
+}
+
+// A link lost on the Alt/Az read before the correction is reported (NotConnected), and no correction :MS# follows.
+// Falsified by: send_alt_az_correction_locked() treating a lost link on its :GA# read as a failed read (it sends the
+// correction, a second :MS#).
+TEST_CASE("OnStep Alt/Az correction - a lost link on the Alt/Az read before the correction is reported",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    const auto [ra, dec] = mount_target(rig);
+    REQUIRE(rig.tick());
+    elapse(rig, seconds(30));
+    rig.mount->set_position(ra, dec);
+    rig.mount->end_goto();
+    auto& server = rig.server;
+    rig.mount->set_on_command([&server](const std::string& c) {
+        if (c == ":ST0#") server.hang_up_on(":GA");  // the correction's read, the next :GA# after the stop
+    });
+    (void)rig.tick();
+    rig.mount->set_on_command({});
+    CHECK(rig.mount->count(":ST0#") == 1);
+    CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.mount->count(":MS#") == 1);
+}
+
+// A synchronous SlewToAltAz whose own wait read sees the first GOTO end (no poll tick) sends the correction itself; the
+// mount refuses it, and the call throws it, with one correction :MS# only.
+// Falsified by: wait_for_slew_complete_locked() not throwing bound_error_ after the correction was refused (the call
+// returns normally).
+TEST_CASE("OnStep Alt/Az correction - a synchronous SlewToAltAz throws a correction the mount refuses",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    std::atomic<int> gotos{0};
+    rig.mount->set_on_command([&](const std::string& chunk) {
+        if (chunk.rfind(":MS", 0) == 0) gotos.fetch_add(1);
+    });
+    std::pair<int, std::string> failure{-1, "did not throw"};
+    std::atomic<bool> done{false};
+    std::thread slew([&] {
+        failure = thrown_by([&] { rig.driver->slew_to_alt_az(40.0, 0.0); });
+        done = true;
+    });
+    bool ended = false;
+    auto started = rig.clock.now();
+    auto last_tick = started;
+    const auto give_up = std::chrono::steady_clock::now() + seconds(60);
+    while (!done.load() && std::chrono::steady_clock::now() < give_up) {
+        if (!rig.clock.wait_for_waiters(1, milliseconds(50))) continue;
+        if (gotos.load() == 0) {
+            started = rig.clock.now();
+        } else if (!ended && rig.clock.now() - started >= seconds(30)) {
+            const auto [ra, dec] = mount_target(rig);
+            {
+                std::lock_guard<std::mutex> lock(rig.mount->mutex);
+                rig.mount->ms_reply = "1";  // the correction is refused
+            }
+            rig.mount->set_position(ra, dec);
+            rig.mount->end_goto();  // the wait's own :GU# is first to see it; no poll tick runs
+            ended = true;
+        } else if (!ended && rig.clock.now() - last_tick >= seconds(29)) {  // a frame no tick refreshes is a lost link
+            (void)rig.tick(false);
+            last_tick = rig.clock.now();
+        }
+        rig.clock.advance(milliseconds(250));
+        (void)rig.clock.wait_for_woken_settled(seconds(5));
+    }
+    slew.join();
+    rig.mount->set_on_command(nullptr);
+    REQUIRE(done.load());
+    CHECK(failure.first == alpacacore::AlpacaError::DriverException);
+    CHECK(contains(failure.second, "Alt/Az GOTO correction refused"));
+    CHECK(rig.mount->count(":MS#") == 2);
+    CHECK(rig.mount->count(":ST0#") == 1);
+}
+
+// A link lost on the correction's :MS# is reported (NotConnected) and the GOTO is not sent again.
+// Falsified by: finish_slew_tracking_locked() not sending the correction (no hang-up is met, so Slewing raises no
+// NotConnected).
+TEST_CASE("OnStep Alt/Az correction - a lost link on the correction is reported, not retried",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    altaz_rig(rig);
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    const auto [ra, dec] = mount_target(rig);
+    REQUIRE(rig.tick());
+    elapse(rig, seconds(30));
+    rig.mount->set_position(ra, dec);
+    rig.mount->end_goto();
+    rig.server.hang_up_on(":MS#");  // the correction's
+    (void)rig.tick();
+    CHECK(rig.mount->count(":ST0#") == 1);
+    CHECK(thrown_by([&] { (void)rig.driver->get_slewing(); }).first == alpacacore::AlpacaError::NotConnected);
+    CHECK(rig.mount->count(":MS#") == 1);  // the hung-up :MS# is taken and not logged; none follows it
+}
+
+// An RA/Dec slew is never corrected, whatever the firmware did with tracking.
+// The slew starts with tracking on, so it owes no :ST0# and therefore no correction.
+// Falsified by: send_goto_locked() setting untrack_after_slew_ for a slew that starts with tracking on (a :ST0#).
+TEST_CASE("OnStep Alt/Az correction - an RA/Dec slew is never corrected",
+          "[onstep][telescope][snapshot][altaz-correction]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "NpEW180#");  // tracking
+    rig.mount->follow_goto = true;
+    rig.mount->first_goto_tracks = true;
+    rig.mount->set_alt_az("+39*49#", "000*09#");
+    rig.mount->clear_log();
+    rig.driver->slew_to_coordinates_async(2.0, 20.0);
+    const auto [ra, dec] = mount_target(rig);
+    REQUIRE(rig.tick());
+    elapse(rig, seconds(30));
+    rig.mount->set_position(ra, dec);
+    rig.mount->end_goto();
+    REQUIRE(rig.tick());
+    elapse(rig, seconds(1));
+    CHECK(rig.mount->count(":MS#") == 1);
+    CHECK(rig.mount->count(":ST0#") == 0);
+    CHECK_NOTHROW(rig.driver->get_slewing());
+    CHECK_FALSE(rig.driver->get_slewing());
 }
