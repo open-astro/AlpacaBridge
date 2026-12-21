@@ -69,6 +69,10 @@ public:
     void open_camera(int camera_id) override { record("open_camera", camera_id); }
     void init_camera(int camera_id) override { record("init_camera", camera_id); }
     void close_camera(int camera_id) override { record("close_camera", camera_id); }
+    bool camera_replugged(int camera_id) override {
+        record("camera_replugged", camera_id);
+        return false;
+    }
     PlayerOneCameraInfo get_camera_properties_by_id(int camera_id) override {
         record("get_camera_properties_by_id", camera_id);
         return {};
@@ -1586,6 +1590,7 @@ TEST_CASE("FakePlayerOneSDK-style recording SDK behind LockedPlayerOneSDK - forw
     sdk.open_camera(23);
     sdk.init_camera(23);
     sdk.close_camera(23);
+    sdk.camera_replugged(23);
     sdk.get_camera_properties_by_id(23);
     sdk.probe_config_caps(23);
     sdk.get_config_int(23, 1);
@@ -1626,6 +1631,7 @@ TEST_CASE("FakePlayerOneSDK-style recording SDK behind LockedPlayerOneSDK - forw
                                                "open_camera",
                                                "init_camera",
                                                "close_camera",
+                                               "camera_replugged",
                                                "get_camera_properties_by_id",
                                                "probe_config_caps",
                                                "get_config_int",
@@ -3879,6 +3885,155 @@ TEST_CASE("Player One Camera Driver - a call outside with_camera on a forgotten 
         driver->set_connected(false);
         CHECK(sdk.open_count() == sdk.close_count());
     }
+}
+
+// Issue #3688 (rig, Ceres 462M, 2026-12-20): a camera pulled and plugged back in while idle is known to the SDK
+// again, so a call on the old open answers a generic error, not a NotConnected. The wrapper's sysfs check finds the
+// USB device renumbered, and the failure is the lost link.
+// Falsified by: playerone_camera_driver.cpp on_camera_locked() losing its replug_reason() step (the call throws
+// DriverException and Connected stays true).
+TEST_CASE("Player One Camera Driver - a failing call after a pull and replug no call saw is a lost link (#3688)",
+          "[playerone][camera][unit][link][issue3688]") {
+    struct Row {
+        const char* name;
+        std::function<void(alpacacore::CameraDriver&)> call;
+    };
+    const std::vector<Row> rows = {
+        {"Gain write", [](alpacacore::CameraDriver& d) { d.set_gain(10); }},
+        {"Offset read", [](alpacacore::CameraDriver& d) { (void)d.get_offset(); }},
+        {"Offset write", [](alpacacore::CameraDriver& d) { d.set_offset(2); }},
+        {"ElectronsPerADU", [](alpacacore::CameraDriver& d) { (void)d.get_electrons_per_adu(); }},
+        {"PulseGuide", [](alpacacore::CameraDriver& d) { d.pulse_guide(0, 100); }},
+    };
+    for (const auto& row : rows) {
+        INFO(row.name);
+        alpacacore::test::FakePlayerOneSDK sdk;
+        sdk.set_has_st4_port(true);
+        sdk.set_egain(1.5);
+        alpacacore::test::FakeTaskClock clock;
+        auto driver = make_clocked_driver(sdk, clock);
+
+        sdk.set_replugged(true);
+        const std::string reason = not_connected_text([&] { row.call(*driver); });
+        CHECK(reason.find("unplugged and plugged back in") != std::string::npos);
+        CHECK_FALSE(driver->get_connected());
+        CHECK(driver->get_device_state().empty());
+        CHECK(driver->get_link_fault() == reason);
+        CHECK(sdk.close_count() == 1);  // the dead open is closed at the loss
+
+        sdk.set_replugged(false);
+        driver->set_connected(true);  // only the client's Connect relinks
+        REQUIRE(driver->get_connected());
+        CHECK(driver->get_link_fault().empty());
+        driver->set_connected(false);
+        CHECK(sdk.open_count() == sdk.close_count());
+    }
+}
+
+// The exposure body's readiness poll meets the replugged camera's generic error: the link is lost, not kept as a
+// readiness failure on a camera that still reads Connected.
+// Falsified by: playerone_camera_driver.cpp the exposure body's outer catch losing its replug_reason() step (the
+// exposure fails with DriverException and Connected stays true).
+TEST_CASE("Player One Camera Driver - the exposure body after a pull and replug loses the link (#3688)",
+          "[playerone][camera][unit][link][issue3688]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    driver->start_exposure(8.0, true);
+    REQUIRE(wait_until([&] { return sdk.image_ready_polls() > 0; }));
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+
+    sdk.set_replugged(true);
+    clock.advance(50ms);  // the next readiness poll
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }));
+    const std::string reason = driver->get_link_fault();
+    CHECK(reason.find("unplugged and plugged back in") != std::string::npos);
+    CHECK(not_connected_text([&] { (void)driver->get_image_ready(); }) == reason);
+    CHECK(driver->get_device_state().empty());
+
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(sdk.open_count() == sdk.close_count());
+    sdk.set_replugged(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// The rig's shape (Ceres 462M, 2026-12-20): after the replug the old open answers Gain and StartExposure with
+// success and readiness never turns true, so no SDK call fails and the exposure ends at its deadline. That frame
+// that never came is where the replug is asked.
+// Falsified by: playerone_camera_driver.cpp the exposure body's not-ready branch losing its replug_reason() step
+// (the exposure fails at the deadline and Connected stays true).
+TEST_CASE("Player One Camera Driver - an exposure that never readies after a silent replug loses the link (#3688)",
+          "[playerone][camera][unit][link][issue3688]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock, 80ms);
+    sdk.set_replugged_silently(true);
+
+    CHECK_NOTHROW(driver->set_gain(10));  // no call fails: Connected stays true until the frame is due
+    driver->start_exposure(0.020, true);  // deadline: 20 ms + 80 ms = 100 ms
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    CHECK(driver->get_connected());
+    clock.advance(100ms);
+    REQUIRE(wait_until([&] { return !driver->get_connected(); }));
+    const std::string reason = driver->get_link_fault();
+    CHECK(reason.find("unplugged and plugged back in") != std::string::npos);
+    CHECK(not_connected_text([&] { (void)driver->get_image_ready(); }) == reason);
+
+    CHECK_NOTHROW(driver->set_connected(false));
+    CHECK(sdk.open_count() == sdk.close_count());
+    sdk.set_replugged_silently(false);
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    driver->set_connected(false);
+}
+
+// An AbortExposure of a healthy exposure is no failure, so it asks no replug check: the check reads any Player One
+// device's replug (a Phoenix wheel on the same hub) as this camera's, and the camera must stay Connected.
+// Falsified by: playerone_camera_driver.cpp the exposure body's not-ready branch asking replug_reason() when cancelled.
+TEST_CASE("Player One Camera Driver - an aborted exposure asks no replug check and keeps the link (#3688)",
+          "[playerone][camera][unit][link][issue3688]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    sdk.set_image_ready(false);
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock, 80ms);
+
+    driver->start_exposure(0.020, true);
+    REQUIRE(clock.wait_for_wait_count(1, 5s));
+    sdk.set_replugged_silently(true);  // another device of the vendor renumbered: the check would answer yes
+    driver->abort_exposure();          // cancels and joins the body
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    driver->set_connected(false);
+}
+
+// A replug check that fails is no evidence: the generic failure keeps the link (decision 0009).
+// Falsified by: replug_reason() reading a throwing camera_replugged() as a replug.
+TEST_CASE("Player One Camera Driver - a failed replug check is no evidence of a pull (#3688)",
+          "[playerone][camera][unit][link][issue3688]") {
+    alpacacore::test::FakePlayerOneSDK sdk;
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = make_clocked_driver(sdk, clock);
+    sdk.set_readiness_error(true);  // a generic failure with no replug: image_ready throws
+    sdk.before_call = [](const std::string& fn) {
+        if (fn == "camera_replugged") throw std::runtime_error("scripted replug check failure");
+    };
+    driver->start_exposure(0.001, true);
+    REQUIRE(wait_until([&] {
+        try {
+            static_cast<void>(driver->get_image_ready());
+        } catch (const alpacacore::AlpacaException& e) {
+            return e.error_code() == alpacacore::AlpacaError::DriverException;
+        }
+        return false;
+    }));
+    CHECK(driver->get_connected());
+    CHECK(driver->get_link_fault().empty());
+    sdk.before_call = nullptr;
+    driver->set_connected(false);
 }
 
 // Falsified by: playerone_camera_driver.cpp abort_exposure() reading image_ready through sdk_ directly again (the

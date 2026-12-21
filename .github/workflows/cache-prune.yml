@@ -16,7 +16,8 @@ on:
   workflow_run:  # zizmor: ignore[dangerous-triggers] -- no checkout of the run's head, no artifacts, no input from the run
     workflows: ["CI", "Nightly Build", "CodeQL"]
     types: [completed]
-    branches: [main]
+    # stable/** too: each push there saves a full set of caches (issue #3827).
+    branches: [main, "stable/**"]
   workflow_dispatch:
 
 permissions: {}

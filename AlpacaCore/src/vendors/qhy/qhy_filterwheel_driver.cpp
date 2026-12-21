@@ -397,13 +397,25 @@ private:
         }
     }
 
-    // Decision 0009 point 2: a camera the SDK no longer lists has left the bus. Latches the loss like a removal code
-    // and returns its reason, or "" when the camera is listed. Caller holds io_mutex_, not mutex_.
+    // Decision 0009 point 2: a camera the SDK no longer lists has left the bus, and so has one listed again after a
+    // pull and a replug no call saw (#3688: the wrapper finds its USB device renumbered). Latches the loss like a
+    // removal code and returns its reason, or "" when the camera is still the one opened. Caller holds io_mutex_,
+    // not mutex_.
     std::string lose_if_unlisted(const std::string& id, util::LostLinkLatch::Word word) const {
-        if (camera_listed(id)) {
+        std::string reason;
+        if (!camera_listed(id)) {
+            reason = detail::unlisted_reason(id);
+        } else {
+            try {
+                if (sdk_.camera_replugged(id)) {
+                    reason = detail::replugged_reason(id);
+                }
+            } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a check that failed is no evidence
+            }
+        }
+        if (reason.empty()) {
             return {};
         }
-        const std::string reason = detail::unlisted_reason(id);
         if (link_.mark_lost(word, reason, clock_.now())) {
             lose_link(reason);
         }

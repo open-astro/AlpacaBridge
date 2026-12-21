@@ -69,7 +69,7 @@ public:
     /// while the driver is connected (#1202).
     int keepalive_fd() const { return pty_.keepalive_fd(); }
 
-    /// Close both pty ends: the driver's next read or write sees the port
+    /// Close the pty master: the driver's next read or write sees the port
     /// vanish (POLLHUP / EOF / EIO), like a mid-session USB unplug.
     void sever() { pty_.sever(); }
 

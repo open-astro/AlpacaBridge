@@ -180,6 +180,17 @@ public:
     virtual bool is_camera_listed(const std::string& camera_id) = 0;
 
     /**
+     * @brief Whether a QHY USB device on the bus at this camera's open has since left it, replugged or not
+     * (issue #3688, decision 0009 point 2).
+     *
+     * The evidence a pull and replug leaves: the camera is listed again, but the kernel renumbered its device, so
+     * the open handle is dead. Reads only sysfs. False for a camera that is not open, and when sysfs cannot be read.
+     * Not matched to this camera alone: a replug of another QHY USB device reads the same. Ask only after a call
+     * failed.
+     */
+    virtual bool camera_replugged(const std::string& camera_id) = 0;
+
+    /**
      * @brief Get the model name for a camera ID without opening it.
      */
     virtual bool get_camera_model(const std::string& camera_id, std::string& model) = 0;
@@ -343,6 +354,7 @@ public:
 
     std::vector<QHYCameraInfo> enumerate_cameras() override;
     bool is_camera_listed(const std::string& camera_id) override;
+    bool camera_replugged(const std::string& camera_id) override;
     bool get_camera_model(const std::string& camera_id, std::string& model) override;
 
     void open_camera(const std::string& camera_id) override;

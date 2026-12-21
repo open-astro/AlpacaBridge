@@ -99,4 +99,9 @@ inline std::string unlisted_reason(const std::string& camera_id) {
     return "QHY camera " + camera_id + " is no longer listed by the SDK";
 }
 
+// Issue #3688: listed again after a pull and replug, but the open handle is the old plug's.
+inline std::string replugged_reason(const std::string& camera_id) {
+    return "QHY camera " + camera_id + " was unplugged and plugged back in since it was connected";
+}
+
 }  // namespace alpacacore::vendor::qhy::detail
