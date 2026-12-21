@@ -4393,7 +4393,7 @@ private:
             slew_hold_.clear();
             if (reply.empty()) {
                 stop_unconfirmed_goto_locked(context);  // no digit: the mount may have started it
-                if (correction) {  // a timeout is not a refusal
+                if (correction) {                       // a timeout is not a refusal
                     throw AlpacaException(std::string(context) + ": no :MS# reply before the timeout",
                                           AlpacaError::DriverException);
                 }
@@ -4544,11 +4544,12 @@ private:
 
     // The one correcting GOTO after the :ST0# of an Alt/Az slew the firmware tracked. Reads the mount's Alt/Az now (not
     // the polled frame, which can be a poll old at the end of a GOTO); a landing within kAltAzCorrectionSkipArcsec
-    // of the request on the sky (Az scaled by cos(altitude)) needs none. Otherwise the request is converted again at the current time and sent as
-    // a GOTO that keeps the slew's claim, with tracking off, so it holds its hour angle: it covers the miss in a few
-    // seconds. A failed read (link up) sends the correction anyway, with a WARN. The hold window, the GOTO bound and
-    // the landing check start again for it. A refused or failed correction (a :MS# digit, or no reply) is kept for the client like a stopped GOTO (Slewing raises it); a lost link is rethrown. True when the GOTO went out.
-    // Caller holds the operation lock; the caller shows the GOTO in the status it publishes.
+    // of the request on the sky (Az scaled by cos(altitude)) needs none. Otherwise the request is converted again at
+    // the current time and sent as a GOTO that keeps the slew's claim, with tracking off, so it holds its hour angle:
+    // it covers the miss in a few seconds. A failed read (link up) sends the correction anyway, with a WARN. The hold
+    // window, the GOTO bound and the landing check start again for it. A refused or failed correction (a :MS# digit, or
+    // no reply) is kept for the client like a stopped GOTO (Slewing raises it); a lost link is rethrown. True when the
+    // GOTO went out. Caller holds the operation lock; the caller shows the GOTO in the status it publishes.
     bool send_alt_az_correction_locked(const AltAzCorrection& request) const {
         AltAz now{};
         bool read_ok = true;
@@ -4559,8 +4560,11 @@ private:
                 throw;
             }
             read_ok = false;
-            ALPACA_LOG_WARN("OnStep", std::string(request.context) + ": the Alt/Az read after the GOTO failed, so the correction is sent without the " +
-                                          std::to_string(static_cast<int>(kAltAzCorrectionSkipArcsec)) + " arcsec check: " + ex.what());
+            ALPACA_LOG_WARN("OnStep",
+                            std::string(request.context) +
+                                ": the Alt/Az read after the GOTO failed, so the correction is sent without the " +
+                                std::to_string(static_cast<int>(kAltAzCorrectionSkipArcsec)) +
+                                " arcsec check: " + ex.what());
         }
         const double alt_miss = std::fabs(now.altitude_degrees - request.altitude) * 3600.0;
         // Az on the sky: scaled by cos(requested altitude), so near the zenith a normal landing is not a miss. The
@@ -4606,8 +4610,7 @@ private:
             const bool refused = alpaca && (alpaca->error_code() == AlpacaError::InvalidOperation ||
                                             alpaca->error_code() == AlpacaError::InvalidWhileParked);
             bound_error_ = std::string("Alt/Az GOTO correction ") + (refused ? "refused: " : "failed: ") + ex.what() +
-                           "; the mount is " + miss +
-                           " from the requested Alt/Az";
+                           "; the mount is " + miss + " from the requested Alt/Az";
             ALPACA_LOG_WARN("OnStep", bound_error_);
             return false;
         }
@@ -4619,7 +4622,8 @@ private:
             goto_fixed_hour_angle_ = true;  // tracking is off now
             watched_motion_->target = std::make_pair(ra, dec);
         }
-        ALPACA_LOG_INFO("OnStep", "Alt/Az GOTO corrected: the first GOTO after a boot tracked and ended " + miss + " off");
+        ALPACA_LOG_INFO("OnStep",
+                        "Alt/Az GOTO corrected: the first GOTO after a boot tracked and ended " + miss + " off");
         return true;
     }
 

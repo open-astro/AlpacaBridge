@@ -5020,10 +5020,10 @@ void land_first_goto(Rig& rig) {
 
 // OnStepX turns tracking on for the first GOTO after a boot or a home reset (Goto.cpp, firstGoto), and an Alt/Az GOTO
 // holds the RA converted when its :MS# went out, so after the :ST0# the mount sits 0.15-0.2 degrees from the Alt/Az on
-// a long slew. The driver reads the Alt/Az then, converts the request again at the current time and sends one more GOTO,
-// which runs untracked. The frame the tick publishes shows that GOTO (Slewing, tracking off) itself: the hold window
-// is run out before it is read, so a frame that did not carry it would read idle.
-// Falsified by: finish_slew_tracking_locked() not calling send_alt_az_correction_locked() (no second :MS#);
+// a long slew. The driver reads the Alt/Az then, converts the request again at the current time and sends one more
+// GOTO, which runs untracked. The frame the tick publishes shows that GOTO (Slewing, tracking off) itself: the hold
+// window is run out before it is read, so a frame that did not carry it would read idle. Falsified by:
+// finish_slew_tracking_locked() not calling send_alt_az_correction_locked() (no second :MS#);
 // send_alt_az_correction_locked() reusing the RA of the first :MS# instead of converting at the current time; reading
 // the polled frame's Alt/Az instead of :GA#/:GZ# (no :GA# after the :ST0#); finish_slew_if_ended_locked() not setting
 // is_slewing in the frame (Slewing reads false once the hold has run out); its frame keeping tracking on (the
