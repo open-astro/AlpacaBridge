@@ -351,13 +351,13 @@ TEST_CASE("Celestron NexStar wrapper - a binary reply's terminator is awaited fo
     wrapper.disconnect();
 }
 
-// Falsified by: celestron_protocol_wrapper.cpp read_response() capping a reply at more than 65536 bytes.
+// Falsified by: celestron_protocol_wrapper.cpp read_response() capping a reply at more than 65536 bytes, or
+// send_command_blind() rethrowing every drain error, not only a lost link's (the blind command's own oversized reply).
 TEST_CASE("Celestron NexStar wrapper - a reply that reaches 65536 bytes without its terminator is too long",
           "[celestron][telescope][protocol][tcp][mutation]") {
     alpacacore::test::FakeMountServer server([](const std::string& chunk) {
         const std::string oversized = std::string(65536, 'a') + "#";
-        if (chunk == "P") return "#" + oversized;
-        return chunk == "Q" ? oversized : std::string("#");
+        return chunk == "Q" || chunk == "B" ? oversized : std::string("#");
     });
     REQUIRE(server.ok());
     auto& wrapper = cel::CelestronProtocolWrapper::instance();
@@ -368,12 +368,13 @@ TEST_CASE("Celestron NexStar wrapper - a reply that reaches 65536 bytes without 
     CHECK(message == "Celestron response too long");
     wrapper.disconnect();
 
-    // The same oversized reply is optional for a blind command and does not mean the link was lost.
+    // The same oversized reply is optional for a blind command and does not mean the link was lost. It answers the
+    // blind command itself: the input is dropped before every send, so a reply queued earlier never reaches the drain.
     REQUIRE(wrapper.connect(network(server.port(), 5000)));
-    REQUIRE(wrapper.send_command("P").empty());  // the oversized reply is queued before the short optional read
-    CHECK_NOTHROW(wrapper.send_command_blind("x"));
+    CHECK_NOTHROW(wrapper.send_command_blind("B"));
     CHECK(wrapper.is_connected());
-    CHECK(wrapper.send_command("x").empty());  // only the terminator remains after overflow
+    CHECK(wrapper.link_alive());
+    CHECK(wrapper.send_command("x").empty());  // what the drain left is dropped before the next send
     wrapper.disconnect();
 }
 

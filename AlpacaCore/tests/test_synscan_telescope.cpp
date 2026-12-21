@@ -2498,6 +2498,30 @@ TEST_CASE("SynScan Link - an echo check with no time left is a timeout", "[synsc
                                                                               "Timeout waiting for SynScan response");
 }
 
+TEST_CASE("SynScan Link - every echo check takes a new byte from g to z", "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_each_echo_takes_a_new_byte<SynScanLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("SynScan Link - an echo check gives up at its timeout while stale replies keep coming",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_echo_gives_up_at_its_timeout_while_replies_come<SynScanLateReplyRig>(
+        GENERATE(false, true), "Timeout waiting for SynScan response");
+}
+
+TEST_CASE("SynScan Link - an echo slower than one read slice is waited for", "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_slow_echo_is_waited_for<SynScanLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("SynScan Link - a binary reply whose terminator comes late answers no later command",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_late_binary_terminator_answers_no_later_command<SynScanLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("SynScan Link - an echo check whose write finds the link gone loses the link",
+          "[synscan][telescope][unit][fake]") {
+    alpacacore::test::check_echo_on_a_gone_link_loses_it<SynScanLateReplyRig>(GENERATE(false, true));
+}
+
 // #3709: the motion a link loss ended is stopped by the next Connect even when the driver's own body, or the command
 // that met the loss, had dropped the motion state by then. Fourteen virtual seconds pass before the reconnect: every
 // body has ended and the 8 s start window is over.

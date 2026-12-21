@@ -602,6 +602,52 @@ TEST_CASE("SynScan host clock - a re-sync waits for a MoveAxis to end before it 
     CHECK(near_host_now(rig.driver->get_utc_date()));
 }
 
+// A V3 GOTO's landing gate reads the position on the slew slot with the Slewing window cleared, no jog and the
+// handset's `L` at 0: only the driver's own motion state (the GOTO still owns the mount) says it may still move.
+TEST_CASE("SynScan host clock - a re-sync waits for a V3 GOTO's landing gate to end", "[synscan][clock]") {
+    TrustGuard trust(true);
+    LogCapture log;
+    // Shared, so a body thread never outlives what it writes.
+    const auto body_thread = std::make_shared<std::atomic<std::thread::id>>();
+    Rig rig(true, sc::SynScanVersion::V3);
+    sc::set_slew_spawn_for_testing(*rig.driver, [body_thread](std::function<void()> body) {
+        return std::thread([body_thread, body = std::move(body)] {
+            body_thread->store(std::this_thread::get_id());
+            body();
+        });
+    });
+    rig.connect();
+    REQUIRE(rig.handset.count('H') == 1);
+    const int reads_before = rig.handset.count('E');
+
+    // Aimed where the fake points ("1234,4000"): the handset never reports it, and after the 2 s start grace the
+    // body reads the position (the at-target check, then the gate's first read) and waits for the next.
+    rig.driver->slew_to_coordinates_async(0x1234 / 65536.0 * 24.0, 90.0);
+    const auto step_body = [&] {
+        const auto body = body_thread->load();
+        if (body == std::thread::id{} || !rig.clock.wait_for_waiter_thread(body, milliseconds(50))) return;
+        rig.clock.advance(milliseconds(250));
+        REQUIRE(rig.clock.wait_for_woken_settled(kBound));
+    };
+    const auto real_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (rig.handset.count('E') < reads_before + 2 && std::chrono::steady_clock::now() < real_deadline) step_body();
+    REQUIRE(rig.handset.count('E') >= reads_before + 2);
+    REQUIRE(rig.clock.wait_for_waiter_thread(body_thread->load(), kBound));  // parked in the gate's wait
+    REQUIRE(rig.driver->get_slewing());
+
+    rig.driver->on_host_clock_changed(HostClockEvent{HostClockEvent::Kind::Stepped, milliseconds(3000)});
+    const auto waiter = log.wait_for_motion_waiter(kBound);
+    REQUIRE(waiter.has_value());
+    REQUIRE(rig.clock.wait_for_waiter_thread(*waiter, kBound));
+    CHECK(rig.handset.count('H') == 1);
+    CHECK(rig.done.size() == 0);
+
+    // The fake mount reads still: the gate passes, the slew ends and the re-sync writes at its next look.
+    CHECK(alpacacore::test::step_until(rig.clock, [&] { return rig.done.size() == 1; }));
+    CHECK(rig.done.wait(1, kBound) == std::optional<bool>(true));
+    CHECK(rig.handset.count('H') == 2);
+}
+
 TEST_CASE("SynScan PulseGuide - a keypad slew detected at the preceding wire turn refuses the guide",
           "[synscan][clock][pulseguiding]") {
     TrustGuard trust(true);
