@@ -226,7 +226,7 @@ vendor-agnostic; do them in the driver from the start.
   `session_.record_abort()`, which `start()` applies as it publishes the exposure, so no body runs and no SDK
   exposure starts
   ([decision 0020](../../docs/decisions/0020-capture-session.md) rule 9, issue #2260): ZWO, SVBONY,
-  Player One, ToupTek and gphoto do (ZWO for its geometry setters only); Player One adds its own SDK term, and
+  Player One, ToupTek and gphoto do (the cooler setters stay writable on ZWO, #3840); Player One adds its own SDK term, and
   gphoto also refuses a StartExposure while a stopped body is still inside libgphoto2 after its 40 s wait
   (#1982, #3331). Checking the
   state *before* taking that lock is a TOCTOU.

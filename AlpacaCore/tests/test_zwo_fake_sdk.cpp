@@ -2137,6 +2137,48 @@ TEST_CASE("ZWO fake SDK - a geometry write is refused while exposing and keeps a
     CHECK(camera->get_last_exposure_start_time() == start);
 }
 
+// Issue #3840: a sensor setting written while a frame integrates would change that frame half-way. Out of range is
+// still InvalidValue, and the cooler stays writable.
+TEST_CASE("ZWO fake SDK - Gain, Offset and FastReadout are refused while exposing, the cooler is not",
+          "[zwo][camera][unit][capture-session][issue3840]") {
+    FakeZWOSDK sdk;
+    sdk.auto_complete_exposure = false;
+    auto camera = create_zwo_camera(0, sdk.camera.camera_id, sdk);
+    connect_camera(*camera);
+    camera->set_gain(50);
+    camera->set_offset(20);
+    camera->start_exposure(0.001, true);
+    REQUIRE(sdk.wait_for_call_count("get_exposure_status", 1, std::chrono::seconds(2)));  // triggered, now polling
+
+    const int writes = sdk.call_count("set_control_value");
+    CHECK(error_code_of([&] { camera->set_gain(60); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { camera->set_offset(30); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { camera->set_fast_readout(true); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { camera->set_readout_mode(1); }) == AlpacaError::InvalidOperation);
+    CHECK(error_code_of([&] { camera->set_gain(camera->get_gain_max() + 1); }) == AlpacaError::InvalidValue);
+    CHECK(error_code_of([&] { camera->set_offset(camera->get_offset_max() + 1); }) == AlpacaError::InvalidValue);
+    CHECK(error_code_of([&] { camera->set_readout_mode(2); }) == AlpacaError::InvalidValue);
+    CHECK(sdk.call_count("set_control_value") == writes);  // nothing reached the SDK
+    CHECK(camera->get_gain() == 50);
+    CHECK(camera->get_offset() == 20);
+    CHECK_FALSE(camera->get_fast_readout());
+
+    CHECK(error_code_of([&] { camera->set_set_ccd_temperature(-10.0); }) == 0);
+    CHECK(error_code_of([&] { camera->set_cooler_on(true); }) == 0);
+    CHECK(camera->get_set_ccd_temperature() == -10.0);
+    CHECK(camera->get_cooler_on());
+
+    sdk.set_exposure_status(FakeZWOSDK::ExposureStatus::Success);
+    REQUIRE(alpacacore::test::wait_exposure_end(*camera));
+    CHECK(error_code_of([&] { camera->set_gain(60); }) == 0);  // writable again with the frame ready
+    CHECK(error_code_of([&] { camera->set_offset(30); }) == 0);
+    CHECK(error_code_of([&] { camera->set_fast_readout(true); }) == 0);
+    CHECK(camera->get_gain() == 60);
+    CHECK(camera->get_offset() == 30);
+    CHECK(camera->get_fast_readout());
+    CHECK(camera->get_image_ready());  // a Gain, Offset or FastReadout write keeps the frame
+}
+
 // Issue #2259: a duration of 0 (a bias frame) and one below the camera's shortest exposure are accepted and run at
 // ExposureMin, as on the other cameras; ZWO refused both with InvalidValue. The exposure register the body writes is
 // the minimum.
