@@ -282,6 +282,35 @@ TEST_CASE("Attached devices: a configured port, HID path or camera serial names 
     CHECK(cameras[1]->configured_as[0].device_number == 2);
 }
 
+TEST_CASE("Attached devices: a configured index-bound camera names its device", "[attached_devices]") {
+    // #3868: Player One and ToupTek camera entries have no serialNumber field;
+    // the saved cameraIndex selects the camera, so it names the listed one.
+    static const std::vector<FieldRef> index_only{kCameraIndex.ref()};
+    const DeviceKey index_camera{"zeta", DeviceType::Camera};
+    test::FakeUsbSerialTree tree;
+    DeviceCatalog catalog;
+    add_schema(catalog, index_camera, index_only);
+    catalog.add_camera_lister(
+        "zeta", [] { return std::vector<AttachedCamera>{{0, "Ceres 462M", "CAM0"}, {1, "Uranus-C", "CAM1"}}; });
+
+    std::vector<ConfiguredDevice> configured;
+    DeviceConfig explicit_index;
+    explicit_index.set("cameraIndex", std::int64_t{1});
+    configured.push_back({index_camera, 3, explicit_index});
+    configured.push_back({index_camera, 0, DeviceConfig{}});  // the cameraIndex default, 0
+    DeviceConfig other_vendor;                                // the same index under another vendor names nothing
+    other_vendor.set("cameraIndex", std::int64_t{1});
+    configured.push_back({kCamera, 5, other_vendor});
+
+    const AttachedDeviceList list = list_attached_devices(catalog, configured, tree.roots());
+    REQUIRE(list.devices.size() == 2);
+    REQUIRE(list.devices[0].configured_as.size() == 1);
+    CHECK(list.devices[0].configured_as[0].device_number == 0);
+    REQUIRE(list.devices[1].configured_as.size() == 1);
+    CHECK(list.devices[1].configured_as[0].device_number == 3);
+    CHECK(list.devices[1].configured_as[0].type == DeviceType::Camera);
+}
+
 TEST_CASE("Attached devices: a throwing lister leaves the other vendors' results", "[attached_devices]") {
     test::FakeUsbSerialTree tree;
     tree.add_port("ttyUSB0", "1a86", "", "USB Serial", "usb-1a86_USB_Serial-if00-port0");
