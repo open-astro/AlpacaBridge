@@ -1329,6 +1329,23 @@ public:
                     if (!cancelled() && !readiness_failure.empty()) {
                         throw AlpacaException(readiness_failure, AlpacaError::DriverException);
                     }
+                    // #3688 (rig, Ceres 462M, 2026-12-20): after a pull and a replug no call saw, the old open
+                    // answers every call with success and readiness never turns true, so the exposure ends at its
+                    // deadline with no SDK failure. A frame that never came from a renumbered camera is the lost
+                    // link; the session keeps its own failure. A link a Disconnect or a relink already moved on is
+                    // left alone (mark_lost() compares the body's session). An exposure cancelled with no failure (an
+                    // AbortExposure: the watchdog's deadline also cancels, but keeps a failure) asks nothing: no call
+                    // failed, and the check reads any Player One device's replug as this one's.
+                    if (cancelled() && !session_.failure()) {
+                        return;
+                    }
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (const std::string replugged = replug_reason(id); !replugged.empty()) {
+                        if (link_.mark_lost(body_link, replugged, clock_.now())) {
+                            ALPACA_LOG_WARN("PlayerOne",
+                                            "Camera " + camera_info_.serial_number + " lost: " + replugged);
+                        }
+                    }
                     return;
                 }
 
@@ -1366,6 +1383,18 @@ public:
                         ALPACA_LOG_WARN("PlayerOne", "Camera " + camera_info_.serial_number + " lost: " + e.what());
                     }
                     throw;
+                }
+                // #3688: any failure of a camera unplugged and plugged back in is the same lost link, and the
+                // exposure fails with NotConnected and the reason.
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);  // replug_reason() reads camera_info_
+                    if (const std::string replugged = replug_reason(id); !replugged.empty()) {
+                        if (link_.mark_lost(body_link, replugged, clock_.now())) {
+                            ALPACA_LOG_WARN("PlayerOne",
+                                            "Camera " + camera_info_.serial_number + " lost: " + replugged);
+                        }
+                        throw AlpacaException(replugged, AlpacaError::NotConnected);
+                    }
                 }
                 ALPACA_LOG_WARN("PlayerOne", "Exposure failed: " + std::string(e.what()));
                 throw;
@@ -1517,20 +1546,37 @@ private:
     }
 
     // with_camera() for a caller that already holds mutex_ and has checked the open: runs fn(camera_id), and a
-    // NotConnected from it is a lost link at once (decision 0009 rule 2a, issues #3254 and #3639), thrown as
-    // NotConnected with the loss reason.
+    // NotConnected from it, or any failure once the camera was unplugged and plugged back in (#3688), is a lost link
+    // at once (decision 0009 rule 2a, issues #3254 and #3639), thrown as NotConnected with the loss reason.
     template <typename Fn>
     auto on_camera_locked(Fn&& fn) const -> decltype(fn(0)) {
         const auto captured = link_.load();
         try {
             return fn(camera_info_.camera_id);
         } catch (const std::exception& e) {
-            if (!util::is_link_loss(e)) {
+            const std::string reason =
+                util::is_link_loss(e) ? std::string(e.what()) : replug_reason(camera_info_.camera_id);
+            if (reason.empty()) {
                 throw;
             }
-            note_loss_locked(captured, e.what());
+            note_loss_locked(captured, reason);
             link_.throw_not_connected("Camera not connected");
         }
+    }
+
+    // Issue #3688: after a pull and a replug that no call saw, the SDK knows the camera's id again and the old open
+    // answers only generic errors. The wrapper finds the USB device renumbered: the reason for the loss, or "" when
+    // it does not (a check that failed is no evidence). Asked only after a call failed. Requires mutex_ (it reads
+    // camera_info_); the wrapper's mutex is a leaf under it.
+    std::string replug_reason(int camera_id) const {
+        try {
+            if (sdk_.camera_replugged(camera_id)) {
+                return "Player One camera " + camera_info_.serial_number +
+                       " was unplugged and plugged back in since it was connected";
+            }
+        } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a check that failed is no evidence
+        }
+        return {};
     }
 
     // Decision 0009 rule 3: Connected reads false, members refuse with the reason, one WARN, the loss stamped once on
