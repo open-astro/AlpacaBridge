@@ -507,7 +507,7 @@ public:
         if (!can_get_control(ZWOControlType::HighSpeedMode)) {
             throw AlpacaException("Fast readout not supported", AlpacaError::NotImplemented);
         }
-        set_control_value_or_throw(ZWOControlType::HighSpeedMode, fast_readout ? 1 : 0);
+        set_frame_control_or_throw(ZWOControlType::HighSpeedMode, fast_readout ? 1 : 0);
     }
 
     double get_full_well_capacity() const override {
@@ -524,7 +524,7 @@ public:
 
     void set_gain(int gain) override {
         ensure_connected();
-        set_control_value_or_throw(ZWOControlType::Gain, gain);
+        set_frame_control_or_throw(ZWOControlType::Gain, gain);
     }
 
     int get_gain_max() const override {
@@ -652,7 +652,7 @@ public:
 
     void set_offset(int offset) override {
         ensure_connected();
-        set_control_value_or_throw(ZWOControlType::Offset, offset);
+        set_frame_control_or_throw(ZWOControlType::Offset, offset);
     }
 
     int get_offset_max() const override {
@@ -1491,13 +1491,13 @@ private:
     // Declared after every member the exposure body touches: destroyed first, so the body is joined before they die.
     util::CaptureSession session_{"ZWO", clock_, kWatchdogGrace, kStopWait};
 
-    // Decision 0020 rule 8: geometry is refused while an exposure starts, exposes or downloads, and while a cancelled
-    // or failed body is still returning (it may still be in the SDK) after the setter's kStopWait wait
-    // (session_.wait_until_idle(), taken before mutex_); a Ready frame is dropped by the write
-    // (session_.discard_image(), which keeps LastExposure*). Caller holds mutex_.
-    // Decision 0020 rule 9: the session answers for the reservation, Exposing, Download and a failed or cancelled
-    // body still returning with no frame ready. Called by the geometry setters only (ZWO's narrower scope).
-    void ensure_frame_geometry_mutable_locked() const { session_.ensure_settings_unlocked(); }
+    // Decision 0020 rules 5 and 9: a frame setting is refused while a start is reserved, while an exposure exposes or
+    // downloads, and while a cancelled or failed body is still returning (it may still be in the SDK) after the
+    // setter's kStopWait wait (session_.wait_until_idle(), taken before mutex_). A geometry write drops a Ready frame
+    // (session_.discard_image(), which keeps LastExposure*); a Gain, Offset or FastReadout write keeps it. Called by
+    // the geometry setters and set_frame_control_or_throw() (Gain, Offset, FastReadout, ReadoutMode); the cooler
+    // setters stay writable (#3840). Caller holds mutex_.
+    void ensure_frame_settings_mutable_locked() const { session_.ensure_settings_unlocked(); }
 
     // The SDK's ROI and start readback must match the exposure's frame. Takes no driver lock (the body calls it).
     void validate_frame_format(int camera_id, const ExposureFrame& frame, const std::vector<ZWOImageType>& formats) {
@@ -1838,8 +1838,26 @@ private:
         return value;
     }
 
+    // CoolerOn and TargetTemperature: writable while an exposure runs, the cooler does not touch the frame.
     void set_control_value_or_throw(ZWOControlType type, long value) const {
         std::lock_guard<std::mutex> lock(mutex_);
+        check_control_write_locked(type, value);
+        dev_.set_control_value(camera_id_locked(), type, value, false);
+    }
+
+    // Gain, Offset and HighSpeedMode (FastReadout, ReadoutMode): sensor settings the running frame would pick up
+    // half-way, so an exposure refuses them (#3840), after the range check. Same wait and check as the geometry
+    // setters.
+    void set_frame_control_or_throw(ZWOControlType type, long value) {
+        (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
+        std::lock_guard<std::mutex> lock(mutex_);
+        check_control_write_locked(type, value);
+        ensure_frame_settings_mutable_locked();
+        dev_.set_control_value(camera_id_locked(), type, value, false);
+    }
+
+    // Requires mutex_ held.
+    void check_control_write_locked(ZWOControlType type, long value) const {
         const auto& caps = control_caps_or_throw_locked(type);
         if (!caps.is_writable) {
             throw AlpacaException("Control is read-only", AlpacaError::InvalidOperation);
@@ -1847,7 +1865,6 @@ private:
         if (value < caps.min_value || value > caps.max_value) {
             throw AlpacaException("Control value out of range", AlpacaError::InvalidValue);
         }
-        dev_.set_control_value(camera_id_locked(), type, value, false);
     }
 
     // Runs fn(camera_id) while holding mutex_, so a concurrent disconnect
@@ -1870,7 +1887,7 @@ private:
         const int active_camera_id = camera_id_locked();
         util::check_bin_supported(
             bin, camera_info_valid_ ? std::span<const int>(camera_info_.supported_bins) : std::span<const int>());
-        ensure_frame_geometry_mutable_locked();
+        ensure_frame_settings_mutable_locked();
         const int max_width = camera_info_.max_width / bin;
         const int max_height = camera_info_.max_height / bin;
         int width = 0;
@@ -1907,7 +1924,7 @@ private:
         (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         const int active_camera_id = camera_id_locked();
-        ensure_frame_geometry_mutable_locked();
+        ensure_frame_settings_mutable_locked();
         const int width = width_opt.value_or(num_x_);
         const int height = height_opt.value_or(num_y_);
         util::check_frame_size(width);
@@ -1925,7 +1942,7 @@ private:
         (void)session_.wait_until_idle();  // an aborted body's SDK stop (#2831); refused below if it outlasts kStopWait
         std::lock_guard<std::mutex> lock(mutex_);
         const int active_camera_id = camera_id_locked();
-        ensure_frame_geometry_mutable_locked();
+        ensure_frame_settings_mutable_locked();
         const int start_x = start_x_opt.value_or(start_x_);
         const int start_y = start_y_opt.value_or(start_y_);
         util::check_frame_start(start_x);
