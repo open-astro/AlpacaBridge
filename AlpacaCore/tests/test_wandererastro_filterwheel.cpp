@@ -944,6 +944,30 @@ TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a lone frame with firmwa
           "WandererEmpire application");
 }
 
+// A stale scan frame lands nothing, so the first frame read on the port is still the first frame seen there.
+// Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp:261 storing true in
+// `seeded` whatever scan() returns, so the stale seed hides the port's own undated frame and the Connect reports no
+// status instead of the firmware.
+TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - after a stale scan frame a lone undated frame is old firmware",
+          "[wandererastro][filterwheel][unit][fake][autodetect]") {
+    // One frame inside the 1 s Connect: the next is due at 2.1 s.
+    alpacacore::test::FakeSerialStreamer wheel("WSFW368A0A3A\n", std::chrono::seconds(2),
+                                               std::chrono::milliseconds(100));
+    wanderer::WandererFilterWheelProtocolWrapper wrapper;
+    auto config = wheel_config(wheel.slave_path(), 1);
+    wanderer::FilterWheelStatus dated;
+    dated.valid = true;
+    dated.model = "WSFW368";
+    dated.firmware_version = 20260124;
+    dated.position = 3;
+    config.scan_frame = dated;
+    config.scan_frame_at = std::chrono::steady_clock::now() - std::chrono::seconds(10);  // past the 3.5 s bound
+    CHECK(alpaca_error_message([&] { wrapper.connect(config); }, alpacacore::AlpacaError::NotConnected) ==
+          "Wanderer filter wheel firmware 0 is too old (minimum 20260124); update it with the vendor's "
+          "WandererEmpire application");
+    CHECK_FALSE(wrapper.is_connected());
+}
+
 // Falsified by: AlpacaCore/src/vendors/wandererastro/wandererastro_filterwheel_protocol_wrapper.cpp:261 making the seed
 // function return true for a stale scan frame, so the previous session's last frame lands as this Connect's status.
 TEST_CASE("WandererAstro FilterWheel Protocol Wrapper - a stale scan frame does not revive the last session's status",

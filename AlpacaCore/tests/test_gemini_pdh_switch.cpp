@@ -24,6 +24,7 @@
 #include <cmath>
 #include <functional>
 #include <stdexcept>
+#include <typeinfo>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
@@ -354,6 +355,7 @@ TEST_CASE("Gemini PDH Protocol Wrapper - Status frame parsing", "[gemini][switch
 #include "fake_pty_write.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "foreign_driver_stubs.h"
 
 namespace {
 
@@ -2326,4 +2328,14 @@ TEST_CASE("Gemini PDH Switch Driver - A Disconnect recorded against a reconnect 
     REQUIRE(wait_until([&] { return !driver->get_connecting(); }, std::chrono::milliseconds(5000)));
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
+}
+
+// The seam documents std::bad_cast for a driver the factories did not build (Mull run 50470332417).
+// Falsified by: gemini_pdh_switch_driver.cpp:686 set_connection_spawn_for_testing() dropping the reference cast's
+// bad_cast throw, so it calls set_connection_spawn() through a null driver.
+TEST_CASE("Gemini PDH Switch Driver - the connection spawn seam refuses another driver", "[gemini][switch][unit]") {
+    alpacacore::test::ForeignSwitch foreign;
+    CHECK_THROWS_AS(alpacacore::vendor::gemini::set_connection_spawn_for_testing(
+                        foreign, [](std::function<void()>) -> std::thread { return {}; }),
+                    std::bad_cast);
 }
