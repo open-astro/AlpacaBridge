@@ -464,7 +464,7 @@ TEST_CASE("Allsky ObservingConditions Driver - no CloudCover before the first fr
 
 // #3865: a client that disconnects and connects again keeps the star positions, so the frame 5 minutes after the
 // first compares with it although a reconnect came between. Frames keep their task-clock times: right after the
-// reconnect, 4 minutes in, there is still none 5 minutes older. A lost camera starts over.
+// reconnect, 4 minutes in, there is still none 5 minutes older. Frames past kStarHistory and a lost camera start over.
 TEST_CASE("Allsky ObservingConditions Driver - a reconnect keeps the star positions and a lost camera starts over",
           "[allsky][observingconditions][unit]") {
     Rig rig(kNight, camera_config(std::chrono::seconds(60)));
@@ -484,6 +484,14 @@ TEST_CASE("Allsky ObservingConditions Driver - a reconnect keeps the star positi
     rig.camera.set(star_field_jpeg(150, 30, 7, false, 20));
     rig.poll(std::chrono::seconds(60));
     CHECK(rig.driver->get_cloud_cover() <= 10.0);
+    // Frames from before a gap longer than kStarHistory (2 h) are no reference: after a sidereal day the stars stand
+    // where they stood.
+    rig.driver->set_connected(false);
+    rig.clock.advance(std::chrono::hours(3));
+    rig.camera.set(star_field_jpeg(150, 30, 7, false, 0));
+    rig.connect();
+    CHECK(rig.code([&] { (void)rig.driver->get_cloud_cover(); }, &message) == AlpacaError::ValueNotSet);
+    CHECK(message.find("5 minutes older") != std::string::npos);
 
     rig.fake.fail_next(1000);
     for (int i = 0; i < 3; ++i) {

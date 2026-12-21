@@ -378,8 +378,8 @@ private:
     // A client's Disconnect and Connect drop the held reading and its HTTP validators, but keep the star positions
     // (#3865): a client that reconnects more often than every 5 minutes would otherwise never hold a frame 5 minutes
     // older to compare with. Each frame keeps its task-clock time, which a Connect does not restart, so the compare
-    // still needs one at least 5 real minutes older, and kStarHistory drops the old ones on the next frame. A lost
-    // camera clears the positions too (note_poll_failure).
+    // still needs one at least 5 real minutes older, and a frame older than kStarHistory is dropped before the
+    // compare. A lost camera clears the positions too (note_poll_failure).
     void clear_reading_locked() {
         reading_.reset();
         etag_.clear();
@@ -490,6 +490,11 @@ private:
         reading.at = clock_.now();
         // Only what moved since a frame at least kAllskyStaticCompareAge older counts: overlay text, a logo, a frame
         // edge or a hot pixel inside the sky circle would count as stars and read the sky clearer than it is.
+        // Frames older than kStarHistory go before the compare: they can stand from before a long Disconnect (#3865),
+        // and after a sidereal day the stars stand where they stood, so nothing would count as moved.
+        while (!history_.empty() && history_.front().at < reading.at - kStarHistory) {
+            history_.pop_front();
+        }
         const FrameStars* reference = nullptr;
         for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
             if (it->at <= reading.at - kAllskyStaticCompareAge && it->width == fetched.analysis.width &&
@@ -513,9 +518,6 @@ private:
                 ", sky median " + fixed(fetched.analysis.sky_median, "%.1f") + (night ? ", night" : ", day"));
         history_.push_back(
             FrameStars{reading.at, fetched.analysis.width, fetched.analysis.height, fetched.analysis.positions});
-        while (!history_.empty() && history_.front().at < reading.at - kStarHistory) {
-            history_.pop_front();
-        }
         reading_ = reading;
     }
 
