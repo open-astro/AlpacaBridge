@@ -1,0 +1,5 @@
+### Breaking changes
+- **ZWO cameras: Gain, Offset, FastReadout and ReadoutMode writes are refused while an exposure runs** (AlpacaCore, issue #3840): they fail with `InvalidOperation`; before, the camera took them during the exposure. This affects a client that changes one of them between StartExposure and ImageReady. **After upgrading:** set them before StartExposure, or after the exposure ends or is aborted.
+
+### Fixed
+- **ZWO cameras: a setting change can no longer reach a frame that is being exposed** (AlpacaCore, issue #3840): Gain, Offset, FastReadout and ReadoutMode (the last two are one camera register) were written to the camera in the middle of an exposure. They are now refused with `InvalidOperation` and nothing is sent to the camera, as on the other cameras. An out-of-range value still answers `InvalidValue`. A write right after AbortExposure waits for the camera to stop, up to 5 s, as the Bin and frame size writes do. CoolerOn and SetCCDTemperature stay writable during an exposure. For clients that change these settings during an exposure, see Breaking changes.
