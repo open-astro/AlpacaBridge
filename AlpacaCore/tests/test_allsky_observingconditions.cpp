@@ -462,6 +462,45 @@ TEST_CASE("Allsky ObservingConditions Driver - no CloudCover before the first fr
     rig.driver->set_connected(false);
 }
 
+// #3865: a client that disconnects and connects again keeps the star positions, so the frame 5 minutes after the
+// first compares with it although a reconnect came between. Frames keep their task-clock times: right after the
+// reconnect, 4 minutes in, there is still none 5 minutes older. A lost camera starts over.
+TEST_CASE("Allsky ObservingConditions Driver - a reconnect keeps the star positions and a lost camera starts over",
+          "[allsky][observingconditions][unit]") {
+    Rig rig(kNight, camera_config(std::chrono::seconds(60)));
+    rig.camera.set(star_field_jpeg(150, 30, 7, false, 0));
+    rig.connect();
+    for (int minute = 1; minute <= 3; ++minute) {
+        rig.camera.set(star_field_jpeg(150, 30, 7, false, 4 * minute));
+        rig.poll(std::chrono::seconds(60));
+    }
+    rig.driver->set_connected(false);
+    rig.clock.advance(std::chrono::seconds(60));
+    rig.camera.set(star_field_jpeg(150, 30, 7, false, 16));
+    rig.connect();
+    std::string message;
+    CHECK(rig.code([&] { (void)rig.driver->get_cloud_cover(); }, &message) == AlpacaError::ValueNotSet);
+    CHECK(message.find("5 minutes older") != std::string::npos);
+    rig.camera.set(star_field_jpeg(150, 30, 7, false, 20));
+    rig.poll(std::chrono::seconds(60));
+    CHECK(rig.driver->get_cloud_cover() <= 10.0);
+
+    rig.fake.fail_next(1000);
+    for (int i = 0; i < 3; ++i) {
+        rig.poll(std::chrono::seconds(60));
+    }
+    rig.poll(std::chrono::milliseconds(119999));
+    rig.poll(std::chrono::seconds(60));
+    REQUIRE_FALSE(rig.driver->get_connected());
+    (void)as::consume_link_lost_at_for_testing(*rig.driver);
+    rig.fake.fail_next(0);
+    rig.camera.set(star_field_jpeg(150, 30, 7, false, 24));
+    rig.connect();
+    CHECK(rig.code([&] { (void)rig.driver->get_cloud_cover(); }, &message) == AlpacaError::ValueNotSet);
+    CHECK(message.find("5 minutes older") != std::string::npos);
+    rig.driver->set_connected(false);
+}
+
 // The sun is computed from the wall clock read at Connect plus the task clock's time since: in daylight and in
 // twilight there is no value, and the same connection gets one once the task clock has carried the sun below -6.
 TEST_CASE("Allsky ObservingConditions Driver - no CloudCover in daylight or twilight; the sun moves on the task clock",

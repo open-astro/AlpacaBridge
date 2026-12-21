@@ -194,7 +194,7 @@ public:
             {
                 std::lock_guard<std::mutex> lock(data_mutex_);
                 link_health_.reset();
-                clear_frames_locked();
+                clear_reading_locked();
                 wall_at_connect_ = wall_();
                 task_at_connect_ = clock_.now();
             }
@@ -213,7 +213,7 @@ public:
             connected_.store(false);
             std::lock_guard<std::mutex> lock(data_mutex_);
             link_health_.reset();
-            clear_frames_locked();
+            clear_reading_locked();
         }
     }
 
@@ -375,9 +375,13 @@ private:
                std::chrono::duration_cast<std::chrono::system_clock::duration>(clock_.now() - task_at_connect_);
     }
 
-    void clear_frames_locked() {
+    // A client's Disconnect and Connect drop the held reading and its HTTP validators, but keep the star positions
+    // (#3865): a client that reconnects more often than every 5 minutes would otherwise never hold a frame 5 minutes
+    // older to compare with. Each frame keeps its task-clock time, which a Connect does not restart, so the compare
+    // still needs one at least 5 real minutes older, and kStarHistory drops the old ones on the next frame. A lost
+    // camera clears the positions too (note_poll_failure).
+    void clear_reading_locked() {
         reading_.reset();
-        history_.clear();
         etag_.clear();
         last_modified_.clear();
     }
@@ -577,7 +581,8 @@ private:
             failures = link_health_.consecutive_failures();
             if (link_health_.fault_stale(now, loss_bound())) {
                 connected_.store(false);  // rule 3: every member throws NotConnected; the next Connect starts clean
-                clear_frames_locked();
+                clear_reading_locked();
+                history_.clear();
                 lost = true;
             }
             fault = link_health_.fault();
