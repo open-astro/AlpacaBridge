@@ -1,0 +1,2 @@
+### Changed
+- **PRs into a `stable/X.Y` branch land through a merge queue, as on `main`** (repository process): the queue tests each PR merged with the current branch, so an approved PR is no longer refused as out of date and sent back for another full CI and review round each time another fix merges first. `/pr-checker` and `/submit-pr` read whether a PR's own base has a queue instead of assuming only `main` does.

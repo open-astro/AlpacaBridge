@@ -193,9 +193,10 @@ passes: a failure fails the run and publishes nothing, and the previous nightly 
 - CI and CodeQL also run on pushes to `stable/**`.
 - Protection on `stable/**` is the repository ruleset "stable branch protection" (id 24766374,
   #924), set in GitHub settings, not in this repository: pull requests only, no deletion or
-  force-push, only the merge-commit method, and `Build + test (arm64)` as the one required check,
-  with the branch required to be up to date. It differs from `main`, which lands PRs through a merge
-  queue and its own list of required checks (`ci-gates`, "Merge queue"). It does not enforce status
+  force-push, only the merge-commit method, `Build + test (arm64)` as the one required check, and a
+  merge queue, as on `main` (`ci-gates`, "Merge queue"): a PR is tested merged with the current
+  branch in the queue, so it is never brought up to date by hand. It differs from `main` in its list
+  of required checks. It does not enforce status
   checks on branch creation, so cutting `stable/X.Y` from `main` is not blocked. Classic branch
   protection is not enough for the merge downs: `/submit-pr --merge-down` checks that an active
   ruleset on `refs/heads/stable/**` has the `deletion` and `non_fast_forward` rules and stops
