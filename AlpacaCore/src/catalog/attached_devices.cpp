@@ -14,6 +14,7 @@
 #include <alpacacore/util/serial_by_id_scan.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <exception>
 #include <optional>
 #include <set>
@@ -21,6 +22,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 
 namespace alpacacore::catalog {
 
@@ -198,6 +200,31 @@ void list_hid_devices(const DeviceCatalog& catalog, const std::vector<Configured
     }
 }
 
+// An integer field's value in `config`, else its declared default.
+std::optional<std::int64_t> int_value(const DeviceConfig& config, const FieldRef& field) {
+    if (const ConfigValue* value = config.find_value(field.key)) {
+        if (const auto* number = std::get_if<std::int64_t>(value)) return *number;
+        return std::nullopt;
+    }
+    if (const auto* number = std::get_if<std::int64_t>(&field.default_value)) return *number;
+    return std::nullopt;
+}
+
+// Whether a configured camera entry selects `camera` (#3868). A descriptor
+// with a `serialNumber` field (ZWO, #914) binds by serial, so only a matching
+// serial names it; one without (Player One, ToupTek) selects its camera by the
+// enumeration index alone, so a matching index names it.
+bool configured_entry_names_camera(const DeviceConfig& config, std::span<const FieldRef> fields,
+                                   const AttachedCamera& camera) {
+    if (field_named(fields, "serialNumber").has_value()) {
+        return !camera.serial.empty() && string_value(config, fields, "serialNumber") == camera.serial;
+    }
+    const auto index_field = first_field(fields, Role::EnumerationIndex);
+    if (!index_field) return false;
+    const auto index = int_value(config, *index_field);
+    return index.has_value() && *index == camera.index;
+}
+
 // The camera fields set from a listed camera: the descriptor's enumeration
 // index field, and the ZWO binding fields (`serialNumber`, `cameraName`, #914)
 // when the descriptor declares them.
@@ -244,11 +271,9 @@ void list_cameras(const DeviceCatalog& catalog, const std::vector<ConfiguredDevi
             device.camera_index = camera.index;
             device.name = camera.name;
             device.candidates.push_back(camera_candidate(view, camera));
-            if (!camera.serial.empty()) {
-                for (const ConfiguredDevice& entry : configured) {
-                    if (entry.key == key && string_value(entry.config, view.fields, "serialNumber") == camera.serial) {
-                        device.configured_as.push_back({entry.key.type, entry.device_number});
-                    }
+            for (const ConfiguredDevice& entry : configured) {
+                if (entry.key == key && configured_entry_names_camera(entry.config, view.fields, camera)) {
+                    device.configured_as.push_back({entry.key.type, entry.device_number});
                 }
             }
             list.devices.push_back(std::move(device));
