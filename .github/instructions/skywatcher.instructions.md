@@ -1177,6 +1177,26 @@ plate-solved drift run with a non-zero `DeclinationRate`. Do this before Conform
 suite's offset-rate tests measure the Dec direction and will fail on the old code at a
 southern site.
 
+### Sky-Watcher SynLink Switch (dew heaters and sensors) — 2026-12-20
+
+The SynLink (RK3566, AraOS image `araos-skywatcher-synlink-rk3566`) is a Switch in this vendor, not a mount driver:
+`skywatcher_synlink_switch_driver.cpp`, built on `util::PowerPortSwitchDriver` (the shared rules are the GPIO section of
+[ascom-contract](ascom-contract.instructions.md#gpio-power-switch--soft-pwm-drivers-general-rules)). Deltas only:
+
+- **Pin map, metered on the unit:** port 11 (white, nearer the power input) = `pwmchip0` (PWM4, `fe6e0000.pwm`), port 12
+  (black) = `pwmchip1` (PWM6, `fe6e0020.pwm`). `pwmchip2` (PWM7) reaches neither jack; leave it alone.
+- **Kernel PWM, not soft-PWM** (decision 0027 rule 10). Stock period 2 s (`utility.sh PWM_PERIOD_NS`). After an
+  export the channel reads `inversed` and disabled; the connect normalises it to `normal` keeping the jack's level.
+  The kernel (6.18.43) refuses a period below the duty and a duty above the period, so the order is duty 0, period,
+  polarity, enable, duty.
+- **Permissions:** `AlpacaCore/external/SkyWatcher/synlink/99-skywatcher-synlink-pwm.rules` (packaged) exports `pwm0`
+  and gives the `gpio` group the attributes; it checks the device-tree model for `SynLink` first.
+- **Sensors** (1 s `util::PolledState` poll): SARADC `fe720000.saradc` (`iio:device0`) channel 1 is the 12 V input
+  (`raw x scale / 1000 x 16.0376`), channel 2 the NTC jack (port 13: 10 k, beta 3950, `R = 10000 x adc / (1024 - adc)`,
+  as the stock unigo agent). No probe reads ~895 and answers DriverException (above 880; below 30 is a short).
+  `thermal_zone0` (`cpu-thermal`) is the SoC; zone 1 is the GPU, unused.
+- The four DC outputs have no GPIO or regulator in the device tree: always on, not Switch channels.
+
 ### Sky-Watcher serial recovery tests (PR #522)
 
 Each direct-driver instance owns its protocol wrapper; never use the legacy singleton

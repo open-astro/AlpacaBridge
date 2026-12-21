@@ -190,7 +190,7 @@ unit-testable without hardware (`test_touptek_fake_sdk.cpp`). Rules:
   DECISION in `util::ConsecutiveSettle`** (`util/poll_settle.h`, issue #105):
   stability-run + poll-budget semantics, unit-tested with scripted sequences
   (`test_poll_settle.cpp` — bounce, fast-homer, timeout, final-poll settle).
-  Use it for any new loop of that shape (the AFW `wait_for_home` is the
+  Use it for any new loop of that shape (the AFW `wait_for_slot` is the
   reference); single-edge loops ("poll until IsSlewing flips") don't need it.
   One hand-rolled instance remains BY DESIGN: the iOptron slew-settle loop
   (`ioptron_telescope_driver.cpp`, `kRequiredStableReads`) shares the

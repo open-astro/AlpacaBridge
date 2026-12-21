@@ -763,6 +763,8 @@ public:
         return session_.image_ready();
     }
 
+    // A failed read is never "finished" (issue #3835): a client waiting for the pulse would move on while the camera
+    // may still be pulsing. A lost link raises NotConnected with the loss reason, any other failure the SDK's error.
     bool get_is_pulse_guiding() const override {
         ensure_connected();
         if (!pulse_guiding_.load()) return false;
@@ -771,8 +773,9 @@ public:
             bool guiding = with_handle([&](HToupcam h) { return sdk.is_guiding(h); });
             if (!guiding) pulse_guiding_.store(false);
             return guiding;
-        } catch (const std::exception&) {
-            return false;
+        } catch (const std::exception& e) {
+            if (util::is_link_loss(e)) throw;
+            throw AlpacaException(std::string("IsPulseGuiding read failed: ") + e.what(), AlpacaError::DriverException);
         }
     }
 

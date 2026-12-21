@@ -547,7 +547,9 @@ notes carry only the pin map and per-board deltas.
   `util::GpiodLineBackend` (libgpiod v2) or the vendor's own (`PwmGpioMiscBackend`, the ASIAIR
   Plus RK3568 ioctl path, with its two ioctl numberings and its kernel index offset). The wrapper
   type is `util::OwnedSoftPwmPorts<Backend>`. The ASIAIR Pro, Plus CM4 and Plus RK3568, the iOptron iMate and the ToupTek
-  StellaVita are on it (the roster is `docs/adoption/0027-gpio-soft-pwm-composition.md`);
+  StellaVita are on it (the roster is `docs/adoption/0027-gpio-soft-pwm-composition.md`). The Sky-Watcher SynLink
+  is the one board whose heaters are kernel PWM channels: it uses the same driver over its own sysfs port wrapper and
+  has no PWM thread (decision 0027 rule 10), and its read-only sensor switches carry a `PowerPortReadingRange`;
   none has a wrapper of its own, and a factory's test overload takes a `util::GpioLineBackend` and a
   `util::TaskClock` in place of libgpiod and the wall clock. A test drives the engine over `FakeGpioLineBackend` and `FakeTaskClock`
   (`tests/test_soft_pwm_ports.cpp`), with no real sleep.

@@ -78,6 +78,7 @@
 #include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
 #endif
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
+#include <alpacacore/vendor/skywatcher/skywatcher_synlink_switch_driver.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 #endif
 #ifdef ALPACACORE_ENABLE_ONSTEP
@@ -630,6 +631,21 @@ inline ContractEntry contract_entry_skywatcher_telescope() {
             return vendor::skywatcher::create_skywatcher_telescope(n, conn);
         },
         kSrcAgentsAxis));
+}
+
+inline ContractEntry contract_entry_skywatcher_switch() {
+    return with_static_switch_range(
+        with_switch_caps(make_entry(
+                             "skywatcher_switch", "skywatcher", "switch", DeviceType::Switch,
+                             [](int n) -> std::unique_ptr<AlpacaDriver> {
+                                 return vendor::skywatcher::create_synlink_switch(
+                                     n, vendor::skywatcher::SynlinkSwitchConfig{});
+                             },
+                             kSrcAgents),
+                         DisconnectedRead::Static, DisconnectedRead::Static, 0,
+                         "util::PowerPortSwitchDriver over the SynLink sysfs ports: static port table, two writable "
+                         "dew heaters (0-100) and three read-only sensors"),
+        100.0);
 }
 #endif
 
@@ -1271,7 +1287,7 @@ inline ContractEntry contract_entry_astroasis_focuser() {
 #define CS_SYNSCAN(X)
 #endif
 #ifdef ALPACACORE_ENABLE_SKYWATCHER
-#define CS_SKYWATCHER(X) X(skywatcher_telescope)
+#define CS_SKYWATCHER(X) X(skywatcher_telescope) X(skywatcher_switch)
 #else
 #define CS_SKYWATCHER(X)
 #endif
@@ -1461,6 +1477,7 @@ struct FakeRosterRow {
 inline constexpr FakeRosterRow kFakeConnectableRoster[] = {
     {"skywatcher", "telescope", "fake_skywatcher_mount.h"},
     {"skywatcher", "telescope", "fake_skywatcher_serial_board.h"},  // hosted as skywatcher_telescope_serial
+    {"skywatcher", "switch", "fake_skywatcher_synlink_sysfs.h"},
     {"zwo", "telescope", "fake_mount_server.h"},
     {"zwo", "camera", "fake_zwo_sdk.h"},
     {"zwo", "filterwheel", "fake_zwo_efw_sdk.h"},

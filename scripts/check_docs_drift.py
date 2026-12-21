@@ -601,7 +601,7 @@ DRIVER_PROSE_NAMES = {
 # shared_driver_vendor_findings() holds each tuple to the vendor directories
 # that instantiate the class, in both directions.
 SHARED_DRIVER_HEADERS = {
-    "AlpacaCore/include/alpacacore/util/power_port_switch_driver.h": ("zwo", "ioptron", "touptek"),
+    "AlpacaCore/include/alpacacore/util/power_port_switch_driver.h": ("zwo", "ioptron", "touptek", "skywatcher"),
 }
 
 # Where each list lives in async_connectable.h, as (start marker, end marker).
@@ -2119,6 +2119,7 @@ SUPPORTED_HEADING_TO_README_BRAND = {
     "Player One": "Player One Astronomy",
     "PrimaLuceLab": "PrimaLuceLab",
     "QHY": "QHY",
+    "Sky-Watcher": "Sky-Watcher",
     "Sky-Watcher (EQMOD direct)": "Sky-Watcher",
     "Sky-Watcher (SynScan hand controller)": "Sky-Watcher",
     "SVBONY": "SVBONY",

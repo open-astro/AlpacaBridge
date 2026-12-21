@@ -859,6 +859,8 @@ struct MoveAxisFake {
     // #2885: :GA# answers something that does not parse; :GU# gets no reply.
     std::shared_ptr<std::atomic<bool>> garble_altitude = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> silent_status = std::make_shared<std::atomic<bool>>(false);
+    // #3811: :GU# reads the late reply to a :GRa# that timed out.
+    std::shared_ptr<std::atomic<bool>> late_ra_reply = std::make_shared<std::atomic<bool>>(false);
     // #2885: the :GU# mount-type letter (none by default; "A" an alt-az mount). Set before the connect.
     std::shared_ptr<std::string> type_letter = std::make_shared<std::string>();
     // Every driver timer runs on this (decision 0005): the re-send interval,
@@ -869,7 +871,7 @@ struct MoveAxisFake {
 
     explicit MoveAxisFake(bool firmware_sends_g)
         : server([m = mutex, sent = sent, g = guide_active, pg = pulse_guide, alt = altitude_tenths, hz = horizon,
-                  oh = overhead, ga = garble_altitude, gu = silent_status, type = type_letter,
+                  oh = overhead, ga = garble_altitude, gu = silent_status, late = late_ra_reply, type = type_letter,
                   firmware_sends_g](const std::string& chunk) {
               {
                   std::lock_guard<std::mutex> lock(*m);
@@ -906,6 +908,9 @@ struct MoveAxisFake {
               if (chunk.rfind(":GU", 0) == 0) {
                   if (gu->load()) {
                       return std::string();
+                  }
+                  if (late->load()) {
+                      return std::string("16:47:30.2773#");
                   }
                   if (pg->load()) {
                       return std::string("nNpG#");  // OnStepX drops 'g' while a pulse guide runs
@@ -1001,6 +1006,32 @@ TEST_CASE("OnStep Telescope Driver - a pulse guide does not end a running MoveAx
     fake.pulse_guide->store(false);
     fake.resend_tick();
     CHECK(fake.logged(":Me#", 3));
+    CHECK(driver->get_slewing());
+
+    driver->move_axis(0, 0.0);
+    driver->set_connected(false);
+}
+
+// #3811: an RA reply read in place of the status has no 'g' and no 'N'. Taken as the status it ended the MoveAxis,
+// and the next real status read Slewing false with the axis still running.
+TEST_CASE("OnStep Telescope Driver - a late RA reply read as the status does not end a running MoveAxis",
+          "[onstep][telescope][unit]") {
+    MoveAxisFake fake(true);
+    REQUIRE(fake.server.ok());
+    auto driver = fake.connect();
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
+    namespace ons = alpacacore::vendor::onstep;
+
+    fake.guide_active->store(true);
+    fake.start_move(*driver, 0, 1.0);
+    REQUIRE(ons::poll_status_now_for_testing(*driver, false));  // the driver has seen 'g'
+    REQUIRE(driver->get_slewing());
+
+    fake.late_ra_reply->store(true);
+    (void)ons::poll_status_now_for_testing(*driver, false);
+    CHECK(driver->get_slewing());
+    fake.late_ra_reply->store(false);
+    REQUIRE(ons::poll_status_now_for_testing(*driver, false));  // a real status, 'g' still set
     CHECK(driver->get_slewing());
 
     driver->move_axis(0, 0.0);

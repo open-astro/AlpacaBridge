@@ -13,6 +13,48 @@
 #include "test_routing_support.h"
 
 void run_connect_and_device_numbers() {
+    {
+        // case: Connected=false reports a pending disconnect at timeout or server stop
+        auto& registry = alpacacore::management::DeviceRegistry::instance();
+        const std::string base = "/api/v1/covercalibrator/9705";
+        enum class Outcome { Timeout, Stop, Complete };
+        for (auto outcome : {Outcome::Timeout, Outcome::Stop, Outcome::Complete}) {
+            alpacahttp::Router wait_router;
+            if (outcome == Outcome::Timeout) {
+                wait_router.set_disconnect_wait_limit_for_test(std::chrono::milliseconds(0));
+            }
+            auto stub = std::make_shared<ConnectStubDriver>(9705);
+            EXPECT(registry.register_device(stub));
+            put_connected(wait_router, base, "1", true);
+            int polls = 0;
+            stub->disconnect_pending = [&] {
+                if (outcome == Outcome::Stop && polls == 1) {
+                    wait_router.set_stopping(true);
+                }
+                // A missed stop or deadline reaches completion and wrongly returns success.
+                return ++polls <= 3;
+            };
+            const auto response = route_request(wait_router, "PUT", base + "/connected", "Connected=false&ClientID=1");
+            EXPECT(response.status_code() == 200);
+            const auto json = nlohmann::json::parse(response.body());
+            if (outcome == Outcome::Complete) {
+                EXPECT(json.value("ErrorNumber", -1) == 0);
+                EXPECT(!stub->get_connecting());
+            } else {
+                EXPECT(json.value("ErrorNumber", 0) == static_cast<int>(alpacacore::AlpacaError::DriverException));
+                EXPECT(json.value("ErrorMessage", "").find("Connect Stub was still disconnecting") !=
+                       std::string::npos);
+            }
+            EXPECT(stub->disconnect_count == 1);
+
+            // A live link after teardown must not restore the caller's registration.
+            stub->disconnect_pending = {};
+            stub->set_connected(true);
+            EXPECT(!get_connected_value(wait_router, base, "1"));
+            registry.unregister_device(alpacacore::DeviceType::CoverCalibrator, 9705);
+        }
+    }
+
     // Issue #776: a synchronous connect() that throws NotConnected is reported
     // as a DriverException, and the failed client's registration is dropped.
     {

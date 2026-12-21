@@ -58,6 +58,12 @@
 
 #include "fake_ioptron_gpio.h"
 #endif
+#ifdef FAKE_CONFORMU_SKYWATCHER
+#include <alpacacore/util/task_clock.h>
+#include <alpacacore/vendor/skywatcher/skywatcher_synlink_switch_driver.h>
+
+#include "fake_skywatcher_synlink_sysfs.h"
+#endif
 #ifdef FAKE_CONFORMU_GEMINI
 #include <alpacacore/vendor/gemini/gemini_pdh_switch_driver.h>
 
@@ -198,6 +204,16 @@ inline std::unique_ptr<SwitchDriver> make_touptek_switch(int device_number) {
     // The wall clock, not the bundle's virtual one: ConformU waits in real time.
     return vendor::touptek::create_touptek_switch(device_number, vendor::touptek::default_stellavita_config(),
                                                   touptek_powerbox().gpio);
+}
+#endif
+
+#ifdef FAKE_CONFORMU_SKYWATCHER
+// The SynLink's dew heaters and sensors over an in-process sysfs, with the probe in the sensor port. The wall clock,
+// not a virtual one: ConformU waits in real time.
+inline std::unique_ptr<SwitchDriver> make_skywatcher_switch(int device_number) {
+    static FakeSynlinkSysfs sysfs;
+    return vendor::skywatcher::create_synlink_switch(device_number, vendor::skywatcher::SynlinkSwitchConfig{}, sysfs,
+                                                     util::default_task_clock());
 }
 #endif
 

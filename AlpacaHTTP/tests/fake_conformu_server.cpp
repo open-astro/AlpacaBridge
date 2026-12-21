@@ -357,6 +357,12 @@ const std::vector<ConformuHost> kHosts = {
      "FakeCelestronDewHeater (simulated 2x over a pseudo-terminal)",
      [] { return !cu::celestron_dew_heater().slave_path().empty(); }, driver_of(cu::make_celestron_dew_heater_switch)},
 #endif
+#ifdef FAKE_CONFORMU_SKYWATCHER
+    {"skywatcher", "switch", "fake_skywatcher_synlink_sysfs.h", alpacacore::DeviceType::Switch, "skywatcher-fake",
+     "Sky-Watcher SynLink dew heaters and sensors (fake, test only)", "ALPACACORE_ENABLE_SKYWATCHER",
+     "FakeSynlinkSysfs (the SynLink's PWM, SARADC and thermal sysfs files, in process)", [] { return true; },
+     driver_of(cu::make_skywatcher_switch)},
+#endif
 #if defined(FAKE_CONFORMU_TOUPTEK) && defined(ALPACACORE_TOUPTEK_STELLAVITA)
     {"touptek", "switch", "fake_touptek_powerbox_sdk.h", alpacacore::DeviceType::Switch, "touptek-fake",
      "ToupTek StellaVita power box (fake, test only)", "ALPACACORE_ENABLE_TOUPTEK",

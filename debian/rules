@@ -176,6 +176,11 @@ override_dh_auto_install:
 	install -m 644 \
 	  $(CURDIR)/AlpacaCore/external/oasisastro/99-astroasis-focuser.rules \
 	  $(STAGING)/usr/lib/udev/rules.d/
+	# Sky-Watcher SynLink (RK3566): exports the two dew heater PWM channels and opens
+	# them to the gpio group; a no-op on any board that is not a SynLink.
+	install -m 644 \
+	  $(CURDIR)/AlpacaCore/external/SkyWatcher/synlink/99-skywatcher-synlink-pwm.rules \
+	  $(STAGING)/usr/lib/udev/rules.d/
 	# libgphoto2 camera rules, generated from the bundled build
 	install -m 644 $(GPHOTO_STAGE)/usr/lib/udev/rules.d/61-alpacabridge-libgphoto2.rules \
 	  $(STAGING)/usr/lib/udev/rules.d/

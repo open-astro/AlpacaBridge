@@ -173,7 +173,6 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 | SV905C2 | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SV905C2/) |
 | SC715C | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SC715C/) |
 | SC571CC | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SC571CC/) |
-| SV241 Pro | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SV241%20Pro/) |
 
 <details>
 <summary><strong>SVBONY Driver Notes</strong></summary>
@@ -184,18 +183,6 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Camera device 
 - **SC715C validated**: ConformU 4.5.1 on Linux arm64, 2026-09-11: 0 errors, 0 issues, 0 timing issues. (Note: ConformU 4.5.0 on arm64 has a known timing-report bug unrelated to any driver — see General Notes above.)
 - **SC571CC backend**: the SC571CC is a rebadged **ToupTek ATR2600C** (cooled color, IMX571 — the color counterpart of the ATR2600M below, same sensor/hardware) and is NOT recognized by the SVBONY SDK. It is served by the ToupTek camera driver and needs the `ALPACACORE_ENABLE_TOUPTEK` build flag — select vendor **ToupTek**, not SVBONY, in the web UI. Unlike the SC715C, the ToupTek SDK enumerates this one under its SVBONY badge name `SC571CC`, not as `ATR2600C`. Same rebadge pattern as the SC715C above.
 - **SC571CC validated**: ConformU 4.5.1 on Linux arm64, 2026-09-13: 0 errors, 0 issues, 0 timing issues.
-
-</details>
-
-<details>
-<summary><strong>SVBONY SV241 Pro Switch Driver Notes</strong></summary>
-
-- **Build**: its own option, `ALPACACORE_ENABLE_SVBONY_POWER` (no SDK; the camera option needs the arm64 SVBONY SDK).
-- **Connection**: the USB SV241 Pro (an ESP32 behind a CH340 USB serial bridge, 115200 8N1). Opening the port restarts the box when Linux raises DTR and RTS, which it does unless the port's saved speed is B0; the driver keeps the port at B0, so only the first Connect after the box is plugged in (or after another program used its port) restarts it, and that restart is logged as a warning. After a restart the outputs are at the box's power-on state (all on, on the tested box) and the Connect waits up to about 15 s for the sensors. Auto-detect probes CH340 ports (`1a86`, the box's own bridge behind its built-in USB hub) with the input-voltage read; `sv241Index` counts SV241 boxes only.
-- **Switches**: 0-4 DC1..DC5, 5 USB-C with USB1-2, 6 USB3-5 (on/off); 7 the adjustable output (0..15.3 V in 0.1 V steps; SetSwitch true sets 15.3 V); 8 the dew heater PWM1 (0..253, read-only: the box runs it as its automatic dew heater and ignores writes); 9 the dew heater PWM2 (0..253); 10-15 read-only: input voltage, power, ambient temperature, humidity, dew point (computed) and lens temperature.
-- **Safety**: connecting only reads the box. A write sends the target value and is read back from the box; a box that does not apply it fails the write with `DriverException`. The vendor driver's all-on/all-off toggle is not offered.
-- **Protocol**: `AlpacaCore/external/SVBONY-SV241/SV241-protocol.md` (from the frames in issue #3349).
-- **SV241 Pro validated**: ConformU 4.6.0 on Linux arm64, 2026-12-09 (firmware V1.3 2025-12-18): 0 errors, 0 issues, 0 timing issues. 7.0 re-validation: ConformU 4.6.0 (build 56430) on Linux arm64 against AlpacaBridge 7.0.0-beta.2 (tag `v7.0.0-beta.2`, `dce3971d4`), 2026-12-12: 0 errors, 0 issues, 0 timing issues (issue #3490).
 
 </details>
 
@@ -585,9 +572,11 @@ The Remote Alpaca vendor (`remotealpaca`, issue #1753) serves the Focuser device
 <summary><strong>iOptron Focuser Driver Notes</strong></summary>
 
 - **Protocol**: iEAF serial protocol (`:DeviceInfo#`, `:FI#`, `:FM`, `:FQ`, `:FZ`), no SDK required. The iAFS2/3 speaks the identical protocol and is served by the same driver; the web UI Model selector (iEAF / iAFS2/3) sets the reported device name. The `:DeviceInfo#` handshake accepts both model codes (2 = iEAF, 3 = iAFS2/3).
-- **Connection**: USB/Serial via the built-in Prolific PL2303 bridge (iEAF 067b:23d3, iAFS2/3 067b:23a3 "ATEN Serial Bridge"), fixed 115200 baud. Auto-detection supported.
+- **Connection**: USB/Serial via the built-in Prolific PL2303 bridge (iEAF 067b:23d3, or 067b:23a3 "ATEN Serial Bridge" on some units; iAFS2/3 067b:23a3); the model code from the handshake, not the USB ID, tells them apart, fixed 115200 baud. Auto-detection supported.
 - **Auto-detection**: Scans `/dev/serial/by-id/` and raw serial ports for Prolific adapters and probes with the `:DeviceInfo#` handshake (a code naming another iOptron product is refused; an unlisted code connects under a generic name, unvalidated), which also distinguishes the iEAF from an iOptron mount on the same chip class.
 - **Tested models**: iEAF (model code 2, firmware 100) and iAFS2 (model code 3) on Raspberry Pi, Linux arm64, ConformU 4.5.0: 0 errors, 0 issues, all members within timing targets for both
+- **7.0 re-validation (iEAF)**: ConformU 4.6.0-rc.1 on 2026-12-19 against `stable/7.0` at d916e99 (7.0.0~beta3 version string), a second iEAF unit (model code 2, firmware 100, USB 067b:23a3) on a community Raspberry Pi 4: 0 errors, 0 warnings, 0 issues, all members within timing targets. Hardware checks on the same build: `Action("SetZero")` at step 1000 read 0 at once with IsMoving false, and a move to 500 then landed on 500; a USB pull read `Connected` false in the same 200 ms sample the tty vanished, Position then answered `NotConnected` ("link lost; Connect again once the focuser is back"), `Connected` stayed false after the replug until one Connect relinked with the position kept
+- **7.0 re-validation (iAFS2/3)**: ConformU 4.6.0-rc.1 on 2026-12-19 against the same build, an iAFS (model code 3, firmware 100, USB 067b:23a3) on the same Raspberry Pi 4: 0 errors, 0 warnings, 0 issues, all members within timing targets. `SetZero` and the USB pull behaved as on the iEAF (position 0 at once, a later move landed; `Connected` false in the same 200 ms sample the tty vanished, one Connect relinked with the position kept, the replug having moved the tty from ttyUSB1 to ttyUSB0 under the same by-id path)
 - **Not supported**: `StepSize` (hardware does not expose microns), temperature compensation
 - **Protocol quirks**: `:FM`/`:FQ`/`:FZ` reply with a single `1` ack byte (no `#`), which the wrapper consumes so it cannot prefix the next `:FI#` frame. Status reads are served from a 100 ms cache so `DeviceState` costs one serial round trip.
 - **`SetZero` action**: `Action("SetZero", "")` makes the current position 0 without moving the focuser (`:FZ#`); refused with `InvalidOperation` while the focuser is moving. ConformU does not test actions.
@@ -869,7 +858,7 @@ The Jackery vendor (`jackery`, issue #3345) reads a Jackery Explorer 1000 v2 pow
   - **Protocol**: the unit's own Bluetooth LE protocol (no SDK, no cloud account, no app pairing); the session key comes from the unit's own advertisement. See `.github/instructions/jackery.instructions.md` and decision 0028.
   - **Connection**: Bluetooth LE through BlueZ on the system D-Bus, found by its 15-character serial. A cold connect takes 15 to 60 s (14 to 45 low-level attempts on the rig), so connect it before a client that waits only 5 s on a synchronous `Connected=true`; ConformU's client is one (a cold run stops at "Alpaca client timeout after: 5 seconds"). Clients using `Connect()` and `Connecting`, and Ara, are not affected.
   - **Tested model**: Explorer 1000 v2 (JE-1000D) on the StellaVita (Raspberry Pi CM4, Debian 13 trixie arm64, BlueZ 5.82, on-board radio with the Wi-Fi hotspot on). With nothing drawing power the unit switches itself off about 10 minutes after it wakes; the link is then lost and `IsSafe` reads `false` until a client connects again.
-  - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-08, AlpacaBridge built from commit `dc36481dd` (package label 5.0.2), ConformU on the StellaVita over localhost with the device connected before the run. [Report](AlpacaCore/conformu/Jackery/Explorer%201000%20v2%20Safety%20Monitor/Linux-arm64.txt).
+  - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-20, AlpacaBridge built from `stable/7.0` commit `3c12b7148` (package 7.0.0~beta3), ConformU on the ZWO ASIAIR Plus (Raspberry Pi CM4, Debian 13 trixie, BlueZ 5.82, on-board radio) over localhost. [Report](AlpacaCore/conformu/Jackery/Explorer%201000%20v2%20Safety%20Monitor/Linux-arm64.txt). It also passed ConformU 4.6.0-rc.1 (0 errors / 0 issues / 0 timing) on the RK3568 ASIAIR Plus (stock 4.19 kernel, BlueZ 5.82, on-board radio) the same day, connecting in 3 s; that report is not committed.
 
 </details>
 
@@ -894,7 +883,8 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
   - **Protocol**: Celestron AUX frames over USB CDC-ACM (no SDK). Identity at AUX address 0xBB (GET_VERSION), port controller at 0x17.
   - **Connection**: auto-detect scans USB descriptors for vendor `15a2` / "Celestron" and confirms by the AUX identity reply, since the CGX mount shares that USB ID. An explicit `portPath` (Connection Manual) overrides it; Manual with no `portPath` refuses Connect instead of scanning.
   - **Tested model**: Celestron Smart DewHeater Controller 2x (controller firmware 1.1.1270, model 1) on Linux arm64 (Raspberry Pi 4, Debian 13), 20 switches; for the ConformU run the heater cables were unplugged and nothing was on the 12V output, thermistor on heater 1.
-  - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-03, AlpacaBridge 6.1.0~nightly202612032048.g9d52bd6 built from commit `9d52bd6`; all members returned within their target response times. [Report](AlpacaCore/conformu/Celestron/Smart%20DewHeater%20Controller%202x/Linux-arm64.txt).
+  - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-20, AlpacaBridge 7.0.0-beta.3 (`7cf12535d`); all members returned within their target response times. [Report](AlpacaCore/conformu/Celestron/Smart%20DewHeater%20Controller%202x/Linux-arm64.txt).
+  - **7.0 validation (#3491)**: on 7.0.0-beta.3 with both dew heater ports connected (ring and thermistor on each): Manual 20 % and Auto (aggression 3) took effect on both ports; Regulate with Dew Margin 8 °C held both rings within ±0.3 °C of target for the last 5 minutes on 0.9–1.5 W; pulling the USB cable turned Connected false within 1 s, and one Connect reconnected in 1 s. This report replaces the 2026-12-03 run.
   - **Regulation, live**: checked on the same controller with the EdgeHD ring on heater 1 (2026-12-03): Dew Margin 8 °C held the ring within ±0.15 °C of target on about 1.9 W; below-ambient targets drew 0 W.
 
 </details>
@@ -944,8 +934,8 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
 
 - **Explorer 1000 v2** (Model JE-1000D; `vendor: jackery`, `deviceType: switch`) — six read-only gauges: Battery (%), Input Power and Output Power (W), Battery Temperature (deg C), Hours To Empty and Hours To Full (h; 99.9 when not discharging or not charging, as the Jackery app shows it). Every write is refused and the names are fixed. The names carry the unit because an Alpaca Switch has no unit field.
   - **Connection**: shares the unit's one Bluetooth session with the Jackery SafetyMonitor, so give both the same serial; the second to connect joins the open link at once. The cold-connect note under the SafetyMonitor applies.
-  - **Tested model**: the same Explorer 1000 v2 on the StellaVita; on the rig the gauges matched the unit (75 %, 8 W out, 22.5 deg C, 57 h to empty).
-  - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-08, AlpacaBridge built from commit `dc36481dd`, ConformU on the StellaVita over localhost with the device connected before the run. [Report](AlpacaCore/conformu/Jackery/Explorer%201000%20v2%20Switch/Linux-arm64.txt).
+  - **Tested model**: the same Explorer 1000 v2 on the StellaVita; on the rig the gauges matched the unit (75 %, 8 W out, 22.5 deg C, 57 h to empty). Re-checked on the ASIAIR Plus 2026-12-20: 94 %, 0 W in, 2 W out, 23.6 deg C, matching the unit's screen.
+  - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, 2026-12-20, AlpacaBridge built from `stable/7.0` commit `3c12b7148` (package 7.0.0~beta3), ConformU on the ZWO ASIAIR Plus (Raspberry Pi CM4, Debian 13 trixie, BlueZ 5.82, on-board radio) over localhost. [Report](AlpacaCore/conformu/Jackery/Explorer%201000%20v2%20Switch/Linux-arm64.txt). It also passed ConformU 4.6.0-rc.1 (0 errors / 0 issues / 0 timing) on the RK3568 ASIAIR Plus (stock 4.19 kernel, BlueZ 5.82, on-board radio) the same day, connecting in 3 s; that report is not committed.
 
 </details>
 
@@ -976,6 +966,39 @@ The Jackery vendor (`jackery`, issue #3345) serves six read-only gauges of a Jac
   - **ConformU** 4.6.0-rc.1 (build 56430) — 0 errors / 0 issues / 0 timing, AlpacaBridge 7.0.0~beta2 with the #3639 fix on the ZWO AirPlus RK3568 (Debian 13 trixie arm64, localhost), 2026-12-13: full 0–100% heater sweep, and the fan's `Minimum: 1` floor (`SetSwitchValue(0)` rejected). [Report](AlpacaCore/conformu/Player%20One/Uranus-C%20PRO%20Thermal%20Switch/Linux-arm64.txt). It replaces the 2026-11-28 run (6.0.0-beta.6 on the ASIAIR Pro, also 0 / 0 / 0).
   - **7.0 rig check (#3480, #3639)**: Uranus-C PRO on the ZWO AirPlus RK3568, SDK 3.11.0, 2026-12-13. On the 7.0 build a pulled camera left the switch `Connected`, serving its last Heater and Fan values, until something re-enumerated (#3639). With the fix the switch is lost at its next status read, under 2 s after the pull (reason `Player One camera <SN> was removed (the SDK reported a CCD temperature of -300 C)`), a Disconnect clears the reason, and a Connect after the replug relinks in 334 ms.
   - **ConformU** 4.4.0 — ✓ validated on Uranus-C PRO hardware (Linux arm64, Raspberry Pi CM4): 0 errors, 0 issues, 0 timing issues. Full 0–100% heater sweep and the fan's `Minimum: 1` floor (fan cannot run at 0%; `SetSwitchValue(0)` correctly rejected). Re-validated on the shared `SwitchDriver` base `DeviceState` (issue #107): all per-id properties + TimeStamp present and GET-consistent in 10 ms. Heater previously verified by calorimetry (4.3.0 run): at a held −10 °C target, heater 0→100% raised steady-state cooler power ~34%→~44%, symmetric on heater-off. (4.4.0 report replaced by the 2026-11-28 run.)
+
+</details>
+
+### Sky-Watcher
+
+| Device Type | Model Series | Connection | Linux<br>(arm64) | Status |
+|-------------|--------------|------------|------------------|--------|
+| Dew Heaters + Sensors | SynLink (RK3566) | Local kernel PWM + SARADC (sysfs) | ✓ | [ConformU Validation](AlpacaCore/conformu/Sky-Watcher/SynLink/) |
+
+<details>
+<summary><strong>Sky-Watcher Switch Driver Notes</strong></summary>
+
+- **SynLink** (`vendor: skywatcher`, `deviceType: switch`): AlpacaBridge running on the SynLink itself (OpenAstro AraOS image, mainline 6.18 kernel). Five switches: Dew Heater 1 and 2 (jacks 11 and 12, 0-100%, the board's hardware PWM at the stock 2 s period) and read-only Input Voltage, Ambient Temperature (a 10k NTC probe in sensor port 13; with no probe it answers an error) and SoC Temperature. The four DC outputs are always on and are not switches. Setup is in [PowerPorts.md](AlpacaCore/PowerPorts.md#sky-watcher-synlink-rk3566).
+  - **ConformU** 4.6.0-rc.1 (build 56430): 0 errors / 0 issues / 0 timing, AlpacaBridge 7.0.0~beta3 at `feature/synlink-switch` `e1d6dc320`, run on the SynLink against localhost with a QHY Q-Focuser NTC probe in port 13, 2026-12-20. [Report](AlpacaCore/conformu/Sky-Watcher/SynLink/Linux-arm64.txt). The board has no libicu, so ConformU ran with `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1`.
+  - **Rig checks** (2026-12-20): after a cold boot the packaged udev rule exported `pwm0` on `pwmchip0` and `pwmchip1` with `gpio`-group write, leaving `pwmchip2` alone; the first connect took both heaters over at 0 from the boot state (disabled, polarity inversed). Dew Heater 1 at 100% measured 12.5 V on jack 11; Input Voltage read 12.77 V.
+
+</details>
+
+### SVBONY
+
+| Device Type | Model Series | Connection | Linux<br>(arm64) | Status |
+|-------------|--------------|------------|------------------|--------|
+| Power Box | SV241 Pro | USB | ✓ | [ConformU Validation](AlpacaCore/conformu/SVBONY/SV241%20Pro/) |
+
+<details>
+<summary><strong>SVBONY SV241 Pro Switch Driver Notes</strong></summary>
+
+- **Build**: its own option, `ALPACACORE_ENABLE_SVBONY_POWER` (no SDK; the camera option needs the arm64 SVBONY SDK).
+- **Connection**: the USB SV241 Pro (an ESP32 behind a CH340 USB serial bridge, 115200 8N1). Opening the port restarts the box when Linux raises DTR and RTS, which it does unless the port's saved speed is B0; the driver keeps the port at B0, so only the first Connect after the box is plugged in (or after another program used its port) restarts it, and that restart is logged as a warning. After a restart the outputs are at the box's power-on state (all on, on the tested box) and the Connect waits up to about 15 s for the sensors. Auto-detect probes CH340 ports (`1a86`, the box's own bridge behind its built-in USB hub) with the input-voltage read; `sv241Index` counts SV241 boxes only.
+- **Switches**: 0-4 DC1..DC5, 5 USB-C with USB1-2, 6 USB3-5 (on/off); 7 the adjustable output (0..15.3 V in 0.1 V steps; SetSwitch true sets 15.3 V); 8 the dew heater PWM1 (0..253, read-only: the box runs it as its automatic dew heater and ignores writes); 9 the dew heater PWM2 (0..253); 10-15 read-only: input voltage, power, ambient temperature, humidity, dew point (computed) and lens temperature.
+- **Safety**: connecting only reads the box. A write sends the target value and is read back from the box; a box that does not apply it fails the write with `DriverException`. The vendor driver's all-on/all-off toggle is not offered.
+- **Protocol**: `AlpacaCore/external/SVBONY-SV241/SV241-protocol.md` (from the frames in issue #3349).
+- **SV241 Pro validated**: ConformU 4.6.0 on Linux arm64, 2026-12-09 (firmware V1.3 2025-12-18): 0 errors, 0 issues, 0 timing issues. 7.0 re-validation: ConformU 4.6.0 (build 56430) on Linux arm64 against AlpacaBridge 7.0.0-beta.2 (tag `v7.0.0-beta.2`, `dce3971d4`), 2026-12-12: 0 errors, 0 issues, 0 timing issues (issue #3490).
 
 </details>
 

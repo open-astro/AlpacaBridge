@@ -81,8 +81,8 @@ bool ieaf_refuses_model(std::int32_t model) {
 // Probe a serial port with the :DeviceInfo# handshake. Returns true (and
 // fills `info`) only if the reply parses and its code names no other product.
 //
-// The iEAF ships with a Prolific PL2303 USB-serial bridge (067b:23d3; the
-// iAFS2/3 uses 067b:23a3, "ATEN Serial Bridge") wired
+// The iEAF ships with a Prolific PL2303 USB-serial bridge (067b:23d3, or
+// 067b:23a3 on some units; the iAFS2/3 uses 067b:23a3, "ATEN Serial Bridge") wired
 // straight to the focuser MCU — no Arduino-style DTR reset on open, so no
 // CH340 HUPCL dance is needed here.
 bool probe_ieaf_port(const std::string& port_path, IeafDeviceInfo& info) {

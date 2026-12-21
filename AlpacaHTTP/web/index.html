@@ -517,6 +517,25 @@
                     </div>
                 </div>
 
+                <!-- Sky-Watcher SynLink: the controller's own dew heaters and sensors (switch) -->
+                <div id="skywatcher-switch-config" data-vendor="skywatcher" data-device-type="switch" class="vendor-config" style="display: none;">
+                    <h3>Sky-Watcher SynLink Configuration</h3>
+                    <p class="hint">
+                        Controls the SynLink's two dew heater jacks (ports 11 and 12, 0-100&#37;) and reads its 12V input
+                        voltage, the temperature probe in the sensor port and the processor temperature. Run AlpacaBridge
+                        on the SynLink itself. The four DC outputs are always on and are not switches.
+                    </p>
+                    <div class="form-group">
+                        <label for="skywatcher-switch-power-on-state">At server start:</label>
+                        <select id="skywatcher-switch-power-on-state" name="skywatcherSwitchPowerOnState" data-config-key="powerOnState" data-config-blank="default">
+                            <option value="leave" selected>Leave the heaters as they are</option>
+                            <option value="restore">Restore the last setting</option>
+                            <option value="off">Turn both heaters off</option>
+                        </select>
+                        <small>What AlpacaBridge does to the dew heaters when it starts. <em>Leave</em> keeps whatever they run at. <em>Restore</em> puts back the value a client last set. <em>Off</em> turns them off after a reboot; a service restart or update restores the last setting instead. Connecting or disconnecting a client never changes a heater.</small>
+                    </div>
+                </div>
+
                 <!-- Sky-Watcher via EQMOD (direct motor controller) Configuration -->
                 <div id="skywatcher-config" data-vendor="skywatcher" data-device-type="telescope" class="vendor-config" style="display: none;">
                     <h3>Sky-Watcher Configuration (EQMOD direct)</h3>

@@ -1,0 +1,11 @@
+# /usr/lib/udev/rules.d/99-skywatcher-synlink-pwm.rules
+#
+# Sky-Watcher SynLink (RK3566): the two dew heater jacks are hardware PWM channels,
+# PWM4 = pwmchip0 (port 11) and PWM6 = pwmchip1 (port 12). The kernel creates their
+# sysfs attributes root-only, so this rule exports pwm0 on each and opens its
+# attributes to the gpio group, which postinst puts the AlpacaBridge service user in.
+# The spare PWM7 (fe6e0030.pwm) is left alone. Only a board whose device tree model
+# names the SynLink is touched: other RK356x boards have PWM controllers at the same
+# addresses. Period, polarity and duty are set by the driver at connect, not here.
+SUBSYSTEM=="pwm", ACTION=="add", KERNEL=="pwmchip*", KERNELS=="fe6e0000.pwm|fe6e0020.pwm", \
+  RUN+="/bin/sh -c 'grep -qa SynLink /proc/device-tree/model || exit 0; d=/sys%p; [ -d $d/pwm0 ] || echo 0 > $d/export; for f in period duty_cycle polarity enable; do chgrp gpio $d/pwm0/$f && chmod g+w $d/pwm0/$f; done'"

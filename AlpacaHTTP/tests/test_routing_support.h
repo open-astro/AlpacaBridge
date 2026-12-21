@@ -652,6 +652,8 @@ public:
     std::string get_driver_info() const override { return "fake driver"; }
     std::string get_driver_version() const override { return "0.0.1"; }
     int get_interface_version() const override { return 1; }
+    std::function<bool()> disconnect_pending;
+    bool get_connecting() const override { return disconnect_count > 0 && disconnect_pending && disconnect_pending(); }
     bool get_connected() const override { return connected_; }
     void set_connected(bool connected) override {
         if (!connected) cleanup_pending = false;

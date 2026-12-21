@@ -1,0 +1,2 @@
+### Fixed
+- **ToupTek AFW filter wheel: a failed connect names the right step** (AlpacaCore, issue #3825): when the wheel reads no slot for the whole 6 s wait, the connect error now says "Filter wheel did not report a slot within 6 s of connecting". It said "did not settle after homing", but the driver has not homed the wheel at connect since issue #3420. The wait and the connect sequence did not change.
