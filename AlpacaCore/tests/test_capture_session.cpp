@@ -1623,14 +1623,14 @@ TEST_CASE("CaptureSession - a start with the reservation publishes Exposing and 
     REQUIRE(wait_until([&] { return h.session->image_ready(); }));
     CHECK(h.session->image()->data.front() == 5);
     CHECK_FALSE(h.session->starting());
-    CHECK_FALSE(h.session->settings_locked());  // a ready frame unlocks; the write drops it
+    CHECK_FALSE(h.session->settings_locked());  // a ready frame unlocks the settings
     // The next reservation is free at once.
     CHECK(error_code_of([&] { (void)h.session->reserve(); }) == 0);
 }
 
 // Issue #2627: a body that published its frame may still be returning (its last log line, the slot's unwind) when
-// the client reads the frame and writes BinX then BinY. The first write drops the frame; the second must not be
-// refused as "during an exposure", because nothing is exposing and nothing failed.
+// the client reads the frame, the driver drops it (ToupTek's idle AbortExposure) and the client writes a setting. That
+// write must not be refused as "during an exposure", because nothing is exposing and nothing failed.
 TEST_CASE("CaptureSession - a dropped frame does not lock the settings while its body is still returning",
           "[util][capture-session][reserve]") {
     Harness h;
@@ -1644,9 +1644,9 @@ TEST_CASE("CaptureSession - a dropped frame does not lock the settings while its
     REQUIRE(wait_until([&] { return h.session->image_ready(); }));
     REQUIRE(h.session->busy());
     CHECK_FALSE(h.session->settings_locked());
-    h.session->discard_image();  // the first geometry write
+    h.session->discard_image();  // ToupTek's idle AbortExposure
     CHECK_FALSE(h.session->settings_locked());
-    CHECK(error_code_of([&] { h.session->ensure_settings_unlocked(); }) == 0);  // the second one
+    CHECK(error_code_of([&] { h.session->ensure_settings_unlocked(); }) == 0);  // the write after it
     returning->open();
     REQUIRE(wait_until([&] { return !h.session->busy(); }));
     CHECK_FALSE(h.session->settings_locked());

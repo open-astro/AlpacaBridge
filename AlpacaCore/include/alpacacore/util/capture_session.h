@@ -241,8 +241,8 @@ public:
 
     /// True while the camera settings must not change: a start is reserved, an exposure is Exposing or
     /// Downloading, or a cancelled or failed body is still returning and no frame is ready. A body that published
-    /// its frame does not lock them while it returns, even once a geometry write has dropped that frame (issue
-    /// #2627). Applies the watchdog, as the state getters do.
+    /// its frame does not lock them while it returns, even once that frame is dropped (issue #2627). Applies the
+    /// watchdog, as the state getters do.
     bool settings_locked() const {
         std::unique_lock<std::mutex> lock(mutex_);
         apply_watchdog(lock);
@@ -434,7 +434,8 @@ public:
         open_ = true;
     }
 
-    /// Drops a ready frame (a geometry change); keeps the last exposure.
+    /// Drops a ready frame; keeps the last exposure. Not for a geometry write: that is the next exposure's frame, and
+    /// the last image stays readable until the next start() (#3839).
     void discard_image() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (state_ == State::Ready) {
