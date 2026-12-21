@@ -5661,7 +5661,7 @@ async function wifiRenderNetworks(rescan) {
     try {
         networks = await wifiApi('/scan');
     } catch (e) {
-        list.innerHTML = '<p class="wifi-substatus">Scan failed: ' + e.message + '</p>';
+        list.innerHTML = '<p class="wifi-substatus">Scan failed: ' + escapeHtml(e.message) + '</p>';
         return;
     }
     const profiles = wifiState.profiles || [];
