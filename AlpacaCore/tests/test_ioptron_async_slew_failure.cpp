@@ -1014,7 +1014,11 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO that settles far from the ta
 }
 
 // Issue #2396: a synchronous GOTO the mount never finishes (status 2 past its deadline, #2769) fails, and the mount is
-// sent :Q# so it does not keep moving after the throw. The slew state, hold included, ends with it.
+// sent :Q# so it does not keep moving after the throw. The slew state, hold included, ends with it, and so does the
+// slewing status of the frame read before the stop: Slewing reads false at the throw, with no poll since (the stop
+// pauses the poll, and Slewing is read on the GOTO's own thread as it throws).
+// Falsified by: ioptron_telescope_driver.cpp:3334 fail_synchronous_slew() writing `is_slewing = 1` into the frame
+// after the stop, or :3328 leaving `slew_in_progress_` true (Slewing reads true until the next poll).
 TEST_CASE("iOptron goto-safety - a synchronous GOTO that times out stops the mount",
           "[ioptron][telescope][slewfailure][goto-safety]") {
     alpacacore::test::FakeIoptronMount mount("0012", /*landing_ra_error_arcsec=*/0.0);
@@ -1024,15 +1028,29 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO that times out stops the mou
     auto driver = safety_driver(mount, clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     const int stops_before = mount.count(":Q#");
+    mount.set_on_command([&](const std::string& command) {
+        if (command == ":Q#") alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, true);
+    });
 
-    const std::exception_ptr error = run_stepping_clock(clock, [&] { driver->slew_to_coordinates(5.5, 20.0); });
+    std::optional<SlewingRead> slewing_at_throw;
+    const std::exception_ptr error = run_stepping_clock(clock, [&] {
+        try {
+            driver->slew_to_coordinates(5.5, 20.0);
+        } catch (...) {
+            slewing_at_throw = read_slewing(*driver);
+            throw;
+        }
+    });
     int code = 0;
     const std::string message = message_of(error, &code);
     CHECK(code == alpacacore::AlpacaError::DriverException);
     CHECK(contains(message, "SlewToCoordinates timed out"));
     CHECK(contains(message, "the mount was sent a stop"));
     CHECK(mount.count(":Q#") == stops_before + 1);
+    CHECK(slewing_at_throw == std::optional<SlewingRead>(SlewingRead::False));
     CHECK(read_slewing(*driver) == SlewingRead::False);
+    mount.set_on_command({});
+    alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, false);
     driver->set_connected(false);
 }
 
