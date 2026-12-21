@@ -44,6 +44,13 @@ time read once at Connect and advanced by the task clock (decision 0005), not on
 frame, and its own time would leave a night frame "night" past sunrise. An identical frame (same body hash) keeps the
 reading's time, so a camera that republishes one frame still ages out.
 
+A client's Disconnect and Connect drop the held reading and the HTTP validators (`clear_reading_locked`), but keep the
+star positions (#3865): a client that reconnects more often than every 5 minutes (OpenAstroAra does) would otherwise
+never get a value. Each frame keeps its task-clock time, which a Connect does not restart, so the compare still needs a
+frame 5 real minutes older. Frames older than `kStarHistory` (2 h) are dropped before the compare: they can stand
+from before a long Disconnect, and after a sidereal day the stars stand where they stood. A lost camera (the link-loss
+path in `note_poll_failure`) clears the positions too, so the next Connect starts over.
+
 #### Fetch and link
 
 - Connect sends one HEAD (a 405 or 501 counts as reachable; any other status of 400 or more fails the Connect) and
