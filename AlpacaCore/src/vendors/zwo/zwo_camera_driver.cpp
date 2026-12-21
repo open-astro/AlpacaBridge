@@ -1493,8 +1493,8 @@ private:
 
     // Decision 0020 rule 8: geometry is refused while an exposure starts, exposes or downloads, and while a cancelled
     // or failed body is still returning (it may still be in the SDK) after the setter's kStopWait wait
-    // (session_.wait_until_idle(), taken before mutex_); a Ready frame is dropped by the write
-    // (session_.discard_image(), which keeps LastExposure*). Caller holds mutex_.
+    // (session_.wait_until_idle(), taken before mutex_). A write keeps a Ready frame: it is the next exposure's
+    // geometry (#3839). Caller holds mutex_.
     // Decision 0020 rule 9: the session answers for the reservation, Exposing, Download and a failed or cancelled
     // body still returning with no frame ready. Called by the geometry setters only (ZWO's narrower scope).
     void ensure_frame_geometry_mutable_locked() const { session_.ensure_settings_unlocked(); }
@@ -1893,7 +1893,6 @@ private:
         roi_crop_y_ = 0;
         start_x_ = 0;
         start_y_ = 0;
-        session_.discard_image();
     }
 
     // width/height (or sx/sy) of std::nullopt means "leave that axis unchanged",
@@ -1915,7 +1914,6 @@ private:
         apply_roi_if_valid_locked(active_camera_id, width, height, start_x_, start_y_, true);
         num_x_ = width;
         num_y_ = height;
-        session_.discard_image();
     }
 
     void set_start_pos_locked(std::optional<int> start_x_opt, std::optional<int> start_y_opt) {
@@ -1933,7 +1931,6 @@ private:
         apply_roi_if_valid_locked(active_camera_id, num_x_, num_y_, start_x, start_y, false);
         start_x_ = start_x;
         start_y_ = start_y;
-        session_.discard_image();
     }
 
     void apply_roi_if_valid_locked(int camera_id, int width, int height, int start_x, int start_y, bool size_changed) {
