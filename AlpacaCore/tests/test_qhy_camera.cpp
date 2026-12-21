@@ -6991,6 +6991,50 @@ TEST_CASE("QHY Camera Driver - a guide call that fails after a reconnect keeps i
     disconnect_stepping(clock, *driver);
 }
 
+// The old session's pulse ends while the new session's pulses still guide: the old body is not the newest pulse, so
+// it leaves IsPulseGuiding up (#3591). The Disconnect and the Connect each move the count on, so the new session's
+// second pulse is the one a count stepped backwards would give the old pulse's number again.
+// Falsified by: qhy_camera_driver.cpp:2170 reset_exposure_state_locked() decrementing pulse_count_ (the old body
+// takes the new second pulse for its own and clears its flag)
+TEST_CASE("QHY Camera Driver - a pulse of the old session that ends after a reconnect leaves the new pulse guiding",
+          "[qhy][camera][unit][issue3591][taskclock]") {
+    FakeTaskClock clock;
+    auto fake = make_fake();
+    SdkGate old_pulse;
+    SdkGate first_new;
+    SdkGate second_new;
+    std::atomic<int> guides{0};
+    fake.before_call = [&](const std::string& name) {
+        if (name != "guide") return;
+        const int n = ++guides;
+        if (n == 1) old_pulse.hold();
+        if (n == 2) first_new.hold();
+        if (n == 3) second_new.hold();
+    };
+    // The fake itself, not LockedQHYSDK: the held guide calls must not block the Disconnect's close or each other.
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", fake, clock);
+    TeardownGuard teardown{clock, driver, &old_pulse, nullptr, &first_new};
+    struct ReleaseOnExit {
+        SdkGate& gate;
+        ~ReleaseOnExit() { gate.release = true; }
+    } release_second_new{second_new};
+    driver->set_connected(true);
+    driver->pulse_guide(0, 10);
+    REQUIRE(wait_until([&] { return old_pulse.entered.load(); }, std::chrono::seconds(5)));
+    disconnect_stepping(clock, *driver);
+    driver->set_connected(true);
+    driver->pulse_guide(0, 5000);
+    REQUIRE(wait_until([&] { return first_new.entered.load(); }, std::chrono::seconds(5)));
+    driver->pulse_guide(2, 5000);
+    REQUIRE(wait_until([&] { return second_new.entered.load(); }, std::chrono::seconds(5)));
+    old_pulse.release = true;  // the old session's guide call returns
+    CHECK_FALSE(wait_until([&] { return !driver->get_is_pulse_guiding(); }, std::chrono::milliseconds(300)));
+    first_new.release = true;
+    second_new.release = true;
+    CHECK(wait_until([&] { return !driver->get_is_pulse_guiding(); }, std::chrono::seconds(5)));
+    disconnect_stepping(clock, *driver);
+}
+
 namespace {
 // The WARN a body's throw leaves once something else has already failed the exposure. Declare before the driver.
 struct StaleFailureLog {

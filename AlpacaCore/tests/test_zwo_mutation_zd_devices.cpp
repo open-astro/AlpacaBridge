@@ -191,6 +191,21 @@ TEST_CASE("ZWO EAF Focuser Driver - a removal names a unit with no serial by its
     CHECK(driver->get_link_fault().rfind("ZWO EAF id 3 was removed from USB", 0) == 0);
 }
 
+// The space stays: only control characters are replaced.
+// Falsified by: zwo_focuser_driver.cpp:44 printable() replacing `<= 0x20` (the space becomes '?' too)
+TEST_CASE("ZWO EAF Focuser Driver - a serial with control characters reaches the loss reason printable",
+          "[zwo][mutation][focuser][unit][fake-sdk]") {
+    FakeTaskClock clock;
+    FakeEAF sdk;
+    sdk.serial = std::string("EAF\x01 1");
+    auto driver = zwo::create_zwo_eaf_focuser(0, sdk.id, sdk, std::nullopt, clock);
+    driver->set_connected(true);
+    sdk.remove();
+    clock.advance(kPastTtl);
+    require_alpaca_error([&] { (void)driver->get_position(); }, AlpacaError::NotConnected);
+    CHECK(driver->get_link_fault().rfind("ZWO EAF EAF? 1 was removed from USB", 0) == 0);
+}
+
 TEST_CASE("ZWO EAF Focuser Driver - a reconnect never closes another holder's open",
           "[zwo][mutation][focuser][unit][fake-sdk]") {
     FakeTaskClock clock;

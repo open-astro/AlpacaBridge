@@ -1012,6 +1012,39 @@ TEST_CASE("QHY CFW3 Filter Wheel Driver - a wheel pulled and replugged while dis
     REQUIRE_NOTHROW(driver->set_connected(false));
 }
 
+// A Connected check while disconnected latches the pull on the held port first, so the Connect's own node check finds
+// nothing new: the latch alone must send it to reopen the port.
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp connect() reading link_.lost() as false in its held-port check (the
+// Connect runs its handshake on the dead fd and fails)
+TEST_CASE("QHY CFW3 protocol - a pull a Connected check latched while disconnected is reopened by Connect",
+          "[qhy][filterwheel][cfw3][unit][link-lost][issue3481]") {
+    FakeQhyCfw3 fake(7);
+    FakeQhyCfw3 replugged(7);
+    alpacacore::test::ReplugPort port(fake);
+    alpacacore::vendor::qhy::Cfw3ProtocolWrapper wrapper;
+    auto config = wrapper_config(fake);
+    config.serial_port = port.path.string();
+    const auto before = alpacacore::test::fds_open_on(fake.slave_path());
+    (void)wrapper.connect(config);
+    const int held = alpacacore::test::new_fd(before, alpacacore::test::fds_open_on(fake.slave_path()));
+    REQUIRE(held >= 0);
+    wrapper.disconnect();
+
+    fake.sever();
+    REQUIRE(alpacacore::test::wait_until(
+        [&] {
+            struct stat node {};
+            return ::fstat(held, &node) == 0 && node.st_nlink == 0;
+        },
+        std::chrono::seconds(2)));
+    (void)wrapper.link_alive();  // latches the pull; a logically disconnected wheel keeps the port
+    port.replug(replugged);
+    REQUIRE_NOTHROW((void)wrapper.connect(config));
+    CHECK(wrapper.is_connected());
+    CHECK(replugged.connects() == 1);
+    wrapper.disconnect();
+}
+
 namespace {
 
 // A goto that holds the wrapper's I/O lock, parked at its "ignoring non-slot byte" log line (no fd access while
@@ -1251,8 +1284,10 @@ TEST_CASE("QHY CFW3 protocol - a pull found during the handshake fails the Conne
     alpacacore::test::Latch handshake;
     std::atomic<bool> hold_once{true};
     std::atomic<int> losses{0};
+    std::atomic<int> releases{0};  // DEBUG "released after the link loss": a session's release, never a handshake's
     alpacacore::test::CaseLogSink log(alpacacore::logging::LogLevel::Trace, [&](auto level, std::string_view m) {
         if (level == alpacacore::logging::LogLevel::Error && m.find("link lost") != std::string_view::npos) ++losses;
+        if (m.find("released after the link loss") != std::string_view::npos) ++releases;
         if (m.starts_with("QHYCFW3 reply: ") && hold_once.exchange(false)) handshake.block();
     });
     const auto before = alpacacore::test::fds_open_on(fake.slave_path());
@@ -1276,6 +1311,9 @@ TEST_CASE("QHY CFW3 protocol - a pull found during the handshake fails the Conne
     handshake.release();
     CHECK(connecting.get() == alpacacore::AlpacaError::NotConnected);
     CHECK_FALSE(wrapper.consume_link_lost_at().has_value());
+    // Falsified by: qhy_cfw3_protocol_wrapper.cpp:268 connect() setting `in_connect_ = false` (the handshake's dead
+    // fd goes through a session's loss path and logs a release)
+    CHECK(releases.load() == 0);
 }
 
 namespace {

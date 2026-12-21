@@ -5225,6 +5225,31 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO's landing is judged in hour an
         CHECK_NOTHROW(rig.driver->get_slewing());
         CHECK(rig.mount->count(":Q#") == 0);
     }
+    // Falsified by: onstep_telescope_driver.cpp:4573 start_slew_locked() setting `goto_fixed_hour_angle_ = true`
+    // whatever the watch says (the tracked GOTO is judged in hour angle: a 1350 arcsec far miss)
+    SECTION("a tracked GOTO whose end frame shows tracking off is judged against its RA") {
+        connect_rates(rig);
+        show(rig, "NpEW180#");  // tracking
+        rig.mount->clear_log();
+        rig.driver->slew_to_coordinates_async(2.0, 20.0);
+        run_and_end("npEW180#", "nNpEW180#", 0.0, kSlewSeconds);  // the mount stopped tracking during the GOTO
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);
+    }
+    // The sidereal rate, not its inverse: over 6 minutes the two differ by 30 arcsec, so an end 585 arcsec past the
+    // hour angle it held lands, inside the 600 arcsec far-miss bound.
+    // Falsified by: onstep_telescope_driver.cpp:483 fixed_hour_angle_ra_drift_hours() dividing by kSiderealPerSolar
+    // (the target lags 615 arcsec and the GOTO is stopped as a far miss)
+    SECTION("an Alt/Az slew's hour angle moves at the sidereal rate") {
+        base_rate(rig, "1000.000", "4000");  // 0.25 deg/s: a 6-minute GOTO is inside its bound (#3755)
+        connect_rates(rig);
+        show(rig, "nNpEW180#");
+        rig.mount->clear_log();
+        rig.driver->slew_to_alt_az_async(40.0, 0.0);
+        run_and_end("npEW180#", "nNpEW180#", 360 * kSiderealHoursPerSecond + 585.0 / 54000.0, 360);
+        CHECK_NOTHROW(rig.driver->get_slewing());
+        CHECK(rig.mount->count(":Q#") == 0);
+    }
 }
 
 // OnStepX turns tracking on for the first GOTO after a boot or a home reset (Goto.cpp, firstGoto), but an Alt/Az slew
@@ -6435,6 +6460,82 @@ TEST_CASE("OnStep snapshot - an AbortSlew whose tracking read throws anything el
     }
     show(rig, "nNpEW180#");  // the GOTO ended with tracking off
     CHECK(rig.mount->count(":Te#") == 0);
+}
+
+// AbortSlew of an untracked GOTO reads :GU# to decide on the :ST0# it owes. A latched poll fault, or a read that throws
+// anything but a lost link, gives that up too, so a frame that shows tracking after the abort (once a good poll has
+// cleared the fault) gets no :ST0#: status unknown, never stop it blind.
+// Falsified by: onstep_telescope_driver.cpp:2597 abort_slew() setting `untrack_after_slew_ = true` in its
+// AlpacaException catch (the fault section: the next good frame sends :ST0#), or :2603 the same in its catch (...)
+// (the other section)
+TEST_CASE("OnStep snapshot - an AbortSlew that cannot read the tracking gives the owed tracking stop up",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    connect_rates(rig);
+    show(rig, "nNpEW180#");  // Tracking off: the Alt/Az slew owes a :ST0# if its end shows tracking
+    rig.driver->slew_to_alt_az_async(40.0, 0.0);
+    show(rig, "npEW180#");
+    rig.clock.advance(seconds(3));
+    SECTION("a latched poll fault") {
+        rig.mount->garble_position = true;  // the poll's :GRa# no longer parses: three failed ticks latch the fault
+        for (int i = 0; i < 3; ++i) {
+            REQUIRE(rig.tick(false));
+        }
+        REQUIRE_FALSE(rig.driver->get_link_fault().empty());
+        CHECK(thrown_by([&] { rig.driver->abort_slew(); }).first == alpacacore::AlpacaError::DriverException);
+        rig.mount->garble_position = false;
+    }
+    SECTION("a status read that throws anything else") {
+        const ThrowAtLog at("CMD :GU#", [] { throw 7; });
+        REQUIRE_NOTHROW(rig.driver->abort_slew());
+        REQUIRE(at.fired());
+    }
+    rig.mount->clear_log();
+    show(rig, "NpEW180#");  // a good frame, and the mount now shows tracking
+    REQUIRE(rig.driver->get_link_fault().empty());
+    elapse(rig, seconds(1));
+    CHECK(rig.mount->count(":ST0#") == 0);
+}
+
+// A Park or FindHome ends with tracking off on its own and owes no :ST0#: a frame after it that shows tracking (a hand
+// controller turned it on) gets none, whether the mount took the command, or refused the park after its stops.
+// Falsified by: onstep_telescope_driver.cpp:3518 finish_park_or_home_locked() setting `untrack_after_slew_ = true`
+// (the home section), or :3365 stop_motion_before_park_or_home_locked() setting it (the refused park section)
+TEST_CASE("OnStep snapshot - a frame that shows tracking after a Park or FindHome gets no tracking stop",
+          "[onstep][telescope][snapshot]") {
+    Rig rig;
+    connect_rates(rig);
+    SECTION("a FindHome the mount took, ended tracking") {
+        show(rig, "NpEW180#");
+        rig.driver->find_home();
+        REQUIRE(rig.mount->count(":hC#") == 1);
+        rig.mount->clear_log();
+        show(rig, "phEW180#");   // the home GOTO runs
+        show(rig, "NpHEo180#");  // at home, tracking
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 0);
+    }
+    SECTION("a Park refused after the stops it sent first") {
+        show(rig, "pEW180#");  // a GOTO the mount runs, tracking: the Park stops it first
+        rig.mount->set_on_command([&](const std::string& chunk) {
+            if (chunk.rfind(":Q", 0) == 0) rig.mount->set_status("NpEW180#");  // stopped at once, still tracking
+        });
+        {
+            std::lock_guard<std::mutex> lock(rig.mount->mutex);
+            rig.mount->ge_code = "02#";  // a refusal that is not "in motion": the body keeps it
+        }
+        rig.mount->refuse_park = true;
+        rig.driver->park();
+        REQUIRE(alpacacore::test::wait_until(
+            [&] { return thrown_by([&] { (void)rig.driver->get_slewing(); }).first != 0; }));
+        rig.mount->set_on_command(nullptr);
+        REQUIRE(rig.mount->count(":Q#") >= 1);
+        rig.mount->clear_log();
+        show(rig, "NpEW180#");
+        elapse(rig, seconds(1));
+        CHECK(rig.mount->count(":ST0#") == 0);
+        rig.mount->refuse_park = false;
+    }
 }
 
 // A relink that keeps a park running watches it; a seed status that ends the watch with a failure whose log line
