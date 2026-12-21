@@ -209,7 +209,7 @@ TEST_CASE("QHY Camera Driver - Disconnected state", "[qhy][camera][unit]") {
     }
 
     require_alpaca_error([&]() { (void)driver->get_camera_state(); }, alpacacore::AlpacaError::NotConnected);
-    CHECK(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     CHECK(driver->get_can_abort_exposure() == true);
     CHECK(driver->get_can_stop_exposure() == false);
     CHECK(driver->get_can_asymmetric_bin() == false);
@@ -254,7 +254,7 @@ TEST_CASE("QHY Camera Driver - State Machine Contracts", "[qhy][camera][unit]") 
     auto driver = alpacacore::vendor::qhy::create_qhy_camera_by_index(0, 0);
 
     require_alpaca_error([&]() { (void)driver->get_camera_state(); }, alpacacore::AlpacaError::NotConnected);
-    REQUIRE(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&]() { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     REQUIRE(driver->get_can_abort_exposure() == true);
     REQUIRE(driver->get_can_stop_exposure() == false);
 }
@@ -3437,7 +3437,7 @@ TEST_CASE("QHY Camera Driver - disconnect clears an active guide pulse before th
         return !driver->get_connected();
     }));
     REQUIRE(clock.now() < std::chrono::steady_clock::time_point{});
-    CHECK_FALSE(driver->get_is_pulse_guiding());
+    CHECK(error_code_of([&] { (void)driver->get_is_pulse_guiding(); }) == AlpacaError::NotConnected);
 
     gate.release = true;
     ClockPump pump(clock.inner);

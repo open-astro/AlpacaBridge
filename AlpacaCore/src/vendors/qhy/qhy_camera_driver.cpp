@@ -902,8 +902,10 @@ public:
     }
 
     // Once the pulse is over, the newest pulse's failure is raised (the ASCOM async FAQ, #3591) until the next
-    // PulseGuide or a Connect or Disconnect; a pulse that lost the link kept NotConnected with the loss reason.
+    // PulseGuide or a Connect or Disconnect. Disconnected or lost, it is NotConnected first, with the loss reason
+    // (#3831).
     bool get_is_pulse_guiding() const override {
+        ensure_connected();
         // Expiry check and clear under ONE mutex_ hold: an unlocked
         // store(false) after the check could overwrite a concurrent
         // pulse_guide's fresh flag/end-time write and falsely report
