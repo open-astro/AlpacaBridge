@@ -1387,14 +1387,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
-    "at": 2168,
-    "mutator": "cxx_remove_void_call",
-    "line": "protocol_.set_axis_position(CgxAxis::RightAscension, positions.first);",
-    "classification": "misreport",
-    "reason": "Clang 18 with Mull 0.39.1 still emits an LLVM invoke of set_axis_position in the mutant function. Enabling the reported ID leaves the call in place."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp",
     "at": 2169,
     "mutator": "cxx_remove_void_call",
     "line": "protocol_.set_axis_position(CgxAxis::Declination, positions.second);",
@@ -2390,6 +2382,14 @@
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",
+    "at": 336,
+    "mutator": "cxx_le_to_lt",
+    "line": "if (left.count() <= 0) {",
+    "classification": "skipped-gap",
+    "reason": "<= to <: differs only when the deadline check runs with exactly 0 ms left (sub-ms) and the echo byte is already buffered; the original throws the timeout, the mutant reads once with a 0 ms deadline. resync_locked() reads steady_clock directly, so no seam can land a case on that millisecond (same as SynScan :405)"
+  },
+  {
+    "file": "AlpacaCore/src/vendors/celestron/celestron_protocol_wrapper.cpp",
     "at": 357,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "std::snprintf(buf, sizeof(buf),",
@@ -3138,9 +3138,9 @@
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",
     "at": 318,
     "mutator": "cxx_replace_scalar_call_nz",
-    "line": "const bool relink = connected && connected_.load() && link_lost();",
+    "line": "const bool over_lost_link = connected_.load() && link_lost();",
     "classification": "equivalent",
-    "reason": "With connected_ false the relink branch only clears an already-cleared session, closes a closed transport and notes no motion (the Disconnect that cleared connected_ ended every motion), then the connect proceeds as before; wrapper link_alive() is true on a fresh transport, so nothing else changes."
+    "reason": "connected_ read as true matters only when disconnected and the wrapper's loss latch still stands: the relink record ORs in driver_motion_active_locked(), false once clear_session_state() ran, and the extra relink teardown stops, joins and closes what the disconnect already stopped, joined and closed before the normal connect runs"
   },
   {
     "file": "AlpacaCore/src/vendors/celestron/celestron_telescope_driver.cpp",

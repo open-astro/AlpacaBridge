@@ -42,6 +42,7 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <vector>
 
 #include "catch2_compat.h"
@@ -53,6 +54,7 @@
 #include "fake_pty_write.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "foreign_driver_stubs.h"
 
 namespace {
 
@@ -2892,4 +2894,14 @@ TEST_CASE("Gemini Flat Panel Slots - a Disconnect recorded against a reconnect e
     ReplugPort port(panel);
     auto driver = alpacacore::vendor::gemini::create_gemini_flatpanel_pro(0, port.path.string(), 9600, clock);
     require_recorded_disconnect_ends_fault(*driver, panel);
+}
+
+// The seam takes either Gemini panel driver and documents std::bad_cast for any other (Mull run 50470332417).
+// Falsified by: gemini_flatpanel_driver.cpp:1354 set_connection_spawn_for_testing() dropping the reference cast's
+// bad_cast throw, so it calls set_connection_spawn() through a null driver.
+TEST_CASE("Gemini flat panel - the connection spawn seam refuses another driver", "[gemini][flatpanel][unit]") {
+    alpacacore::test::ForeignCoverCalibrator foreign;
+    CHECK_THROWS_AS(alpacacore::vendor::gemini::set_connection_spawn_for_testing(
+                        foreign, [](std::function<void()>) -> std::thread { return {}; }),
+                    std::bad_cast);
 }

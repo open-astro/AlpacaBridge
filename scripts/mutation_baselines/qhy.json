@@ -271,21 +271,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_qfocuser_protocol_wrapper.cpp",
-    "at": 333,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({resolved, name, true});",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing Q-Focuser scan cases 'lists a port a connected Q-Focuser holds unprobed' (ports.size() 0 instead of 1) and 'probes the available port after 42 held siblings' on every run: replayed by hand on x86_64 clang Debug, 3 of 3 runs killed, and 20 of 20 with four copies of the binary at once (#3259 run 4). Mull reported it Killed in run 47952468791 and Survived in run 48009800159, which this replay does not reproduce, so the entry stays and is not pruned when a run kills it.",
-    "identity": [
-      1,
-      17,
-      0,
-      61,
-      "((void)(candidates), (void)(resolved), (void)(name), (void)(true))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_qfocuser_protocol_wrapper.cpp",
     "at": 478,
     "mutator": "cxx_init_const",
     "line": "std::int32_t pos = 0;",
@@ -478,36 +463,6 @@
     ],
     "classification": "equivalent",
     "reason": "The store occurs only in the protocol destructor. No operation reads connected_ afterwards, and SerialLink teardown does not depend on it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 410,
-    "mutator": "cxx_remove_void_call",
-    "line": "link_.clear_loss();  // a failed connect keeps no reason (the loss during it was not latched)",
-    "identity": [
-      1,
-      13,
-      0,
-      31,
-      "(void)(link_)"
-    ],
-    "classification": "equivalent",
-    "reason": "The failed handshake has closed the link before this clear and has not published the wrapper loss latch. The next connect clears the private verdict and opens a new link before exchanging data."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 596,
-    "mutator": "cxx_remove_void_call",
-    "line": "link_.clear_loss();",
-    "identity": [
-      2,
-      9,
-      0,
-      27,
-      "(void)(link_)"
-    ],
-    "classification": "equivalent",
-    "reason": "Only serialized wire operations can set the private verdict, and they close the descriptor or abort the handshake when that happens. Reusing a held open descriptor already has a clear verdict, while any closed descriptor is replaced before its next exchange. The public loss latch has its own separate reset."
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
@@ -1185,36 +1140,6 @@
     "reason": "This is the only update of the unsigned cooler request counter. Its value is copied and compared only for equality under the state lock. Reversing the counter direction maps every value to its unsigned additive inverse, preserving all equality and wraparound outcomes. The exact replacement passed the native ARM64 cooler supersession, repeat and refusal tests."
   },
   {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 286,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "workers.reserve(candidates.size());",
-    "identity": [
-      1,
-      21,
-      0,
-      38,
-      "((void)(candidates), 0)"
-    ],
-    "classification": "equivalent",
-    "reason": "Reserving 0 elements changes capacity only. The candidate loop still emplaces one thread for each unheld candidate, vector growth moves the thread owners without changing the running probes, and every worker is joined before the original indexed results are read. The exact reserve replacement passed native ARM64 scan and ownership tests."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 286,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "workers.reserve(candidates.size());",
-    "identity": [
-      1,
-      21,
-      0,
-      38,
-      "((void)(candidates), 42)"
-    ],
-    "classification": "equivalent",
-    "reason": "Reserving 42 elements changes capacity only. The candidate loop still emplaces one thread for each unheld candidate, vector growth moves the thread owners without changing the running probes, and every worker is joined before the original indexed results are read. The exact reserve replacement passed native ARM64 scan and ownership tests."
-  },
-  {
     "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
     "at": 886,
     "mutator": "cxx_remove_void_call",
@@ -1303,6 +1228,22 @@
     ],
     "classification": "equivalent",
     "reason": "The local SerialLink destructor closes the descriptor and releases the probe claim on every exit. After this explicit close the remaining code only parses local replies and copies the result; it cannot touch the port. Valid and rejected scan replies both passed the exact ARM64 replay."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
+    "at": 216,
+    "mutator": "cxx_replace_scalar_call_nz",
+    "line": "results.reserve(ports.size());",
+    "classification": "equivalent",
+    "reason": "reserve() only sizes the vector's storage; push_back grows it as needed, so the listed ports are the same."
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
+    "at": 216,
+    "mutator": "cxx_replace_scalar_call_zr",
+    "line": "results.reserve(ports.size());",
+    "classification": "equivalent",
+    "reason": "reserve() only sizes the vector's storage; push_back grows it as needed, so the listed ports are the same."
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_filterwheel_driver.cpp",
@@ -1636,21 +1577,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
-    "at": 2002,
-    "mutator": "cxx_remove_void_call",
-    "line": "logging::log(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn, \"QHY\",",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 PWM-zero failure case, which requires one warning per connection.",
-    "identity": [
-      1,
-      25,
-      1,
-      100,
-      "((void)(warned->exchange(true) ? logging::LogLevel::Info : logging::LogLevel::Warn), (void)(\"QHY\"), (void)(\"SetQHYCCDParam(MANULPWM,0) failed: \" + std::string(e.what())))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
     "at": 202,
     "mutator": "cxx_remove_void_call",
     "line": "shutdown_connection();",
@@ -1662,81 +1588,6 @@
       0,
       30,
       ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 233,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({resolved, name, true});",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 CFW3 scan case that lists a port already held by a sibling without probing it.",
-    "identity": [
-      1,
-      17,
-      0,
-      61,
-      "((void)(candidates), (void)(resolved), (void)(name), (void)(true))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 236,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({resolved, name, false});",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 CFW3 scan case that probes both a by-id port and a raw CP210x port.",
-    "identity": [
-      1,
-      17,
-      0,
-      62,
-      "((void)(candidates), (void)(resolved), (void)(name), (void)(false))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 271,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_candidate(resolved, \"\");",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 CFW3 scan case that expects a matching raw CP210x port with no by-id alias.",
-    "identity": [
-      1,
-      9,
-      0,
-      36,
-      "((void)(add_candidate), (void)(resolved), (void)(\"\"))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 299,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({c.path, c.name, Cfw3DeviceInfo{}});",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 CFW3 scan case that expects a result for the held sibling.",
-    "identity": [
-      1,
-      13,
-      0,
-      66,
-      "((void)(results), (void)(c.path), (void)(c.name), (void)(Cfw3DeviceInfo{}))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/qhy/qhy_cfw3_protocol_wrapper.cpp",
-    "at": 306,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({c.path, c.name, infos[i]});",
-    "classification": "misreport",
-    "reason": "The exact omission fails the existing ARM64 CFW3 scan case that reads the firmware and slot count from successfully probed ports.",
-    "identity": [
-      1,
-      9,
-      0,
-      54,
-      "((void)(results), (void)(c.path), (void)(c.name), (void)(infos[i]))"
     ]
   },
   {
@@ -1906,6 +1757,14 @@
       33,
       "(void)(open_id_)"
     ]
+  },
+  {
+    "file": "AlpacaCore/src/vendors/qhy/qhy_camera_driver.cpp",
+    "at": 2324,
+    "mutator": "cxx_init_const",
+    "line": "util::LostLinkLatch::Word link_word = 0;",
+    "classification": "equivalent",
+    "reason": "link_word is assigned link_.load() under mutex_ before any read, so its initial value is never used."
   },
   {
     "file": "AlpacaCore/src/vendors/qhy/qhy_filterwheel_driver.cpp",

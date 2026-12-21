@@ -765,6 +765,113 @@ TEST_CASE("iOptron iFR session - a pull whose loss log throws reads lost and rel
     ifr::reset_ifr_link_registry_for_testing();
 }
 
+// Issue #3481: the node check that latches an idle pull finds the I/O lock free and releases the port in that same
+// read; no second read is needed.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp:360 delete the close_locked() call
+// from lose_unplugged_link() (the port stays claimed until the next liveness read).
+TEST_CASE("iOptron iFR session - the node check that finds an idle pull releases the port in the same read",
+          "[ioptron][ifr][unit][link-lost][issue3481]") {
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    const std::string pts = fake.slave_path();
+    REQUIRE(alpacacore::util::is_serial_port_in_use(pts));
+
+    fake.unplug();
+    // The loop ends on the read that latched the loss: no other read has run since.
+    REQUIRE(alpacacore::test::wait_until([&] { return !link->link_alive(); }, std::chrono::seconds(2)));
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(link->link_fault() == alpacacore::util::serial_link_unplugged_text());
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+// Issue #3481: a release the node check owed because an exchange held the I/O lock is also taken by the next holder
+// of that lock: a command, which then fails with NotConnected, or a stale-fault check, which reports the loss.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp:323 delete the close_locked() call
+// from ensure_open_locked() (the command fails but the port stays claimed), and :261 the same in lose_link_if().
+TEST_CASE("iOptron iFR session - the next command or stale-fault check takes a release an exchange held off",
+          "[ioptron][ifr][unit][link-lost][issue3481]") {
+    const bool by_command = GENERATE(false, true);
+    CAPTURE(by_command);
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    const std::string pts = fake.slave_path();
+    {
+        alpacacore::test::Latch read_pause;
+        ifr_read_pause.store(&read_pause);
+        const ScopedTtySyscall<alpacacore::util::TtyReadFn> seam(alpacacore::util::tty_read_syscall_for_testing(),
+                                                                 &paused_ack_read);
+        auto halt = std::async(std::launch::async, [&] { return link->focuser_halt(); });
+        REQUIRE(read_pause.wait_entered());
+        fake.unplug();
+        REQUIRE(alpacacore::test::wait_until([&] { return !link->link_alive(); }, std::chrono::seconds(2)));
+        read_pause.release();
+        CHECK(halt.get() == ifr::IfrAck::Accepted);
+    }
+    REQUIRE(alpacacore::util::is_serial_port_in_use(pts));  // owed: nothing on the exchange's path released it
+
+    if (by_command) {
+        require_alpaca_error([&] { (void)link->focuser_status(); }, AlpacaError::NotConnected);
+    } else {
+        bool checked = false;
+        CHECK(link->lose_link_if(
+            [&] {
+                checked = true;
+                return true;
+            },
+            "status fault"));
+        CHECK_FALSE(checked);  // already lost: the check is not asked again
+    }
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(link->link_fault() == alpacacore::util::serial_link_unplugged_text());
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
+// Issue #3481, decision 0009 rule 5: the node check finds the pull while a command holds the I/O lock, before its
+// write. The write then meets the dead fd; the loss was already latched, so the node check's reason and its one log
+// line stand, and the exchange only releases the port and fails with NotConnected.
+// Falsified by: AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp:337 latch_lost() latching again when
+// lost_ is already set (the fault becomes "iFR serial link lost (errno 5)" and the loss is logged twice).
+TEST_CASE("iOptron iFR session - a command that meets a pull the node check latched keeps the node check's reason",
+          "[ioptron][ifr][unit][link-lost][issue3481]") {
+    FakeIoptronIfr fake;
+    auto link = ifr::IfrLink::acquire({fake.slave_path()});
+    const std::string pts = fake.slave_path();
+    std::mutex errors_mutex;
+    std::vector<std::string> errors;
+    alpacacore::test::Latch command;
+    std::atomic<bool> held{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&](alpacacore::logging::LogLevel level, std::string_view message) {
+                                                 // Before the write: hold the command inside the I/O lock.
+                                                 if (message.starts_with("iFR command (ack): ") && !held.exchange(true))
+                                                     command.block();
+                                                 if (level == alpacacore::logging::LogLevel::Error) {
+                                                     const std::lock_guard<std::mutex> lock(errors_mutex);
+                                                     errors.emplace_back(message);
+                                                 }
+                                             });
+    auto halt = std::async(std::launch::async,
+                           [&] { return alpacacore::test::error_code_of([&] { (void)link->focuser_halt(); }); });
+    REQUIRE(command.wait_entered());
+    fake.unplug();
+    REQUIRE(alpacacore::test::wait_until([&] { return !link->link_alive(); }, std::chrono::seconds(2)));
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));  // the command holds the I/O lock: the release is owed
+    command.release();
+
+    CHECK(halt.get() == static_cast<int>(AlpacaError::NotConnected));
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(link->link_fault() == alpacacore::util::serial_link_unplugged_text());
+    {
+        const std::lock_guard<std::mutex> lock(errors_mutex);
+        CHECK(errors == std::vector<std::string>{"iFR link lost: " + alpacacore::util::serial_link_unplugged_text() +
+                                                 " (port released when free)"});
+    }
+    link.reset();
+    ifr::reset_ifr_link_registry_for_testing();
+}
+
 // Decision 0009 rule 2: a write that fails with EIO while the device node is still there (the adapter is going and
 // udev has not removed its node yet) is a loss the exchange finds, not the node check. Each command rethrows it as
 // NotConnected, and both devices read Connected false.

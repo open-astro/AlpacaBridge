@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -248,12 +249,25 @@ TEST_CASE("QHYCFW3 auto-detect scan - keeps scan order beyond 42 ports", "[qhy][
     Fake wheel(5);
     add_cfw3_port(tree, "ttyUSB0", wheel, "usb-Silicon_Labs-200");
     std::string warning;
-    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Warn, [&](auto, std::string_view message) {
-        if (message.starts_with("Probing ")) warning = message;
-    });
+    std::mutex found_mutex;
+    std::vector<std::string> found;  // the DEBUG line each probed wheel leaves; a held port leaves none
+    alpacacore::test::CaseLogSink messages(
+        alpacacore::logging::LogLevel::Debug, [&](auto level, std::string_view message) {
+            if (level == alpacacore::logging::LogLevel::Warn && message.starts_with("Probing ")) warning = message;
+            if (level == alpacacore::logging::LogLevel::Debug && message.starts_with("Found QHYCFW3 on ")) {
+                const std::lock_guard<std::mutex> lock(found_mutex);
+                found.emplace_back(message);
+            }
+        });
 
     const auto ports = alpacacore::vendor::qhy::enumerate_cfw3_ports(150, tree.roots());
     CHECK(warning.starts_with("Probing 1 CP210x port(s)"));
+    {
+        // Falsified by: qhy_cfw3_protocol_wrapper.cpp:218 enumerate_cfw3_ports() reading `port.info` as false
+        const std::lock_guard<std::mutex> lock(found_mutex);
+        REQUIRE(found.size() == 1);
+        CHECK(found.front() == "Found QHYCFW3 on " + canonical(wheel.slave_path()) + " (5 slots, firmware 20181114)");
+    }
     REQUIRE(ports.size() == held_count + 1);
     CHECK(ports.back().device_id == "usb-Silicon_Labs-200");
     for (std::size_t index = 0; index < held_count; ++index) {
@@ -263,6 +277,28 @@ TEST_CASE("QHYCFW3 auto-detect scan - keeps scan order beyond 42 ports", "[qhy][
     CHECK(ports.back().port_path == canonical(wheel.slave_path()));
     CHECK(ports.back().info.slot_count == 5);
     CHECK(wheel.connects() == 1);
+}
+
+// A by-id name on a node that is no tty: the probe's open fails to configure it; the probe says so, asking nothing.
+// Falsified by: qhy_cfw3_protocol_wrapper.cpp:164 probe_port() reading `!link` as false (the probe goes on to wait
+// for a boot byte on the closed link and logs nothing)
+TEST_CASE("QHYCFW3 auto-detect scan - a port that does not open as a tty is not probed and says why",
+          "[qhy][filterwheel][unit]") {
+    alpacacore::test::FakeUsbSerialTree tree;
+    const auto node =
+        tree.add_port("ttyUSB0", "10c4", "Silicon Labs", "CP2102 USB to UART Bridge Controller", kCp2102ById);
+    std::mutex mutex;
+    std::string not_probed;
+    alpacacore::test::CaseLogSink messages(alpacacore::logging::LogLevel::Debug, [&](auto, std::string_view message) {
+        if (message.starts_with("Not probing ")) {
+            const std::lock_guard<std::mutex> lock(mutex);
+            not_probed = message;
+        }
+    });
+
+    CHECK(alpacacore::vendor::qhy::enumerate_cfw3_ports(150, tree.roots()).empty());
+    const std::lock_guard<std::mutex> lock(mutex);
+    CHECK(not_probed.starts_with("Not probing " + canonical(node) + " for QHYCFW3: Failed to configure serial port"));
 }
 
 TEST_CASE("QHYCFW3 auto-detect scan - reports the queried slot even when firmware is unavailable",

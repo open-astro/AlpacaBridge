@@ -32,12 +32,14 @@
 #include <string_view>
 #include <system_error>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
 #include "catch2_compat.h"
 #include "driver_rig.h"
 #include "fake_http_client.h"
+#include "fake_observingconditions_source.h"
 #include "fake_task_clock.h"
 #include "loopback_http_server.h"
 
@@ -1219,6 +1221,38 @@ TEST_CASE("WeeWX current parsing - a sensor object with no value never takes the
     }
 }
 
+// #3483: a sensor object with no "value" of its own never takes a "value" member of the current block that follows it.
+// Falsified by: weewx_observingconditions_driver.cpp:139 object_body() taking `close + open - 1` characters, so a
+// nested object's body runs on past its own closing brace into the members after it.
+TEST_CASE("WeeWX current parsing - a sensor object with no value never takes a value member after it", "[weewx]") {
+    const auto values = alpacacore::vendor::weewx::parse_weewx_current(
+        R"({"lcd_datasheet":{"current":{"outTemp":{"units":"F"},"value":40.0,"outHumidity":{"value":40.0}}}})");
+    REQUIRE(values.has_value());
+    CHECK(std::isnan(values->temperature_c));
+    CHECK(std::abs(values->humidity - 40.0) < 1e-6);
+}
+
+// A "value" member is read wherever it stands in its sensor's object, after any number of other members.
+// Falsified by: weewx_observingconditions_driver.cpp:173 parse_numeric_value() comparing `start` with 42 instead of
+// text.size(), so a value that starts 42 or more characters into its object is unset.
+TEST_CASE("WeeWX current parsing - a value after long members of its object is read", "[weewx]") {
+    const auto values = alpacacore::vendor::weewx::parse_weewx_current(
+        R"({"lcd_datasheet":{"current":{"outTemp":{"units":"degree_F","label":"Outside Temperature","value":50.0}}}})");
+    REQUIRE(values.has_value());
+    CHECK(std::abs(values->temperature_c - 10.0) < 1e-6);
+}
+
+// The parser reads only the bytes it is given: a payload cut off before its closing brace has no lcd_datasheet, even
+// when the byte after the view would close it.
+// Falsified by: weewx_observingconditions_driver.cpp:113 closing_bracket() looping while `i <= text.size()`, so it
+// reads the brace one past the view and closes the cut-off payload with it.
+TEST_CASE("WeeWX current parsing - a payload cut off before its last brace is refused", "[weewx]") {
+    const std::string whole = R"({"lcd_datasheet":{"current":{"outTemp":{"value":50.0}}}})";
+    REQUIRE(alpacacore::vendor::weewx::parse_weewx_current(whole).has_value());
+    const std::string_view cut(whole.data(), whole.size() - 1);
+    CHECK_FALSE(alpacacore::vendor::weewx::parse_weewx_current(cut).has_value());
+}
+
 // #3483: a current key that holds no object is no current block, never the object of the field after it.
 TEST_CASE("WeeWX current parsing - a current key that holds no object is refused", "[weewx]") {
     using alpacacore::vendor::weewx::parse_weewx_current;
@@ -1660,4 +1694,14 @@ TEST_CASE("WeeWX ObservingConditions Driver - a Disconnect recorded against a re
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
     CHECK(fake.calls() == calls);
+}
+
+// The seam documents std::bad_cast for a driver the factories did not build (Mull run 50470332417).
+// Falsified by: weewx_observingconditions_driver.cpp:799 set_connection_spawn_for_testing() dropping the reference
+// cast's bad_cast throw, so it calls set_connection_spawn() through a null driver.
+TEST_CASE("WeeWX ObservingConditions Driver - the connection spawn seam refuses another driver", "[weewx]") {
+    alpacacore::test::FakeObservingConditionsSource foreign;
+    CHECK_THROWS_AS(alpacacore::vendor::weewx::set_connection_spawn_for_testing(
+                        foreign, [](std::function<void()>) -> std::thread { return {}; }),
+                    std::bad_cast);
 }

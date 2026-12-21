@@ -4945,3 +4945,28 @@ TEST_CASE("Celestron Link - an echo check with no time left is a timeout", "[cel
     alpacacore::test::check_spent_echo_time_is_a_timeout<CelestronLateReplyRig>(
         GENERATE(false, true), "Timeout waiting for Celestron response");
 }
+
+TEST_CASE("Celestron Link - every echo check takes a new byte from g to z", "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_each_echo_takes_a_new_byte<CelestronLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("Celestron Link - an echo check gives up at its timeout while stale replies keep coming",
+          "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_echo_gives_up_at_its_timeout_while_replies_come<CelestronLateReplyRig>(
+        GENERATE(false, true), "Timeout waiting for Celestron response");
+}
+
+TEST_CASE("Celestron Link - an echo slower than one read slice is waited for", "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_slow_echo_is_waited_for<CelestronLateReplyRig>(GENERATE(false, true));
+}
+
+TEST_CASE("Celestron Link - a binary reply whose terminator comes late answers no later command",
+          "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_late_binary_terminator_answers_no_later_command<CelestronLateReplyRig>(
+        GENERATE(false, true));
+}
+
+TEST_CASE("Celestron Link - an echo check whose write finds the link gone loses the link",
+          "[celestron][telescope][unit][fake]") {
+    alpacacore::test::check_echo_on_a_gone_link_loses_it<CelestronLateReplyRig>(GENERATE(false, true));
+}

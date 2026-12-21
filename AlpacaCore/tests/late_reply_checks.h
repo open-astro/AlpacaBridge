@@ -18,10 +18,12 @@
 
 #include <termios.h>
 
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -79,6 +81,35 @@ public:
     }
     /// Serial only: the line takes no more bytes, so a write times out with the link still there.
     void block_writes(bool blocked) { (void)::tcflow(pty_->keepalive_fd(), blocked ? TCOOFF : TCOON); }
+    /// Bytes the hand controller sends unprompted.
+    void push(const std::string& bytes) {
+        if (pty_) {
+            pty_->push(bytes);
+        } else {
+            server_->push(bytes);
+        }
+    }
+    /// The cable is pulled (serial) or the adapter resets the connection (TCP): the next write fails.
+    void pull_link() {
+        if (pty_) {
+            pty_->unplug();
+        } else {
+            server_->reset_connections();
+        }
+    }
+    /// Each echo is answered `delay` after it came (real time, as the wrapper's reply reads are).
+    void delay_echoes(std::chrono::milliseconds delay) { echo_delay_ms_.store(static_cast<int>(delay.count())); }
+    /// The next `command` gets its reply without the '#', which follows `delay` later.
+    void delay_terminator(char command, std::chrono::milliseconds delay) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        late_terminator_command_ = command;
+        terminator_delay_ = delay;
+    }
+    /// The byte of each echo received so far.
+    std::string echo_bytes() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return echo_bytes_;
+    }
     /// The first byte of each command received since the last call.
     std::string take_commands() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -107,10 +138,20 @@ private:
     }
 
     std::string answer(const std::string& chunk) {
-        std::lock_guard<std::mutex> lock(mutex_);
         const char command = chunk.empty() ? '\0' : chunk[0];
+        if (command == 'K') std::this_thread::sleep_for(std::chrono::milliseconds(echo_delay_ms_.load()));
+        std::unique_lock<std::mutex> lock(mutex_);
         commands_ += command;
+        if (command == 'K' && chunk.size() > 1) echo_bytes_ += chunk[1];
         const std::string reply = reply_to(chunk);
+        if (command == late_terminator_command_) {
+            late_terminator_command_ = '\0';
+            const auto delay = terminator_delay_;
+            lock.unlock();
+            push(reply.substr(0, reply.size() - 1));
+            std::this_thread::sleep_for(delay);
+            return "#";
+        }
         if (silent_ || command == late_command_) {
             late_command_ = '\0';
             owed_ += reply;
@@ -129,6 +170,10 @@ private:
     std::string owed_;
     char late_command_ = '\0';
     char twice_command_ = '\0';
+    char late_terminator_command_ = '\0';
+    std::chrono::milliseconds terminator_delay_{0};
+    std::string echo_bytes_;
+    std::atomic<int> echo_delay_ms_{0};
     bool silent_ = false;
     std::unique_ptr<FakeMountServer> server_;
     std::unique_ptr<PtyResponder> pty_;
@@ -220,6 +265,85 @@ void check_spent_echo_time_is_a_timeout(bool serial, const std::string& timeout_
     CHECK(message == timeout_text);
     CHECK(wait_until([&] { return rig.commands().size() >= 2; }, std::chrono::seconds(2)));
     CHECK(rig.take_commands() == "tK");
+}
+
+/// Every echo takes a new byte from g to z (z wraps to g): no hex digit, so no position or status reply that comes
+/// late can end with it.
+template <typename Rig>
+void check_each_echo_takes_a_new_byte(bool serial) {
+    Rig rig(serial);
+    for (int i = 0; i < 3; ++i) {
+        rig.answer_late('e');
+        CHECK_THROWS(rig.wrapper().get_ra_dec_raw(true));
+        CHECK(rig.wrapper().get_tracking_mode() == 2);
+    }
+    const std::string bytes = rig.echo_bytes();
+    REQUIRE(bytes.size() == 3);
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        CHECK(bytes[i] >= 'g');
+        CHECK(bytes[i] <= 'z');
+        if (i > 0) CHECK(bytes[i] == (bytes[i - 1] == 'z' ? 'g' : static_cast<char>(bytes[i - 1] + 1)));
+    }
+}
+
+/// The echo check gives up at the command's timeout even while stale replies keep coming, none of them the echo.
+template <typename Rig>
+void check_echo_gives_up_at_its_timeout_while_replies_come(bool serial, const std::string& timeout_text) {
+    Rig rig(serial);
+    rig.answer_late('e');
+    CHECK_THROWS(rig.wrapper().get_ra_dec_raw(true));
+    rig.set_silent(true);
+    std::atomic<bool> stop{false};
+    std::thread chatter([&] {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (!stop.load() && std::chrono::steady_clock::now() < until) {
+            rig.push("#");  // an empty reply, which the echo check reads past
+            // Real time: the wrapper's reply reads keep a steady_clock deadline, and this stays inside a read slice.
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+    std::string message;
+    const auto took = timed([&] {
+        CHECK(error_code_of([&] { (void)rig.wrapper().get_tracking_mode(); }, &message) ==
+              AlpacaError::DriverException);
+    });
+    stop.store(true);
+    chatter.join();
+    CHECK(message == timeout_text);
+    CHECK(took < std::chrono::milliseconds(1500));  // 150 ms and a read slice, never the 3 s of chatter
+    CHECK(rig.take_commands() == "eK");
+}
+
+/// An echo that takes longer than one read slice is still waited for, up to the command's own timeout.
+template <typename Rig>
+void check_slow_echo_is_waited_for(bool serial) {
+    Rig rig(serial, /*timeout_ms=*/1000);
+    rig.answer_late('e');
+    CHECK_THROWS(rig.wrapper().get_ra_dec_raw(true));
+    rig.delay_echoes(std::chrono::milliseconds(500));
+    CHECK(rig.wrapper().get_tracking_mode() == 2);
+    CHECK(rig.take_commands() == "eKt");
+}
+
+/// A binary reply's '#' that comes after its payload is read with it, so it answers no later command.
+template <typename Rig>
+void check_late_binary_terminator_answers_no_later_command(bool serial) {
+    Rig rig(serial);
+    rig.delay_terminator('t', std::chrono::milliseconds(50));
+    CHECK(rig.wrapper().get_tracking_mode() == 2);
+    CHECK(rig.wrapper().get_ra_dec_raw(true).first == 0x12AB05);
+    CHECK(rig.take_commands() == "te");
+}
+
+/// An echo whose write finds the link gone loses the link: NotConnected, and the wrapper reports it dead.
+template <typename Rig>
+void check_echo_on_a_gone_link_loses_it(bool serial) {
+    Rig rig(serial);
+    rig.answer_late('e');
+    CHECK_THROWS(rig.wrapper().get_ra_dec_raw(true));
+    rig.pull_link();
+    CHECK(error_code_of([&] { (void)rig.wrapper().get_tracking_mode(); }) == AlpacaError::NotConnected);
+    CHECK_FALSE(rig.wrapper().link_alive());
 }
 
 }  // namespace alpacacore::test

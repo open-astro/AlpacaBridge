@@ -11072,3 +11072,81 @@ TEST_CASE("SkyWatcher async - a MoveAxis stop that another stop overtakes sends 
     CHECK_FALSE(driver->get_slewing());
     driver->set_connected(false);
 }
+
+// #3749: AbortSlew with Tracking off has no restore to cover, so Slewing reads false through the stop's own position
+// read-back, which releases the state lock while it waits on the board.
+// Falsified by: skywatcher_telescope_driver.cpp:3263 abort_slew() setting `abort_restoring_tracking_ = true` whatever
+// restore_tracking says (Slewing reads true during the read-back of a mount that has nothing to restore)
+TEST_CASE("SkyWatcher async - AbortSlew with Tracking off never reads Slewing during its read-back",
+          "[skywatcher][async]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    REQUIRE_FALSE(driver->get_tracking());
+    std::atomic<bool> armed{false};
+    std::atomic<int> samples{0};
+    std::atomic<int> slewing{0};
+    mount.set_reply_hook([&] {
+        if (!armed.load()) return;
+        ++samples;
+        if (driver->get_slewing()) ++slewing;
+    });
+    armed = true;
+    driver->abort_slew();
+    armed = false;
+    mount.set_reply_hook({});
+    REQUIRE(samples.load() > 0);
+    CHECK(slewing.load() == 0);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+// #3749: a restore whose start escapes as a value no catch names (a log sink that throws) still ends the restore's
+// Slewing cover on the way out.
+// Falsified by: skywatcher_telescope_driver.cpp:3267 RestoreScope's destructor setting `*flag = true` (Slewing reads
+// true for good after the failed AbortSlew)
+TEST_CASE("SkyWatcher async - an AbortSlew whose tracking restore throws a non-standard value leaves Slewing false",
+          "[skywatcher][async]") {
+    FakeSkyWatcherMount mount;
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount);
+    driver->set_tracking(true);
+    std::atomic<bool> thrown{false};
+    CaseLog log(alpacacore::logging::LogLevel::Trace, [&](std::string_view line) {
+        if ((line.starts_with("MC :G1") || line.starts_with("MC :I1") || line.starts_with("MC :J1")) &&
+            !thrown.exchange(true)) {
+            throw 7;
+        }
+    });
+    int caught = 0;
+    try {
+        driver->abort_slew();
+    } catch (int value) {
+        caught = value;
+    }
+    REQUIRE(thrown.load());
+    REQUIRE(caught == 7);
+    CHECK_FALSE(driver->get_slewing());
+    driver->set_connected(false);
+}
+
+// #2872: with Tracking off nothing restores, so only the braking watch keeps Slewing true while a board that brakes on
+// ":L" still runs its axes after AbortSlew returns.
+// Falsified by: skywatcher_telescope_driver.cpp:3313 abort_slew() setting `braking = false` for a running axis
+// (Slewing reads false at once on a mount that is still braking)
+TEST_CASE("SkyWatcher async - AbortSlew with Tracking off on a braking board reads Slewing until the axes stop",
+          "[skywatcher][async]") {
+    FakeTaskClock clock;
+    FakeSkyWatcherMount mount(FakeMountProfile::rig_mc347(), clock);
+    REQUIRE(mount.ok());
+    auto driver = connected_driver(mount, clock);
+    REQUIRE_FALSE(driver->get_tracking());
+    driver->move_axis(1, 3.0);
+    REQUIRE(run_clock_until(clock, [&] { return std::abs(mount.axis_degrees(2)) > 2.0; }, std::chrono::seconds(30)));
+    driver->abort_slew();            // nothing to restore: returns without waiting on the clock
+    REQUIRE(mount.axis_running(2));  // the board is still braking
+    CHECK(driver->get_slewing());
+    REQUIRE(run_clock_until(
+        clock, [&] { return !mount.axis_running(2) && !driver->get_slewing(); }, std::chrono::seconds(10)));
+    driver->set_connected(false);
+}

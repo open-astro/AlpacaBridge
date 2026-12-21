@@ -692,6 +692,42 @@ TEST_CASE("ZWO wrapper - a link closed while a client waits fails the waiting cl
     CHECK(rig.mount.commands().empty());
 }
 
+// open-astro#2165: while a client waits for the I/O lock, a poll waits before it even asks for the lock; it goes once
+// the client has had it.
+// Falsified by: zwo_mount_protocol_wrapper.cpp:757 lock_exchange() reading foreground_waiting_ as 0 (the poll asks for
+// the I/O lock at once, beside the waiting client)
+TEST_CASE("ZWO wrapper - a poll does not ask for the I/O lock while a client waits for it",
+          "[zwo][telescope][unit][wrapper][interleaving]") {
+    alpacacore::test::CaseWatchdog watchdog(60s);
+    alpacacore::test::Latch deciding;
+    std::atomic<int> clients{0};
+    std::atomic<int> polls{0};
+    MountRig rig;
+    const alpacacore::test::ReleaseLatchOnExit release{deciding};
+    rig.wrapper.set_io_wait_hook_for_testing([&](bool background) { ++(background ? polls : clients); });
+    // Holds the I/O lock with nothing on the wire.
+    auto first = std::async(std::launch::async, [&] {
+        return rig.wrapper.set_time_info_if([&]() -> std::optional<TimeInfo> {
+            deciding.block();
+            return std::nullopt;
+        });
+    });
+    REQUIRE(deciding.wait_entered());
+    auto client = std::async(std::launch::async, [&] { return rig.wrapper.send_command(":GU", false, 2000); });
+    REQUIRE(wait_until([&] { return clients.load() == 2; }));  // the holder, then the waiting client
+    auto poll = std::async(std::launch::async, [&] {
+        const ZWOMountProtocolWrapper::BackgroundIoScope scope;
+        return rig.wrapper.send_command(":GR", true, 2000);
+    });
+    // Well inside the poll's 1 s yield bound: it still yields to the waiting client.
+    CHECK_FALSE(wait_until([&] { return polls.load() != 0; }, 300ms));
+    deciding.release();
+    CHECK_FALSE(first.get());
+    CHECK_FALSE(client.get().empty());
+    CHECK_FALSE(poll.get().empty());
+    CHECK(polls.load() == 1);
+}
+
 // Falsified by: zwo_mount_protocol_wrapper.cpp send_command_blind() without its connected_ check (AbortSlew reports
 // a serial error, not NotConnected).
 TEST_CASE("ZWO wrapper - a blind command on a wrapper that never connected is NotConnected",

@@ -27,6 +27,7 @@
 #include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_driver.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_filterwheel_protocol_wrapper.h>
 #include <alpacacore/vendor/wandererastro/wandererastro_protocol_wrapper.h>
+#include <alpacacore/vendor/wandererastro/wandererastro_rotator_driver.h>
 
 #include <atomic>
 #include <chrono>
@@ -34,6 +35,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -43,6 +45,7 @@
 #include "fake_serial_streamer.h"
 #include "fake_task_clock.h"
 #include "fake_usb_serial_tree.h"
+#include "foreign_driver_stubs.h"
 #include "wandererastro_serial_ownership_helpers.h"
 #include "wandererastro_streamer_helpers.h"
 
@@ -741,4 +744,22 @@ TEMPLATE_TEST_CASE("WandererAstro stream link - a Disconnect recorded against a 
     REQUIRE(wait_until([&] { return !driver->get_connecting(); }, milliseconds(5000)));
     CHECK_FALSE(driver->get_connected());
     CHECK(driver->get_link_fault().empty());
+}
+
+// Each driver's connection spawn seam documents std::bad_cast for a driver its factories did not build (Mull run
+// 50470332417).
+// Falsified by: wandererastro_covercalibrator_driver.cpp:533, wandererastro_filterwheel_driver.cpp:407,
+// wandererastro_box_switch_driver.cpp:559 and wandererastro_rotator_driver.cpp:405 set_connection_spawn_for_testing()
+// dropping the reference cast's bad_cast throw, so it calls set_connection_spawn() through a null driver.
+TEST_CASE("WandererAstro - each connection spawn seam refuses another driver", "[wandererastro][unit]") {
+    namespace wanderer = alpacacore::vendor::wandererastro;
+    const auto never = [](std::function<void()>) -> std::thread { return {}; };
+    alpacacore::test::ForeignCoverCalibrator cover;
+    alpacacore::test::ForeignFilterWheel wheel;
+    alpacacore::test::ForeignSwitch box;
+    alpacacore::test::ForeignRotator rotator;
+    CHECK_THROWS_AS(wanderer::set_connection_spawn_for_testing(cover, never), std::bad_cast);
+    CHECK_THROWS_AS(wanderer::set_connection_spawn_for_testing(wheel, never), std::bad_cast);
+    CHECK_THROWS_AS(wanderer::set_connection_spawn_for_testing(box, never), std::bad_cast);
+    CHECK_THROWS_AS(wanderer::set_connection_spawn_for_testing(rotator, never), std::bad_cast);
 }

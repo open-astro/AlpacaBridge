@@ -742,16 +742,16 @@
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp",
-    "at": 335,
+    "at": 333,
     "mutator": "cxx_init_const",
     "line": "int handle = -1;",
     "classification": "equivalent",
     "reason": "Assigned under the lock before use.",
     "identity": [
       2,
-      22,
+      26,
       0,
-      24,
+      28,
       "-2"
     ]
   },
@@ -1029,31 +1029,31 @@
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
-    "at": 556,
+    "at": 554,
     "mutator": "cxx_init_const",
     "line": "int close_id = -1;",
     "classification": "equivalent",
     "reason": "Assigned under the lock before use.",
     "identity": [
       2,
-      24,
+      28,
       0,
-      26,
+      30,
       "-2"
     ]
   },
   {
     "file": "AlpacaCore/src/vendors/playerone/playerone_switch_driver.cpp",
-    "at": 560,
+    "at": 558,
     "mutator": "cxx_remove_void_call",
     "line": "elements_.clear();",
     "classification": "equivalent",
     "reason": "#3577: every reader of elements_ is behind the open link or camera_id_ -1, and the next Connect replaces the list.",
     "identity": [
       2,
-      13,
+      17,
       0,
-      30,
+      34,
       "(void)(elements_)"
     ]
   },

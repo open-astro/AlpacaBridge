@@ -789,6 +789,45 @@ TEST_CASE("iEAF Link - a node gone during the connect handshake fails the Connec
     CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
 }
 
+// Issue #3481, decision 0009 rule 5: the node check finds the pull while a command holds the wrapper's I/O lock, before
+// its write, and latches it with the unplugged text. The write then meets the dead fd: the reason kept is the node
+// check's, not the errno of the fd that latch already reported.
+// Falsified by: ioptron_ieaf_protocol_wrapper.cpp:349 fail_link_locked() keeping `reason` whatever the link latched
+// (the fault reads "iEAF serial link lost (errno 5)").
+TEST_CASE("iEAF Link - a command that meets a pull the node check latched keeps the unplugged text",
+          "[ioptron][focuser][unit][fake][link-lost][issue3481]") {
+    alpacacore::test::FakeIoptronIeaf fake;
+    const std::string pts = fake.slave_path();
+    alpacacore::vendor::ioptron::IeafProtocolWrapper wrapper;
+    alpacacore::vendor::ioptron::IeafConnectionConfig config;
+    config.serial_port = pts;
+    wrapper.connect(config);
+    REQUIRE(wrapper.link_alive());
+    alpacacore::test::Latch command;
+    std::atomic<bool> held{false};
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace, [&](auto, std::string_view text) {
+        // Before the write: hold the command inside the wrapper's I/O lock.
+        if (text.starts_with("iEAF command: ") && !held.exchange(true)) command.block();
+    });
+    std::string message;
+    auto status = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { (void)wrapper.get_status(); }, &message);
+    });
+    REQUIRE(command.wait_entered());
+
+    fake.unplug();
+    REQUIRE(wait_until([&] { return !wrapper.link_alive(); }, milliseconds(2000)));
+    CHECK(alpacacore::util::is_serial_port_in_use(pts));  // the command holds the I/O lock: the release is owed
+    CHECK(wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+    command.release();
+
+    CHECK(status.get() == kNotConnected);
+    CHECK(message == "iEAF serial link lost (errno 5)");  // the exchange's own failure
+    CHECK_FALSE(wrapper.is_connected());
+    CHECK_FALSE(alpacacore::util::is_serial_port_in_use(pts));
+    CHECK(wrapper.link_fault() == alpacacore::util::serial_link_unplugged_text());
+}
+
 // Issue #3481: the node check's release is noexcept and runs from a Connected getter. A throw inside it (here the
 // log sink, on the "link lost" line, before the port is released) is swallowed: the loss is already latched in the
 // link, so Connected reads false, and the next check that finds the I/O lock free releases the port.

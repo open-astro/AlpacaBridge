@@ -1796,21 +1796,6 @@
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
     "at": 755,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "[&] { return foreground_waiting_.load() == 0 || closing_.load(); });",
-    "classification": "skipped-gap",
-    "reason": "Forcing closing_ true lets a poll skip the wait for a client. The client can still take the I/O lock first. The fake sees command order but has no hook to check the wait in lock_exchange().",
-    "identity": [
-      1,
-      84,
-      0,
-      99,
-      "((void)(closing_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_mount_protocol_wrapper.cpp",
-    "at": 755,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "[&] { return foreground_waiting_.load() == 0 || closing_.load(); });",
     "classification": "skipped-gap",
@@ -4688,21 +4673,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2764,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!settled()) return ParkEvaluation::InProgress;",
-    "classification": "equivalent",
-    "reason": "The 5 s slew window keeps a Park InProgress until motion is seen (the guard just above), and kParkMotionSettle is 2 s, so settled() is already true whenever this line runs.",
-    "identity": [
-      1,
-      22,
-      0,
-      31,
-      "((void)(settled), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 2768,
     "mutator": "cxx_assign_const",
     "line": "park_motion_seen_ = false;",
@@ -4748,21 +4718,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2781,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!settled()) return ParkEvaluation::InProgress;",
-    "classification": "equivalent",
-    "reason": "Past the 5 s window settled() is already true.",
-    "identity": [
-      2,
-      22,
-      0,
-      31,
-      "((void)(settled), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 2786,
     "mutator": "cxx_assign_const",
     "line": "park_motion_seen_ = false;",
@@ -4774,21 +4729,6 @@
       0,
       36,
       "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 2791,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!settled()) return ParkEvaluation::InProgress;",
-    "classification": "equivalent",
-    "reason": "Past the 5 s window settled() is already true.",
-    "identity": [
-      3,
-      26,
-      0,
-      35,
-      "((void)(settled), true)"
     ]
   },
   {
@@ -5089,21 +5029,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3153,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (!connected_.load()) return;",
-    "classification": "equivalent",
-    "reason": "The same check is repeated under mutex_ two lines on, which returns as this one does.",
-    "identity": [
-      1,
-      14,
-      0,
-      31,
-      "((void)(connected_), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 3156,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected_.load()) return;",
@@ -5177,14 +5102,6 @@
     "line": "if (frame.status && (goto_active_ || park_command_active_ || manual_axis_slewing_[0] ||",
     "classification": "equivalent",
     "reason": "A frame from the connect's first status read on carries a status, so the check is true whenever the motion flags are."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 3237,
-    "mutator": "cxx_assign_const",
-    "line": "frame.status->stop_or_tracking = false;",
-    "classification": "equivalent",
-    "reason": "Slewing never reads the frame's stop flag while any of these motion flags is set (it returns true on them first). Only AtHome reads the frame, through at_home."
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
