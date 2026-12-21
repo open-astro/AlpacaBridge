@@ -4410,7 +4410,9 @@ private:
         if (correction && watched_motion_) {
             watched_motion_->fixed_hour_angle = true;
         }
-        slew_claim_->taken = true;  // #2522: held until a status shows the GOTO ended
+        if (slew_claim_) {              // every caller holds one (a GOTO's claim, or the correction's own)
+            slew_claim_->taken = true;  // #2522: held until a status shows the GOTO ended
+        }
         if (correction) {
             return;
         }
