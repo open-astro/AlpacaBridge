@@ -21,6 +21,7 @@
 
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_protocol_wrapper.h>
+#include <alpacacore/vendor/skywatcher/skywatcher_synlink_switch_driver.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 
 #include <optional>
@@ -108,6 +109,17 @@ void register_skywatcher_factory(DeviceCatalog& catalog) {
         return telescope;
     };
     catalog.add(std::move(factory));
+
+    // The SynLink's own dew heaters and sensors (sysfs on the board, no link to pick).
+    Factory synlink;
+    synlink.key = DeviceKey{"skywatcher", DeviceType::Switch};
+    synlink.create = [](const DeviceConfig& config, int device_number) -> std::unique_ptr<AlpacaDriver> {
+        vendor::skywatcher::SynlinkSwitchConfig switch_config;
+        switch_config.power_on_state =
+            util::parse_power_on_state(config.get(kSynlinkPowerOnState)).value_or(util::PowerOnState::Leave);
+        return vendor::skywatcher::create_synlink_switch(device_number, switch_config);
+    };
+    catalog.add(std::move(synlink));
 
     // The attacheddevices listing (#2312): each serial device's USB identity is the
     // token list its raw-node scan filter matches, read from the wrapper.

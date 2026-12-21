@@ -99,6 +99,14 @@ void register_skywatcher_schema(DeviceCatalog& catalog) {
     schema.fields = skywatcher_telescope_fields();
     schema.normalize = normalize_skywatcher;
     catalog.add(std::move(schema));
+
+    Schema synlink;
+    synlink.key = DeviceKey{"skywatcher", DeviceType::Switch};
+    synlink.display_name = "Sky-Watcher SynLink (dew heaters and sensors)";
+    synlink.vendor_label = "Sky-Watcher";
+    synlink.build_option = "ALPACACORE_ENABLE_SKYWATCHER";
+    synlink.fields = skywatcher_switch_fields();
+    catalog.add(std::move(synlink));
 }
 
 }  // namespace alpacacore::catalog

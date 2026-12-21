@@ -21,8 +21,11 @@
 // Wave 100i. Operations racing a disconnect are EXPECTED to
 // throw; what must never happen is a crash, hang, or TSan report.
 
+#include <alpacacore/switch_driver.h>
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/motion_limits.h>
+#include <alpacacore/util/task_clock.h>
+#include <alpacacore/vendor/skywatcher/skywatcher_synlink_switch_driver.h>
 #include <alpacacore/vendor/skywatcher/skywatcher_telescope_driver.h>
 
 #include <atomic>
@@ -33,6 +36,7 @@
 #include "catch2_compat.h"
 #include "concurrency_stress.h"
 #include "fake_skywatcher_mount.h"
+#include "fake_skywatcher_synlink_sysfs.h"
 
 namespace sw = alpacacore::vendor::skywatcher;
 using alpacacore::AlpacaDriver;
@@ -278,4 +282,43 @@ TEST_CASE("SkyWatcher telescope - racing disconnect is never dropped", "[skywatc
 
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     CHECK_FALSE(alpacacore::test::connected_then_connect_disconnect_settles_disconnected(*driver, true));
+}
+
+TEST_CASE("SkyWatcher SynLink switch - concurrent connect/disconnect/operate stress", "[skywatcher][switch][stress]") {
+    alpacacore::test::FakeSynlinkSysfs sysfs;
+    // The wall clock: the storm's connects start the 1 s sensor poll for real, and each disconnect joins it.
+    auto driver = alpacacore::vendor::skywatcher::create_synlink_switch(
+        0, alpacacore::vendor::skywatcher::SynlinkSwitchConfig{}, sysfs, alpacacore::util::default_task_clock());
+
+    alpacacore::test::StressCallGuard guard;
+    std::atomic<int> switch_calls{0};
+    alpacacore::test::run_lifecycle_stress(*driver, [&guard, &switch_calls](AlpacaDriver& d) {
+        auto& sw = static_cast<alpacacore::SwitchDriver&>(d);
+        int max_switch = 0;
+        guard([&] { max_switch = sw.get_max_switch(); });
+        for (int id = 0; id < max_switch; ++id) {
+            guard([&] { static_cast<void>(sw.get_switch_value(id)); });
+            if (id < 2) guard([&] { sw.set_switch_value(id, 30.0); });
+            switch_calls.fetch_add(1, std::memory_order_relaxed);
+        }
+        guard([&] { static_cast<void>(sw.get_device_state()); });
+    });
+
+    REQUIRE(alpacacore::test::wait_connect_idle(*driver));
+    CHECK(alpacacore::test::settle_connected(*driver, true));
+    CHECK(driver->get_switch_value(4) > 0.0);
+    CHECK(alpacacore::test::settle_connected(*driver, false));
+
+    INFO(guard.report());
+    CHECK(guard.unexpected_count() == 0);
+    CHECK(guard.total_calls() > 0);
+    CHECK(switch_calls.load() > 0);
+}
+
+TEST_CASE("SkyWatcher SynLink switch - destruction races an in-flight connect", "[skywatcher][switch][stress]") {
+    alpacacore::test::FakeSynlinkSysfs sysfs;
+    alpacacore::test::run_destruction_during_connect_stress([&]() {
+        return alpacacore::vendor::skywatcher::create_synlink_switch(
+            0, alpacacore::vendor::skywatcher::SynlinkSwitchConfig{}, sysfs, alpacacore::util::default_task_clock());
+    });
 }

@@ -1669,6 +1669,31 @@ TEST_CASE("Builtin catalog - the SkyWatcher factory warns about a saved config w
     }
 }
 
+// Falsified by: skywatcher_catalog.cpp:118 powerOnState not mapped into SynlinkSwitchConfig (off stays leave, so the
+// start never tries the heaters).
+TEST_CASE("Builtin catalog - the SynLink switch's powerOnState reaches the driver", "[catalog][skywatcher][unit]") {
+    alpacacore::test::TempPowerPortDir dir;
+    const DeviceCatalog catalog = builtin_catalog();
+    const DeviceKey key{"skywatcher", DeviceType::Switch};
+    // Any log from the board means the start tried the heaters: off tries them (and, off a SynLink, fails to open
+    // them), leave never does.
+    auto board_logs = [&](const std::string& state) {
+        DeviceConfig cfg;
+        cfg.set("powerOnState", state);
+        auto driver = catalog.create(key, cfg, 0);
+        std::vector<std::string> logs;
+        const auto previous = logging::get_log_sink();
+        logging::set_log_sink([&logs](logging::LogLevel, std::string_view component, std::string_view message) {
+            if (component == "SKYWATCHER_SYNLINK") logs.emplace_back(message);
+        });
+        driver->apply_power_on_state(true);
+        logging::set_log_sink(previous);
+        return logs.size();
+    };
+    CHECK(board_logs("leave") == 0);
+    CHECK(board_logs("off") > 0);
+}
+
 #endif  // ALPACACORE_ENABLE_SKYWATCHER
 
 // ---------------------------------------------------------------------------

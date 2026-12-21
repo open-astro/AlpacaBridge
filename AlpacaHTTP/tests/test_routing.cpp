@@ -5508,6 +5508,24 @@ int main() {
         EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) != 0);
     }
     {
+        // case: skywatcher synlink switch powerOnState survives the config round-trip
+        // Required Test Case 9: the SynLink switch's one persisted field survives, and the API refuses a value that
+        // is not a decision 0021 state.
+        const auto cfg = roundtrip_config(
+            router,
+            {{"vendor", "skywatcher"}, {"deviceType", "switch"}, {"deviceNumber", 9672}, {"powerOnState", "restore"}},
+            "Switch", 9672);
+        EXPECT(cfg.is_object() && !cfg.empty());
+        EXPECT(cfg.value("powerOnState", "") == "restore");  // decision 0021
+        remove_device(router, "skywatcher", "switch", 9672);
+
+        const nlohmann::json bogus{
+            {"vendor", "skywatcher"}, {"deviceType", "switch"}, {"deviceNumber", 9673}, {"powerOnState", "on"}};
+        const auto response = route_request(router, "POST", "/management/v1/configuredevice", bogus.dump());
+        const auto json = nlohmann::json::parse(response.body(), nullptr, false);
+        EXPECT(!json.is_discarded() && json.value("ErrorNumber", 0) != 0);
+    }
+    {
         // case: skywatcher backlash config round trip
         // open-astro#437: the four backlash keys survive the sanitize round-trip
         // (Required Test Case 9), default to 0/off when absent, and the API
@@ -10181,7 +10199,7 @@ int main() {
         std::ifstream fixture_in(fixture_path);
         EXPECT(fixture_in.good());
         nlohmann::json fixture = nlohmann::json::parse(fixture_in, nullptr, false);
-        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 66);
+        EXPECT(!fixture.is_discarded() && fixture.is_array() && fixture.size() == 67);
         // The fixture is written for the all-vendors build. `available` is the
         // one value that depends on the build (true with the vendor on, false
         // with ALPACACORE_ENABLE_<VENDOR>=OFF), so it is set from this build

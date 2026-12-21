@@ -652,6 +652,17 @@
   },
   {
     "vendor": "skywatcher",
+    "deviceType": "switch",
+    "displayName": "Sky-Watcher SynLink (dew heaters and sensors)",
+    "vendorLabel": "Sky-Watcher",
+    "available": true,
+    "buildOption": "ALPACACORE_ENABLE_SKYWATCHER",
+    "fields": [
+      {"key": "powerOnState", "type": "string", "default": "leave", "required": false, "secret": false, "role": "Plain", "enum": ["leave", "restore", "off"]}
+    ]
+  },
+  {
+    "vendor": "skywatcher",
     "deviceType": "telescope",
     "displayName": "Sky-Watcher (EQMOD direct)",
     "vendorLabel": "Sky-Watcher",

@@ -21,6 +21,7 @@
 
 #include <alpacacore/catalog/device_catalog.h>
 #include <alpacacore/catalog/motion_limit_fields.h>
+#include <alpacacore/util/power_port_state_store.h>
 
 #include <cstdint>
 #include <string>
@@ -123,6 +124,16 @@ inline const std::vector<FieldRef>& skywatcher_telescope_fields() {
                                               kSkyWatcherAllowRawMotionCommands.ref(),
                                               kMoveAxisTimeLimitField.ref(),
                                               kSyncOffsetLimitField.ref()};
+    return fields;
+}
+
+// The SynLink Switch (dew heaters and sensors). The sysfs paths are fixed by the board, so only the start-up state is
+// configurable; a client renames a heater with SetSwitchName.
+// What the heaters do when the server starts (decision 0021): "leave", "restore" or "off".
+inline const Field<std::string> kSynlinkPowerOnState{
+    .key = "powerOnState", .default_value = "leave", .allowed_values = util::kPowerOnStateNames};
+inline const std::vector<FieldRef>& skywatcher_switch_fields() {
+    static const std::vector<FieldRef> fields{kSynlinkPowerOnState.ref()};
     return fields;
 }
 
