@@ -4691,10 +4691,11 @@ private:
             // Decide the restore here; the status was just read (#1230). A slew the mount stopped owes none (#2296),
             // and one the driver stopped for a far miss gave it up (#2406). The tracking stop such a slew still owes
             // (it threw above) goes out on the next poll tick's frame. An Alt/Az slew the firmware tracked owes its
-            // correcting GOTO: the wait goes on until that lands (its own bound). A refusal raises from the top, or
-            // from the check below when the correction this read tried was refused.
+            // correcting GOTO: the wait goes on until that lands (its own bound). A failed correction raises from the
+            // top, or from the check below when the correction this read tried was refused or got no reply.
             if (!finish_slew_tracking_from_frame_locked()) {
-                // A correction the mount refused kept bound_error_ and sent nothing: raise it before the settle.
+                // A correction that was refused or got no reply (then :Q#) kept bound_error_: raise it before the
+                // settle.
                 if (!bound_error_.empty()) {
                     throw AlpacaException(bound_error_, AlpacaError::DriverException);
                 }
