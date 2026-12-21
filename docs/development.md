@@ -531,7 +531,7 @@ TEST_CASE("Vendor Camera - State Machine Contracts", "[vendor][camera][unit]") {
     auto driver = create_vendor_camera(0, 0);
 
     require_alpaca_error([&] { (void)driver->get_camera_state(); }, alpacacore::AlpacaError::NotConnected);
-    REQUIRE(driver->get_is_pulse_guiding() == false);
+    require_alpaca_error([&] { (void)driver->get_is_pulse_guiding(); }, alpacacore::AlpacaError::NotConnected);
     REQUIRE(driver->get_can_abort_exposure() == true);
     REQUIRE(driver->get_can_stop_exposure() == true);
 }
@@ -545,7 +545,7 @@ Most ConformU checks can be replicated without hardware. The key is knowing whic
 - All error codes (NotConnected, InvalidValue, NotImplemented)
 - Capability flags (CanSlew, CanAbortExposure, etc.)
 - Device metadata (Name, Description, InterfaceVersion)
-- State machine initial state (Idle, not moving, not guiding)
+- State machine initial state once connected (Idle, not moving, not guiding)
 - Unsupported action/method error codes
 
 **Testable without hardware (telescope-specific):**
@@ -571,7 +571,7 @@ Most ConformU checks can be replicated without hardware. The key is knowing whic
 - `CameraState` and `PercentCompleted` throw `NotConnected` while disconnected, and `CameraState` is `Idle` when connected before the first exposure
 - `get_percent_completed_checked()` raises `InvalidOperation` unless `CameraState` is `Exposing` (the shared rule is tested once in `test_device_state.cpp`); add a per-driver case that the camera leaves `Exposing` after a completed and a failed exposure
 - `CoolerOn` and `CoolerPower` raise `PropertyNotImplemented` on a camera without a cooler
-- `IsPulseGuiding` is false when idle
+- `IsPulseGuiding` throws `NotConnected` while disconnected and is false when connected and idle (#3831)
 - `ImageReady` is false before any exposure (or throws NotConnected)
 - `CanAbortExposure` and `CanStopExposure` are reportable
 

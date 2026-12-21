@@ -665,8 +665,8 @@ These three test cases catch the bugs that cause ConformU failures. They run wit
 
 7. **State machine contracts** `"<Vendor> <Device> Driver - State machine"` `[<vendor>][<device>][unit]`
    - Verify that device state follows ASCOM rules without needing hardware.
-   - Camera: `CameraState` is `Idle` before any exposure, `ImageReady` is false (or throws NotConnected) before any exposure, `IsPulseGuiding` is false when idle.
-   - Telescope: `Slewing` is false when not connected, `IsPulseGuiding` is false when idle, `Tracking` default state is correct.
+   - Camera: `CameraState` is `Idle` before any exposure, `ImageReady` is false (or throws NotConnected) before any exposure, `IsPulseGuiding` throws NotConnected while disconnected and is false when connected and idle.
+   - Telescope: `Slewing` and `IsPulseGuiding` throw NotConnected while disconnected and are false when connected and idle, `Tracking` default state is correct.
    - Focuser: `IsMoving` is false when idle.
    - These state machine tests have caught real bugs in past drivers:
      - iOptron: settle loop prematurely declared slews complete

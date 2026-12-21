@@ -584,6 +584,7 @@ public:
     }
 
     bool get_is_pulse_guiding() const override {
+        ensure_connected();
         if (!pulse_guiding_.load()) {
             return false;
         }
