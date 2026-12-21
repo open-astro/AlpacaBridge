@@ -59,7 +59,7 @@ public:
     bool ok() const { return pty_.master_fd() >= 0; }
     std::string slave_path() const { return pty_.slave_path(); }
 
-    // A USB unplug: the worker stops and both pty ends close (PtyPair::sever()). Not reversible.
+    // A USB unplug: the worker stops and the pty master closes (PtyPair::sever()). Not reversible.
     void sever_link() {
         stop_.store(true);
         gate_cv_.notify_all();
