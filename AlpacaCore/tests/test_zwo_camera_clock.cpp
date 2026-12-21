@@ -728,6 +728,43 @@ TEST_CASE("ZWO camera clock - BinX, NumX and StartX after AbortExposure wait for
     }
 }
 
+// Issue #3840: Gain, Offset and FastReadout right after an AbortExposure wait for the aborted body's SDK stop, as the
+// geometry setters do, so a client that aborts and then changes the gain is not refused.
+TEST_CASE("ZWO camera clock - Gain, Offset and FastReadout after AbortExposure wait for the SDK stop",
+          "[zwo][camera][unit][clock][capture-session][issue3840]") {
+    struct Setter {
+        const char* name;
+        std::function<void(alpacacore::CameraDriver&)> write;
+        std::function<bool(alpacacore::CameraDriver&)> applied;
+    };
+    const std::vector<Setter> setters = {
+        {"Gain", [](alpacacore::CameraDriver& c) { c.set_gain(60); },
+         [](alpacacore::CameraDriver& c) { return c.get_gain() == 60; }},
+        {"Offset", [](alpacacore::CameraDriver& c) { c.set_offset(30); },
+         [](alpacacore::CameraDriver& c) { return c.get_offset() == 30; }},
+        {"FastReadout", [](alpacacore::CameraDriver& c) { c.set_fast_readout(true); },
+         [](alpacacore::CameraDriver& c) { return c.get_fast_readout(); }},
+        {"ReadoutMode", [](alpacacore::CameraDriver& c) { c.set_readout_mode(1); },
+         [](alpacacore::CameraDriver& c) { return c.get_readout_mode() == 1; }},
+    };
+    for (const auto& setter : setters) {
+        SECTION(setter.name) {
+            StopGate gate;
+            WorkingRig rig;
+            abort_into_held_stop(rig, gate);
+
+            auto written =
+                std::async(std::launch::async, [&] { return worker_code_of([&] { setter.write(*rig.camera); }); });
+            REQUIRE(rig.clock.wait_for_waiters(1, kRendezvous));  // waiting, not refused
+            rig.clock.advance(milliseconds(3500));
+            gate.open();
+            CHECK(written.get() == 0);
+            CHECK(setter.applied(*rig.camera));
+            rig.camera->set_connected(false);
+        }
+    }
+}
+
 // Falsified by: zwo_camera_driver.cpp letting a geometry write through while the aborted body is still in the SDK
 // after the 5 s bound, or changing the geometry before it refuses (#2831).
 TEST_CASE("ZWO camera clock - BinX during an SDK stop longer than 5 s is refused and changes nothing",
