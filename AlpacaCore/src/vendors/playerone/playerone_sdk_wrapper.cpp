@@ -13,6 +13,7 @@
 #include <PlayerOneCamera.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/sdk_text.h>
+#include <alpacacore/util/usb_replug.h>
 #include <alpacacore/vendor/playerone/playerone_sdk_wrapper.h>
 
 #include <map>
@@ -147,6 +148,9 @@ public:
     struct CameraUsage {
         int open_count{0};
         bool initialized{false};
+        // The Player One USB devices on the bus at the POAOpenCamera, with their device numbers (#3688):
+        // camera_replugged() compares them. Taken at the first open only.
+        util::UsbDevnumSnapshot usb{};
     };
 
     std::mutex mutex_;
@@ -193,8 +197,15 @@ void PlayerOneSDKWrapper::open_camera(int camera_id) {
     auto& usage = pimpl_->usage_[camera_id];
     if (usage.open_count == 0) {
         throw_on_error(POAOpenCamera(camera_id), "POAOpenCamera", AlpacaError::InvalidValue);
+        usage.usb = util::UsbDevnumSnapshot::take("/sys", "a0a0");  // Player One's USB vendor ID (#3688)
     }
     ++usage.open_count;
+}
+
+bool PlayerOneSDKWrapper::camera_replugged(int camera_id) {
+    std::lock_guard<std::mutex> lock(pimpl_->mutex_);
+    const auto it = pimpl_->usage_.find(camera_id);
+    return it != pimpl_->usage_.end() && it->second.open_count > 0 && it->second.usb.changed();
 }
 
 void PlayerOneSDKWrapper::init_camera(int camera_id) {

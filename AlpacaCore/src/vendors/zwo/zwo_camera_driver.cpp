@@ -1494,9 +1494,10 @@ private:
 
     // Decision 0020 rules 5 and 9: a frame setting is refused while a start is reserved, while an exposure exposes or
     // downloads, and while a cancelled or failed body is still returning (it may still be in the SDK) after the
-    // setter's kStopWait wait (session_.wait_until_idle(), taken before mutex_). A write keeps a Ready frame: it is
-    // the next exposure's setting (#3839). Called by the geometry setters and set_frame_control_or_throw() (Gain,
-    // Offset, FastReadout, ReadoutMode); the cooler setters stay writable. Caller holds mutex_.
+    // setter's kStopWait wait (session_.wait_until_idle(), taken before mutex_). A write keeps a Ready frame: a
+    // geometry write is the next exposure's frame (#3839), and a Gain, Offset or FastReadout write does not touch it.
+    // Called by the geometry setters and set_frame_control_or_throw() (Gain, Offset, FastReadout, ReadoutMode); the
+    // cooler setters stay writable (#3840). Caller holds mutex_.
     void ensure_frame_settings_mutable_locked() const { session_.ensure_settings_unlocked(); }
 
     // The SDK's ROI and start readback must match the exposure's frame. Takes no driver lock (the body calls it).

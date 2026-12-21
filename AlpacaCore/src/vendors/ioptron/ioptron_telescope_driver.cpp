@@ -94,6 +94,13 @@ constexpr util::TelescopeCommandLimits kCommandLimits = [] {
 // served. It is not the bound at which a getter refuses: that is the link-loss policy of decision 0009
 // (util::kLinkStalenessBound).
 constexpr auto kStatePollPeriod = std::chrono::milliseconds(250);
+// Decision 0022 rule 3 (#3386): the pre-motion guard. A no-motion `:GLS#` status before any status since the command
+// showed motion does not end a GOTO, Park or FindHome until this long after the command, in case the firmware still
+// reports its old status. On the HAE29C (2026-12-20) the first `:GLS#` after `:MS1#`, `:MP1#`, `:MSH#` and `:MH#`
+// already read 2, 21 to 179 ms after the command; HEM and CEM firmware was not measured, so the grace keeps a margin
+// over that and over Wi-Fi latency. A status that showed motion ends the window on landing as before. It is the
+// length of slew_hold_, which the guard still reads, so rule 3 stays partial until the guard has its own start stamp.
+constexpr auto kSlewStartGrace = std::chrono::seconds(2);
 constexpr auto kSnapshotMaxAge = std::chrono::milliseconds(1000);
 constexpr int kStatePollFaultThreshold = 3;
 static_assert(kSnapshotMaxAge >= 2 * kStatePollPeriod, "two poll periods, or a healthy link reads stale");
@@ -1960,7 +1967,7 @@ public:
             const Wire protocol = wire();
             // ASCOM FindHome locates home with sensors: :MSH# on the verified zero-search models, otherwise :MH#
             // (go to zero by the position model).
-            send_with_slew_hold_locked(std::chrono::seconds(5), [&] {
+            send_with_slew_hold_locked(kSlewStartGrace, [&] {
                 if (zero_search) {
                     protocol.find_home();
                 } else {
@@ -2009,7 +2016,7 @@ public:
         stop_jogs_before_motion_locked();
         const Wire protocol = wire();
         try {
-            send_with_slew_hold_locked(std::chrono::seconds(5), [&] { protocol.park(hae29c_quirks_active()); });
+            send_with_slew_hold_locked(kSlewStartGrace, [&] { protocol.park(hae29c_quirks_active()); });
         } catch (const std::exception& e) {
             throw_if_link_lost();
             throw AlpacaException(std::string("Failed to park mount: ") + e.what(),
@@ -2414,7 +2421,7 @@ public:
             // Same reason as prepare_slew_state_locked(): Slewing must read
             // true from the moment this initiator returns, not from when the
             // dispatch body gets the mutex.
-            arm_slew_hold_locked(std::chrono::seconds(5));
+            arm_slew_hold_locked(kSlewStartGrace);
             slew_budget_ = goto_time_budget_locked(phys_ra, phys_dec);
             arm_slew_bound_locked(claim);
         }
@@ -3041,7 +3048,7 @@ private:
         // the settle refinement against the pre-slew position and report the
         // slew complete before it started (caught by the loopback fake-mount
         // test). Every dispatch-failure path clears it again.
-        arm_slew_hold_locked(std::chrono::seconds(5));
+        arm_slew_hold_locked(kSlewStartGrace);
     }
 
     // Issue #2769: the deadline of a GOTO to the physical @p phys_ra / @p phys_dec from the held position. A German
@@ -3176,7 +3183,7 @@ private:
             protocol.set_target_dec(dec);
             // Decision 0022 rule 2: re-armed before the :MS1# goes out, so the window runs from the GOTO itself
             // and not from an initiator whose body waited for mutex_.
-            arm_slew_hold_locked(std::chrono::seconds(5));
+            arm_slew_hold_locked(kSlewStartGrace);
             goto_seen_stopped_ = false;     // a stop seen while the body waited predates this GOTO
             reset_landing_sample_locked();  // #3449: and so does a sample taken meanwhile
             goto_attempted = true;
@@ -3541,7 +3548,7 @@ private:
         ALPACA_LOG_WARN("iOptron", "FindHome: the zero sensor search did not start (status " +
                                        std::to_string(status.system_status) + "); sending :MSH# again");
         try {
-            send_with_slew_hold_locked(std::chrono::seconds(5), [&] { wire().find_home(); });
+            send_with_slew_hold_locked(kSlewStartGrace, [&] { wire().find_home(); });
         } catch (const std::exception& e) {
             throw_if_link_lost();  // a pulled cable is NotConnected
             stop_zero_search_locked(

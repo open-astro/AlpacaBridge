@@ -1680,7 +1680,7 @@ TEST_CASE("CaptureSession - a start with the reservation publishes Exposing and 
     REQUIRE(wait_until([&] { return h.session->image_ready(); }));
     CHECK(h.session->image()->data.front() == 5);
     CHECK_FALSE(h.session->starting());
-    CHECK_FALSE(h.session->settings_locked());  // a ready frame unlocks; the write drops it
+    CHECK_FALSE(h.session->settings_locked());  // a ready frame unlocks the settings
     // The next reservation is free at once.
     CHECK(error_code_of([&] { (void)h.session->reserve(); }) == 0);
 }

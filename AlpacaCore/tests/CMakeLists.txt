@@ -80,6 +80,7 @@ set(TEST_SOURCES
     test_capture_session.cpp
     test_connection_resolver.cpp
     test_serial_by_id_scan.cpp
+    test_usb_replug.cpp
     first_use_registries.cpp
     test_serial_link.cpp
     test_serial_read.cpp

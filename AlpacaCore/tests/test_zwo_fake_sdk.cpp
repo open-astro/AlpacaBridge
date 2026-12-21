@@ -2176,6 +2176,7 @@ TEST_CASE("ZWO fake SDK - Gain, Offset and FastReadout are refused while exposin
     CHECK(camera->get_gain() == 60);
     CHECK(camera->get_offset() == 30);
     CHECK(camera->get_fast_readout());
+    CHECK(camera->get_image_ready());  // a Gain, Offset or FastReadout write keeps the frame
 }
 
 // Issue #2259: a duration of 0 (a bias frame) and one below the camera's shortest exposure are accepted and run at
