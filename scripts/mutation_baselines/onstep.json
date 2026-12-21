@@ -2306,14 +2306,6 @@
     ]
   },
   {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_protocol_wrapper.cpp",
-    "at": 2056,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "return it == link_registry().end() ? nullptr : it->second.lock();",
-    "classification": "skipped-gap",
-    "reason": "Forcing the registry lookup to succeed on a missing key dereferences end(). Two executions of this same ID in the full run gave both a clean exit and a crash. The undefined access cannot reliably kill this test-seam mutant."
-  },
-  {
     "file": "AlpacaCore/src/vendors/onstep/onstep_rotator_driver.cpp",
     "at": 78,
     "mutator": "cxx_lt_to_le",
@@ -3153,21 +3145,6 @@
     "line": "return link && link->link_alive() && !state_.link_lost();",
     "classification": "skipped-gap",
     "reason": "A Connected read while the shared pointer is empty could reach a null member call only in transition. Stable disconnected reads short-circuit on connected_."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_switch_driver.cpp",
-    "at": 515,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "const bool up = link && link->link_alive() && !state_.link_lost();",
-    "classification": "skipped-gap",
-    "reason": "The switch lifecycle stress case can crash if disconnect releases the link between the connection check and link_up. The exact ID crashed in this run and a replay but survived both prior full runs. There is no barrier to force the null link at this check.",
-    "identity": [
-      1,
-      25,
-      0,
-      29,
-      "((void)(link), true)"
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_switch_driver.cpp",
@@ -5933,14 +5910,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 3710,
-    "mutator": "cxx_mul_to_div",
-    "line": "ra += std::chrono::duration<double>(clock_.now() - commanded_at).count() * kSiderealPerSolar / 3600.0;",
-    "classification": "skipped-gap",
-    "reason": "Dividing elapsed seconds by the sidereal factor instead of multiplying shifts the comparison by only about 10 arcsec in 120 s. A fixed-hour-angle landing would have to fall that close to the one-degree decision boundary."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
     "at": 3712,
     "mutator": "cxx_le_to_lt",
     "line": "return separation_degrees(position->ra_hours, position->dec_degrees, ra, dec) <= kStopLandedToleranceDegrees;",
@@ -6432,14 +6401,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4316,
-    "mutator": "cxx_assign_const",
-    "line": "tracking_before_slew_ = frame_status_locked().is_tracking;",
-    "classification": "skipped-gap",
-    "reason": "Only a GOTO started with tracking off can change. A stopped Alt/Az slew whose end also reports tracking off could receive a spurious restore. The ordinary coordinate GOTO already requires tracking on."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
     "at": 4318,
     "mutator": "cxx_assign_const",
     "line": "slew_claim_->taken = true;                       // #2522: held until a status shows the GOTO ended",
@@ -6492,22 +6453,6 @@
     "line": "return status.is_slewing || (relink_stop_check_ && shows_motion(status));",
     "classification": "skipped-gap",
     "reason": "Forcing shows_motion true while relink_stop_check_ is set reports Slewing on an idle mount until verification completes. Need an idle status immediately after relink while the verifier is still waiting."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4409,
-    "mutator": "cxx_assign_const",
-    "line": "write_status_locked([](MountStatus& status) { status.is_tracking = true; });",
-    "classification": "skipped-gap",
-    "reason": "The instrumented full-suite replay passed all 1,538 cases including eight expected failures after a kill in the batch. Both earlier runs also survived. Check Tracking immediately after a successful restore with polling paused to distinguish a false write-through."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4409,
-    "mutator": "cxx_remove_void_call",
-    "line": "write_status_locked([](MountStatus& status) { status.is_tracking = true; });",
-    "classification": "skipped-gap",
-    "reason": "After the synchronous slew or abort restarts tracking, a dropped write-through leaves the cached status off until a poll. Checking the :Te# command alone cannot expose that immediate stale getter."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
@@ -7033,13 +6978,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4938,
+    "at": 5146,
     "mutator": "cxx_remove_void_call",
     "line": "goto_target_.reset();",
     "classification": "skipped-gap",
     "reason": "Even after judging a successful landing the old target remains. A later handset slew can make the driver judge that separate motion against the previous client target. The first landing still returns the correct result.",
     "identity": [
-      2,
+      4,
       9,
       0,
       29,
@@ -7048,13 +6993,13 @@
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4939,
+    "at": 5148,
     "mutator": "cxx_assign_const",
     "line": "goto_seen_slewing_ = false;",
     "classification": "skipped-gap",
     "reason": "A landing normally releases the site and time write gate. Leaving goto_seen_slewing_ true keeps goto_unlanded_locked true after a judged landing with no target. Check an immediate UTCDate write after an observed slew and landing.",
     "identity": [
-      3,
+      5,
       28,
       0,
       29,
@@ -7068,22 +7013,6 @@
     "line": "if (miss <= util::kLandingFarMissArcsec) {",
     "classification": "skipped-gap",
     "reason": "Only axis_miss_arcsec exactly equal to 600 changes this decision. A much larger miss and an exact landing do not exercise the inclusive boundary. Construct a position pair whose floating-point axis difference is exactly 600 arcseconds."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4945,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "std::snprintf(text, sizeof(text), \"The GOTO ended %.0f arcsec from its target; the driver stopped it\", miss);",
-    "classification": "skipped-gap",
-    "reason": "Returning 42 instead of formatting the far-miss message leaves text uninitialized. Passing it as a string to stop_goto_locked has no defined diagnostic and can read outside the array."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",
-    "at": 4945,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "std::snprintf(text, sizeof(text), \"The GOTO ended %.0f arcsec from its target; the driver stopped it\", miss);",
-    "classification": "skipped-gap",
-    "reason": "Returning zero instead of formatting the far-miss message omits the only write to text. The stop still receives an uninitialized C string, so a string comparison cannot give portable evidence."
   },
   {
     "file": "AlpacaCore/src/vendors/onstep/onstep_telescope_driver.cpp",

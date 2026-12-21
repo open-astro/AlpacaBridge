@@ -1377,14 +1377,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
-    "at": 921,
-    "mutator": "cxx_lt_to_le",
-    "line": "for (std::size_t i = 0; i < specs.size(); ++i) {",
-    "classification": "misreport",
-    "reason": "By hand, 'a CG register no listed mode matches reads as mode 0' fails (2 == 0). The read is past specs.size(), so the result depends on heap contents"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp",
     "at": 951,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "names.reserve(specs.size());",
@@ -1958,14 +1950,6 @@
     "line": "int slots = 0;",
     "classification": "equivalent",
     "reason": "Assigned before any read"
-  },
-  {
-    "file": "AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp",
-    "at": 400,
-    "mutator": "cxx_assign_const",
-    "line": "waiting_for_slot_ = value;",
-    "classification": "equivalent",
-    "reason": "It is only ever called with true"
   },
   {
     "file": "AlpacaCore/src/vendors/touptek/touptek_focuser_driver.cpp",

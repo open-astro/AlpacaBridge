@@ -339,21 +339,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_protocol_wrapper.cpp",
-    "at": 699,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "return connected_.load() && !link_lost_.load();",
-    "classification": "equivalent",
-    "reason": "After a stale verdict that did not latch, link_lost_ cannot be set while connected_ is: only a latch sets it and the latch closes or leaves the fault stale.",
-    "identity": [
-      1,
-      42,
-      0,
-      59,
-      "((void)(link_lost_), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_protocol_wrapper.cpp",
     "at": 727,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "return connected_.load() && !link_lost_.load();",
@@ -2587,21 +2572,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 2920,
-    "mutator": "cxx_remove_void_call",
-    "line": "slew_hold_.clear();",
-    "classification": "equivalent",
-    "reason": "Park never arms slew_hold_, and the park claim cleared it.",
-    "identity": [
-      2,
-      13,
-      0,
-      31,
-      "(void)(slew_hold_)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
     "at": 2946,
     "mutator": "cxx_gt_to_ge",
     "line": "return (branch_from_axis_locked(cached_dec_axis_deg_) > 0) != hemisphere_south_locked() ? -rate : rate;",
@@ -2840,14 +2810,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 3466,
-    "mutator": "cxx_init_const",
-    "line": "bool stops_sent = true;",
-    "classification": "skipped-gap",
-    "reason": "Only a connect that finds nothing running with a stop still owed reads it, and the owed flag it then keeps matters only to a third connect after a later loss."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
     "at": 3479,
     "mutator": "cxx_lt_to_le",
     "line": "for (int axis = 0; axis < 2; ++axis) {",
@@ -2866,14 +2828,6 @@
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
     "at": 3496,
     "mutator": "cxx_replace_scalar_call_nz",
-    "line": "gap = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now - *lost_at).count());",
-    "classification": "skipped-gap",
-    "reason": "Changes only the text of a WARN log line."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 3496,
-    "mutator": "cxx_replace_scalar_call_zr",
     "line": "gap = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(now - *lost_at).count());",
     "classification": "skipped-gap",
     "reason": "Changes only the text of a WARN log line."
@@ -3166,21 +3120,6 @@
       0,
       39,
       "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 4001,
-    "mutator": "cxx_mul_to_div",
-    "line": "home_term_sign_locked() * kHomeHourAngleOffsetHours * branch_from_axis_locked(a2));",
-    "classification": "equivalent",
-    "reason": "K and the branch are both +1 or -1: k*6*b equals k*6/b.",
-    "identity": [
-      1,
-      87,
-      0,
-      88,
-      "/"
     ]
   },
   {
@@ -3817,21 +3756,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 5030,
-    "mutator": "cxx_pre_inc_to_pre_dec",
-    "line": "for (int pass = 0; pass < kMaxPasses; ++pass) {",
-    "classification": "equivalent",
-    "reason": "The restart converges on its first pass and breaks.",
-    "identity": [
-      2,
-      47,
-      0,
-      49,
-      "--"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
     "at": 5031,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "applied = effective_ra_rate_locked();",
@@ -4345,14 +4269,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 5411,
-    "mutator": "cxx_assign_const",
-    "line": "stopped = stop_axis_and_wait_locked(lock, kAxisRa, claim);",
-    "classification": "skipped-gap",
-    "reason": "A Tracking=false whose RA stop-wait lost its claim to a newer command: needs a command that takes RA inside the stop-wait's unlock window. The fake answers the stop at once and no seam holds the wait."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
     "at": 5430,
     "mutator": "cxx_assign_const",
     "line": "dec_offset_running_ = false;",
@@ -4601,14 +4517,6 @@
       49,
       "((void)(t2), false)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 5656,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "const int branch = std::signbit(t2) ? -1 : 1;",
-    "classification": "skipped-gap",
-    "reason": "The forced negative branch differs only during a meridian crossing within the predicted advance based on host time."
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
@@ -4922,21 +4830,6 @@
       0,
       30,
       ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 5777,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (body_stopped()) {",
-    "classification": "skipped-gap",
-    "reason": "A replaced asynchronous slew can keep waiting in its landing hold without the cancellation check. The #3669 case hit its watchdog once but passed in a full replay. It does not force the same interleaving every time.",
-    "identity": [
-      2,
-      17,
-      0,
-      31,
-      "false"
     ]
   },
   {
@@ -5416,21 +5309,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 6478,
-    "mutator": "cxx_init_const",
-    "line": "bool stop_ra = false;",
-    "classification": "equivalent",
-    "reason": "Initial value is overwritten on every path before it is read.",
-    "identity": [
-      1,
-      24,
-      0,
-      29,
-      "1"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
     "at": 6479,
     "mutator": "cxx_init_const",
     "line": "bool stop_dec = false;",
@@ -5471,21 +5349,6 @@
       21,
       0,
       22,
-      "= true;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 6484,
-    "mutator": "cxx_assign_const",
-    "line": "stop_dec = manual_axis_slewing_[1];",
-    "classification": "skipped-gap",
-    "reason": "A guard spawn failure can stop an idle Dec axis. The fake cannot distinguish this from an axis that was already stopped.",
-    "identity": [
-      1,
-      22,
-      0,
-      23,
       "= true;"
     ]
   },
@@ -5732,21 +5595,6 @@
     "line": "still_owed = false;",
     "classification": "skipped-gap",
     "reason": "A stop that was not wanted leaves its owed flag set. The next poll's stop then is a no-op on an axis with no jog."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 6649,
-    "mutator": "cxx_assign_const",
-    "line": "all_stopped = false;",
-    "classification": "skipped-gap",
-    "reason": "all_stopped kept after a cancel: the guard is exiting, the baseline write is skipped under the stop reason anyway.",
-    "identity": [
-      1,
-      37,
-      0,
-      38,
-      "= 1;"
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
@@ -6229,21 +6077,6 @@
       0,
       106,
       "((void)(wire().inquire_position(kAxisRa)), (void)(ra_cpr), 42)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/skywatcher/skywatcher_telescope_driver.cpp",
-    "at": 6902,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "const double ra_hours = rest.ra ? counts_to_degrees(wire().inquire_position(kAxisRa), ra_cpr) / 15.0 : 0.0;",
-    "classification": "skipped-gap",
-    "reason": "AbortSlew check with a constant RA position: only a board that reports RA stopped while it still moves differs. Needs an abort of a running RA axis with hide_running and the check reading RA (tracking off).",
-    "identity": [
-      1,
-      65,
-      0,
-      97,
-      "((void)(wire()), (void)(kAxisRa), 42)"
     ]
   },
   {

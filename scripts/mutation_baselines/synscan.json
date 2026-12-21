@@ -330,14 +330,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 428,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (connected_.load() && link_lost()) {",
-    "classification": "equivalent",
-    "reason": "Both conditions only matter when connected_ is false and link_lost() is true (wrapper link dead), and then the block only records the relink stop if slew_.running() or slewing_by_driver_state_locked(). With connected_ false none of that can be true: teardown_session() runs clear_session_state_locked() (synscan_telescope_driver.cpp:2624-2629, 2596-2617: parking_, manual_axis_slewing_, slew_hold_, pulse state, slewing_cached_ all cleared) after the bodies are joined, a failed connect also ends in teardown_session() (:492-495), and every initiator starts with check_connected(). So the block body is a no-op for the mutant. Main: same code at :428 (the body now calls relink_stop_.note_link_lost(true), same gate)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 468,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected && record_disconnect_if_connect_in_flight(connected_)) {",
@@ -1366,14 +1358,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 3084,
-    "mutator": "cxx_remove_void_call",
-    "line": "~Relock() { lock.lock(); }",
-    "classification": "misreport",
-    "reason": "Removing lock.lock() in ~Relock leaves the unique_lock unowned after every without_lock(); the next without_lock() calls lock.unlock() on a non-owning lock and throws std::system_error. TEST_CASE 'SynScan AbortSlew - a stop the mount ignores is resent and fails after 3 stops' (test_synscan_async_slew_failure.cpp:2944, tags [synscan]) runs verify_stop_locked for several rounds (one without_lock per round, synscan_telescope_driver.cpp:3270), so abort_slew would throw system_error instead of the expected AlpacaException(kStopNotVerified) and the case fails (CHECK thrown==kStopNotVerified, M count 3). Mull 0.39.1 misreport on a call inside a local-struct destructor of a template."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 3172,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (displaced && connected_) {",
@@ -2236,36 +2220,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5079,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (slew_.running() || slewing_by_driver_state_locked()) return true;",
-    "classification": "equivalent",
-    "reason": "'slew_.running()' forced false in clock_resync_motion_locked() (main :5077). Every driver-started slew body that keeps slew_ running is also reported by slewing_by_driver_state_locked(): async GOTO sets refining_claim_ before starting the body (main :1819), Park sets parking_ (main :1212), and the 8 s slew_hold_ covers the start. In addition the re-sync's wire-turn check calls clock_resync_handset_slewing_locked() -> poll_hardware_slewing_locked(), which returns true for manual axes and slew_hold_ and otherwise asks the handset `L`. So no state exists where the original waits and the mutant writes under motion.",
-    "identity": [
-      1,
-      13,
-      0,
-      28,
-      "((void)(slew_), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 5079,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (slew_.running() || slewing_by_driver_state_locked()) return true;",
-    "classification": "equivalent",
-    "reason": "'slewing_by_driver_state_locked()' forced false in clock_resync_motion_locked() (main :5077). Its components are re-covered: parking_ and refining_claim_ only exist while the slew body runs (slew_.running() stays true, main :1212, :1819), and manual_axis_slewing_ and slew_hold_ are the first two things poll_hardware_slewing_locked() checks (main :4359-4366), which the re-sync calls at its wire turn through clock_resync_handset_slewing_locked(). The re-sync therefore still waits (case 'waits for a MoveAxis to end', test_synscan_clock_trust.cpp:457, still sees H == 0); only one extra wire-turn ticket is taken.",
-    "identity": [
-      1,
-      32,
-      0,
-      64,
-      "false"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
     "at": 5120,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected_ || link_lost() || ctx.stop_reason() != util::StopReason::None) return false;",
@@ -2449,16 +2403,16 @@
   },
   {
     "file": "AlpacaCore/src/vendors/synscan/synscan_telescope_driver.cpp",
-    "at": 4977,
+    "at": 3234,
     "mutator": "cxx_remove_void_call",
     "line": "lock.lock();",
     "classification": "skipped-gap",
     "reason": "The caller returns immediately after the settle check. Without relocking, claim checks and RefineScope teardown can race with a newer command. The non-sanitized weekly build has no deterministic way to observe lock ownership here. The settle tests cover supersession and disconnect.",
     "identity": [
-      6,
-      13,
+      1,
+      17,
       0,
-      24,
+      28,
       "(void)(lock)"
     ]
   },

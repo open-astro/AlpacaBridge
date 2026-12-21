@@ -1,45 +1,5 @@
 [
   {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
-    "at": 229,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add_usb_serial_identity({{\"ioptron\", DeviceType::Telescope}, io::ioptron_mount_usb_tokens(), {}});",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
-    "at": 230,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add_usb_serial_identity({{\"ioptron\", DeviceType::Focuser}, io::ieaf_usb_tokens(), {}});",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
-    "at": 231,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add_usb_serial_identity({{\"ioptron\", DeviceType::FilterWheel}, io::iefw_usb_tokens(), {}});",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_factories makes the iOptron devices available only when built\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
-    "at": 232,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add_usb_serial_identity({{\"ifr\", DeviceType::Focuser}, io::ifr_usb_tokens(), {}});",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"iOptron iFR exposes both device halves and validates their configuration\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_catalog.cpp",
-    "at": 233,
-    "mutator": "cxx_remove_void_call",
-    "line": "catalog.add_usb_serial_identity({{\"ifr\", DeviceType::Rotator}, io::ifr_usb_tokens(), {}});",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing iFR catalog case because the Rotator USB identity is missing."
-  },
-  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
     "at": 41,
     "mutator": "cxx_init_const",
@@ -71,51 +31,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 171,
-    "mutator": "cxx_remove_void_call",
-    "line": "found.push_back(",
-    "identity": [
-      1,
-      13,
-      1,
-      110,
-      "((void)(found), (void)(path), (void)(reinterpret_cast<const char*>(cap.card)), (void)(reinterpret_cast<const char*>(cap.bus_info)))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the push_back call fails the ARM64 discovery case expecting all three matching V4L2 nodes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 181,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (fd < 0) throw_errno(\"open of \" + path, errno);",
-    "identity": [
-      1,
-      17,
-      0,
-      54,
-      "((void)(\"open of \" + path), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 pinned-node case expecting an open error for a missing device."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 186,
-    "mutator": "cxx_remove_void_call",
-    "line": "throw_errno(\"VIDIOC_QUERYCAP on \" + path, err);",
-    "identity": [
-      1,
-      9,
-      0,
-      55,
-      "((void)(\"VIDIOC_QUERYCAP on \" + path), (void)(err))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 pinned-node case expecting the QUERYCAP error and device-gone exception."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
     "at": 221,
     "mutator": "cxx_assign_const",
     "line": "device->fd = -1;",
@@ -128,111 +43,6 @@
     ],
     "classification": "equivalent",
     "reason": "Close erases the map entry and closes the live descriptor before storing the sentinel. Any call still holding a reference encounters an invalid descriptor with either negative value."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 231,
-    "mutator": "cxx_remove_void_call",
-    "line": "throw_errno(std::string(\"setting \") + control_name(control) + \"=\" + std::to_string(value), errno);",
-    "identity": [
-      1,
-      9,
-      0,
-      106,
-      "((void)(std::string(\"setting \") + control_name(control) + \"=\" + std::to_string(value)), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 control case expecting the rejected control name and link-loss exception."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 246,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (xioctl(device->fd, VIDIOC_S_FMT, &fmt) == -1) throw_errno(\"VIDIOC_S_FMT\", errno);",
-    "identity": [
-      1,
-      55,
-      0,
-      89,
-      "((void)(\"VIDIOC_S_FMT\"), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the S_FMT failure."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 261,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (xioctl(device->fd, VIDIOC_REQBUFS, &req) == -1) throw_errno(\"VIDIOC_REQBUFS\", errno);",
-    "identity": [
-      1,
-      57,
-      0,
-      93,
-      "((void)(\"VIDIOC_REQBUFS\"), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the REQBUFS failure."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 274,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (xioctl(device->fd, VIDIOC_QUERYBUF, &buf) == -1) throw_errno(\"VIDIOC_QUERYBUF\", errno);",
-    "identity": [
-      1,
-      66,
-      0,
-      103,
-      "((void)(\"VIDIOC_QUERYBUF\"), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the QUERYBUF failure."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 276,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (start == MAP_FAILED) throw_errno(\"mmap of a capture buffer\", errno);",
-    "identity": [
-      1,
-      38,
-      0,
-      84,
-      "((void)(\"mmap of a capture buffer\"), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the second mapping failure and release of the first mapping."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 278,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (xioctl(device->fd, VIDIOC_QBUF, &buf) == -1) throw_errno(\"VIDIOC_QBUF\", errno);",
-    "identity": [
-      1,
-      62,
-      0,
-      95,
-      "((void)(\"VIDIOC_QBUF\"), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the initial QBUF failure."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 281,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (xioctl(device->fd, VIDIOC_STREAMON, &type) == -1) throw_errno(\"VIDIOC_STREAMON\", errno);",
-    "identity": [
-      1,
-      63,
-      0,
-      100,
-      "((void)(\"VIDIOC_STREAMON\"), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 stream setup case expecting the STREAMON failure."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
@@ -250,83 +60,6 @@
     "reason": "The do-while body overwrites ready with the poll result before any code reads its initial value."
   },
   {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 309,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (ready == -1) throw_errno(\"poll\", errno);",
-    "identity": [
-      1,
-      22,
-      0,
-      48,
-      "((void)(\"poll\"), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 poll case expecting a kernel poll failure."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 321,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (errno != EAGAIN) throw_errno(\"VIDIOC_DQBUF\", errno);",
-    "identity": [
-      1,
-      30,
-      0,
-      64,
-      "((void)(\"VIDIOC_DQBUF\"), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 dequeue case expecting the DQBUF error and device-gone exception."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_v4l2_wrapper.cpp",
-    "at": 341,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (xioctl(device->fd, VIDIOC_QBUF, &buf) == -1) throw_errno(\"VIDIOC_QBUF\", errno);",
-    "identity": [
-      2,
-      54,
-      0,
-      87,
-      "((void)(\"VIDIOC_QBUF\"), (void)(errno))"
-    ],
-    "classification": "misreport",
-    "reason": "Removing the errno throw fails the ARM64 dequeue case expecting the QBUF failure when a dequeued frame cannot be returned."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
-    "at": 57,
-    "mutator": "cxx_remove_void_call",
-    "line": "result.warnings.push_back(\"saved config has connectionType \\\"\" + type +",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay omitting this warning fails the catalog case that checks both diagnostics for an unsupported saved connection type."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
-    "at": 61,
-    "mutator": "cxx_remove_void_call",
-    "line": "result.config.set(kIoptronConnectionType.key, type);",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay omitting the normalized connection type fails the catalog assertion that an unsupported saved value becomes serial."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
-    "at": 110,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_schema(catalog, DeviceType::Telescope, \"iOptron Mount\", kIoptronBuildOption, ioptron_telescope_fields(),",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
-    "at": 112,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_schema(catalog, DeviceType::Switch, \"iOptron iMate PowerBox\", kIoptronBuildOption, ioptron_switch_fields(),",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing iOptron schema case because the Switch schema is missing."
-  },
-  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
     "at": 114,
     "mutator": "cxx_remove_void_call",
@@ -336,27 +69,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
-    "at": 115,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_schema(catalog, DeviceType::FilterWheel, \"iOptron iEFW Filter Wheel\", kIoptronBuildOption,",
-    "classification": "misreport",
-    "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_schema.cpp",
     "at": 117,
     "mutator": "cxx_remove_void_call",
     "line": "add_schema(catalog, DeviceType::Camera, \"iOptron iCAM Camera\", kIoptronCameraBuildOption, ioptron_camera_fields());",
     "classification": "misreport",
     "reason": "An exact ARM64 source replay removing this registration fails the existing catalog case \"register_builtin_schemas describes the iOptron devices in every build\"."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 60,
-    "mutator": "cxx_remove_void_call",
-    "line": "shutdown_connection();",
-    "classification": "misreport",
-    "reason": "kept: The ARM64 exact removal aborts the existing iEFW destruction-during-connect stress case. The derived destructor must join the connection worker before any members the worker accesses are destroyed. Rechecked at ba28add18: Mull's mutant passes the case, the hand removal aborts it (SIGABRT) 2 of 2."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
@@ -408,43 +125,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 309,
-    "mutator": "cxx_remove_void_call",
-    "line": "slots_.set_offsets(offsets);",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the pre-connect metadata case: configured offsets are never stored."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 319,
-    "mutator": "cxx_remove_void_call",
-    "line": "slots_.set_names(names);",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the pre-connect metadata case: configured filter names are never stored."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 363,
-    "mutator": "cxx_remove_void_call",
-    "line": "protocol_.lose_link(\"iEFW Position fault stood for \" + std::to_string(util::kLinkStalenessBound.count()) +",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the stale-fault move case: the driver leaves the unusable link connected."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
     "at": 436,
     "mutator": "cxx_init_const",
     "line": "bool offsets_configured = false;",
     "classification": "equivalent",
     "reason": "A locked read of the configured offsets overwrites the flag before the branch that uses it. The exact ARM64 initializer edit passed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_filterwheel_driver.cpp",
-    "at": 454,
-    "mutator": "cxx_remove_void_call",
-    "line": "slots_.seed_offsets(std::move(stored));",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the offset seeding case: the wheel's stored offsets never reach FocusOffsets."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_focuser_driver.cpp",
@@ -530,116 +215,6 @@
     "line": "if (reply.outcome == util::ReadOutcome::Terminator) resp.pop_back();",
     "classification": "equivalent",
     "reason": "Keeping the final hash has no effect on the three fixed-width scanf numeric conversions. The hash cannot be part of an integer and is never returned. Exact ARM64 replay passes the complete, incomplete, and reply-boundary identity cases."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 168,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({path, name, true});",
-    "classification": "misreport",
-    "reason": "kept: The exact source removal fails the ARM64 discovery case: a connected focuser disappears from the scan results. Rechecked at ba28add18: Mull's mutant passes the case, the hand removal fails it 3 of 3 (test_ioptron_ieaf_focuser.cpp:751)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 171,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({path, name, false});",
-    "classification": "misreport",
-    "reason": "The exact source removal fails the ARM64 discovery case: free devices are no longer probed and discovered."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 209,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_candidate(resolved, \"\");",
-    "classification": "misreport",
-    "reason": "The exact source removal fails the ARM64 discovery case: the raw device is missing from scan results."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 219,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "workers.reserve(candidates.size());",
-    "classification": "equivalent",
-    "reason": "This changes only worker vector capacity. The number of workers and input/result vector bounds are unchanged; native exact replay returns the same discovered ports, including candidate 43."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 219,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "workers.reserve(candidates.size());",
-    "classification": "equivalent",
-    "reason": "This changes only worker vector capacity. The number of workers and input/result vector bounds are unchanged; native exact replay returns the same discovered ports, including candidate 43."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 232,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({c.path, c.name, IeafDeviceInfo{}});",
-    "classification": "misreport",
-    "reason": "The exact source removal fails the ARM64 discovery case: the held sibling is not returned despite being counted."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 239,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({c.path, c.name, info});",
-    "classification": "misreport",
-    "reason": "The exact source removal fails the ARM64 discovery case: the free devices confirmed by the probe are not returned."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 249,
-    "mutator": "cxx_remove_void_call",
-    "line": "~Impl() { disconnect(); }",
-    "classification": "equivalent",
-    "reason": "kept: The wrapper's SerialLink destructor closes the descriptor and releases the registry claim even when the wrapper destructor does not call disconnect. Only private state that is about to be destroyed is cleared by the extra call."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 302,
-    "mutator": "cxx_remove_void_call",
-    "line": "set_fault(\"\");",
-    "classification": "misreport",
-    "reason": "The exact removal fails an existing ARM64 test: the stale fault is still visible after the explicit disconnect.",
-    "identity": [
-      1,
-      9,
-      0,
-      22,
-      "(void)(\"\")"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 311,
-    "mutator": "cxx_remove_void_call",
-    "line": "set_fault(\"\");",
-    "classification": "misreport",
-    "reason": "The exact removal fails an existing ARM64 test: the stale fault is still visible after the explicit disconnect.",
-    "identity": [
-      2,
-      9,
-      0,
-      22,
-      "(void)(\"\")"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 340,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(cmd);",
-    "classification": "misreport",
-    "reason": "The exact removal fails an existing ARM64 test: the requested position never reaches the fake focuser."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 346,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(\":FQ#\");",
-    "classification": "misreport",
-    "reason": "The exact removal fails an existing ARM64 test: the command ledger has no :FQ# after Halt."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
@@ -740,44 +315,6 @@
     "reason": "The handshake calls the flush only after opening the serial link. Live request callers reach it after the wrapper connection check. Forcing the guard true leaves those calls unchanged. The exact ARM64 replay passed."
   },
   {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 432,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(\"iEAF serial link lost (errno \" + std::to_string(err) + \")\");",
-    "classification": "misreport",
-    "reason": "The exact removal fails an existing ARM64 test: a lost fd produces DriverException instead of NotConnected and does not latch the loss."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 451,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(\"iEAF serial link lost (errno \" + std::to_string(r.err) + \")\");",
-    "classification": "misreport",
-    "reason": "The exact removal fails an existing ARM64 test: the read hangup produces a timeout instead of NotConnected and does not latch the loss.",
-    "identity": [
-      1,
-      17,
-      0,
-      96,
-      "(void)(\"iEAF serial link lost (errno \" + std::to_string(r.err) + \")\")"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 494,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(\"iEAF serial link lost (errno \" + std::to_string(r.err) + \")\");",
-    "classification": "misreport",
-    "reason": "The exact removal fails an existing ARM64 test: the read hangup produces a timeout instead of NotConnected and does not latch the loss.",
-    "identity": [
-      2,
-      13,
-      0,
-      92,
-      "(void)(\"iEAF serial link lost (errno \" + std::to_string(r.err) + \")\")"
-    ]
-  },
-  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
     "at": 49,
     "mutator": "cxx_init_const",
@@ -824,105 +361,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 129,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (reply.outcome == util::ReadOutcome::Terminator) resp.pop_back();",
-    "classification": "equivalent",
-    "reason": "kept: With a terminating hash retained, the numeric conversions stop at the hash where the unmodified input ends. The probe consumes the parsed numbers only. The exact ARM64 edit passed the probe and scan cases."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 173,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({path, name, true});",
-    "classification": "misreport",
-    "reason": "Removing the sibling candidate fails the existing ARM64 scan case because the connected wheel disappears from the results."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 176,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({path, name, false});",
-    "classification": "misreport",
-    "reason": "Removing candidates for free ports fails the existing ARM64 by-id and raw scan case because no free wheels are discovered."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 210,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_candidate(resolved, \"\");",
-    "classification": "misreport",
-    "reason": "Removing the raw candidate fails the existing ARM64 by-id and raw scan case because the raw-only wheel disappears."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 220,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "workers.reserve(candidates.size());",
-    "classification": "equivalent",
-    "reason": "Reserving 42 entries changes only initial capacity. Workers are appended dynamically and joined in iteration order. The exact ARM64 replay passed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 220,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "workers.reserve(candidates.size());",
-    "classification": "equivalent",
-    "reason": "Reserving zero changes only initial capacity. Workers are appended dynamically and joined in iteration order. The exact ARM64 replay passed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 234,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({c.path, c.name, IefwDeviceInfo{}});",
-    "classification": "misreport",
-    "reason": "Removing the result for a held sibling fails the existing ARM64 scan case because the held wheel is not counted."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 241,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({c.path, c.name, info});",
-    "classification": "misreport",
-    "reason": "Removing the successful probe result fails the existing ARM64 scan case because neither wheel is returned."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
     "at": 251,
     "mutator": "cxx_remove_void_call",
     "line": "~Impl() { disconnect(); }",
     "classification": "equivalent",
     "reason": "Without the explicit call, SerialLink still closes the descriptor and releases its claim in its destructor. The connection flag and fault text are being destroyed. The exact ARM64 replay passed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 301,
-    "mutator": "cxx_remove_void_call",
-    "line": "set_fault(\"\");",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the reconnect case: link_fault retains the old failure after a successful Connect.",
-    "identity": [
-      1,
-      9,
-      0,
-      22,
-      "(void)(\"\")"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 311,
-    "mutator": "cxx_remove_void_call",
-    "line": "set_fault(\"\");",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the reconnect case: link_fault retains the old failure after a successful Connect.",
-    "identity": [
-      2,
-      9,
-      0,
-      22,
-      "(void)(\"\")"
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
@@ -942,21 +385,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 361,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_ack_locked(cmd);",
-    "classification": "misreport",
-    "reason": "The existing ARM64 two-digit slot-boundary case fails exact removal because neither move command reaches the wire.",
-    "identity": [
-      1,
-      9,
-      0,
-      37,
-      "(void)(cmd)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
     "at": 374,
     "mutator": "cxx_init_const",
     "line": "int offset = 0;",
@@ -970,21 +398,6 @@
     "line": "static_cast<int>(offset < 0 ? -offset : offset));",
     "classification": "equivalent",
     "reason": "Changing the absolute-value branch from offset < 0 to offset <= 0 only negates zero, which leaves the encoded magnitude unchanged. The exact ARM64 replay passed the offset tests."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 394,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_ack_locked(cmd);",
-    "classification": "misreport",
-    "reason": "The existing ARM64 two-digit slot-boundary case fails exact removal because neither move command reaches the wire.",
-    "identity": [
-      2,
-      9,
-      0,
-      37,
-      "(void)(cmd)"
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
@@ -1023,44 +436,6 @@
     "line": "if (link_) {",
     "classification": "equivalent",
     "reason": "The flush is called only after a successful serial open or inside guarded connected request paths. Forcing the guard true leaves all those calls unchanged. The exact ARM64 replay passed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 456,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(\"iEFW serial link lost (errno \" + std::to_string(err) + \")\");",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the EBADF write test: the caller gets DriverException instead of NotConnected."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 475,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(\"iEFW serial link lost (errno \" + std::to_string(r.err) + \")\");",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the Position-read unplug test: the caller gets DriverException and Connected remains true.",
-    "identity": [
-      1,
-      17,
-      0,
-      96,
-      "(void)(\"iEFW serial link lost (errno \" + std::to_string(r.err) + \")\")"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iefw_protocol_wrapper.cpp",
-    "at": 515,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(\"iEFW serial link lost (errno \" + std::to_string(r.err) + \")\");",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the Position-read unplug test: the caller gets DriverException and Connected remains true.",
-    "identity": [
-      2,
-      13,
-      0,
-      92,
-      "(void)(\"iEFW serial link lost (errno \" + std::to_string(r.err) + \")\")"
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
@@ -1117,14 +492,6 @@
     "reason": "The session has not published the acquired link. Destruction of the local shared pointer releases it during unwind even without the explicit reset. The native case proves a retry starts a fresh handshake."
   },
   {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_focuser_driver.cpp",
-    "at": 134,
-    "mutator": "cxx_remove_void_call",
-    "line": "session_.publish(std::move(link));",
-    "classification": "misreport",
-    "reason": "Exact ARM64 removal leaves the connected focuser without a live session and fails the firmware and connection case."
-  },
-  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
     "at": 105,
     "mutator": "cxx_lt_to_le",
@@ -1139,62 +506,6 @@
     "line": "if (!util::tty_write_all(fd, cmd, std::strlen(cmd))) continue;",
     "classification": "misreport",
     "reason": "Replacing the actual probe request with a successful constant leaves the fake with no identity requests. The exact ARM64 probe test fails."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 187,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({path, name, true});",
-    "classification": "misreport",
-    "reason": "The exact source replacement fails the ARM64 scan case: the connected sibling is missing from the enumerated ports."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 190,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({path, name, false});",
-    "classification": "misreport",
-    "reason": "The exact source replacement fails the ARM64 scan case: free matching ports disappear without being probed."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 220,
-    "mutator": "cxx_remove_void_call",
-    "line": "add_candidate(resolved, \"\");",
-    "classification": "misreport",
-    "reason": "The exact source replacement fails the ARM64 scan case: the raw device is missing from the enumerated ports."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 228,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "workers.reserve(candidates.size());",
-    "classification": "equivalent",
-    "reason": "This changes only reserve capacity. Vector size grows on each emplace and discovery still returns the same 43 ports."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 228,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "workers.reserve(candidates.size());",
-    "classification": "equivalent",
-    "reason": "This changes only reserve capacity. Vector size grows on each emplace and discovery still returns the same 43 ports."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 240,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({c.path, c.name, IfrDeviceInfo{}});",
-    "classification": "misreport",
-    "reason": "The exact source replacement fails the ARM64 scan case: the scanner counts the sibling but fails to return it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 245,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({c.path, c.name, infos[i]});",
-    "classification": "misreport",
-    "reason": "The exact source replacement fails the ARM64 scan case: successful probe results are not returned."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
@@ -1273,52 +584,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 397,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (opened_ && !lost_.load()) {",
-    "classification": "equivalent",
-    "reason": "A command holding the I/O mutex checks the link before I/O, and a lost link is closed under that mutex before another command can start. The first transport failure reaching this path has not yet latched a fault."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 410,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(\"iFR serial link lost (errno \" + std::to_string(err) + \")\");",
-    "classification": "misreport",
-    "reason": "The exact source removal produces DriverException instead of NotConnected on EBADF and fails to publish loss to both axes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 434,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(\"iFR serial link lost (errno \" + std::to_string(r.err) + \")\");",
-    "classification": "misreport",
-    "reason": "The exact source removal treats a reply hangup as a timeout instead of NotConnected and fails the link-loss check.",
-    "identity": [
-      1,
-      17,
-      0,
-      95,
-      "(void)(\"iFR serial link lost (errno \" + std::to_string(r.err) + \")\")"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
-    "at": 458,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(\"iFR serial link lost (errno \" + std::to_string(r.err) + \")\");",
-    "classification": "misreport",
-    "reason": "The exact source removal treats a reply hangup as a timeout instead of NotConnected and fails the link-loss check.",
-    "identity": [
-      2,
-      13,
-      0,
-      91,
-      "(void)(\"iFR serial link lost (errno \" + std::to_string(r.err) + \")\")"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_protocol_wrapper.cpp",
     "at": 534,
     "mutator": "cxx_lt_to_le",
     "line": "std::snprintf(cmd, sizeof(cmd), \":FM%07u#\", static_cast<unsigned>(position < 0 ? 0 : position));",
@@ -1340,14 +605,6 @@
     "line": "if (d <= -180.0) d += 360.0;",
     "classification": "equivalent",
     "reason": "At the exact 180-degree tie this changes only the sign. The sole caller uses the absolute distance to check arrival, so the result is unchanged. ARM64 source replay covers both tie directions."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
-    "at": 90,
-    "mutator": "cxx_remove_void_call",
-    "line": "shutdown_connection();",
-    "classification": "misreport",
-    "reason": "kept: The exact ARM64 omission aborts the existing iFR rotator destruction-during-connect case. The derived destructor must join the worker before the members it accesses are destroyed. Rechecked at ba28add18: Mull's mutant passes the case, the hand removal aborts it (SIGABRT) 2 of 2."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
@@ -1397,22 +654,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
-    "at": 158,
-    "mutator": "cxx_remove_void_call",
-    "line": "session_.publish(std::move(link));",
-    "classification": "misreport",
-    "reason": "Exact ARM64 removal leaves the connected rotator without a live session and fails the firmware and connection case."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
-    "at": 255,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_move(connected_link(), wrap(position));",
-    "classification": "misreport",
-    "reason": "The existing iFR Rotator State machine case fails the exact ARM64 omission because MoveAbsolute never updates the target, moving state, or position."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_rotator_driver.cpp",
     "at": 416,
     "mutator": "cxx_assign_const",
     "line": "has_target_position_ = false;",
@@ -1429,14 +670,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
-    "at": 43,
-    "mutator": "cxx_remove_void_call",
-    "line": "close();",
-    "classification": "equivalent",
-    "reason": "kept: The two production callers already call teardown_locked, which closes the prior session before calling open. Exact ARM64 replay passes shared connection and deferred reconnection."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
     "at": 54,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "throw util::StaleEndpoint(e.what(), e.error_code());",
@@ -1450,14 +683,6 @@
     "line": "throw util::StaleEndpoint(e.what(), e.error_code());",
     "classification": "misreport",
     "reason": "The exact ARM64 false substitution never resolves the replacement endpoint after the previous device node vanishes."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
-    "at": 63,
-    "mutator": "cxx_remove_void_call",
-    "line": "void publish(std::shared_ptr<IfrLink> link) { link_.store(std::move(link)); }",
-    "classification": "misreport",
-    "reason": "Both native driver objects built with the exact header removal fail to report a live connection after the shared link is acquired."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_ifr_session.h",
@@ -1567,38 +792,6 @@
       22,
       "= -2;"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 764,
-    "mutator": "cxx_remove_void_call",
-    "line": "latch_link_fault(\"no frame for \" + std::to_string(kStallTimeout.count()) + \" s\", s);",
-    "classification": "misreport",
-    "reason": "Verified by exact ARM64 replay. Exact removal of the stall-fault publication fails the existing stall test."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 769,
-    "mutator": "cxx_remove_void_call",
-    "line": "lose_link(handle, e.what());",
-    "classification": "misreport",
-    "reason": "Verified by exact ARM64 replay. Omitting the immediate lost-link transition leaves the unplugged camera reporting Connected."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 772,
-    "mutator": "cxx_remove_void_call",
-    "line": "latch_link_fault(e.what(), s);",
-    "classification": "misreport",
-    "reason": "Verified by exact ARM64 replay. Omitting the transient fault prevents the failed-frame retry test from observing it."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
-    "at": 777,
-    "mutator": "cxx_remove_void_call",
-    "line": "lose_link(handle, get_link_fault());",
-    "classification": "misreport",
-    "reason": "Verified by exact ARM64 replay. Omitting the stale-link teardown leaves the stalled camera reporting Connected."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_iguider_camera_driver.cpp",
@@ -1782,121 +975,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 254,
-    "mutator": "cxx_remove_void_call",
-    "line": "subnets.push_back({base, mask, ip, name});",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron network sweep - subnets come from up IPv4 interfaces with a netmask once per subnet'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 341,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({resolved, name, \"\"});",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron mount serial scan - finds mounts by by-id name and raw node and counts the connected mount's port'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 365,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (const auto& on_probe = scan_hooks().on_probe) on_probe(host + \":\" + std::to_string(tcp_port));",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron network auto-detect - a fresh driver probes the remembered address once and skips the sweep'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 407,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": ".append(model.empty() ? \"\" : \" / \" + model)",
-    "classification": "equivalent",
-    "reason": "The model suffix of the 'Found iOptron mount' message (by-id pass). Feeds only an Info/Error log line; the result and every state the wrapper exposes are unchanged. Log text only; convention: equivalent.",
-    "identity": [
-      1,
-      29,
-      0,
-      42,
-      "((void)(model), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 407,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": ".append(model.empty() ? \"\" : \" / \" + model)",
-    "classification": "equivalent",
-    "reason": "The model suffix of the 'Found iOptron mount' message (by-id pass). Feeds only an Info/Error log line; the result and every state the wrapper exposes are unchanged. Log text only; convention: equivalent.",
-    "identity": [
-      1,
-      29,
-      0,
-      42,
-      "((void)(model), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 410,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({resolved, name, code});",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron mount serial scan - finds mounts by by-id name and raw node and counts the connected mount's port'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 431,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "if (canon_ec) continue;",
-    "classification": "equivalent",
-    "reason": "path_exists() (exists(), which follows links) has just accepted the node, so canonical() fails only if it vanishes in between; the mutant then carries an empty path, which has no USB descriptor under tty_class and is skipped by the next check (:433) just the same.",
-    "identity": [
-      2,
-      13,
-      0,
-      21,
-      "((void)(canon_ec), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 447,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": ".append(model.empty() ? \"\" : \" / \" + model)",
-    "classification": "equivalent",
-    "reason": "The model suffix of the 'Found iOptron mount' message (raw pass). Feeds only an Info/Error log line; the result and every state the wrapper exposes are unchanged. Log text only; convention: equivalent.",
-    "identity": [
-      2,
-      25,
-      0,
-      38,
-      "((void)(model), true)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 447,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": ".append(model.empty() ? \"\" : \" / \" + model)",
-    "classification": "equivalent",
-    "reason": "The model suffix of the 'Found iOptron mount' message (raw pass). Feeds only an Info/Error log line; the result and every state the wrapper exposes are unchanged. Log text only; convention: equivalent.",
-    "identity": [
-      2,
-      25,
-      0,
-      38,
-      "((void)(model), false)"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 450,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({resolved, \"\", code});",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron mount serial scan - finds mounts by by-id name and raw node and counts the connected mount's port'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
     "at": 359,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (!code.empty()) {",
@@ -1980,14 +1058,6 @@
     "line": "if (fd >= 0) pending.push_back({fd, host, port});",
     "classification": "equivalent",
     "reason": "start_scan_connect() returns -1 on failure; fd 0 is the process's stdin, open in every test run, so the call never returns it; `<= 0`/`< 0` and `>= 0`/`> 0` split the same results."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 517,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (fd >= 0) pending.push_back({fd, host, port});",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the new case 'iOptron network sweep - the known-address phase alone finds each answering mount in order'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
@@ -2092,21 +1162,6 @@
       0,
       32,
       "= true;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 549,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({pending[i].host, pending[i].port, code});",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the new case 'iOptron network sweep - the known-address phase alone finds each answering mount in order'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included.",
-    "identity": [
-      1,
-      21,
-      0,
-      80,
-      "((void)(results), (void)(pending[i].host), (void)(pending[i].port), (void)(code))"
     ]
   },
   {
@@ -2312,21 +1367,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 696,
-    "mutator": "cxx_remove_void_call",
-    "line": "results.push_back({pending[i].host, pending[i].port, code});",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron network sweep - known addresses then gateway then subnet find a loopback mount once'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included.",
-    "identity": [
-      2,
-      21,
-      0,
-      80,
-      "((void)(results), (void)(pending[i].host), (void)(pending[i].port), (void)(code))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
     "at": 705,
     "mutator": "cxx_gt_to_ge",
     "line": "if (results.size() > 1) {",
@@ -2423,14 +1463,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 864,
-    "mutator": "cxx_remove_void_call",
-    "line": "set_fault(\"\");",
-    "classification": "misreport",
-    "reason": "The explicit disconnect regression fails on ARM64 when this exact call is removed with GCC or Clang 18: the stale link fault remains visible after disconnect and reconnect."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
     "at": 956,
     "mutator": "cxx_assign_const",
     "line": "timeout_ms = 5000;",
@@ -2509,36 +1541,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1191,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(std::string(\"iOptron mount \") +",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron mount - a hangup while a command waits for its reply reads as a hangup' (segfault: the call is the [[noreturn]] body); Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included.",
-    "identity": [
-      1,
-      9,
-      2,
-      76,
-      "(void)(std::string(\"iOptron mount \") +\n                         (connection_type_ == ConnectionType::Serial ? \"serial\" : \"network\") +\n                         \" link lost (hangup): \" + util::errno_string(err))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1202,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_link_locked(std::string(\"iOptron mount \") +",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron Link - EIO on a command write loses the link at once'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included.",
-    "identity": [
-      2,
-      13,
-      2,
-      79,
-      "(void)(std::string(\"iOptron mount \") +\n                             (connection_type_ == ConnectionType::Serial ? \"serial\" : \"network\") +\n                             \" link lost (write): \" + util::errno_string(err))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
     "at": 1226,
     "mutator": "cxx_eq_to_ne",
     "line": "return connection_type_ == ConnectionType::Serial",
@@ -2568,14 +1570,6 @@
     "line": "site.gps_status = (gps_digit >= '0' && gps_digit <= '9') ? gps_digit - '0' : 0;",
     "classification": "equivalent",
     "reason": "GPS digit '0' gives 0 on both paths ('0' - '0' and the fallback 0)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1540,
-    "mutator": "cxx_remove_void_call",
-    "line": "detail::apply_gut_site_fields(site, strip_status_prefix(send_command(\":GUT\")));",
-    "classification": "misreport",
-    "reason": "Removing detail::apply_gut_site_fields(...) by hand fails the existing case at test_ioptron_mutation_w.cpp:887 (timezone 0 == 120); Mull's id spans 8 void-call sites on the line (temporaries included), and with it on that case still passes, so the IR removal is not the source-level removal."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
@@ -2610,197 +1604,12 @@
     "reason": "At the boundary the clamp stores the boundary itself: `>= 32400000` sets 32400000 to itself."
   },
   {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1632,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(\":Q#\");",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron AbortSlew - sends :Q# when cached status says not slewing'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1636,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(\":ST1#\");",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron AbortSlew - an aborted equatorial GOTO finishes with Tracking on'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1640,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(\":ST0#\");",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron mount wrapper - out-of-range arguments are refused before the wire and in-range ones are sent'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included.",
-    "identity": [
-      1,
-      5,
-      0,
-      32,
-      "(void)(\":ST0#\")"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1676,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(\":MP1#\");",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the Park case because :MP1# does not reach the fake mount."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1681,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(\":ST0#\");",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the Park case because :ST0# does not reach the fake mount.",
-    "identity": [
-      2,
-      9,
-      0,
-      36,
-      "(void)(\":ST0#\")"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1688,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(\":MP0#\");",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron hold window - FindHome, Park and Unpark hold Slewing for 5 s, 5 s and 2 s'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1714,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(\":MH#\");",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron zero search - other models keep :MH# and the at-home return'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1720,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(\":MSH#\");",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron zero search - FindHome with no search running sends :MSH# with no status read first'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1741,
-    "mutator": "cxx_remove_void_call",
-    "line": "pimpl_->send_command_blind(cmd.str(), kPulseGuideAckWait, kPulseGuideAckWait);",
-    "classification": "misreport",
-    "reason": "Mull's exact mutant passes this case and all 41 [pulseguide] cases; the statement also destroys the cmd.str() temporary at the same source range (two mutants share the id). The send removed by hand fails the case 3 of 3 on ARM64 (test_ioptron_serial_ownership.cpp:891-893): no :Z pulse reaches the mount."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1758,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(is_northern ? \":SHE1#\" : \":SHE0#\");",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron goto-safety - a site latitude hemisphere flip needs Park or Home'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1773,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(cmd.str());",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron Telescope Driver - configured UTC sync publishes only a successful time write'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included.",
-    "identity": [
-      1,
-      5,
-      0,
-      34,
-      "(void)(cmd.str())"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1818,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(cmd.str());",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron mount wrapper - out-of-range arguments are refused before the wire and in-range ones are sent'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included.",
-    "identity": [
-      2,
-      5,
-      0,
-      34,
-      "(void)(cmd.str())"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1823,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(observed ? \":SDS1#\" : \":SDS0#\");",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron mount wrapper - out-of-range arguments are refused before the wire and in-range ones are sent'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1834,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(cmd.str());",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron mount wrapper - out-of-range arguments are refused before the wire and in-range ones are sent'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included.",
-    "identity": [
-      3,
-      5,
-      0,
-      34,
-      "(void)(cmd.str())"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1847,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(cmd.str());",
-    "classification": "misreport",
-    "reason": "The exact ARM64 removal fails the custom tracking case: neither of the required endpoint rate commands reaches the fake mount.",
-    "identity": [
-      4,
-      5,
-      0,
-      34,
-      "(void)(cmd.str())"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_protocol_wrapper.cpp",
-    "at": 1910,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind(cmd.str());",
-    "classification": "misreport",
-    "reason": "Removing the call by hand (an env-gated replay on arm64, build-t) fails the existing case 'iOptron Telescope Driver - a guide rate write reads back the rate that was sent'; Mull 0.39.1's own mutant of this call (a temporary std::string/aggregate or std::function argument) survives every case, the new ones included.",
-    "identity": [
-      5,
-      5,
-      0,
-      34,
-      "(void)(cmd.str())"
-    ]
-  },
-  {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_switch_driver.cpp",
     "at": 50,
     "mutator": "cxx_assign_const",
     "line": "port.has_line = p.has_line;",
     "classification": "equivalent",
     "reason": "SoftPwmPorts construction rejects a writable port without a GPIO line. Every accepted configuration therefore has a line for each writable port. The candidate and the exact ARM64 variant both reject a writable pass-through."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_switch_driver.cpp",
-    "at": 75,
-    "mutator": "cxx_remove_void_call",
-    "line": "ports.ports.push_back({p.name, line, p.writable, p.pwm_enabled});",
-    "classification": "misreport",
-    "reason": "Removing the GPIO port registration causes construction to reject an empty port configuration. The existing ARM64 case that connects and reads the port levels fails the exact source replay."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -3190,22 +1999,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 791,
-    "mutator": "cxx_remove_void_call",
-    "line": "request_stop_verify_locked();  // checked and sent again, as AbortSlew's (#2760, #3348)",
-    "classification": "misreport",
-    "reason": "Applied by hand on arm64, removing the call fails the new case 'iOptron telescope - the stop check of a relink stop starts as the Connect returns' (test_ioptron_mutation_t1.cpp, no stop check starts). Mull's mutant passes it: its IR edit drops the construction of the defaulted std::optional argument of request_stop_verify_locked(), not the call."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 807,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_clock_sync();",
-    "classification": "misreport",
-    "reason": "Applied by hand on arm64, removing start_clock_sync() fails test_ioptron_clock_sync_slot.cpp:211 'iOptron Telescope Driver - a clock-sync body that throws is kept until the next start' (:223). Mull's mutant passes it: its IR edit drops a call on the defaulted std::string argument, not the start."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 818,
     "mutator": "cxx_assign_const",
     "line": "site_info_valid_ = false;",
@@ -3411,36 +2204,6 @@
       34,
       0,
       35,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 835,
-    "mutator": "cxx_assign_const",
-    "line": "axis_move_active_primary_ = false;",
-    "classification": "equivalent",
-    "reason": "The next Connect resets axis_move_active_primary_ (:689); the only read before that is the relink note at :559, which runs only while connected_ is true.",
-    "identity": [
-      2,
-      35,
-      0,
-      36,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 836,
-    "mutator": "cxx_assign_const",
-    "line": "axis_move_active_secondary_ = false;",
-    "classification": "equivalent",
-    "reason": "The next Connect resets axis_move_active_secondary_ (:690); the only read before that is the relink note at :559, which runs only while connected_ is true.",
-    "identity": [
-      2,
-      37,
-      0,
-      38,
       "= 1;"
     ]
   },
@@ -3780,51 +2543,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1478,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (cap) move_axis_cap_.start(*cap, move_axis_cap_body(cap->axis));",
-    "classification": "misreport",
-    "reason": "Applied by hand on arm64, removing the cap start fails test_ioptron_telescope.cpp:5288 'iOptron motion bound - a configured 20 s cap stops a MoveAxis at 20 s, not 60 s' (:5301). Mull's mutant passes it: its IR edit drops a call on the Body temporary (std::function members), not the start."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 1490,
     "mutator": "cxx_eq_to_ne",
     "line": "util::check_move_axis_state(kCommandLimits, abs_rate == 0.0, GateChecks{*this, \"MoveAxis\"});",
     "classification": "equivalent",
     "reason": "The stop flag reaches only parked_and_fault() (telescope_command_gate.h:206-209), and iOptron's GateChecks ignores it: check_not_parked() discards it and check_no_fault() is empty (:2955-2958). A jog's own checks are at :1491-1494, outside the gate."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1502,
-    "mutator": "cxx_remove_void_call",
-    "line": "protocol.send_command_blind(cmd.str());",
-    "classification": "misreport",
-    "reason": "Applied by hand on arm64, removing the :SR send fails the new case 'iOptron telescope - MoveAxis sends the arrow speed of the jog rate and none for a stop' (test_ioptron_mutation_t1.cpp, no :SR2#). Mull's mutant passes it: its IR edit drops a call on the cmd.str() std::string temporary, not the send."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1511,
-    "mutator": "cxx_remove_void_call",
-    "line": "protocol.send_command_blind(\":mw#\");  // RA+: RA rises, tube turns east",
-    "classification": "misreport",
-    "reason": "Applied by hand on arm64, removing the :mw# send fails test_ioptron_telescope.cpp:6576 'iOptron MoveAxis - a positive primary rate sends :mw# and RightAscension rises, on both pier sides' (:6591). Mull's mutant passes it: its IR edit drops a call on the std::string temporary, not the send."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1513,
-    "mutator": "cxx_remove_void_call",
-    "line": "protocol.send_command_blind(\":me#\");  // RA-: RA falls, tube turns west",
-    "classification": "misreport",
-    "reason": "Applied by hand on arm64, removing the :me# send fails test_ioptron_telescope.cpp:6576 (:6591, :6600). Mull's mutant passes it: its IR edit drops a call on the std::string temporary, not the send."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1515,
-    "mutator": "cxx_remove_void_call",
-    "line": "protocol.send_command_blind(\":qR#\"); // stop RA",
-    "classification": "misreport",
-    "reason": "Applied by hand on arm64, removing the :qR# send fails test_ioptron_telescope.cpp:5506 'iOptron motion bound - a MoveAxis whose cap cannot start is stopped and fails' (:5520). Mull's mutant passes it: its IR edit drops a call on the std::string temporary, not the send."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -3851,42 +2574,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1533,
-    "mutator": "cxx_remove_void_call",
-    "line": "protocol.send_command_blind(north ? \":ms#\" : \":mn#\");",
-    "classification": "misreport",
-    "reason": "Applied by hand on arm64, removing the Dec arrow send fails test_ioptron_telescope.cpp 'iOptron MoveAxis - a positive secondary rate raises Declination on both pier sides' (:6625, :6632). Mull's mutant passes it: its IR edit drops a call on the std::string temporary, not the send."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1535,
-    "mutator": "cxx_remove_void_call",
-    "line": "protocol.send_command_blind(\":qD#\"); // stop Dec",
-    "classification": "misreport",
-    "reason": "Applied by hand on arm64, removing the :qD# send fails the new case 'iOptron telescope - stopping a Dec MoveAxis sends :qD# and ends Slewing' (test_ioptron_mutation_t1.cpp, no :qD#). Mull's mutant passes it: its IR edit drops a call on the std::string temporary, not the send."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 1555,
     "mutator": "cxx_gt_to_ge",
     "line": "jog_floor_[axis].direction = rate > 0.0 ? 1 : -1;",
     "classification": "equivalent",
     "reason": "In this branch the rate is non-zero (:1545), so rate >= 0.0 and rate > 0.0 agree."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1573,
-    "mutator": "cxx_eq_to_ne",
-    "line": "if (rate == 0.0) {",
-    "classification": "equivalent",
-    "reason": "Swaps claim and cancel of the MoveAxis axis. The driver keeps no MoveAxis claim (the claim at :1576 is discarded) and compares stop_reason() only with None (owns_locked :3050, the stop check :3775, :3810), and a claim and a cancel of the axis both end every claim or observation that covers it.",
-    "identity": [
-      2,
-      18,
-      0,
-      20,
-      "!="
-    ]
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -3914,21 +2606,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1675,
-    "mutator": "cxx_assign_const",
-    "line": "landing_prev_valid_ = false;",
-    "classification": "equivalent",
-    "reason": "Unreachable: an unknown position frame exists only on the connect's seed probe (:2837, :2852), which runs after the connect cleared slew_in_progress_ (:697), so the gate never sampled; position_known is never cleared once set.",
-    "identity": [
-      1,
-      33,
-      0,
-      34,
-      "= 1;"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 1698,
     "mutator": "cxx_init_const",
     "line": "double guide_fraction = kDefaultGuideRateFraction;",
@@ -3953,16 +2630,16 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 1760,
+    "at": 1782,
     "mutator": "cxx_remove_void_call",
     "line": "landing_gate_claim_.reset();",
     "classification": "equivalent",
     "reason": "The gate runs only while slew_in_progress_ and the claim owns its axes (:1731-1732); after this landing :1737 clears slew_in_progress_, the next async GOTO replaces the claim (:3043), and any other initiator claims the axes first, so the kept claim is never used.",
     "identity": [
       1,
-      13,
+      9,
       0,
-      40,
+      36,
       "(void)(landing_gate_claim_)"
     ]
   },
@@ -4067,14 +2744,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2075,
-    "mutator": "cxx_remove_void_call",
-    "line": "request_stop_verify_locked();",
-    "classification": "misreport",
-    "reason": "Applied by hand on arm64, removing the call fails test_ioptron_abort_slew.cpp:379 'iOptron AbortSlew - a stop the mount ignored once is sent again and verified' (:384, :386). Mull's mutant passes it: its IR edit drops the construction of the defaulted std::optional argument, not the call."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 2088,
     "mutator": "cxx_assign_const",
     "line": "[restore = *restore_tracking](PolledFrame& frame) { frame.status.system_status = restore ? 1 : 0; });",
@@ -4155,14 +2824,6 @@
       30,
       "1"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2260,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_slew_body(claim, previous_slew_error, \"Failed to start async slew\",",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: Mull's IR removal of this call has no observable effect in the binary (its id set, the case and every [mutation] case pass); the same deletion made by hand in the source (plain build) fails in that case."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -4466,14 +3127,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 2394,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_slew_body(claim, previous_slew_error, \"Failed to start async Alt/Az slew\",",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: Mull's IR removal of this call has no observable effect in the binary (its id set, the case and every [mutation] case pass); the same deletion made by hand in the source (plain build) fails in that case."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 2407,
     "mutator": "cxx_init_const",
     "line": "double ra_hours = 0.0;",
@@ -4749,14 +3402,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3298,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_synchronous_slew(std::string(label) + \" timed out waiting for slew to complete\", claim);",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: the removed call is the [[noreturn]] fail_synchronous_slew(), so Mull's IR keeps the `unreachable` after it and the mutant falls into undefined behaviour instead of running on; the same deletion made by hand in the source (plain build) hangs and hits its 300 s timeout in that case."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 3308,
     "mutator": "cxx_init_const",
     "line": "bool has_target = false;",
@@ -4881,35 +3526,11 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3343,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_synchronous_slew(",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: the removed call is the [[noreturn]] fail_synchronous_slew(), so Mull's IR keeps the `unreachable` after it and the mutant falls into undefined behaviour instead of running on; the same deletion made by hand in the source (plain build) fails in that case."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 3354,
     "mutator": "cxx_replace_scalar_call_zr",
     "line": "if (!std::isnan(prev_ra_hours)) {",
     "classification": "equivalent",
     "reason": "The !isnan(prev_ra_hours) guard is redundant: with prev_ra_hours NaN, shortest_ra_delta_hours() returns NaN (std::fmod, pointing.h:87), so `ra_delta < 30` is false and the else branch sets stable_count = 0, which a NaN prev already implies (it is NaN only on the first read and after a failed read, which zeroes the count)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3374,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_synchronous_slew(std::string(label) + \" failed: the mount stopped \" +",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: the removed call is the [[noreturn]] fail_synchronous_slew(), so Mull's IR keeps the `unreachable` after it and the mutant falls into undefined behaviour instead of running on; the same deletion made by hand in the source (plain build) fails in that case."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3390,
-    "mutator": "cxx_remove_void_call",
-    "line": "fail_synchronous_slew(std::string(label) + \" timed out waiting for the mount to land on the target\",",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: the removed call is the [[noreturn]] fail_synchronous_slew(), so Mull's IR keeps the `unreachable` after it and the mutant falls into undefined behaviour instead of running on; the same deletion made by hand in the source (plain build) fails in that case."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -4929,14 +3550,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3457,
-    "mutator": "cxx_remove_void_call",
-    "line": "stop_zero_search_locked(\"FindHome: the zero sensor search did not reach the zero position within \" +",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: Mull's IR removal of this call has no observable effect in the binary (its id set, the case and every [mutation] case pass); the same deletion made by hand in the source (plain build) fails in that case."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 3483,
     "mutator": "cxx_remove_void_call",
     "line": "note_zero_search_motion_locked(status);",
@@ -4949,22 +3562,6 @@
       47,
       "(void)(status)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3488,
-    "mutator": "cxx_remove_void_call",
-    "line": "stop_zero_search_locked(\"FindHome: the zero sensor search did not start (the mount stayed at status \" +",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: Mull's IR removal of this call has no observable effect in the binary (its id set, the case and every [mutation] case pass); the same deletion made by hand in the source (plain build) fails in that case."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3499,
-    "mutator": "cxx_remove_void_call",
-    "line": "stop_zero_search_locked(",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: Mull's IR removal of this call has no observable effect in the binary (its id set, the case and every [mutation] case pass); the same deletion made by hand in the source (plain build) fails in that case."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -4996,14 +3593,6 @@
     "line": "if (!connected_ || ctx.stop_reason() != util::StopReason::None ||",
     "classification": "equivalent",
     "reason": "The watchdog loop's !connected_ term: a Disconnect resets driver_motion_ to None under the lock and cancels the slot (stop_zero_search_watchdog at disconnect), so `driver_motion_ != HomeSearch` or the stop reason ends the body at the same point."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3580,
-    "mutator": "cxx_remove_void_call",
-    "line": "stop_zero_search_locked(\"FindHome: no zero sensor search status could be read at its \" +",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: Mull's IR removal of this call has no observable effect in the binary (its id set, the case and every [mutation] case pass); the same deletion made by hand in the source (plain build) fails in that case."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -5138,22 +3727,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3812,
-    "mutator": "cxx_remove_void_call",
-    "line": "protocol.send_command_blind(\":qR#\");",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: Mull's IR removal of this call has no observable effect in the binary (its id set, the case and every [mutation] case pass); the same deletion made by hand in the source (plain build) fails in that case."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3813,
-    "mutator": "cxx_remove_void_call",
-    "line": "protocol.send_command_blind(\":qD#\");",
-    "classification": "misreport",
-    "reason": "Mull's mutant survives the named existing case: Mull's IR removal of this call has no observable effect in the binary (its id set, the case and every [mutation] case pass); the same deletion made by hand in the source (plain build) fails in that case."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 3840,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (connected_ && motion_owner_.stop_reason(claim) == util::StopReason::None &&",
@@ -5285,14 +3858,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3966,
-    "mutator": "cxx_remove_void_call",
-    "line": "wire().send_command_blind(axis == 0 ? \":qR#\" : \":qD#\");",
-    "classification": "misreport",
-    "reason": "Mull's exact mutant passes the case (3 runs); the statement also destroys the wire() temporary at the same source range. The send removed by hand fails it 3 of 3 on ARM64 (test_ioptron_telescope.cpp:7678 and :7682): no :qD# reaches the mount."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 3970,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!connected_ || link_lost()) return std::nullopt;",
@@ -5413,14 +3978,6 @@
     "line": "if (host_clock_busy_hook_) host_clock_busy_hook_();  // test seam: no driver lock held",
     "classification": "equivalent",
     "reason": "Calling an empty host_clock_busy_hook_ throws std::bad_function_call, which the catch (...) at :4333 swallows, ending the drain exactly as the return at :4324 does; with a hook set the call is the same."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 4369,
-    "mutator": "cxx_remove_void_call",
-    "line": "start_clock_sync(why, utc_write_generation_.load());",
-    "classification": "misreport",
-    "reason": "Removing start_clock_sync(why, ...) from start_resync_transition_locked() by hand fails 'iOptron Telescope Driver - a host clock step after an untrusted connect re-syncs the mount clock' (no re-sync starts); Mull's executed mutant passes it (checked on the Mull binary): the call takes a by-value std::string, the same temporary-destructor misreport class."
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
@@ -5662,46 +4219,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 4738,
-    "mutator": "cxx_remove_void_call",
-    "line": "zero_search_watchdog_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the zero_search_watchdog_.set_spawn_for_testing call by hand fails 'iOptron zero search - a FindHome whose bound cannot start stops the search and throws' on ARM64 (the seam it forwards is never installed)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 4741,
-    "mutator": "cxx_remove_void_call",
-    "line": "stop_verify_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the stop_verify_.set_spawn_for_testing call by hand fails 'iOptron AbortSlew keeps a refused stop verifier visible to Slewing until reconnect' on ARM64 (the seam it forwards is never installed)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 4744,
-    "mutator": "cxx_remove_void_call",
-    "line": "motion_bound_watchdog_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the motion_bound_watchdog_.set_spawn_for_testing call by hand fails 'iOptron motion bound - an async GOTO still slewing at its deadline is stopped with no client polling' on ARM64 (the seam it forwards is never installed)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 4756,
-    "mutator": "cxx_remove_void_call",
-    "line": "clock_sync_.set_spawn_for_testing(std::move(spawn));",
-    "classification": "misreport",
-    "reason": "Removing the clock_sync_.set_spawn_for_testing call by hand fails 'iOptron host clock resynchronization retries the next event after a refused worker start' on ARM64 (the seam it forwards is never installed)."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 4769,
-    "mutator": "cxx_remove_void_call",
-    "line": "void start_clock_sync_for_testing() { start_clock_sync(); }",
-    "classification": "misreport",
-    "reason": "Emptying start_clock_sync_for_testing() by hand fails 'iOptron Telescope Driver - a second clock-sync start supersedes a body blocked in the first'. The IR also has a default string constructor variant."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 4817,
     "mutator": "cxx_gt_to_ge",
     "line": "if (std::abs(cos_lat) > 1e-12 && std::abs(cos_dec) > 1e-12) {",
@@ -5810,36 +4327,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5327,
-    "mutator": "cxx_remove_void_call",
-    "line": "driver->set_connection_resolver([self, mount_index] {",
-    "classification": "misreport",
-    "reason": "Removing driver->set_connection_resolver(...) by hand fails 'iOptron serial auto-detect - a changed mount index ignores the port remembered for the old index' (the auto driver connects with an empty resolver); Mull's executed mutant passes it (checked on the Mull binary): the call takes its resolver std::function by value, the Mull 0.39.1 misreport class.",
-    "identity": [
-      1,
-      5,
-      2,
-      7,
-      "((void)(driver->), (void)([self, mount_index] {\n        return resolve_ioptron_serial_auto(mount_index, util::location_key(self->get_unique_id(), mount_index));\n    }))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 5347,
-    "mutator": "cxx_remove_void_call",
-    "line": "driver->set_connection_resolver([self, mount_index] {",
-    "classification": "misreport",
-    "reason": "Removing driver->set_connection_resolver(...) by hand fails 'iOptron network auto-detect - a changed mount index ignores the address remembered for the old index' (the auto driver connects with an empty resolver); Mull's executed mutant passes it (checked on the Mull binary): the call takes its resolver std::function by value, the Mull 0.39.1 misreport class.",
-    "identity": [
-      2,
-      5,
-      2,
-      7,
-      "((void)(driver->), (void)([self, mount_index] {\n        return resolve_ioptron_network_auto(mount_index, util::location_key(self->get_unique_id(), mount_index));\n    }))"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
     "at": 5413,
     "mutator": "cxx_remove_void_call",
     "line": "dynamic_cast<iOptronTelescopeDriver&>(driver).set_clock_sync_spawn_for_testing(std::move(spawn));",
@@ -5867,36 +4354,6 @@
       0,
       30,
       ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 356,
-    "mutator": "cxx_remove_void_call",
-    "line": "send_command_blind_locked(\":FZ#\");",
-    "classification": "misreport",
-    "reason": "The exact removal fails an existing ARM64 test: the command ledger has no :FZ# and position stays at the old value.",
-    "identity": [
-      1,
-      9,
-      0,
-      42,
-      "(void)(\":FZ#\")"
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_ieaf_protocol_wrapper.cpp",
-    "at": 168,
-    "mutator": "cxx_remove_void_call",
-    "line": "candidates.push_back({path, name, true});",
-    "classification": "misreport",
-    "reason": "The exact source removal fails the ARM64 discovery case: a connected focuser disappears from the scan results.",
-    "identity": [
-      1,
-      17,
-      0,
-      57,
-      "((void)(candidates), (void)(path), (void)(name), (void)(true))"
     ]
   },
   {
@@ -5957,21 +4414,6 @@
       0,
       30,
       ""
-    ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/ioptron/ioptron_telescope_driver.cpp",
-    "at": 3715,
-    "mutator": "cxx_replace_scalar_call_zr",
-    "line": "count_.fetch_add(1);",
-    "classification": "misreport",
-    "reason": "Exact ARM64 replay removing the increment sent another stop before FindHome and failed the existing AbortSlew resend case in all ten runs.",
-    "identity": [
-      1,
-      13,
-      0,
-      32,
-      "((void)(count_), (void)(1), 0)"
     ]
   },
   {
