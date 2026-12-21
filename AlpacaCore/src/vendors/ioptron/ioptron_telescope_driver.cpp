@@ -96,9 +96,9 @@ constexpr util::TelescopeCommandLimits kCommandLimits = [] {
 constexpr auto kStatePollPeriod = std::chrono::milliseconds(250);
 // Decision 0022 rule 3 (#3386): the pre-motion guard. A no-motion `:GLS#` status before any status since the command
 // showed motion does not end a GOTO, Park or FindHome until this long after the command, in case the firmware still
-// reports its old status. On the HAE29C (2026-12-20) the first `:GLS#` after `:MS1#`, `:MP1#` and `:MSH#` already
-// read 2, 21 to 179 ms after the command; `:MH#` (FindHome on the other models) was not measured, so the grace keeps
-// a margin over that and over Wi-Fi latency. A status that showed motion ends the window on landing as before.
+// reports its old status. On the HAE29C (2026-12-20) the first `:GLS#` after `:MS1#`, `:MP1#`, `:MSH#` and `:MH#`
+// already read 2, 21 to 179 ms after the command; HEM and CEM firmware was not measured, so the grace keeps a margin
+// over that and over Wi-Fi latency. A status that showed motion ends the window on landing as before.
 constexpr auto kSlewStartGrace = std::chrono::seconds(2);
 constexpr auto kSnapshotMaxAge = std::chrono::milliseconds(1000);
 constexpr int kStatePollFaultThreshold = 3;
