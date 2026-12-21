@@ -206,7 +206,7 @@ SlewingRead read_slewing(alpacacore::TelescopeDriver& driver, std::string* messa
     }
 }
 
-// Steps the driver's clock until Slewing reads false: the 5 s post-dispatch override and the status-cache
+// Steps the driver's clock until Slewing reads false: the 2 s post-dispatch override and the status-cache
 // age both run on it, so the virtual 20 s the old real-time wait allowed costs no real time.
 bool advance_until_not_slewing(alpacacore::TelescopeDriver& driver, alpacacore::test::FakeTaskClock& clock) {
     const auto deadline = clock.now() + std::chrono::seconds(20);
@@ -1076,7 +1076,7 @@ TEST_CASE("iOptron goto-safety - a synchronous GOTO whose landing position canno
     const int stops_before = mount.count(":Q#");
 
     // The poll reads the position too, and three failed polls would latch a fault that Slewing reports before the wait
-    // reaches its landing reads. So the poll is paused and ticked by hand: once the 5 s hold is over, one tick samples
+    // reaches its landing reads. So the poll is paused and ticked by hand: once the 2 s hold is over, one tick samples
     // the stopped mount (Slewing ends), and only then do the position reads start to fail, for the wait's own three
     // direct reads alone.
     alpacacore::vendor::ioptron::set_state_poll_paused_for_testing(*driver, true);
