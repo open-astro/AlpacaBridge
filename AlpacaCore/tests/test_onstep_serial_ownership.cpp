@@ -55,7 +55,7 @@ public:
     int keepalive_fd() const { return pty_.keepalive_fd(); }
     void set_silent(bool on) { silent_.store(on); }
 
-    // Close both pty ends: a reader parked in the slave's read() returns.
+    // Close the pty master: a reader parked in the slave's read() returns.
     void sever() {
         stop_thread();
         pty_.sever();

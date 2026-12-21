@@ -401,6 +401,10 @@ public:
         finish_calibrator_locked();
     }
 
+    // ConformU expects Slewing true 3 s after it starts the slew it aborts, and the driver serves the last poll. The
+    // travel must outlast those 3 s: a 2 s travel had ended by then in about half of the poll phases.
+    static constexpr std::chrono::seconds kTimedDomeTravel{5};
+
     // Enable the ConformU dome's timed travel and bounded angles. Unit fixtures set their own upstream responses.
     void enable_timed_dome(util::TaskClock& clock) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -688,7 +692,7 @@ private:
                                 (member == "slewtoazimuth" && (target < 0.0 || target >= 360.0)))) {
                 return {{}, 0x401, "Dome target angle outside its range"};
             }
-            dome_completion_.start(std::chrono::seconds(2));
+            dome_completion_.start(kTimedDomeTravel);
             dome_motion_ = DomeMotion{member, target};
             replies_[{"slewing", ""}] = {"true", 0, {}};
             replies_[{"athome", ""}] = {"false", 0, {}};

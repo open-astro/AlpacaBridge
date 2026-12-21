@@ -69,7 +69,7 @@ public:
     /// while the driver is connected (#1202).
     int keepalive_fd() const { return pty_.keepalive_fd(); }
 
-    /// Close both pty ends now, so the driver's next read sees the port vanish
+    /// Close the pty master now, so the driver's next read sees the port vanish
     /// (POLLHUP / EOF / EIO) exactly like a mid-session USB unplug. Used to test
     /// that transact_locked() fails fast instead of busy-spinning to timeout.
     void sever() { pty_.sever(); }
