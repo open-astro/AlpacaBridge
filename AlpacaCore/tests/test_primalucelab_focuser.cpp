@@ -1278,7 +1278,9 @@ TEST_CASE("PrimaLuceLab - a Halt cancels a waiting move while another exchange h
     auto held = std::make_shared<alpacacore::test::Latch>();
     fake.hold_reply_to("\"NTC_T\"", held);
     clock.advance(std::chrono::seconds(3));  // past the temperature cache
-    auto reader = std::async(std::launch::async, [&] { (void)focuser->get_temperature(); });
+    auto reader = std::async(std::launch::async, [&] {
+        return alpacacore::test::error_code_of([&] { static_cast<void>(focuser->get_temperature()); });
+    });
     const bool busy = held->wait_entered();
     auto halt = std::async(std::launch::async, [&] {
         if (of_focuser) {
@@ -1292,7 +1294,8 @@ TEST_CASE("PrimaLuceLab - a Halt cancels a waiting move while another exchange h
     halting.release();
     REQUIRE(busy);
     CHECK(cancelled);
-    reader.get();
+    // The held read still got its reply: the Halt was at its stop before that read timed out and left the wire.
+    CHECK(reader.get() == 0);
     halt.get();
     CHECK(fake.count("\"MOT_STOP\"") == 1);
 }
