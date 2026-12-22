@@ -192,10 +192,12 @@ public:
     void halt() override {
         const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
         const auto link = connected_link();
-        lose_link_if_fault_stale(*link);
+        // Only for a stale fault: losing the link takes the I/O lock, and the stop below must be the next turn on it.
+        if (status_cache_.fault_stale()) lose_link_if_fault_stale(*link);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             move_hold_.clear();
+            ++motion_generation_;  // a move that was not sent yet is not sent after this stop
         }
         // Sent even while a fault stands: a stop is never withheld. A latched fault still fails the call below.
         try {
@@ -212,20 +214,35 @@ public:
 
     void move(int position) override {
         const detail::IfrSessionHolder::LossStamp loss_stamp{session_};
+        std::uint64_t generation = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            generation = motion_generation_;
+        }
+        ensure_connected();
+        seams_.move_before_lock();
+        // One move at a time, so a move that fails clears its own hold only. Halt does not take it.
+        std::lock_guard<std::mutex> initiator(initiator_mutex_);
         const auto link = connected_link();
         ensure_link_healthy(*link);
         // A target outside 0..MaxStep goes to that limit: ConformU moves below 0 and above MaxStep and expects the
         // focuser to stop there, not an InvalidValue (ascom-contract.instructions.md, issue #2028).
         position = std::clamp(position, 0, std::max(model_.max_step, 0));
-        {
-            // Armed before the command goes out (decision 0022 rule 2's shape).
-            std::lock_guard<std::mutex> lock(mutex_);
-            target_ = position;
-            move_hold_.arm(clock_.now(), kMoveHold);
-        }
+        seams_.move_before_send();
         IfrAck ack = IfrAck::Silent;
         try {
-            ack = link->focuser_move(position);
+            // Under the session's I/O lock: a Halt or Disconnect that came before this turn cancels the move, and one
+            // that comes after it sends its stop after the move.
+            ack = link->focuser_move(position, [&] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (motion_generation_ != generation) {
+                    if (!connected_.load()) throw AlpacaException("Focuser not connected", AlpacaError::NotConnected);
+                    throw AlpacaException("The move was cancelled by a Halt or a Disconnect before it was sent",
+                                          AlpacaError::InvalidOperation);
+                }
+                target_ = position;
+                move_hold_.arm(clock_.now(), kMoveHold);
+            });
         } catch (...) {
             clear_hold();
             status_cache_.invalidate();
@@ -243,6 +260,9 @@ public:
                                   "): an end stop, or a position its firmware will not reach",
                               AlpacaError::DriverException);
     }
+
+    // The test seams, for seams_for_testing().
+    IfrFocuserSeams& seams() { return seams_; }
 
 private:
     void ensure_connected() const {
@@ -317,7 +337,11 @@ private:
     // before the close, so a throwing close cannot trap the driver half-connected).
     void teardown_locked() {
         connected_.store(false);
-        clear_hold();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            move_hold_.clear();
+            ++motion_generation_;  // a move from this session is never sent in the next one
+        }
         status_cache_.reset();
         session_.close();
     }
@@ -328,9 +352,15 @@ private:
     const IfrModel model_;
     detail::IfrSessionHolder session_;
     std::atomic<bool> connected_{false};
+    IfrFocuserSeams seams_;  // test seams; empty in production
+    // Lock order: transition_mutex_, initiator_mutex_, the status cache's mutex, the session's I/O lock, mutex_.
     std::mutex transition_mutex_;  // set_connected() against set_connected() only (#528)
-    // Leaf state lock: the move target and hold. Never held across an exchange; taken after a refill returns.
+    // Held over a whole move(). Never taken by Halt, a getter or set_connected().
+    std::mutex initiator_mutex_;
+    // Leaf state lock: the move target and hold. Never held across an exchange; taken after a refill returns, or in a
+    // before-send check under the session's I/O lock.
     mutable std::mutex mutex_;
+    std::uint64_t motion_generation_ = 0;  // under mutex_; a Halt or a teardown cancels every move not sent yet
     mutable util::HoldWindow move_hold_;
     int target_ = 0;
     // Its lock is held across the :FI# refill and then the session's I/O lock: cache -> I/O -> nothing else.
@@ -374,6 +404,8 @@ std::unique_ptr<FocuserDriver> create_ifr_focuser_by_index(int device_number, in
                                                            util::TaskClock& clock) {
     return create_ifr_focuser_deferred(device_number, [index] { return resolve_ifr_by_index(index); }, model, clock);
 }
+
+IfrFocuserSeams& seams_for_testing(FocuserDriver& driver) { return dynamic_cast<IfrFocuserDriver&>(driver).seams(); }
 
 std::optional<util::TaskClock::clock::time_point> consume_ifr_focuser_link_lost_at_for_testing(FocuserDriver& driver) {
     return dynamic_cast<IfrFocuserDriver&>(driver).consume_link_lost_at_for_testing();

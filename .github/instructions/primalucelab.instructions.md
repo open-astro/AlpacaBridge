@@ -10,8 +10,9 @@ two ASCOM devices, `primalucelab_focuser_driver.cpp` (`MOT1`) and `primalucelab_
 ONE serial session (`primalucelab_protocol_wrapper.cpp`), the iOptron iFR shape ([iOptron](ioptron.instructions.md),
 "iFR focuser-rotator"). The ARCO has no USB port of its own: it is reached only through the focuser it is plugged
 into. Catalog vendor `primalucelab`, both devices with the same three fields (`connectionType`, `portPath`,
-`primaluceIndex`, 0 to INT_MAX). Each port opens under its own lock (`PrimaLuceLink::acquire()`), so a unit in its
-handshake never holds up a Connect on another port. The session is request/response with no poll, so an idle pull
+`primaluceIndex`, 0 to INT_MAX). `PrimaLuceLink::acquire()` goes through a
+`util::SharedLinkRegistry` (#3922), as the iFR does: a unit in its handshake never holds up a Connect on another port,
+and a Connect that arrives while the last holder is still closing the port waits for that close. The session is request/response with no poll, so an idle pull
 fails no exchange: since #3481 `link_alive()` also asks the link's `note_unplugged()` (the node gone, no I/O), and
 `Connected` reads false at once for both devices with the port released when the I/O lock is free.
 
@@ -42,6 +43,14 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   refused, packed `a*10000+b*100+c`, with 10901..10998 accepted as prototypes; `LEDBLINKSTATUS` containing
   `calrestart_` is refused ("needs calibration"). The focuser also refuses a `CAL_MAXPOS` of 0. Every refusal names
   what to do in PrimaLuceLab's software. Nothing is written to the unit at connect.
+- **One initiator at a time, and Halt cancels** (#3922, the iFR rotator's shape, #3913): `initiator_mutex_` is held over
+  a whole `move()` of the focuser, and over a whole Sync, a Reverse change and the read and send of every move of the
+  ARCO. Lock order: `transition_mutex_`, `initiator_mutex_`, a status cache, the session's I/O lock, `mutex_`. Halt,
+  the getters and `set_connected()` never take it. A Halt or a Disconnect cancels a move that was not sent yet:
+  `motion_generation_` is read when the move is called (before the 250 ms quiet wait) and checked under the I/O lock
+  right before `GOTO` and right before each `MOVE_ABS`, and the move fails with `InvalidOperation` (`NotConnected`
+  while disconnected); the client must send it again. A move the unit refuses puts back the motion it was to replace,
+  so an earlier move is still watched for a miss.
 - **Focuser**: `MaxStep` and `MaxIncrement` are `CAL_MAXPOS`. Moves are `GOTO` (the vendor driver's command),
   clamped to `0..MaxStep` by the driver (#2028). A unit that refuses `GOTO` gets INDI's `MOVE_ABS {"STEP":n}` once,
   and `MOVE_ABS` for the rest of the session when it takes it (`PrimaLuceLink::focuser_goto()`). Moving is `BUSY == 1 or MST != "stop"`: INDI saw
@@ -59,6 +68,9 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
   the first stopped frame sends that get (its value unused: on a SESTO SENSO 3 `ABS_POS` is in encoder units), and
   IsMoving stays true until stopped frames show one position for 500 ms (5 s at most). `Position` is `POSITION_STEP`;
   the SESTO SENSO 3 and SC report the same in both keys.
+  A move that stops more than 10 steps from its target (`kMissSteps`; 0.34 microns on an ESATTO), or never starts, is a
+  failed move once the 1.5 s settle window ends: IsMoving raises `DriverException` until the next Move, Halt or
+  reconnect (#3913). A smaller miss is logged only. How close a good move lands is not measured on a rig.
 - **ARCO**: the refusal for a disabled ARCO port (`ARCO` 0) is the rotator's; INDI enables it, this driver does not.
   `POSITION_DEG` is the ARCO's own frame, -180..+180, positive counter-clockwise from behind; `MechanicalPosition` is
   it wrapped to 0..360. **The ARCO's frame is never moved**: `SYNC_POS` is not sent (Sync is a decision 0008 offset
@@ -69,7 +81,9 @@ side from INDI `esattoarco.cpp` only. Validated on hardware with ConformU 4.6.0-
 - **ARCO moves**: the ARCO answers `MOVE_ABS {"DEG":d}` with `{"MOT2":{"DEG":"done"}}`, one level short of the
   request; the transport's late-reply filter takes a reply that leaves out a level as this request's (#3598). IsMoving is held for 2 s after `MOVE_ABS` until a frame shows the motor running or at the target
   (INDI's start grace), and a move that stops more than 0.01 deg off target reads moving for up to 3 s more while it
-  settles (INDI's settle window); past that the driver logs how far off it stopped and reports it stopped.
+  settles (INDI's settle window); past that, or when the motor never started, the move has failed and IsMoving raises
+  `DriverException` until the next move, Halt or reconnect (#3913). The arrival is judged in the ARCO's own frame, against
+  the angle that was sent, so a Sync, a Reverse change or a `TargetPosition` write during a move does not make it miss.
   Halt keeps `TargetPosition` (the halted move's target) and opens no settle window.
 - **Auto-detect**: the ESATTO's USB-UART bridge is a Silicon Labs CP210x (the vendor package ships its driver); the
   scan takes CP210x and PrimaLuceLab-named by-id links and raw `ttyUSB*`/`ttyACM*` nodes and probes each with
