@@ -285,6 +285,20 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   clients; 14 s on the pre-reactor design with two). Regression test:
   the last case in `AlpacaHTTP/tests/test_server_socket.cpp` (it has to be
   last; it stops the server).
+- **`stop()` ends a connection that a slow peer holds** (issue #3918).
+  `kStopGrace` (2 s) after it wakes the workers, `cut_slow_connections()`
+  shuts down the socket of a request still being read (the read side only, so
+  a request that arrived in full, perhaps an AbortSlew, is still served) and
+  of a response still being sent. A response begun after the stop has the
+  grace as its own send deadline, so the short reply to a slow driver call
+  still goes out. A running handler is not ended: its driver call has its own
+  bound. Order: reactor, workers, then `rtc_probe_thread_`, which enforces the
+  MoveAxis leases until no request can reach a driver, then the listener.
+- **A process that ends calls `Server::shut_down()`, not `stop()`** (issue
+  #3918). It sets `final_stop_`, which `start()` and `start_async()` honour,
+  joins the router's delayed restart, then stops. A plain `stop()` can overlap
+  a restart, which then starts the server again below the embedder's driver
+  teardown.
 - **`Response` header names compare case-insensitively** (2026-09-09, review
   round 5). `Response::headers_` was a plain case-sensitive map while
   `Request` lowercases its keys on parse, so the keep-alive override's
@@ -407,8 +421,8 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
     `orphaned_threads_`, and the next `stop()` from another thread or the
     destructor joins it. The threads this covers are the accept/server
     thread, the reactor, the worker pool and the RTC probe timer
-    (`rtc_probe_thread_`, #314) -- the last spawns and joins alongside the
-    reactor and takes no lock `stop()` holds. Since #547 the same thread also
+    (`rtc_probe_thread_`, #314) -- the last spawns alongside the reactor, is
+    joined after the workers and takes no lock `stop()` holds. Since #547 the same thread also
     ticks the client-silence motion watchdog every second
     (`Router::run_motion_watchdogs`); it rides this thread rather than the
     reactor or a thread per device for the identical reason the RTC probe

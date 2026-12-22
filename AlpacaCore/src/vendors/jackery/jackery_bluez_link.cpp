@@ -401,6 +401,7 @@ public:
             s_->candidates.pop_front();
             auto advert = candidate.advert ? std::move(candidate.advert) : refresh(candidate.path, cancel);
             if (advert) return advert;
+            if (Clock::now() >= deadline) return std::nullopt;  // candidates may arrive faster than they are asked
         }
     }
 

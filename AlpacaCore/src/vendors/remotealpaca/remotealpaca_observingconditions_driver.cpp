@@ -127,6 +127,7 @@ public:
                  std::move(http), std::move(self), clock) {
         proxy_.set_command_done_hook([this] { seams_.command_done(); });
         proxy_.set_command_waiting_hook([this] { seams_.command_waiting(); });
+        proxy_.set_disconnect_hook([this] { seams_.disconnect(); });
         seams_.poll_spawn.bind_sink(
             [this](util::TestSpawn::Spawn spawn) { proxy_.set_poll_spawn_for_testing(std::move(spawn)); });
     }
@@ -197,7 +198,7 @@ public:
         proxy_.require_connected();
         seams_.caller();
         proxy_.run_command([this, period](util::OperationContext& ctx) {
-            proxy_.client().put("averageperiod", {{"AveragePeriod", detail::number_text(period)}});
+            proxy_.checked_put("averageperiod", {{"AveragePeriod", detail::number_text(period)}});
             seams_.command();
             // Write-through (decision 0010 rule 2): the next read sees the period before the next poll. A superseded
             // body writes nothing (decision 0006 rule 6): the newer command's value stands. Nor does a body whose
@@ -259,7 +260,7 @@ public:
     void refresh() override {
         proxy_.require_connected();
         proxy_.run_command([this](util::OperationContext& ctx) {
-            proxy_.client().put("refresh");
+            proxy_.checked_put("refresh");
             seams_.command();
             // A superseded body sends nothing more and publishes nothing (decision 0006 rule 6), also when the
             // supersede lands during the measurement.

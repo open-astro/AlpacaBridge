@@ -3584,6 +3584,10 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
             // the registering handlers refuse a device the registry no
             // longer resolves (PR #164 review).
             client_ledger_->purge(device.get());
+            // A request inside ImageArray keeps the removed camera alive: end its download (issue #3924).
+            if (auto* camera = dynamic_cast<alpacacore::CameraDriver*>(device.get())) {
+                camera->set_image_downloads_allowed(false);
+            }
         } else {
             was_registered = registry.unregister_device(device_type, device_number);
         }

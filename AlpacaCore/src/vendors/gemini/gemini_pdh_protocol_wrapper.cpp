@@ -30,6 +30,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -84,12 +85,14 @@ constexpr const char* kSerialOwner = "Gemini power hub";
 // its stop flag and the stale-cache poll promptly.
 constexpr int kReadWindowMs = 500;
 
-double parse_double_or(const std::string& text, double fallback) {
-    if (text.empty()) return fallback;
+// A field the hub measured, bounded to [min, max]; empty when it is not a finite number.
+std::optional<double> parse_reading(const std::string& text, double min = -std::numeric_limits<double>::infinity(),
+                                    double max = std::numeric_limits<double>::infinity()) {
+    if (text.empty()) return std::nullopt;
     char* end = nullptr;
     const double v = std::strtod(text.c_str(), &end);
-    if (end == text.c_str() || *end != '\0' || !std::isfinite(v)) return fallback;
-    return v;
+    if (end == text.c_str() || *end != '\0' || !std::isfinite(v)) return std::nullopt;
+    return std::clamp(v, min, max);
 }
 
 int parse_int_or(const std::string& text, int fallback) {
@@ -306,15 +309,17 @@ std::optional<PdhState> parse_pdh_status_frame(const std::string& frame_in) {
     s.dew7.manual_pwm = std::clamp(parse_int_or(f[9], 0), 0, kPdhDewPwmMax);
 
     // Absent sensors: the firmware's fields are meaningless (the vendor app
-    // shows "NaN"), so apply the -127 degC / 0 % RH unconnected convention.
-    s.lens_temp = s.ds18b20_attached ? parse_double_or(f[10], -127.0) : -127.0;
-    s.ambient_temp = s.aht20_attached ? parse_double_or(f[11], -127.0) : -127.0;
-    s.humidity = s.aht20_attached ? std::clamp(parse_double_or(f[12], 0.0), 0.0, 100.0) : 0.0;
-    s.dew_point = s.aht20_attached ? parse_double_or(f[13], -127.0) : -127.0;
+    // shows "NaN"), so they stay empty.
+    if (s.ds18b20_attached) s.lens_temp = parse_reading(f[10]);
+    if (s.aht20_attached) {
+        s.ambient_temp = parse_reading(f[11]);
+        s.humidity = parse_reading(f[12], 0.0, 100.0);
+        s.dew_point = parse_reading(f[13]);
+    }
 
-    s.input_voltage = std::max(0.0, parse_double_or(f[14], 0.0));
-    s.output_current = std::max(0.0, parse_double_or(f[15], 0.0));
-    s.output_power = std::max(0.0, parse_double_or(f[16], 0.0));
+    s.input_voltage = parse_reading(f[14], 0.0);
+    s.output_current = parse_reading(f[15], 0.0);
+    s.output_power = parse_reading(f[16], 0.0);
     s.valid = true;
     return s;
 }
@@ -587,7 +592,13 @@ public:
         send_command(">M" + std::to_string(channel - 5) + std::to_string(static_cast<int>(mode)) + "#");
     }
 
-    void request_status() { send_command(">G#"); }
+    void request_status() {
+        {
+            std::lock_guard<std::mutex> state_lock(state_mutex_);
+            ++state_.frames_due;  // before the write, so the answer cannot land first
+        }
+        send_command(">G#");
+    }
 
 private:
     static void validate_dew_channel(int channel) {
@@ -732,6 +743,8 @@ private:
                     if (link_lost_.load()) {
                         return;  // a write saw the port gone: the cleared cache stays cleared
                     }
+                    state->frame_number = state_.frame_number + 1;
+                    state->frames_due = state_.frames_due > 0 ? state_.frames_due - 1 : 0;
                     state_ = *state;
                     last_frame_ = std::chrono::steady_clock::now();
                     restored = health_.on_reply();
@@ -798,6 +811,11 @@ private:
             }
             if (stale && (now - last_poll) > std::chrono::milliseconds(kStatusPollMs)) {
                 last_poll = now;
+                {
+                    // Nothing for a poll period: the answers to earlier requests are lost.
+                    std::lock_guard<std::mutex> state_lock(state_mutex_);
+                    state_.frames_due = 1;
+                }
                 std::optional<std::string> write_error;
                 bool polled = false;
                 {
@@ -958,7 +976,7 @@ private:
     PdhState state_;
     std::string firmware_;  // "3.0.8", from >V#
     std::chrono::steady_clock::time_point last_frame_{};
-    util::PolledLinkHealth health_;             // the #237 fault latch, stamped on clock_ (decision 0009)
+    util::PolledLinkHealth health_;  // the #237 fault latch, stamped on clock_ (decision 0009)
     // Why the link was lost; kept until the next connect or disconnect. The wrapper publishes its own latch rather
     // than read link_.lost(): Connected must not read false before the cache and firmware are cleared (rule 3, one
     // critical section), and a fault past the staleness bound is a loss with no errno. The errno verdict itself is

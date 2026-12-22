@@ -342,6 +342,86 @@ TEST_CASE("SVBONY SV241 Switch Driver - async is not supported and names are kep
     CHECK(rig.fake().sets().empty());
 }
 
+// Falsified by: alpacadriver.h command_bool() returning false instead of throwing.
+TEST_CASE("SVBONY SV241 Switch Driver - Commands and Actions are refused and send nothing",
+          "[svbony][sv241][switch][fake]") {
+    const bool connected = GENERATE(false, true);
+    CAPTURE(connected);
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    if (connected) REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    const auto sent = rig.fake().requests().size();
+    CHECK(d.get_supported_actions().empty());
+    CHECK_FALSE(d.can_action("anything"));
+    require_alpaca_error([&] { (void)d.action("anything", ""); }, AlpacaError::ActionNotImplemented);
+    for (const bool raw : {false, true}) {
+        require_alpaca_error([&] { (void)d.command_blind("x", raw); }, AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { (void)d.command_bool("x", raw); }, AlpacaError::MethodNotImplemented);
+        require_alpaca_error([&] { (void)d.command_string("x", raw); }, AlpacaError::MethodNotImplemented);
+    }
+    CHECK(rig.fake().requests().size() == sent);
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp set_async() without its require_connected() (SetAsync while
+// disconnected is not NotConnected).
+TEST_CASE("SVBONY SV241 Switch Driver - the async members check the id, then the connection",
+          "[svbony][sv241][switch][fake]") {
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    auto& d = rig.driver();
+    const auto refuse_all = [&](int id, int code) {
+        CAPTURE(id);
+        require_alpaca_error([&] { d.set_async(id, true); }, code);
+        require_alpaca_error([&] { d.set_async_value(id, 1.0); }, code);
+        require_alpaca_error([&] { d.cancel_async(id); }, code);
+    };
+    const auto refuse_reads = [&](int id, int code) {
+        CAPTURE(id);
+        require_alpaca_error([&] { (void)d.get_can_async(id); }, code);
+        require_alpaca_error([&] { (void)d.get_state_change_complete(id); }, code);
+    };
+    for (const int id : {-1, 16}) {
+        refuse_all(id, AlpacaError::InvalidValue);
+        refuse_reads(id, AlpacaError::InvalidValue);
+    }
+    refuse_all(kDc1, AlpacaError::NotConnected);
+    refuse_reads(kDc1, AlpacaError::NotConnected);
+    REQUIRE(rig.connect());
+    refuse_all(kDc1, AlpacaError::MethodNotImplemented);
+    refuse_all(kAmbient, AlpacaError::MethodNotImplemented);
+    CHECK(rig.fake().sets().empty());
+}
+
+// Falsified by: svbony_sv241_switch_driver.cpp disconnect_locked() without its close_link_locked() (the port stays
+// claimed after the Disconnect).
+TEST_CASE("SVBONY SV241 Switch Driver - Disconnect runs in the background, writes nothing and frees the port",
+          "[svbony][sv241][switch][fake]") {
+    alpacacore::test::Latch held;
+    Sv241Rig rig;
+    REQUIRE(rig.fake().ok());
+    REQUIRE(rig.connect());
+    auto& d = rig.driver();
+    const alpacacore::test::CaseLogSink sink(alpacacore::logging::LogLevel::Trace,
+                                             [&held](alpacacore::logging::LogLevel, std::string_view message) {
+                                                 if (message == "run_connection_task: entry connect=false")
+                                                     held.block();
+                                             });
+    const alpacacore::test::ReleaseLatchOnExit release{held};
+    CHECK_FALSE(d.get_connecting());
+    REQUIRE(alpacacore::util::serial_port_holder(rig.fake().slave_path()).has_value());
+    d.disconnect();
+    REQUIRE(held.wait_entered());
+    CHECK(d.get_connecting());
+    held.release();
+    REQUIRE(alpacacore::test::wait_until([&] { return !d.get_connecting(); }, kBound));
+    CHECK_FALSE(d.get_connected());
+    CHECK(d.get_last_connect_error().empty());
+    require_alpaca_error([&] { (void)d.get_switch(kDc1); }, AlpacaError::NotConnected);
+    CHECK(rig.fake().sets().empty());  // the outputs stay as they are
+    CHECK_FALSE(alpacacore::util::serial_port_holder(rig.fake().slave_path()).has_value());
+}
+
 TEST_CASE("SVBONY SV241 Switch Driver - DeviceState", "[svbony][sv241][switch][fake]") {
     Sv241Rig rig;
     REQUIRE(rig.fake().ok());
