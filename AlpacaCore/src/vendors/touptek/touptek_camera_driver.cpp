@@ -21,6 +21,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/logging.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/thermal_reading.h>
 #include <alpacacore/util/version_format.h>
 #include <alpacacore/vendor/touptek/touptek_camera_driver.h>
 #include <alpacacore/vendor/touptek/touptek_sdk_wrapper.h>
@@ -611,12 +612,13 @@ public:
     // times the FIRST DeviceState after connect, so an on-demand cache cannot
     // help. A background poller (thermal_poll_loop) refreshes the readings every
     // kThermalPollInterval; the getters serve the cached value while it is
-    // younger than kThermalCacheMaxAge and fall back to a live read otherwise.
+    // younger than kThermalCacheMaxAge and fall back to a live read otherwise
+    // (during an exposure: cache_serves_locked).
     double get_ccd_temperature() const override {
         ensure_connected();
         auto& sdk = sdk_;
         return with_handle([&](HToupcam h) {
-            if (!cache_fresh_locked(temperature_cache_valid_, temperature_cache_time_)) {
+            if (!cache_serves_locked(temperature_cache_valid_, temperature_cache_time_, "CCDTemperature")) {
                 read_temperature_locked(h, sdk);
             }
             return temperature_cache_c_;
@@ -646,7 +648,9 @@ public:
         int v = 0;
         int vmax = 0;
         with_handle([&](HToupcam h) {
-            if (!cache_fresh_locked(tec_cache_valid_, tec_cache_time_)) read_tec_voltage_locked(h, sdk);
+            if (!cache_serves_locked(tec_cache_valid_, tec_cache_time_, "CoolerPower")) {
+                read_tec_voltage_locked(h, sdk);
+            }
             v = tec_voltage_deciV_;
             vmax = tec_voltage_max_deciV_;
         });
@@ -1101,20 +1105,25 @@ public:
     // --- Background thermal poller ---------------------------------------
     // All cache fields are guarded by mutex_ (callers hold it via with_handle).
 
-    // During an exposure the last reading is served regardless of age: no
-    // thermal USB control transfer may be issued while a frame is pending
+    // True: the getter serves the cached value. False: it reads the camera.
+    // No thermal USB control transfer may be issued while a frame is pending
     // (measured with Toupcam_WaitImageV4 parked: the SDK answers E_UNEXPECTED /
-    // drops the frame, seen on the ATR585M at bin 3-4), and a 1-3 s old
-    // temperature is harmless.
+    // drops the frame, seen on the ATR585M at bin 3-4). So during an exposure
+    // the last reading is served until util::kThermalReadingLimit, and after
+    // that (or with no reading at all) the getter throws InvalidOperation
+    // instead of reading (issue #3924).
     // Freshness is tracked PER quantity (temperature vs TEC voltage): a
     // temperature-only fallback read must not mark the TEC reading fresh, or
     // DeviceState (temperature first, then CoolerPower) right after connect
-    // would serve the zero-initialised TEC values -- and keep serving them for
-    // a whole exposure, since the freshness check is bypassed while exposing.
-    bool cache_fresh_locked(bool valid, util::TaskClock::clock::time_point stamped) const {
-        if (!valid) return false;
-        if (exposure_body_running()) return true;
-        return clock_.now() - stamped < kThermalCacheMaxAge;
+    // would serve the zero-initialised TEC values.
+    bool cache_serves_locked(bool valid, util::TaskClock::clock::time_point stamped, const char* member) const {
+        std::optional<std::chrono::nanoseconds> age;
+        if (valid) age = clock_.now() - stamped;
+        if (exposure_body_running()) {
+            util::require_current_thermal_reading(age, member);
+            return true;
+        }
+        return age && *age < kThermalCacheMaxAge;
     }
 
     // Each live read stamps only its own reading, so a getter's fallback read
@@ -1154,7 +1163,7 @@ public:
             first = false;
             if (ctx.stop_reason() != util::StopReason::None) return;
             // Never touch the SDK while a frame is integrating (see
-            // cache_fresh_locked); the cache just ages until it ends.
+            // cache_serves_locked); the cache just ages until it ends.
             HToupcam lost_handle = nullptr;
             util::LostLinkLatch::Word captured = link_.load();
             try {

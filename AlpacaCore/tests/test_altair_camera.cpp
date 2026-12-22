@@ -30,7 +30,9 @@
 #include "../src/catalog/builtin_descriptors.h"
 #include "catch2_compat.h"
 #include "driver_rig.h"
+#include "fake_task_clock.h"
 #include "fake_touptek_sdk.h"
+#include "toupcam_thermal_checks.h"
 
 namespace AlpacaError = alpacacore::AlpacaError;
 using alpacacore::test::FakeToupTekSDK;
@@ -406,4 +408,13 @@ TEST_CASE("Altair Camera Driver - a failed IsPulseGuiding read raises the SDK er
     fake.raise_event(alpacacore::vendor::touptek::kToupEventDisconnected);
     require_alpaca_error([&] { (void)driver->get_is_pulse_guiding(); }, AlpacaError::NotConnected);
     driver->set_connected(false);
+}
+
+TEST_CASE("Altair Camera Driver - a thermal reading over 10 s old is refused through an exposure (#3924)",
+          "[altair][camera][unit][taskclock][issue3924]") {
+    alpacacore::test::FakeTaskClock clock;
+    FakeToupTekSDK fake;
+    fake.cameras.push_back(FakeToupTekSDK::default_camera("altair-0", "Altair One"));  // cooled
+    auto driver = alpacacore::vendor::altair::create_altair_camera(0, 0, fake, clock);
+    alpacacore::test::check_thermal_readings_through_an_exposure(*driver, fake, clock);
 }

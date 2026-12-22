@@ -21,6 +21,7 @@ Symbol: `TaskClock`
 | Sky-Watcher SynLink switch | `AlpacaCore/src/vendors/skywatcher/skywatcher_synlink_switch_driver.cpp` | adopted | | the 1 s sensor poll (`util::PolledState`) waits on the clock |
 | Celestron CGX telescope | `AlpacaCore/src/vendors/celestron/celestron_cgx_telescope_driver.cpp` | adopted | #1409, #1983 | continuity deadline and sleeps (#1404); UTC anchor elapsed time and host-discipline re-check (#1983); the GOTO correction lead, an elapsed time added to the UTC a correction aims at (rule 3); the UTC value stays on `system_clock` |
 | ToupTek camera | `AlpacaCore/src/vendors/touptek/touptek_camera_driver.cpp` | adopted | #1268 | |
+| Altair camera | `AlpacaCore/src/vendors/altair/altair_camera_driver.cpp` | adopted | #3924 | the clock is passed on to the ToupTek camera driver it is built on |
 | ToupTek filter wheel | `AlpacaCore/src/vendors/touptek/touptek_filterwheel_driver.cpp` | adopted | #1268 | |
 | Player One camera | `AlpacaCore/src/vendors/playerone/playerone_camera_driver.cpp` | adopted | #1279 | |
 | Player One filter wheel | `AlpacaCore/src/vendors/playerone/playerone_filterwheel_driver.cpp` | adopted | #3253 | the Position cache age, its fault stamp (the decision 0009 staleness bound) and the loss stamp |

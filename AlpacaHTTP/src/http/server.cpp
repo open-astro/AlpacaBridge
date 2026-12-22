@@ -10,6 +10,8 @@
 // license text and the vendor-SDK linking exception, or the license online at:
 // https://www.gnu.org/licenses/agpl-3.0.html
 
+#include <alpacacore/camera_driver.h>
+#include <alpacacore/device_registry.h>
 #include <alpacahttp/server.h>
 #include <alpacahttp/util/logging_adapter.h>
 #include <alpacahttp/util/socket_utils.h>
@@ -42,6 +44,18 @@ namespace {
 // via an injectable joiner/detacher and a process-wide test hook. All call
 // sites below keep the exact one-arg call shape they had before the move.
 using detail::join_or_abandon;
+
+// A worker inside a remote camera's ImageArray waits for another computer, minutes when its download stalls: stop()
+// ends those downloads and refuses new ones before it joins the workers, and a start allows them again (issue #3924).
+void set_image_downloads_allowed(bool allowed) {
+    const auto cameras =
+        alpacacore::management::DeviceRegistry::instance().get_devices_by_type(alpacacore::DeviceType::Camera);
+    for (const auto& device : cameras) {
+        if (auto* camera = dynamic_cast<alpacacore::CameraDriver*>(device.get())) {
+            camera->set_image_downloads_allowed(allowed);
+        }
+    }
+}
 
 }  // namespace
 
@@ -160,6 +174,7 @@ void Server::start() {
     listener_failed_ = false;
     reset_queues_for_start();
     router_.set_stopping(false);
+    set_image_downloads_allowed(true);
     running_ = true;
     run_server();
 }
@@ -180,6 +195,7 @@ void Server::start_async() {
     listener_failed_ = false;
     reset_queues_for_start();
     router_.set_stopping(false);
+    set_image_downloads_allowed(true);
     running_ = true;
     {
         // Same guard as join_server_thread(): the assignment is the other half
@@ -233,6 +249,7 @@ void Server::stop() {
 
     util::log_info("Stopping HTTP server...");
     router_.set_stopping(true);
+    set_image_downloads_allowed(false);
     running_ = false;
     const auto current_id = std::this_thread::get_id();
     // Phases 1 and 2 run under lifecycle_mutex_, serialized against

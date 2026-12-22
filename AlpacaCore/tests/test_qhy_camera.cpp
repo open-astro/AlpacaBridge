@@ -5572,6 +5572,90 @@ TEST_CASE("QHY Camera Driver - the polling workers skip a cycle during an exposu
     CHECK(disconnect_stepping(clock, *driver) < seconds(2));
 }
 
+TEST_CASE("QHY Camera Driver - a CCDTemperature reading over 10 s old is refused through an exposure (#3924)",
+          "[qhy][camera][unit][taskclock][issue3924]") {
+    FakeTaskClock clock;
+    SdkGate gate;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    fake.read_directly = true;
+    gate.arm(fake, "get_single_frame");
+    LockedQHYSDK sdk(fake);
+    auto driver = alpacacore::vendor::qhy::create_qhy_camera(0, "fake-qhy-0", sdk, {}, seconds(600), clock);
+    TeardownGuard guard{clock, driver, &gate};
+    const auto in_state = [&] {
+        const auto state = driver->get_device_state();
+        return std::any_of(state.begin(), state.end(), [](const auto& s) { return s.name == "CCDTemperature"; });
+    };
+    driver->set_connected(true);
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    const double before = driver->get_ccd_temperature();
+    driver->start_exposure(1.0, true);
+    REQUIRE(wait_until([&] { return gate.entered.load(); }));
+    const int reads = fake.call_count("get_param");
+    const int regulation = fake.call_count("control_temp");
+
+    // The reading's age is counted on the driver's clock from the read, so it is at the limit here.
+    clock.advance(seconds(10));
+    REQUIRE(clock.wait_for_woken_settled(seconds(2)));
+    CHECK(driver->get_ccd_temperature() == Catch::Approx(before));
+    CHECK(in_state());
+
+    clock.advance(milliseconds(1));
+    std::string message;
+    CHECK(error_code_of([&] { (void)driver->get_ccd_temperature(); }, &message) == AlpacaError::InvalidOperation);
+    CHECK(message.find("no reading from the last 10 s") != std::string::npos);
+    CHECK_FALSE(in_state());
+    clock.advance(seconds(300));
+    REQUIRE(clock.wait_for_woken_settled(seconds(2)));
+    require_alpaca_error([&] { (void)driver->get_ccd_temperature(); }, AlpacaError::InvalidOperation);
+    CHECK(driver->get_camera_state() == alpacacore::CameraState::Exposing);
+    CHECK(fake.call_count("get_param") == reads);  // the whole exposure read and wrote nothing thermal
+    CHECK(fake.call_count("control_temp") == regulation);
+
+    gate.release = true;
+    REQUIRE(wait_until([&] { return driver->get_image_ready(); }));
+    clock.advance(seconds(1));
+    REQUIRE(wait_until([&] { return error_code_of([&] { (void)driver->get_ccd_temperature(); }) == 0; }));
+    CHECK(fake.call_count("get_param") > reads);
+    CHECK(in_state());
+}
+
+TEST_CASE("QHY Camera Driver - the SDK's failed-read value is not a CCDTemperature (#3924)",
+          "[qhy][camera][unit][taskclock][issue3924]") {
+    namespace qhy = alpacacore::vendor::qhy;
+    FakeTaskClock clock;
+    auto fake = FakeQHYSDK::with_one_cooled_camera();
+    LockedQHYSDK sdk(fake);
+    std::atomic<bool> fail_reads{true};
+    double good = 0.0;
+    fake.before_call = [&](const std::string& fn) {
+        if (fn != "get_param") return;
+        fake.params[qhy::control::CURTEMP] = fail_reads.load() ? qhy::kParamReadError : -12.5;
+    };
+    WorkerStartGate gate(QHYWorker::Telemetry);
+    auto driver = qhy::create_qhy_camera(0, "fake-qhy-0", sdk, gate.hook(), seconds(600), clock);
+    TeardownGuard guard{clock, driver, nullptr, &gate};
+    std::thread connector([&] { driver->set_connected(true); });
+    JoinOnExit join_connector{gate, connector};
+    REQUIRE(gate.wait_until_held());
+    // The Connect's own read failed.
+    CHECK(error_code_of([&] { good = driver->get_ccd_temperature(); }) == AlpacaError::InvalidOperation);
+    fail_reads = false;
+    gate.release();
+    connector.join();
+    REQUIRE(wait_until([&] { return error_code_of([&] { good = driver->get_ccd_temperature(); }) == 0; }));
+    CHECK(good == Catch::Approx(-12.5));
+
+    fail_reads = true;  // now the poll's read fails
+    const int reads = fake.call_count("get_param");
+    REQUIRE(clock.wait_for_waiters(2, seconds(2)));
+    clock.advance(seconds(1));
+    REQUIRE(wait_until([&] { return fake.call_count("get_param") > reads; }));
+    CHECK(wait_until(
+        [&] { return error_code_of([&] { good = driver->get_ccd_temperature(); }) == AlpacaError::InvalidOperation; }));
+    CHECK(good == Catch::Approx(-12.5));  // no read answered the failed-read value
+}
+
 // Issue #1477: ICameraV4 PercentCompleted raises InvalidOperation outside Exposing; CoolerOn raises
 // PropertyNotImplemented on a camera without a cooler (CoolerPower always does: CanGetCoolerPower is false).
 TEST_CASE("QHY Camera Driver - PercentCompleted only while Exposing", "[qhy][camera][unit]") {
