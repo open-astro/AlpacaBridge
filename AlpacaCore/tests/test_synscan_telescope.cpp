@@ -1363,12 +1363,20 @@ TEST_CASE("SynScan Telescope Driver - AbortSlew after a failed pulse-guide end r
 
 // #1298: the LST helper cut UTC to whole seconds.
 TEST_CASE("SynScan Telescope Driver - SiderealTime follows the clock to under a second", "[synscan][telescope][unit]") {
+    alpacacore::test::FakeMountServer server;
+    REQUIRE(server.ok());
     alpacacore::vendor::synscan::ConnectionInfo conn;
-    conn.type = alpacacore::vendor::synscan::ConnectionType::Serial;
-    conn.port_path = "/dev/null";
-    auto driver = alpacacore::vendor::synscan::create_synscan_telescope(
-        0, conn, alpacacore::vendor::synscan::SynScanVersion::Auto);
+    conn.type = alpacacore::vendor::synscan::ConnectionType::Network;
+    conn.host = "127.0.0.1";
+    conn.tcp_port = server.port();
+    conn.response_timeout_ms = 50;
+    alpacacore::test::FakeTaskClock clock;
+    auto driver = alpacacore::vendor::synscan::create_synscan_telescope_with_site(
+        0, conn, alpacacore::vendor::synscan::SynScanVersion::V4, 30.0, -100.0, {}, false,
+        alpacacore::vendor::synscan::SynScanAlignmentSetting::Auto, clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(5)));
     alpacacore::test::check_sidereal_time_follows_the_clock(*driver);
+    driver->set_connected(false);
 }
 
 // ── #1478 spec-audit items ───────────────────────────────────────────────────

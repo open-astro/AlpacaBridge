@@ -31,6 +31,7 @@
 #include <alpacacore/util/pointing.h>
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/raw_command_policy.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/state_snapshot.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
@@ -891,7 +892,8 @@ public:
             ensure_site_info_cached(lock);
         }
         if (!site_info_valid_) {
-            return served_frame_locked().value.side_of_pier;  // the same link checks as every other frame read
+            throw_if_link_lost_or_faulted();  // the read released mutex_
+            refuse_without_site_locked("DestinationSideOfPier");
         }
         double lst_hours = util::local_sidereal_hours(sidereal_wall_now(), site_longitude_cached_);
         double hour_angle = util::shortest_ra_delta_hours(lst_hours, ra);
@@ -919,9 +921,7 @@ public:
     }
 
     void set_slew_settle_time(int seconds) override {
-        if (seconds < 0) {
-            throw AlpacaException("Slew settle time must be >= 0 seconds", AlpacaError::InvalidValue);
-        }
+        util::check_slew_settle_time(seconds);
         check_connected();  // an ASCOM member: InvalidValue first, then NotConnected
         slew_settle_time_seconds_.store(seconds);
     }
@@ -930,6 +930,7 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         throw_if_link_lost_or_faulted();
         // No handset read here: the poll retries an unread site (decision 0010), so DeviceState costs no transaction.
+        refuse_without_site_locked("SiderealTime");
         return util::local_sidereal_hours(sidereal_wall_now(), site_longitude_cached_);
     }
 
@@ -1464,6 +1465,7 @@ public:
             check_pulse_motion_locked(lock, axis, /*fresh=*/false);
             if (axis == 0) {
                 refresh_tracking_mode_locked(lock);  // the pulse end restores this mode
+                GateChecks{*this, "PulseGuide"}.check_tracking();  // the keypad can have switched it off
             }
             const double guide_rate = axis == 1 ? guide_rate_.dec : guide_rate_.ra;
             // RA: West (direction_sign +1) lowers RA, East raises it.
@@ -1916,8 +1918,10 @@ public:
                     // Slewing stays true across the refinement passes: the first wait ends when the handset reports
                     // the GOTO done, then the landing is read back and corrected (open-astro#880).
                     // A 16-bit (V3) GOTO waits too, for its landing gate (#2412).
-                    if (wait_for_slew_complete(lock, claim, &ctx)) {
-                        refine_goto_landing_locked(lock, ra, dec, claim, &ctx);
+                    // Then the settle time, with Slewing still true (#3909); a stop of the body ends it.
+                    if (wait_for_slew_complete(lock, claim, &ctx) &&
+                        refine_goto_landing_locked(lock, ra, dec, claim, &ctx)) {
+                        static_cast<void>(settle_after_slew_locked(lock, claim, &ctx));
                     }
                 } catch (const SlewFailureKept&) {
                     // A timed-out wait stopped the mount and kept its error (#2412): Slewing and the error stand.
@@ -2883,9 +2887,18 @@ private:
         void check_connected() const { driver.check_connected(); }
         void check_not_parked(bool /*stop*/) const { driver.check_not_parked_locked(who); }
         void check_no_fault() const { driver.throw_if_link_faulted(); }
+        // PulseGuide's (#3909): the mode the driver holds, which takes no handset read from a moving mount
+        // (tracking_read_believed_locked()). After a restore that did not land Tracking reads false but is still owed,
+        // and the pulse's end sends it again, so that pulse is accepted.
+        void check_tracking() const {
+            if (const auto held = driver.polled_.read(); held && held->value.tracking_mode == 0) {
+                throw AlpacaException(std::string(who) + " requires Tracking to be true",
+                                      AlpacaError::InvalidOperation);
+            }
+        }
     };
-    // A slew's checks add Tracking, which releases the held mutex_ `lock` for its handset read. Only this type has
-    // check_tracking() and it cannot be built without the lock, so a missing lock does not compile (#2415).
+    // A slew's Tracking check releases the held mutex_ `lock` for its handset read. This type cannot be built without
+    // the lock, so a missing lock does not compile (#2415).
     struct SlewGateChecks : GateChecks {
         std::unique_lock<std::mutex>& lock;
 
@@ -4721,6 +4734,16 @@ private:
         }
     }
 
+    // The answer depends on the site: never longitude 0, the last session's, or the side the mount is on now (#3909).
+    void refuse_without_site_locked(const char* who) const {
+        if (!site_info_valid_) {
+            check_connected();
+            throw AlpacaException(
+                std::string(who) + " needs the site, which the handset has not reported and nobody has set",
+                AlpacaError::InvalidOperation);
+        }
+    }
+
     // No handset read: the status poll retries an unread site (decision 0010), so a getter never waits on a `w`.
     void require_site_known_locked() const {
         check_connected();
@@ -5031,10 +5054,17 @@ private:
 
     // The configured settle time, applied once after the LAST GOTO pass (open-astro#880). `lock` held on entry
     // and on return; false when a concurrent motion command superseded the slew meanwhile.
-    bool settle_after_slew_locked(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim) const {
-        if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
+    bool settle_after_slew_locked(std::unique_lock<std::mutex>& lock, const util::MotionClaim& claim,
+                                  util::OperationContext* ctx = nullptr) const {
+        if (const std::chrono::seconds settle{slew_settle_time_seconds_.load()}; settle.count() > 0) {
             lock.unlock();
-            clock_.sleep_for(std::chrono::seconds(settle_seconds));
+            if (ctx != nullptr) {
+                // A newer command or a disconnect ends the wait and owns the state.
+                static_cast<void>(ctx->wait_for(settle));
+                lock.lock();
+                return !claim_lost_locked(claim);
+            }
+            clock_.sleep_for(settle);
             lock.lock();
             check_connected();
         }

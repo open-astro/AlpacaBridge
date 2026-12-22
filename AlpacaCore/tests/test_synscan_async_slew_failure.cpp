@@ -212,14 +212,6 @@ bool is_zero_rate_command(const std::string& command) {
     return command.size() >= 6 && command[4] == 0 && command[5] == 0;
 }
 
-// Zero-rate RA (device 16) commands in the handset's log: how an RA pulse ends while the mount is not tracking.
-int zero_rate_ra_commands(FakeSynScanHandset& st) {
-    const auto commands = st.command_snapshot();
-    return static_cast<int>(std::count_if(commands.begin(), commands.end(), [](const std::string& command) {
-        return is_variable_rate_command(command, 16) && is_zero_rate_command(command);
-    }));
-}
-
 int last_goto_index(const std::vector<std::string>& commands) {
     int result = -1;
     for (std::size_t i = 0; i < commands.size(); ++i) {
@@ -1385,7 +1377,7 @@ TEST_CASE("SynScan hold window - a SlewToCoordinates whose GOTO send fails leave
 }
 
 // The mode a stop restores is the one the handset held when the motion started, not the one cached at connect: a
-// keypad change in between must not be undone by AbortSlew, MoveAxis(0) or the end of an RA pulse.
+// keypad change in between must not be undone by AbortSlew or MoveAxis(0).
 namespace {
 std::unique_ptr<alpacacore::TelescopeDriver> connect_with_stale_tracking(const std::shared_ptr<FakeSynScanHandset>& st,
                                                                          alpacacore::test::FakeMountServer& server) {
@@ -1504,8 +1496,8 @@ TEST_CASE("SynScan AbortSlew - a stop does not publish the settling handset's tr
     driver->set_connected(false);
 }
 
-// A guide pulse is not a slew, so this AbortSlew runs no stop verify, and with tracking off it restores no mode: the
-// hold starts when the stops go out.
+// A guide pulse is not a slew, so this AbortSlew runs no stop verify, and with Tracking switched off during the pulse
+// it restores no mode: the hold starts when the stops go out.
 TEST_CASE("SynScan AbortSlew - a stop of an RA pulse does not publish the settling handset's tracking read",
           "[synscan][telescope][abort][pulseguiding][tracking]") {
     alpacacore::test::FakeTaskClock clock;
@@ -1515,9 +1507,12 @@ TEST_CASE("SynScan AbortSlew - a stop of an RA pulse does not publish the settli
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     using alpacacore::vendor::synscan::poll_status_now_for_testing;
+    driver->set_tracking(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    driver->pulse_guide(2, 9000);  // East: the RA motor
     driver->set_tracking(false);
-    advance_for(clock, std::chrono::milliseconds(3500));
-    driver->pulse_guide(2, 3000);  // East: the RA motor
+    clock.advance(std::chrono::milliseconds(3500));  // past the settle of the tracking write
+    REQUIRE(driver->get_is_pulse_guiding());
     st->tracking_read_override = 1;
     REQUIRE_NOTHROW(driver->abort_slew());
     REQUIRE_FALSE(driver->get_is_pulse_guiding());
@@ -1538,13 +1533,38 @@ TEST_CASE("SynScan PulseGuide - a running pulse does not publish the handset's t
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
     using alpacacore::vendor::synscan::poll_status_now_for_testing;
-    driver->set_tracking(false);
-    advance_for(clock, std::chrono::milliseconds(3500));  // past the settle of the tracking write
+    driver->set_tracking(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    clock.advance(std::chrono::milliseconds(3500));  // past the settle of the tracking write
     driver->pulse_guide(direction, 3000);
-    st->tracking_read_override = 1;  // the handset reads 1 while the motor runs
+    st->tracking_read_override = 0;  // the handset reads 0 while the motor runs
     poll_status_now_for_testing(*driver);
-    CHECK_FALSE(driver->get_tracking());
+    CHECK(driver->get_tracking());
     st->tracking_read_override = -1;
+    driver->set_connected(false);
+}
+
+// #3909: an RA pulse reads the handset's mode before it moves, so a keypad switch-off the poll has not seen refuses it.
+TEST_CASE("SynScan PulseGuide - an RA pulse is refused when the keypad has just switched tracking off",
+          "[synscan][telescope][pulseguiding][tracking]") {
+    alpacacore::test::FakeTaskClock clock;
+    auto st = make_handset(clock);
+    alpacacore::test::FakeMountServer server(st->responder());
+    REQUIRE(server.ok());
+    auto driver = make_driver(server.port(), clock);
+    REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
+    driver->set_tracking(true);
+    alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
+    clock.advance(std::chrono::milliseconds(3500));  // past the settle of the tracking write
+    st->tracking_mode.store(0);
+    CHECK(driver->get_tracking());  // the last poll's
+    const int rates = st->command_count('P');
+    const int tracking_writes = st->command_count('T');
+    require_alpaca_error([&] { driver->pulse_guide(2, 500); }, alpacacore::AlpacaError::InvalidOperation);
+    CHECK(st->command_count('P') == rates);
+    CHECK(st->command_count('T') == tracking_writes);
+    CHECK_FALSE(driver->get_tracking());
+    CHECK_FALSE(driver->get_is_pulse_guiding());
     driver->set_connected(false);
 }
 
@@ -1661,14 +1681,15 @@ TEST_CASE("SynScan PulseGuide - stopping RA with tracking off preserves a pendin
     namespace sc = alpacacore::vendor::synscan;
     alpacacore::test::FakeTaskClock clock;
     auto st = make_handset(clock);
-    st->tracking_mode = 0;
     alpacacore::test::FakeMountServer server(st->responder());
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    driver->set_tracking(true);
     sc::set_status_poll_paused_for_testing(*driver, true);
-    REQUIRE_FALSE(driver->get_tracking());
     start_ra_pulse_parked(clock, *driver);
+    driver->set_tracking(false);  // during the pulse
+    REQUIRE_FALSE(driver->get_tracking());
 
     // The stop sends no tracking restore. A write of mode zero would discard the sampled keypad slew.
     st->report_slewing = true;
@@ -1690,6 +1711,7 @@ TEST_CASE("SynScan AbortSlew - a keypad slew from the last connection needs no s
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, 10s));
+    driver->set_tracking(true);
     st->report_slewing = true;
     require_alpaca_error([&] { driver->pulse_guide(2, 500); }, alpacacore::AlpacaError::InvalidOperation);
     REQUIRE(driver->get_slewing());
@@ -1700,20 +1722,6 @@ TEST_CASE("SynScan AbortSlew - a keypad slew from the last connection needs no s
     driver->abort_slew();
     // An idle abort starts no verifier. A stale control flag holds Slewing true until the clock advances.
     CHECK_FALSE(driver->get_slewing());
-    driver->set_connected(false);
-}
-
-TEST_CASE("SynScan PulseGuide - the end of an RA pulse does not turn tracking back on after a keypad change",
-          "[synscan][telescope][pulseguiding][tracking]") {
-    auto st = make_handset();
-    alpacacore::test::FakeMountServer server(st->responder());
-    REQUIRE(server.ok());
-    auto driver = connect_with_stale_tracking(st, server);
-    const int writes_before = st->command_count('T');
-    driver->pulse_guide(2, 200);
-    REQUIRE(wait_until([&]() { return !driver->get_is_pulse_guiding(); }, 3s));
-    CHECK(st->command_count('T') == writes_before);
-    CHECK(st->tracking_mode.load() == 0);
     driver->set_connected(false);
 }
 
@@ -2057,8 +2065,8 @@ TEST_CASE("SynScan stops - AbortSlew and MoveAxis restore tracking after a faile
 }
 
 // A Tracking=false write that times out after a failed restore is still the client's latest request: the next RA
-// stop must not send the older mode 2 and turn tracking back on. Before the fix the cache kept 2, and AbortSlew,
-// MoveAxis(0, 0) or the next RA pulse's end sent `T 2`.
+// stop must not send the older mode 2 and turn tracking back on. Before the fix the cache kept 2, and AbortSlew or
+// MoveAxis(0, 0) sent `T 2`. A PulseGuide is refused then, with Tracking off.
 TEST_CASE("SynScan Tracking - a failed Tracking=false after a failed restore keeps tracking off",
           "[synscan][telescope][tracking][abort][moveaxis][pulseguiding]") {
     enum class Stop : std::uint8_t { AbortSlew, MoveAxisStop, RaPulse };
@@ -2082,10 +2090,7 @@ TEST_CASE("SynScan Tracking - a failed Tracking=false after a failed restore kee
         } else if (stop == Stop::MoveAxisStop) {
             REQUIRE_NOTHROW(driver->move_axis(0, 0.0));
         } else {
-            const int stops_before = zero_rate_ra_commands(*st);
-            start_ra_pulse_parked(clock, *driver);
-            REQUIRE(
-                advance_until_pulse_ended(clock, *driver, [&] { return zero_rate_ra_commands(*st) > stops_before; }));
+            require_alpaca_error([&] { driver->pulse_guide(2, 200); }, alpacacore::AlpacaError::InvalidOperation);
         }
         CHECK(st->command_count('T') == writes_before);
         CHECK(st->tracking_mode.load() == 0);
@@ -5190,7 +5195,8 @@ TEST_CASE("SynScan hold window - a pulse released by a failed AbortSlew owes no 
     driver->set_connected(false);
 }
 
-// With Tracking off a failed cancel of an RA pulse owes no restore: a keypad switch-on is still seen.
+// With Tracking switched off during an RA pulse a failed cancel of it owes no restore: a keypad switch-on is still
+// seen.
 TEST_CASE("SynScan hold window - a failed AbortSlew of an RA pulse with Tracking off owes no restore",
           "[synscan][telescope][hold-window][pulseguiding][abort][send-fault]") {
     alpacacore::test::FakeTaskClock clock;
@@ -5199,10 +5205,11 @@ TEST_CASE("SynScan hold window - a failed AbortSlew of an RA pulse with Tracking
     REQUIRE(server.ok());
     auto driver = make_driver(server.port(), clock, 300);
     REQUIRE(alpacacore::test::settle_connected(*driver, true, std::chrono::seconds(10)));
-    driver->set_tracking(false);
+    driver->set_tracking(true);
     alpacacore::vendor::synscan::set_status_poll_paused_for_testing(*driver, true);
 
     driver->pulse_guide(3, 3000);  // West: RA
+    driver->set_tracking(false);
     SynScanSendFault fault(EHOSTUNREACH, [](const std::string& c) { return !c.empty() && c[0] == 'M'; });
     fault.arm();
     require_alpaca_error([&] { driver->abort_slew(); }, alpacacore::AlpacaError::DriverException);

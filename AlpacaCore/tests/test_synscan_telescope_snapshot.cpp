@@ -1050,6 +1050,29 @@ TEST_CASE("SynScan snapshot - a configured, handset-read or set site is served",
     }
 }
 
+// #3909: the site the handset reported in the last session is not this session's: it may be another handset.
+TEST_CASE("SynScan snapshot - SiderealTime and DestinationSideOfPier do not use the site of the last connection",
+          "[synscan][telescope][snapshot]") {
+    TcpRig rig(300, false);
+    const auto& st = rig.fake().st;
+    auto* const driver = &rig.driver();
+    st->w_site = true;
+    REQUIRE(rig.fake().server.ok());
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    CHECK_NOTHROW(driver->get_sidereal_time());
+    CHECK_NOTHROW(driver->get_destination_side_of_pier(6.0, 10.0));
+    driver->set_connected(false);
+    require_alpaca_error([&] { (void)driver->get_sidereal_time(); }, alpacacore::AlpacaError::NotConnected);
+    st->w_site = false;
+    driver->set_connected(true);
+    REQUIRE(driver->get_connected());
+    require_alpaca_error([&] { (void)driver->get_sidereal_time(); }, alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)driver->get_destination_side_of_pier(6.0, 10.0); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    driver->set_connected(false);
+}
+
 TEST_CASE("SynScan snapshot - DestinationSideOfPier with no site refuses a faulted link like the other reads",
           "[synscan][telescope][snapshot]") {
     TcpRig rig(300, false);
@@ -1059,7 +1082,9 @@ TEST_CASE("SynScan snapshot - DestinationSideOfPier with no site refuses a fault
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     rig.pause(true);
-    CHECK(driver->get_destination_side_of_pier(6.0, 10.0) == 1);  // the frame's handset E: pierWest
+    require_alpaca_error([&] { (void)driver->get_destination_side_of_pier(6.0, 10.0); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    require_alpaca_error([&] { (void)driver->get_sidereal_time(); }, alpacacore::AlpacaError::InvalidOperation);
 
     st->mute = true;
     for (int i = 0; i < 3; ++i) rig.poll_now();
@@ -1075,7 +1100,7 @@ TEST_CASE("SynScan snapshot - DestinationSideOfPier with no site refuses a fault
 }
 
 // Without a site, DestinationSideOfPier reads `w` with mutex_ released. A reset met there is a lost link (decision 0009
-// rule 2a), so the frame read after it answers NotConnected, not the pier side of the last frame.
+// rule 2a), so the call answers NotConnected, not the missing site.
 TEST_CASE("SynScan snapshot - DestinationSideOfPier with no site answers NotConnected when its site read meets a reset",
           "[synscan][telescope][snapshot]") {
     TcpRig rig(300, false);
@@ -1084,8 +1109,9 @@ TEST_CASE("SynScan snapshot - DestinationSideOfPier with no site answers NotConn
     driver->set_connected(true);
     REQUIRE(driver->get_connected());
     rig.pause(true);
-    CHECK(driver->get_destination_side_of_pier(6.0, 10.0) == 1);  // the frame's handset E: pierWest
-    rig.clock().advance(seconds(3));                              // past the site retry delay: the next call reads `w`
+    require_alpaca_error([&] { (void)driver->get_destination_side_of_pier(6.0, 10.0); },
+                         alpacacore::AlpacaError::InvalidOperation);
+    rig.clock().advance(seconds(3));  // past the site retry delay: the next call reads `w`
     REQUIRE(rig.fake().server.drop_connections());
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { (void)driver->get_destination_side_of_pier(6.0, 10.0); }, &message) ==
