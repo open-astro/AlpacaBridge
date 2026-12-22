@@ -162,6 +162,11 @@ These rules come straight from the ASCOM Alpaca API definition (https://ascom-st
   The registry clock is
   injectable (the ledger takes it at construction; a router test passes it as
   `Router`'s third constructor argument); the 10 minute window is unchanged.
+- **Parse every request body with `parse_json()`** (`json_utils.h`), never with
+  `nlohmann::json::parse()`: it refuses more than 64 nested levels. Copying and
+  `dump()` recurse once per level, so one 60 KB body of brackets in an Action's
+  `Parameters` overflowed the stack and ended the process. Tests: the nesting
+  cases in `test_json.cpp` and `test_router_management.cpp`.
 - **An imagearray body is shared and counted** (`build_shared()`,
   `src/http/image_payload.h`, issue #1716). One image is built at a time; GETs
   of one frame share one encoded body, during the build and for as long as a

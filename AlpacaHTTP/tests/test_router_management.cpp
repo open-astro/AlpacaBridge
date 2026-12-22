@@ -439,6 +439,24 @@ int main() {
     }
 
     {
+        // case: a deeply nested request body is refused on every path that reads JSON
+        auto telescope = std::make_shared<route_table_stubs::TelescopeStub>(9721);
+        telescope->set_connected(true);
+        const Registered registered(telescope);
+        alpacahttp::Router router;
+        const std::string deep = std::string(30000, '[') + std::string(30000, ']');
+        const std::string body = R"({"Action":"x","Parameters":)" + deep + R"(,"vendor":"x","deviceType":"telescope"})";
+        const auto action = route(router, "PUT", "/api/v1/telescope/9721/action", body);
+        EXPECT(action.status_code() == 400);  // nothing readable, so no Action
+        for (const char* path : {"configuredevice", "removedevice"}) {
+            const auto refused = route(router, "POST", std::string("/management/v1/") + path, body);
+            EXPECT(error_message(refused) == "Invalid JSON: nested deeper than 64 levels");
+        }
+        const auto updated = route(router, "POST", "/management/v1/updatedevice", body);
+        EXPECT(error_message(updated) == "Invalid JSON body: expected an object");
+    }
+
+    {
         // case: a moveaxislease value with surrounding spaces is read as its number
         auto telescope = std::make_shared<route_table_stubs::TelescopeStub>(9701);
         telescope->set_connected(true);

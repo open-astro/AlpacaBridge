@@ -3450,12 +3450,12 @@ Response Router::handle_configure_device(const Request& request, std::uint32_t s
 
     try {
         // Parse JSON body
-        nlohmann::json config;
-        try {
-            config = nlohmann::json::parse(request.body());
-        } catch (const nlohmann::json::exception& e) {
-            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON: " + std::string(e.what()));
+        std::string parse_error;
+        std::optional<nlohmann::json> parsed = parse_json(request.body(), &parse_error);
+        if (!parsed) {
+            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON: " + parse_error);
         }
+        nlohmann::json& config = *parsed;
 
         std::string vendor = catalog_json::get_string(config, "vendor");
         std::string device_type_str = catalog_json::get_string(config, "deviceType");
@@ -3534,12 +3534,12 @@ Response Router::handle_remove_device(const Request& request, std::uint32_t serv
 
     try {
         // Parse JSON body
-        nlohmann::json config;
-        try {
-            config = nlohmann::json::parse(request.body());
-        } catch (const nlohmann::json::exception& e) {
-            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON: " + std::string(e.what()));
+        std::string parse_error;
+        std::optional<nlohmann::json> parsed = parse_json(request.body(), &parse_error);
+        if (!parsed) {
+            return call.error(util::ErrorCode::INVALID_VALUE, "Invalid JSON: " + parse_error);
         }
+        nlohmann::json& config = *parsed;
 
         std::string device_type_str = catalog_json::get_string(config, "deviceType");
         int device_number = catalog_json::get_int(config, "deviceNumber", -1);
@@ -3636,7 +3636,7 @@ Response Router::handle_update_device(const Request& request, std::uint32_t serv
 
     const auto refuse = [&](const std::string& message) { return call.error(util::ErrorCode::INVALID_VALUE, message); };
     try {
-        const auto config = nlohmann::json::parse(request.body(), nullptr, false);
+        const nlohmann::json config = parse_json(request.body()).value_or(nlohmann::json());
         if (!config.is_object()) {
             return refuse("Invalid JSON body: expected an object");
         }
@@ -4290,7 +4290,7 @@ Response Router::handle_software_update(const Request& request, const RouteMatch
             // before the manager is reached. The unit started is picked from
             // the manager's two-entry table, never built from this text, and
             // the text is not echoed.
-            const auto body = nlohmann::json::parse(request.body(), nullptr, false);
+            const nlohmann::json body = parse_json(request.body()).value_or(nlohmann::json());
             std::optional<util::UpdateChannel> channel;
             if (body.is_object() && body.contains("Channel") && body["Channel"].is_string()) {
                 channel = util::parse_channel(body["Channel"].get<std::string>());
