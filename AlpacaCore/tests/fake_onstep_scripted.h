@@ -20,8 +20,6 @@
 // onstep_responder() serves it, framing the wire so that answer() and the log see one command per call.
 //
 // KNOWN PARITY GAPS (what the firmware does and this fake does not):
-//   - :GE# answers one fixed code until the case changes it: the firmware replaces it with every command, and
-//     answers 25 after an accepted :hP#, where this fake answers 00 (#3884).
 //   - An accepted :hP#, :hC#, :hR# or MoveAxis (:Mn#...) changes nothing in :GU#, and neither does a tracking write or
 //     an accepted :MS# without `follow_goto`. The case sets the status the mount would show.
 //   - `follow_goto` shows tracking off for a GOTO, also on a mount that was tracking, where the firmware keeps the
@@ -32,7 +30,8 @@
 //   - :GA#/:GZ# do not follow the position: they answer fixed values, or what set_alt_az() or a :CM# sync pair says.
 //   - :GVC# answers the unknown-command "0#": a firmware without the command sends no reply at all.
 //   - The OnStepX-only reads (:GXEE#, :GX94#, :GXE9#...) are answered whatever `version` says; OnStep 4.x answers "0".
-//   - A refused :MS#, :CM# or setter leaves no code for :GE#.
+//   - Only refuse() leaves a refusal's code for :GE#. A refusal scripted another way (`ms_reply`, `sg_reply`, script())
+//     and an unknown command leave 00. An accepted park or unpark leaves 25 on OnStep 4.x too, which has no 25.
 
 #include <algorithm>
 #include <atomic>
@@ -142,10 +141,7 @@ struct ScriptedOnStep {
     std::atomic<int> latency_ms{0};
     std::atomic<bool> mute{false};
     std::atomic<bool> garble_site{false};
-    std::atomic<int> ra_seconds{0};                 // :GRa# answers 12:00:<ra_seconds>
-    std::atomic<bool> refuse_park{false};           // :hP# answers 0 and :GE# 22, "mount still in motion"
-    std::atomic<bool> refuse_unpark{false};         // :hR# answers 0; set ge_code for the :GE# code
-    std::atomic<bool> refuse_tracking_stop{false};  // :ST0# answers 0: the mount refuses to stop tracking
+    std::atomic<int> ra_seconds{0};  // :GRa# answers 12:00:<ra_seconds>
     // The GOTO follows the firmware (OnStepX Goto.cpp): :MS# shows a GOTO running, with tracking on for the first one
     // after a boot (first_goto_tracks, used once) and off otherwise; :ST0# and :Te# change the tracking the status
     // shows. Its end is the test's (end_goto()).
@@ -188,8 +184,6 @@ struct ScriptedOnStep {
     std::string gxtr;              // :GXTR# RA rate offset; :SXTR,n# stores its value here
     std::string gxtd;              // :GXTD# Dec rate offset; :SXTD,n# stores its value here
     std::string gx90;              // :GX90# pulse-guide rate
-    std::string sxt_reply = "1";   // :SXTR/:SXTD, a bare digit
-    std::string ge_code;           // :GE# when not empty, e.g. "15#"
     std::string mn_reply = "0";    // :MNe#/:MNw# (empty: no reply)
     std::string ra_text;           // :GRa# when not empty
     std::string gxef = "0";        // :GXEF# tangent arm, a bare digit
@@ -199,9 +193,15 @@ struct ScriptedOnStep {
     std::string dec_text;          // :GDe# when not empty
     std::string status;            // :GU# (under `mutex`)
     std::vector<std::string> log;  // under `mutex`
-    // Replies a case states instead of the table's, by command prefix (under `mutex`; script(), unscript()). A new
-    // one-reply scenario goes here, not into another knob above.
-    std::map<std::string, std::string> scripted;
+    // Replies a case states instead of the table's, by command prefix (under `mutex`; script(), refuse(), unscript()),
+    // each with the code it leaves for :GE#. A new one-reply scenario goes here, not into another knob above.
+    struct ScriptedReply {
+        std::string text;
+        std::string code;
+    };
+    std::map<std::string, ScriptedReply> scripted;
+    // What :GE# answers: the code the command before it left (OnStepX ProcessCmds.cpp:156, af1d26bf). Under `mutex`.
+    std::string last_error = "00#";
     // Runs on the server thread for each command before it is answered (under `mutex` to set, called outside it).
     std::function<void(const std::string&)> on_command;
     // #2241: with `offsets_move` set, :GRa#/:GDe# move with the virtual clock at the offsets :SXTR/:SXTD stored (in
@@ -272,17 +272,17 @@ struct ScriptedOnStep {
     // `mute`, `hash_acks` and `latency_ms` still apply.
     void script(const std::string& prefix, const std::string& reply) {
         std::lock_guard<std::mutex> lock(mutex);
-        scripted[prefix] = reply;
+        scripted[prefix] = {reply, "00#"};
     }
     void unscript(const std::string& prefix) {
         std::lock_guard<std::mutex> lock(mutex);
         scripted.erase(prefix);
     }
-    // The mount answers the command '0', with `code` as the :GE# reason ("22#"). unscript() does not undo the code.
+    // Every command that starts with `prefix` is refused until unscript(prefix): the mount answers it '0', and the :GE#
+    // right after it `code` ("22#").
     void refuse(const std::string& prefix, const std::string& code) {
         std::lock_guard<std::mutex> lock(mutex);
-        scripted[prefix] = "0";
-        ge_code = code;
+        scripted[prefix] = {"0", code};
     }
     void set_gt(const std::string& hz) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -340,10 +340,17 @@ struct ScriptedOnStep {
     std::string answer(const std::string& chunk) {
         {
             std::lock_guard<std::mutex> lock(mutex);
+            // Every command replaces the code, :GE# included. An accepted :hP# or :hR# leaves 25, CE_1 (OnStepX
+            // Park.command.cpp:18 and :31, af1d26bf); :hC# and the rest leave 00.
+            const bool leaves_ce_1 = chunk.rfind(":hP", 0) == 0 || chunk.rfind(":hR", 0) == 0;
+            const std::string code_before = std::exchange(last_error, leaves_ce_1 ? "25#" : "00#");
             // Of two prefixes of one command the longer sorts last, so the longest match comes first in reverse.
             for (auto it = scripted.rbegin(); it != scripted.rend(); ++it) {
-                if (chunk.rfind(it->first, 0) == 0) return it->second;
+                if (chunk.rfind(it->first, 0) != 0) continue;
+                last_error = it->second.code;
+                return it->second.text;
             }
+            if (chunk.rfind(":GE", 0) == 0) return code_before;
         }
         if (chunk.rfind(":GVP", 0) == 0) return product + "#";
         if (chunk.rfind(":GVN", 0) == 0) {
@@ -421,11 +428,6 @@ struct ScriptedOnStep {
         if (chunk.rfind(":Gg", 0) == 0) return garble_site.load() ? "?#" : "+074*00#";
         if (chunk.rfind(":Gh", 0) == 0) return "-10*#";
         if (chunk.rfind(":Go", 0) == 0) return "90*#";
-        if (chunk.rfind(":GE", 0) == 0) {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (!ge_code.empty()) return ge_code;
-            return refuse_park.load() ? "22#" : "00#";
-        }
         if (chunk.rfind(":GT", 0) == 0 || chunk.rfind(":GXTR", 0) == 0 || chunk.rfind(":GXTD", 0) == 0 ||
             chunk.rfind(":GX90", 0) == 0 || chunk.rfind(":GX93", 0) == 0 || chunk.rfind(":GXE4", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
@@ -439,7 +441,6 @@ struct ScriptedOnStep {
         }
         if (chunk.rfind(":SXTR,", 0) == 0 || chunk.rfind(":SXTD,", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
-            if (sxt_reply != "1") return sxt_reply;
             // The firmware clamps at +/-1800 and reads back eight decimals (Mount.command.cpp, af1d26bf).
             const double value = std::clamp(std::strtod(chunk.c_str() + 6, nullptr), -1800.0, 1800.0);
             if (offsets_move.load()) advance_motion_locked();  // the old offset up to now, the new one from here
@@ -452,9 +453,6 @@ struct ScriptedOnStep {
             chunk.rfind(":TK", 0) == 0) {
             return "";  // no reply (Mount.command.cpp, af1d26bf)
         }
-        if (chunk.rfind(":hP", 0) == 0 && refuse_park.load()) return "0";
-        if (chunk.rfind(":hR", 0) == 0 && refuse_unpark.load()) return "0";
-        if (chunk == ":ST0#" && refuse_tracking_stop.load()) return "0";
         if (chunk == ":ST0#" && follow_goto.load()) {
             std::lock_guard<std::mutex> lock(mutex);
             if (status.rfind('n', 0) != 0) status = "n" + status;
