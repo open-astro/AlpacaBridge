@@ -327,6 +327,13 @@ uint32_t GetQHYCCDSingleFrame(qhyccd_handle* handle, uint32_t* w, uint32_t* h, u
     });
 }
 
+uint32_t SetQHYCCDSingleFrameTimeOut(qhyccd_handle* handle, uint32_t time) {
+    return camera_call("SetQHYCCDSingleFrameTimeOut", handle, Needs::Open, [&](Camera& camera) {
+        camera.single_frame_timeout_ms = time;
+        return kOk;
+    });
+}
+
 uint32_t CancelQHYCCDExposingAndReadout(qhyccd_handle* handle) {
     return camera_call("CancelQHYCCDExposingAndReadout", handle, Needs::Open, [&](Camera& camera) {
         camera.exposing = false;
