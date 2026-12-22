@@ -811,6 +811,7 @@ TEST_CASE("QHY C API wrapper - a wheel call on a camera that left USB is refused
         CHECK(code == AlpacaError::NotConnected);
         CHECK(fq::qhy().count("SendOrder2QHYCCDCFW") == 0);
         CHECK(sdk().camera_replugged("QHYminiCam8M-3"));
+        CHECK(sdk().camera_left_usb("QHYminiCam8M-3"));
 
         plug("3");  // back, renumbered: the open handle is still the old plug's
         std::tie(code, message) = failure_of([] { (void)sdk().get_cfw_position("QHYminiCam8M-3"); });
@@ -821,6 +822,24 @@ TEST_CASE("QHY C API wrapper - a wheel call on a camera that left USB is refused
         Open fresh("QHYminiCam8M-3");  // a fresh open snapshots the new plug
         CHECK(sdk().get_cfw_position("QHYminiCam8M-3") == 4);
         CHECK_FALSE(sdk().camera_replugged("QHYminiCam8M-3"));
+        CHECK_FALSE(sdk().camera_left_usb("QHYminiCam8M-3"));
+    }
+    // A second QHY camera on the bus (#3526): its replug refuses nothing here, also not on a shared reopen, which keeps
+    // the first open's snapshot. With both gone the wheel's camera has certainly left.
+    const fs::path guider = root / "bus" / "usb" / "devices" / "1-2";
+    fs::create_directories(guider);
+    std::ofstream(guider / "idVendor") << "1618\n";
+    std::ofstream(guider / "devnum") << "5\n";
+    {
+        Open first("QHYminiCam8M-3");
+        fs::remove_all(guider);
+        CHECK(sdk().camera_replugged("QHYminiCam8M-3"));
+        CHECK_FALSE(sdk().camera_left_usb("QHYminiCam8M-3"));
+        Open shared("QHYminiCam8M-3");
+        CHECK(sdk().get_cfw_position("QHYminiCam8M-3") == 4);
+        fs::remove_all(device);
+        CHECK(sdk().camera_left_usb("QHYminiCam8M-3"));
+        CHECK(failure_of([] { (void)sdk().get_cfw_position("QHYminiCam8M-3"); }).first == AlpacaError::NotConnected);
     }
     fq::reset();
 }

@@ -215,6 +215,14 @@ public:
         sync_.no_usb_snapshot = none;
     }
 
+    /// Another QHY camera was on USB at the open and has been replugged since (#3526): camera_replugged() answers true,
+    /// this camera works on, and camera_left_usb() answers false even for a pull of this camera, whose device cannot be
+    /// told from the other one.
+    void set_other_camera_replugged(bool replugged) {
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        sync_.other_replugged = replugged;
+    }
+
     /// Wheel calls the wrapper refused because the camera left USB, before any SDK call (#3878).
     int cfw_calls_refused() {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
@@ -456,7 +464,14 @@ public:
     bool camera_replugged(const std::string&) override {
         hit("camera_replugged");
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
-        return (sync_.pulled || sync_.replugged) && !sync_.no_usb_snapshot;
+        return (sync_.pulled || sync_.replugged || sync_.other_replugged) && !sync_.no_usb_snapshot;
+    }
+
+    // Every QHY device of the open's snapshot has left (#3526): a second one still there, or back, leaves this unknown.
+    bool camera_left_usb(const std::string&) override {
+        hit("camera_left_usb");
+        std::lock_guard<std::mutex> lock(sync_.calls_mutex);
+        return left_usb_locked();
     }
 
     bool get_camera_model(const std::string& camera_id, std::string& model) override {
@@ -901,6 +916,7 @@ private:
     struct Sync {
         mutable std::mutex calls_mutex;
         bool pulled = false;
+        bool other_replugged = false;
         bool replugged = false;
         bool no_usb_snapshot = false;
         int cfw_refused = 0;
@@ -921,11 +937,16 @@ private:
     };
     Sync sync_;
 
+    // Caller holds calls_mutex.
+    bool left_usb_locked() const {
+        return (sync_.pulled || sync_.replugged) && !sync_.no_usb_snapshot && !sync_.other_replugged;
+    }
+
     // The wrapper's wheel calls ask its sysfs snapshot before the SDK (#3878): a camera that left USB is NotConnected
     // with no SDK call, so hit() does not count it.
     void refuse_if_left_usb(const std::string& camera_id) {
         std::lock_guard<std::mutex> lock(sync_.calls_mutex);
-        if ((sync_.pulled || sync_.replugged) && !sync_.no_usb_snapshot) {
+        if (left_usb_locked()) {
             ++sync_.cfw_refused;
             throw AlpacaException(vendor::qhy::detail::left_usb_reason(camera_id), AlpacaError::NotConnected);
         }
@@ -957,9 +978,10 @@ private:
             std::lock_guard<std::mutex> lock(sync_.calls_mutex);
             failing = sync_.failing_fn == fn ||
                       ((sync_.pulled || sync_.replugged) && std::string_view(fn) != "enumerate_cameras" &&
-                       std::string_view(fn) != "camera_replugged" && std::string_view(fn) != "is_camera_listed" &&
-                       std::string_view(fn) != "close_camera" && std::string_view(fn) != "is_control_available" &&
-                       std::string_view(fn) != "control_temp" && std::string_view(fn) != "get_param_range");
+                       std::string_view(fn) != "camera_replugged" && std::string_view(fn) != "camera_left_usb" &&
+                       std::string_view(fn) != "is_camera_listed" && std::string_view(fn) != "close_camera" &&
+                       std::string_view(fn) != "is_control_available" && std::string_view(fn) != "control_temp" &&
+                       std::string_view(fn) != "get_param_range");
         }
         if (failing || throw_from.count(fn) != 0) {
             throw AlpacaException(std::string("fake: injected failure in ") + fn, AlpacaError::DriverException);

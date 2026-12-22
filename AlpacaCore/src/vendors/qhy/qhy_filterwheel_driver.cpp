@@ -11,6 +11,7 @@
 // https://www.gnu.org/licenses/agpl-3.0.html
 
 #include <alpacacore/async_connectable.h>
+#include <alpacacore/util/async_operation.h>
 #include <alpacacore/util/error_handling.h>
 #include <alpacacore/util/filterwheel_slots.h>
 #include <alpacacore/util/link_epoch.h>
@@ -25,10 +26,13 @@
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 
 namespace alpacacore::vendor::qhy {
 
@@ -49,6 +53,12 @@ constexpr std::chrono::seconds kMoveTimePerSlot{2};
 // it makes no SDK call on the shared handle and is safe while the paired camera exposes (rig, miniCam8M,
 // 2026-12-21: a wheel at rest otherwise kept answering its last slot for minutes after a pull).
 constexpr std::chrono::seconds kIdleUsbCheckInterval{1};
+// How far apart the wheel status reads of a move are, and how long after the order the first one is. QHY's own ASCOM
+// camera driver (24.12.27) polls the same call on a 500 ms timer that starts with the order, and its wheel driver
+// answers -1 from memory in between. GetQHYCCDCFWStatus holds the SDK for about 100 ms and a USB pull inside that
+// call crashes the server (issue #3878), so a read per client poll left a call in flight for half of a move or more
+// with a fast client.
+constexpr std::chrono::milliseconds kStatusReadInterval{500};
 
 class QHYFilterWheelDriver : public FilterWheelDriver, protected alpacacore::AsyncConnectable {
 public:
@@ -127,6 +137,10 @@ public:
         return link_.consume_lost_at();
     }
 
+    void set_release_spawn_for_testing(std::function<std::thread(std::function<void()>)> spawn) {
+        release_op_.set_spawn_for_testing(std::move(spawn));
+    }
+
     void set_connected(bool connected) override {
         // Whole transitions are serialised here, and no getter takes this lock
         // (decision 0016): the connect handshake below runs under it and the
@@ -153,7 +167,7 @@ public:
 
         if (connected) {
             if (connected_.load()) {
-                teardown();  // a lost link: its open is already released, so nothing closes here
+                teardown();  // a lost link: closes its open only if the loss has not released it yet
             }
             connect_locked();
             return;
@@ -175,8 +189,8 @@ public:
         // taking the short way round) -- so caching the first post-move
         // reading unconditionally (an earlier version of this code did
         // exactly that) freezes Position at the stale old slot forever and
-        // the wheel never appears to arrive. Every read taken while
-        // pending_target_ is set is therefore always live; but a transit
+        // the wheel never appears to arrive. No reading taken while
+        // pending_target_ is set is therefore cached; a transit
         // reading that doesn't match the commanded target is masked to -1
         // (matches ToupTek AFW's Position semantics) rather than passed
         // through raw, so an Alpaca client polling mid-move sees a clean
@@ -185,7 +199,9 @@ public:
         // arrived filter and surfaced a spurious mismatch error). Only once
         // a live read matches the commanded target, or the wheel rests on
         // another slot (below), do we consider it settled and start serving
-        // it from cache.
+        // it from cache. The reads go to the SDK at most once per
+        // kStatusReadInterval (issue #3878), the first one interval after the
+        // order; in between, cached_or_id() answers -1 from memory.
         std::string id;
         util::LostLinkLatch::Word word = 0;
         bool usb_check_due = false;
@@ -201,11 +217,23 @@ public:
         // reason this read once held mutex_), and the getters stay free.
         std::lock_guard<std::mutex> io(io_mutex_);
         // Another reader may have settled the move while this one waited for the
-        // lock, and a disconnect may have run: look again.
-        if (const auto cached = cached_or_id(id, word)) {
+        // lock, and a disconnect may have run: look again. The same step claims
+        // this interval's status read, so a reader that waited here behind
+        // another one answers -1 instead of sending a second read.
+        if (const auto cached = cached_or_id(id, word, nullptr, /*claim_status_read=*/true)) {
             return *cached;
         }
-        const int pos = on_link(word, [&] { return sdk_.get_cfw_position(id); });
+        const int pos = [&] {
+            try {
+                return on_link(id, word, [&] { return sdk_.get_cfw_position(id); });
+            } catch (...) {
+                // A failed read answered nothing: the next Position reads again and raises too, instead of a clean -1
+                // for the rest of the interval (decision 0009 rule 1).
+                std::lock_guard<std::mutex> lock(mutex_);
+                next_status_read_ = {};
+                throw;
+            }
+        }();
         // The wrapper answers -1 for a failed status read as well as a moving wheel, so a bare pull reads as a wheel
         // that never arrives. A move past its deadline asks the SDK's camera list before it is called a failed move.
         if (pos < 0) {
@@ -302,17 +330,21 @@ public:
             // over reporting -1 forever for a target no read can match.
             cached_position_.reset();
             pending_target_ = position;
+            // No status read before the order is accepted: Position answers -1 from memory meanwhile, and does not
+            // wait behind an order that waits out a frame download on the shared handle (decision 0016 rule 1).
+            next_status_read_ = util::TaskClock::clock::time_point::max();
             rest_candidate_.reset();
             move_failure_.clear();
         }
         try {
-            on_link(word, [&] { sdk_.move_cfw(id, position); });
+            on_link(id, word, [&] { sdk_.move_cfw(id, position); });
         } catch (const std::exception& e) {
             // The move failed, so no pending target exists: Position goes back
             // to live reads instead of -1 until a slot that can never match.
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 pending_target_.reset();
+                next_status_read_ = {};
             }
             // A bare pull answers the generic error, not a removal code: ask the SDK's camera list (issue #3254).
             if (!util::is_link_loss(e)) {
@@ -326,8 +358,9 @@ public:
         // download on the shared handle, and no read can run until this I/O lock
         // is released.
         std::lock_guard<std::mutex> lock(mutex_);
-        move_deadline_ =
-            clock_.now() + std::max(kMoveDeadlineFloor, kMoveTimePerSlot * slots_.slot_count().value_or(0));
+        const auto accepted = clock_.now();
+        move_deadline_ = accepted + std::max(kMoveDeadlineFloor, kMoveTimePerSlot * slots_.slot_count().value_or(0));
+        next_status_read_ = accepted + kStatusReadInterval;
     }
 
     std::vector<int> get_focus_offsets() const override {
@@ -361,9 +394,11 @@ private:
 
     // Under mutex_: the connection check, the id and link word, then the settled-position cache, else nullopt for a
     // live read. Throws NotConnected (also for a disconnect or a loss since the caller's ensure_connected()). With
-    // @p usb_check_due, a cached answer also says whether the idle USB check is due (#3526), in the same lock.
-    std::optional<int> cached_or_id(std::string& id, util::LostLinkLatch::Word& word,
-                                    bool* usb_check_due = nullptr) const {
+    // @p usb_check_due, a cached answer also says whether the idle USB check is due (#3526), in the same lock. A wheel
+    // that is not settled answers -1 until the next status read is due (#3878); with @p claim_status_read, a nullopt
+    // answer takes that read and starts the next interval, so the caller must then make it.
+    std::optional<int> cached_or_id(std::string& id, util::LostLinkLatch::Word& word, bool* usb_check_due = nullptr,
+                                    bool claim_status_read = false) const {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!get_connected() || !camera_id_.has_value()) {
             throw_not_connected();
@@ -383,6 +418,13 @@ private:
             }
             return cached_position_;
         }
+        const auto now = clock_.now();
+        if (now < next_status_read_) {
+            return -1;
+        }
+        if (claim_status_read) {
+            next_status_read_ = now + kStatusReadInterval;
+        }
         return std::nullopt;
     }
 
@@ -392,13 +434,13 @@ private:
     // NotConnected never reaches here. A word from before a transition cannot
     // close the newer link (LostLinkLatch), and a loss is applied once.
     template <typename Fn>
-    auto on_link(util::LostLinkLatch::Word word, Fn&& fn) const -> decltype(fn()) {
+    auto on_link(const std::string& id, util::LostLinkLatch::Word word, Fn&& fn) const -> decltype(fn()) {
         try {
             return fn();
         } catch (const std::exception& e) {
             // Decision 0009 rules 3 and 5: the reason and the task-clock stamp are latched with the loss, in one step.
             if (util::is_link_loss(e) && link_.mark_lost(word, e.what(), clock_.now())) {
-                lose_link(e.what());
+                lose_link(id, e.what());
             }
             throw;
         }
@@ -433,7 +475,7 @@ private:
             return {};
         }
         if (link_.mark_lost(word, reason, clock_.now())) {
-            lose_link(reason);
+            lose_link(id, reason);
         }
         return reason;
     }
@@ -441,8 +483,10 @@ private:
     // Issue #3526: a settled Position is served from the cache and the wheel has no poll, so a pulled camera was found
     // only by the next move. At most once per kIdleUsbCheckInterval this read asks the wrapper's sysfs snapshot
     // whether the camera left USB: no SDK call, no bus scan. Skipped when the I/O lock is busy (a move or a live read
-    // holds it, and those find the loss themselves), so the read never waits. A loss latches like a removal code,
-    // releases the wheel's count on the shared handle and throws NotConnected with the reason. Caller holds no lock.
+    // holds it, and those find the loss themselves), so the read never waits. A loss latches like a removal code and
+    // throws NotConnected with the reason; the wheel's count on the shared handle is released by release_op_, because
+    // close_camera() can wait behind another camera's open and can run CloseQHYCCD, and this getter needs no device
+    // access (decision 0016 rule 1). Caller holds no lock.
     void lose_if_left_usb(const std::string& id, util::LostLinkLatch::Word word) const {
         std::unique_lock<std::mutex> io(io_mutex_, std::try_to_lock);
         if (!io.owns_lock()) {
@@ -450,7 +494,7 @@ private:
         }
         bool left = false;
         try {
-            left = sdk_.camera_replugged(id);
+            left = sdk_.camera_left_usb(id);
         } catch (const std::exception&) {  // NOLINT(bugprone-empty-catch): a check that failed is no evidence
         }
         if (!left) {
@@ -458,7 +502,17 @@ private:
         }
         const std::string reason = detail::left_usb_reason(id);
         if (link_.mark_lost(word, reason, clock_.now())) {
-            lose_link(reason);
+            log_link_lost(id, reason);
+            const auto lost_word = link_.load();
+            try {
+                static_cast<void>(release_op_.start([this, lost_word](util::OperationContext&) {
+                    std::lock_guard<std::mutex> release_io(io_mutex_);
+                    release_open(lost_word);
+                }));
+            } catch (const std::exception& e) {
+                // No thread, or a teardown is joining the slot: open_id_ is untouched, so the teardown closes it.
+                ALPACA_LOG_WARN("QHY", "CFW handle release deferred to Disconnect: " + std::string(e.what()));
+            }
         }
         throw_not_connected();
     }
@@ -470,14 +524,28 @@ private:
     // (close_camera() counts opens, not owners). The move state needs no clearing
     // here: every member refuses while lost, and the teardown that runs before any
     // reconnect clears it. Caller holds io_mutex_.
-    void lose_link(const std::string& reason) const {
+    void lose_link(const std::string& id, const std::string& reason) const {
+        log_link_lost(id, reason);
+        release_open(link_.load());
+    }
+
+    static void log_link_lost(const std::string& id, const std::string& reason) {
+        ALPACA_LOG_WARN("QHY", "CFW link lost on camera " + id + ": " + reason);
+    }
+
+    // Releases the wheel's reference on the shared handle once, if @p lost_word is still the link word: a Disconnect
+    // or a Connect since the loss has its own epoch, and its open_id_ is not this loss's to close. Caller holds
+    // io_mutex_, not mutex_.
+    void release_open(util::LostLinkLatch::Word lost_word) const {
         std::optional<std::string> released;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            if (link_.load() != lost_word) {
+                return;
+            }
             released = std::move(open_id_);
             open_id_.reset();
         }
-        ALPACA_LOG_WARN("QHY", "CFW link lost on camera " + released.value_or("?") + ": " + reason);
         if (released.has_value()) {
             try {
                 sdk_.close_camera(*released);
@@ -512,8 +580,12 @@ private:
             rest_candidate_.reset();
             move_failure_.clear();
             next_usb_check_ = {};
+            next_status_read_ = {};
             connected_.store(false);
         }
+        // The release of a loss an idle read found (#3526) ends before the next Connect opens the handle. It takes
+        // io_mutex_ and mutex_, so neither is held here; transition_mutex_ serialises the joins.
+        release_op_.cancel_all_and_join();
         if (close_id.has_value()) {
             std::lock_guard<std::mutex> io(io_mutex_);
             sdk_.close_camera(close_id.value());
@@ -543,9 +615,8 @@ private:
         // above 9 are unreachable even if a future wheel reports a larger
         // slot count. move_cfw() has the same guard, but throwing from there
         // would leave pending_target_ set for a move that was never issued —
-        // a target no live read can ever match, silently degrading every
-        // later Position poll to a ~100-130ms hardware read for the rest of
-        // the connection.
+        // a target no live read can ever match, so Position would answer -1
+        // and keep reading the hardware for a move that never started.
         if (position > 9) {
             throw AlpacaException("Filter position out of range for QHY CFW protocol (max 9)",
                                   AlpacaError::InvalidValue);
@@ -688,6 +759,9 @@ private:
     mutable std::string move_failure_;
     // When a settled Position read next asks whether the camera left USB (guarded by mutex_, issue #3526).
     mutable util::TaskClock::clock::time_point next_usb_check_{};
+    // When an unsettled Position read may next send a status read; -1 from memory until then (guarded by mutex_, issue
+    // #3878).
+    mutable util::TaskClock::clock::time_point next_status_read_{};
     std::atomic<bool> connected_;
     // Connected's link half (decision 0009, issue #1985): opened last in a
     // connect, closed by a loss or a transition; the loss reason (rule 5) and the loss stamp (rule 3) with it (issue
@@ -707,6 +781,10 @@ private:
     // Short state lock, a leaf: guards the fields above except connected_, never held across an
     // SDK call.
     mutable std::mutex mutex_;
+    // Releases the shared-handle reference after an idle Position read found the loss (issue #3526). Declared last:
+    // its destructor joins a body that uses the members above.
+    mutable util::OperationGeneration release_generation_;
+    mutable util::AsyncOperation release_op_{"qhy-cfw-release", release_generation_, clock_};
 };
 
 // These default overloads resolve the singleton EAGERLY, at device-creation
@@ -744,6 +822,11 @@ std::unique_ptr<FilterWheelDriver> create_qhy_filterwheel_by_index(int device_nu
 std::optional<util::TaskClock::clock::time_point> consume_integrated_wheel_link_lost_at_for_testing(
     FilterWheelDriver& driver) {
     return dynamic_cast<QHYFilterWheelDriver&>(driver).consume_link_lost_at_for_testing();
+}
+
+void set_integrated_wheel_release_spawn_for_testing(FilterWheelDriver& driver,
+                                                    std::function<std::thread(std::function<void()>)> spawn) {
+    dynamic_cast<QHYFilterWheelDriver&>(driver).set_release_spawn_for_testing(std::move(spawn));
 }
 
 }  // namespace alpacacore::vendor::qhy

@@ -112,10 +112,10 @@ public:
     };
     std::unordered_map<std::string, SharedHandle> handles;
     // The QHY USB devices on the bus at each open handle's OpenQHYCCD, with their device numbers (#3688):
-    // camera_replugged() compares them. Taken at the fresh open only (a shared reopen keeps the first plug's) and
-    // dropped with the handle's entry. Guarded by usb_mutex, a leaf taken inside `mutex` and never around an SDK
-    // call, not by `mutex`: open_camera() holds `mutex` across the whole USB open, and the wheel's idle check reads
-    // this from a Position read that must not wait behind a connect (decision 0016, #3878).
+    // camera_replugged() and camera_left_usb() compare them. Taken at the fresh open only (a shared reopen keeps the
+    // first plug's) and dropped with the handle's entry. Guarded by usb_mutex, a leaf taken inside `mutex` and never
+    // around an SDK call, not by `mutex`: open_camera() holds `mutex` across the whole USB open, and the wheel's idle
+    // check reads this from a Position read that must not wait behind a connect (decision 0016, #3878).
     mutable std::mutex usb_mutex;
     std::unordered_map<std::string, util::UsbDevnumSnapshot> usb_at_open;
     // Where the snapshots read sysfs; set_sysfs_root_for_testing() moves it to a tree a test builds. Guarded by
@@ -192,8 +192,17 @@ public:
     // Issue #3878: a wheel call on a camera that left USB is refused before it reaches the SDK. libqhyccd 26.07.28.10
     // crashed the server (SIGSEGV in GetQHYCCDCFWStatus -> vendRXD_Ex) when a pull landed during a wheel status read
     // (rig, miniCam8M, 2 of 2 pulls), and its calls on a pulled camera answer only the generic error, never the
-    // removal code. Reads only sysfs. Narrows the window, cannot close it: a pull during the call is not seen.
+    // removal code. Reads only sysfs. Narrows the window, cannot close it: a pull during the call is not seen. Asks
+    // for every recorded device: no call failed here, so another QHY camera's replug must not refuse this wheel, and a
+    // shared reopen keeps the first open's snapshot, so it would refuse it until the paired camera disconnected too.
     bool left_usb(const std::string& camera_id) const {
+        std::lock_guard<std::mutex> lock(usb_mutex);
+        const auto it = usb_at_open.find(camera_id);
+        return it != usb_at_open.end() && it->second.all_changed();
+    }
+
+    // After a failed call: any recorded device gone or renumbered (#3688).
+    bool any_replugged(const std::string& camera_id) const {
         std::lock_guard<std::mutex> lock(usb_mutex);
         const auto it = usb_at_open.find(camera_id);
         return it != usb_at_open.end() && it->second.changed();
@@ -282,7 +291,9 @@ bool QHYSDKWrapper::is_camera_listed(const std::string& camera_id) {
     return detail::camera_listed(ScanQHYCCD, GetQHYCCDId, camera_id);
 }
 
-bool QHYSDKWrapper::camera_replugged(const std::string& camera_id) { return pimpl_->left_usb(camera_id); }
+bool QHYSDKWrapper::camera_replugged(const std::string& camera_id) { return pimpl_->any_replugged(camera_id); }
+
+bool QHYSDKWrapper::camera_left_usb(const std::string& camera_id) { return pimpl_->left_usb(camera_id); }
 
 void QHYSDKWrapper::set_sysfs_root_for_testing(const std::filesystem::path& root) {
     std::lock_guard<std::mutex> lock(pimpl_->mutex);
@@ -712,8 +723,8 @@ void QHYSDKWrapper::move_cfw(const std::string& camera_id, int position) {
 int QHYSDKWrapper::get_cfw_position(const std::string& camera_id) {
     // GetQHYCCDCFWStatus is a genuine ~100-130ms hardware round trip on real
     // miniCam8M hardware (ConformU finding, see qhy_filterwheel_driver.cpp),
-    // and the filter wheel driver's get_position() calls this on every poll
-    // while a move is in flight. Now goes through the per-handle call_mutex
+    // and the filter wheel driver's get_position() calls this at most every
+    // 500 ms while a move is in flight (#3878). Now goes through the per-handle call_mutex
     // like every other call (see the SharedHandle comment): a Position poll
     // arriving while the camera is downloading a frame will wait for that
     // download instead of racing it -- slower than the old always-unlocked
