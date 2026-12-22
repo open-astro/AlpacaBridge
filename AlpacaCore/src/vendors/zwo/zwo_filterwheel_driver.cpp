@@ -157,9 +157,8 @@ public:
         return link_.consume_lost_at();
     }
 
-    void set_after_connection_check_hook_for_testing(std::function<void()> hook) {
-        after_connection_check_hook_ = std::move(hook);
-    }
+    // The test seams, for seams_for_testing().
+    ZwoFilterWheelSeams& seams() { return seams_; }
 
     void set_connected(bool connected) override {
         // transition_mutex_ spans the whole call and no getter takes it: the connect handshake
@@ -279,7 +278,7 @@ public:
             throw AlpacaException("Filter position out of range", AlpacaError::InvalidValue);
         }
         ensure_connected();
-        if (after_connection_check_hook_) after_connection_check_hook_();  // test seam: a Disconnect lands here
+        seams_.after_connection_check();  // test seam: a Disconnect lands here
         {
             Guard lock(mutex_);
             if (!wheel_info_valid_ || wheel_info_.slot_count <= 0) {
@@ -579,7 +578,7 @@ private:
     // begin_disconnect() and publish_open() in set_connected(), mark_lost() on loss evidence (issue #3308).
     mutable util::LostLinkLatch link_;
     util::TaskClock& clock_;
-    std::function<void()> after_connection_check_hook_;  // test seam: set_after_connection_check_hook_for_testing()
+    ZwoFilterWheelSeams seams_;  // test seams; empty in production
     // Under io_mutex_: the open this driver holds (open_link_ 0 = none), the serial every Connect binds once one is
     // known (kept across Disconnect, in memory only: decision 0018), and the last position read, for the loss log.
     // Mutable: a staleness loss found by the const Position getter closes the open.
@@ -622,8 +621,8 @@ std::unique_ptr<FilterWheelDriver> create_zwo_efw_filterwheel_by_index(int devic
     return create_zwo_efw_filterwheel_by_index(device_number, wheel_index, ZWOEFWSDKWrapper::instance());
 }
 
-void set_after_connection_check_hook_for_testing(FilterWheelDriver& driver, std::function<void()> hook) {
-    dynamic_cast<ZWOEFWFilterWheelDriver&>(driver).set_after_connection_check_hook_for_testing(std::move(hook));
+ZwoFilterWheelSeams& seams_for_testing(FilterWheelDriver& driver) {
+    return dynamic_cast<ZWOEFWFilterWheelDriver&>(driver).seams();
 }
 
 std::optional<util::TaskClock::clock::time_point> consume_link_lost_at_for_testing(FilterWheelDriver& driver) {

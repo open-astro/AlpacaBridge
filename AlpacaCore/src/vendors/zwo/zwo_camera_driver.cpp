@@ -88,15 +88,13 @@ public:
     // Issue #358: hand the connect-failure reason to the router.
     ALPACA_EXPOSE_CONNECT_ERROR()
 
-    ZWOCameraDriver(int device_number, ZwoCameraBinding binding, ZWOSDK& sdk, util::TaskClock& clock,
-                    ZwoCameraTestHooks hooks = {})
+    ZWOCameraDriver(int device_number, ZwoCameraBinding binding, ZWOSDK& sdk, util::TaskClock& clock)
         : AsyncConnectable("ZWO"),
           device_number_(device_number),
           binding_(std::move(binding)),
           camera_id_(binding_.identity.camera_id),
           sdk_(sdk),
           clock_(clock),
-          test_hooks_(std::move(hooks)),
           serial_number_(),
           camera_info_(),
           camera_info_valid_(false),
@@ -114,9 +112,12 @@ public:
           pulse_guiding_(false),
           pulse_guiding_end_(util::TaskClock::clock::time_point{}),
           dev_(*this) {
-        if (test_hooks_.pulse_spawn) pulse_slot_.set_spawn_for_testing(test_hooks_.pulse_spawn);
+        seams_.pulse_spawn.bind(pulse_slot_);
         preload_camera_info_locked();
     }
+
+    // The test seams, for seams_for_testing().
+    ZwoCameraSeams& seams() { return seams_; }
 
     ~ZWOCameraDriver() override {
         // Blocks new connection tasks, then joins the in-flight one — MUST be
@@ -260,7 +261,7 @@ public:
             // Before the open below, so no turn-off from the old link outlives it.
             stop_pulse_timer();
             release_open();  // an open left from a lost link: the table retired it, so this only forgets it
-            if (test_hooks_.on_relink) test_hooks_.on_relink(lost_at);
+            seams_.on_relink(lost_at);
             const int resolved_id = resolve_camera_id();
             const auto opened = sdk_.open_camera_link(resolved_id);
             open_id_.store(resolved_id);
@@ -1176,7 +1177,7 @@ private:
     std::optional<int> camera_id_;
     ZWOSDK& sdk_;
     util::TaskClock& clock_;
-    const ZwoCameraTestHooks test_hooks_;
+    ZwoCameraSeams seams_;  // test seams, bound in the constructor; empty in production
     std::string serial_number_;
     ZWOCameraInfo camera_info_;
     bool camera_info_valid_;
@@ -1421,7 +1422,7 @@ private:
         // May run with mutex_ held, so cancel only (async_operation.h Rule 7); the next Disconnect, Connect or the
         // destructor joins the timer. Neither the slot nor the test callback may run under a leaf lock.
         pulse_slot_.cancel();
-        if (test_hooks_.after_loss_cancel) test_hooks_.after_loss_cancel();
+        seams_.after_loss_cancel();
         ALPACA_LOG_WARN("ZWO", label + " lost (" + printable(e.what()) + ")");
     }
 
@@ -2004,13 +2005,7 @@ std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id
     return create_zwo_camera_bound(device_number, binding, sdk, clock);
 }
 
-std::unique_ptr<CameraDriver> create_zwo_camera(int device_number, int camera_id, ZWOSDK& sdk, util::TaskClock& clock,
-                                                ZwoCameraTestHooks hooks) {
-    ZwoCameraBinding binding;
-    binding.identity.camera_id = camera_id;
-    binding.unique_id = generate_zwo_unique_id();
-    return std::make_unique<ZWOCameraDriver>(device_number, std::move(binding), sdk, clock, std::move(hooks));
-}
+ZwoCameraSeams& seams_for_testing(CameraDriver& driver) { return dynamic_cast<ZWOCameraDriver&>(driver).seams(); }
 
 std::unique_ptr<CameraDriver> create_zwo_camera_by_index(int device_number, int camera_index) {
     ZwoCameraBinding binding;

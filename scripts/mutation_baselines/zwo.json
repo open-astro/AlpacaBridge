@@ -1316,14 +1316,6 @@
     ]
   },
   {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_filterwheel_driver.cpp",
-    "at": 637,
-    "mutator": "cxx_remove_void_call",
-    "line": "dynamic_cast<ZWOEFWFilterWheelDriver&>(driver).set_after_connection_check_hook_for_testing(std::move(hook));",
-    "classification": "misreport",
-    "reason": "The disconnect race test passes with the Mull ID active. Removing the test hook by hand lets SetPosition reach the SDK after the connection check."
-  },
-  {
     "file": "AlpacaCore/src/vendors/zwo/zwo_focuser_driver.cpp",
     "at": 72,
     "mutator": "cxx_remove_void_call",
@@ -5759,14 +5751,6 @@
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 4036,
-    "mutator": "cxx_replace_scalar_call_nz",
-    "line": "if (from_set_connected && clock_resync_hook_) clock_resync_hook_(\"released\");  // test seam, no lock held",
-    "classification": "equivalent",
-    "reason": "With no hook the call throws std::bad_function_call, which the surrounding catch (...) drops. The pick-up below runs as before."
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
     "at": 4039,
     "mutator": "cxx_replace_scalar_call_nz",
     "line": "if (!host_clock_gate_.owed()) return;",
@@ -5818,14 +5802,6 @@
       48,
       "((void)(reading->value.status), true)"
     ]
-  },
-  {
-    "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",
-    "at": 4074,
-    "mutator": "cxx_remove_void_call",
-    "line": "if (hook) hook(\"done\");",
-    "classification": "misreport",
-    "reason": "The test seam case passes with the Mull ID active. Removing the done hook by hand loses the clock resync completion event and fails the case."
   },
   {
     "file": "AlpacaCore/src/vendors/zwo/zwo_telescope_driver.cpp",

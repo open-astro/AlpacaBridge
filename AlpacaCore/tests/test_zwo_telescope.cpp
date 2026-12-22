@@ -15,6 +15,9 @@
 #include <alpacacore/util/logging.h>
 #include <alpacacore/vendor/zwo/zwo_telescope_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_IOPTRON
+#include <alpacacore/vendor/ioptron/ioptron_telescope_driver.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -28,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <variant>
 #include <vector>
 
@@ -1218,3 +1222,11 @@ TEST_CASE("ZWO Mount Telescope Driver - SiteElevation write and read are NotConn
     CHECK(driver->get_site_elevation() == 42.0);
     driver->set_connected(false);
 }
+
+#ifdef ALPACACORE_ENABLE_IOPTRON
+TEST_CASE("ZWO Telescope Driver - the test seams refuse another vendor's driver",
+          "[zwo][telescope][unit][test-seams]") {
+    auto other = alpacacore::vendor::ioptron::create_ioptron_telescope(0, {});
+    CHECK_THROWS_AS(alpacacore::vendor::zwo::seams_for_testing(*other), std::bad_cast);
+}
+#endif

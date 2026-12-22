@@ -520,8 +520,8 @@ TEST_CASE(
     FakeZWOEFWSDK sdk;
     auto driver = alpacacore::vendor::zwo::create_zwo_efw_filterwheel_by_index(0, 0, sdk, clock);
     driver->set_connected(true);
-    alpacacore::vendor::zwo::set_after_connection_check_hook_for_testing(*driver,
-                                                                         [&] { driver->set_connected(false); });
+    alpacacore::vendor::zwo::seams_for_testing(*driver).after_connection_check.set(
+        [&] { driver->set_connected(false); });
     std::string message;
     CHECK(alpacacore::test::error_code_of([&] { driver->set_position(0); }, &message) == NotConnected);
     CHECK(message == "Filter wheel not connected");
