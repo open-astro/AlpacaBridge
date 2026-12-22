@@ -40,6 +40,7 @@
 #include <cstdlib>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -162,32 +163,35 @@ struct ScriptedOnStep {
     std::string sync_alt_text;
     std::string sync_az_text;
     // The pier-side settings (#2179), under `mutex`. An empty reply is answered like an unknown command ("0#").
-    std::string version;             // :GVN#
-    std::string gxee;                // :GXEE# coordinate mode, a bare digit
-    std::string sg_reply = "1";      // :Sg# site longitude write, a bare digit
-    std::string gx96;                // :GX96# preferred side, E/W/B/A; empty: not answered
-    std::string gx94 = "2";          // :GX94# flips switch, "<n>" on, "<n> N" off
-    std::string gxe9 = "60";         // :GXE9# east meridian limit, minutes
-    std::string gxea = "60";         // :GXEA# west meridian limit, minutes
-    std::string gxee_min = "-180";   // :GXEe# RA-axis minimum, degrees
-    std::string gxee_max = "180";    // :GXEw# RA-axis maximum, degrees
-    std::string ms_reply = "0";      // :MS#
+    std::string version;            // :GVN#
+    std::string gxee;               // :GXEE# coordinate mode, a bare digit
+    std::string sg_reply = "1";     // :Sg# site longitude write, a bare digit
+    std::string gx96;               // :GX96# preferred side, E/W/B/A; empty: not answered
+    std::string gx94 = "2";         // :GX94# flips switch, "<n>" on, "<n> N" off
+    std::string gxe9 = "60";        // :GXE9# east meridian limit, minutes
+    std::string gxea = "60";        // :GXEA# west meridian limit, minutes
+    std::string gxee_min = "-180";  // :GXEe# RA-axis minimum, degrees
+    std::string gxee_max = "180";   // :GXEw# RA-axis maximum, degrees
+    std::string ms_reply = "0";     // :MS#
     // The rate commands (#2214), under `mutex`. An empty reply is answered like an unknown command ("0#").
-    std::string gt;                   // :GT# tracking rate in Hz ("0" when not tracking)
-    std::string gxtr;                 // :GXTR# RA rate offset; :SXTR,n# stores its value here
-    std::string gxtd;                 // :GXTD# Dec rate offset; :SXTD,n# stores its value here
-    std::string gx90;                 // :GX90# pulse-guide rate
-    std::string sxt_reply = "1";      // :SXTR/:SXTD, a bare digit
-    std::string ge_code;              // :GE# when not empty, e.g. "15#"
-    std::string mn_reply = "0";       // :MNe#/:MNw# (empty: no reply)
-    std::string ra_text;              // :GRa# when not empty
-    std::string gxef = "0";           // :GXEF# tangent arm, a bare digit
-    std::string gxeg = "0";           // :GXEG# sector gear, a bare digit
-    std::string gx93;                 // :GX93# base slew period, us/step (empty: "0#")
-    std::string gxe4;                 // :GXE4# axis 1 steps per degree (empty: "0#")
-    std::string dec_text;             // :GDe# when not empty
-    std::string status;               // :GU# (under `mutex`)
-    std::vector<std::string> log;     // under `mutex`
+    std::string gt;                // :GT# tracking rate in Hz ("0" when not tracking)
+    std::string gxtr;              // :GXTR# RA rate offset; :SXTR,n# stores its value here
+    std::string gxtd;              // :GXTD# Dec rate offset; :SXTD,n# stores its value here
+    std::string gx90;              // :GX90# pulse-guide rate
+    std::string sxt_reply = "1";   // :SXTR/:SXTD, a bare digit
+    std::string ge_code;           // :GE# when not empty, e.g. "15#"
+    std::string mn_reply = "0";    // :MNe#/:MNw# (empty: no reply)
+    std::string ra_text;           // :GRa# when not empty
+    std::string gxef = "0";        // :GXEF# tangent arm, a bare digit
+    std::string gxeg = "0";        // :GXEG# sector gear, a bare digit
+    std::string gx93;              // :GX93# base slew period, us/step (empty: "0#")
+    std::string gxe4;              // :GXE4# axis 1 steps per degree (empty: "0#")
+    std::string dec_text;          // :GDe# when not empty
+    std::string status;            // :GU# (under `mutex`)
+    std::vector<std::string> log;  // under `mutex`
+    // Replies a case states instead of the table's, by command prefix (under `mutex`; script(), unscript()). A new
+    // one-reply scenario goes here, not into another knob above.
+    std::map<std::string, std::string> scripted;
     // Runs on the server thread for each command before it is answered (under `mutex` to set, called outside it).
     std::function<void(const std::string&)> on_command;
     // #2241: with `offsets_move` set, :GRa#/:GDe# move with the virtual clock at the offsets :SXTR/:SXTD stored (in
@@ -253,6 +257,15 @@ struct ScriptedOnStep {
         std::lock_guard<std::mutex> lock(mutex);
         on_command = std::move(hook);
     }
+    // Every command that starts with `prefix` gets `reply` (empty: none) until unscript(prefix).
+    void script(const std::string& prefix, const std::string& reply) {
+        std::lock_guard<std::mutex> lock(mutex);
+        scripted[prefix] = reply;
+    }
+    void unscript(const std::string& prefix) {
+        std::lock_guard<std::mutex> lock(mutex);
+        scripted.erase(prefix);
+    }
     void set_gt(const std::string& hz) {
         std::lock_guard<std::mutex> lock(mutex);
         gt = hz;
@@ -307,6 +320,12 @@ struct ScriptedOnStep {
     }
 
     std::string answer(const std::string& chunk) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (const auto& [prefix, reply] : scripted) {
+                if (chunk.rfind(prefix, 0) == 0) return reply;
+            }
+        }
         if (chunk.rfind(":GVP", 0) == 0) return scenario.product.text + "#";
         if (chunk.rfind(":GVN", 0) == 0) {
             std::lock_guard<std::mutex> lock(mutex);
