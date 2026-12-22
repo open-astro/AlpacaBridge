@@ -3421,7 +3421,7 @@ private:
                 home_command_active_ = false;  // the same stopped sample ends a FindHome
                 if (home_owed) {
                     last_slew_error_ = "FindHome failed: the mount stopped and does not report that it is at home";
-                    ALPACA_LOG_WARN("ZWO", last_slew_error_);
+                    ALPACA_LOG_INFO("ZWO", last_slew_error_);  // a client-visible failure (decision 0007 rule 9)
                 }
             }
         }
