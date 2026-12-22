@@ -373,7 +373,9 @@ command channel. Nothing scans the network; the host is typed in.
   and when the mount takes a park or home), `I` or `h` (`refuse_pulse_during_slew_locked()`; it reads the frame, not
   `:GU#`, so a pulse costs no extra exchange, and a handset GOTO, park or home refuses it too, once the poll sees
   it), or the driver's own slew, Park or FindHome claim (below). A pulse on the axis a non-zero `MoveAxis` drives is
-  refused the same way and the jog runs on (#2503, the #2467 rule); the other axis is accepted.
+  refused the same way and the jog runs on (#2503, the #2467 rule); the other axis is accepted. With Tracking off a
+  pulse is refused too (#3909): `PulseGateChecks` reads the served frame, and refuses nothing while the frame or the
+  driver shows a motion or a tracking restore is owed.
 - **Motion claims: `util::MotionOwner` (#2522).** `motion_owner_` decides who owns the axes, under `mutex_`; the
   hand-rolled `park_home_claim_` and `supersede_park_or_home_locked()` are gone. A GOTO (the coordinate and Alt/Az
   slews, the flip), a `Park` and a `FindHome` claim both axes (`claim_motion_locked()`), a non-zero `MoveAxis` and a

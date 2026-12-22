@@ -34,6 +34,7 @@
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/rate_offset_model.h>
 #include <alpacacore/util/raw_command_policy.h>
+#include <alpacacore/util/slew_settle.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
 #include <alpacacore/util/test_seams.h>
@@ -1776,15 +1777,13 @@ public:
 
     int get_slew_settle_time() const override {
         check_connected_lock_free();
-        return slew_settle_time_seconds_.load();
+        return settle_.seconds();
     }
 
     void set_slew_settle_time(int seconds) override {
-        if (seconds < 0) {
-            throw AlpacaException("Slew settle time must be >= 0 seconds", AlpacaError::InvalidValue);
-        }
+        util::check_slew_settle_time(seconds);
         check_connected_lock_free();  // an ASCOM member: InvalidValue first, then NotConnected
-        slew_settle_time_seconds_.store(seconds);
+        settle_.set(seconds);
     }
 
     double get_sidereal_time() const override {
@@ -1880,12 +1879,19 @@ public:
         if (!bound_error_.empty()) {
             throw AlpacaException(bound_error_, AlpacaError::DriverException);
         }
-        return get_slewing_locked();
+        return get_slewing_locked() || settling_locked();
+    }
+
+    // The settle time after a landing. A command's :GU# can show the GOTO ended before the poll tick that lands it and
+    // starts the settle time; until that tick the slew is not complete.
+    bool settling_locked() const {
+        return settle_.active(clock_.now()) || (settle_.seconds() > 0 && goto_unlanded_locked());
     }
 
     // #2406: the next motion command ends the stored failure and the AbortSlew stop check.
     void begin_motion_command_locked(bool keep_goto_bound = false) const {
         bound_error_.clear();
+        settle_.clear();
         alt_az_correction_.reset();  // any other motion command ends the request
         end_abort_verify_locked();
         if (!keep_goto_bound) {
@@ -2111,7 +2117,7 @@ public:
         // Arguments before the connected, fault and parked checks (#1478), and before the state lock.
         util::check_pulse_guide_arguments(kCommandLimits, direction, duration);
         StateLock lock(lock_gate_);
-        util::check_pulse_guide_state(kCommandLimits, GateChecks{*this, "PulseGuide"});
+        util::check_pulse_guide_state(kCommandLimits, PulseGateChecks{{*this, "PulseGuide"}});
         refuse_pulse_during_slew_locked();        // #2504: after the parked and fault checks, before anything is sent
         alt_az_correction_.reset();
         const int axis = direction >= 2 ? 0 : 1;  // East/West is axis 0, North/South axis 1
@@ -3890,6 +3896,7 @@ private:
         target_dec_set_ = false;
         clear_manual_motion_locked();
         slew_hold_.clear();
+        settle_.clear();
         clear_pulse_guides_locked();
         utc_offset_.clear();  // decision 0014: the written UTCDate lives until the next connect or disconnect
         mount_clock_unreadable_.reset();
@@ -3973,6 +3980,19 @@ private:
                 throw AlpacaException(std::string(who) + " is not allowed while Tracking is true",
                                       AlpacaError::InvalidOperation);
             }
+        }
+    };
+
+    // A PulseGuide's (#3909): the Tracking check asks only the served frame. While a motion of this driver runs, or the
+    // Tracking a GOTO dropped is still to be restored, the frame does not say that the client turned Tracking off.
+    struct PulseGateChecks : GateChecks {
+        void check_tracking() const {
+            const MountStatus status = driver.frame_status_locked();
+            if (shows_motion(status) || status.is_parking || driver.goto_unlanded_locked() ||
+                driver.tracking_before_slew_ || driver.manual_axis_slewing_[0] || driver.manual_axis_slewing_[1]) {
+                return;
+            }
+            GateChecks::check_tracking();
         }
     };
 
@@ -4667,6 +4687,8 @@ private:
     void wait_for_slew_complete_locked(StateLock& lock) const {
         for (;;) {
             wait_for_condition_locked(lock, [this] { return !get_slewing_locked(); });
+            // False after an AbortSlew or another motion command, which ended this GOTO: no settle time follows.
+            const bool lands = goto_unlanded_locked() || settle_.active(clock_.now());
             goto_deadline_.reset();  // landed on the wait's own :GU#, before the next poll tick sees it (#2406)
             goto_running_ = false;   // the wait's own :GU# showed no GOTO
             // The control path ends the motion: publish where the mount stopped, so the position read right after
@@ -4694,12 +4716,14 @@ private:
                 if (!bound_error_.empty()) {
                     throw AlpacaException(bound_error_, AlpacaError::DriverException);
                 }
+                if (lands) settle_.landed(clock_.now());
                 break;
             }
         }
-        if (const int settle_seconds = slew_settle_time_seconds_.load(); settle_seconds > 0) {
+        // An AbortSlew, a motion command or a disconnect ends the settle time and so this wait.
+        while (settle_.active(clock_.now())) {
             lock.unlock();
-            clock_.sleep_for(std::chrono::seconds(settle_seconds));
+            clock_.sleep_for(std::chrono::milliseconds(250));
             lock.lock();
             check_connected();
         }
@@ -5261,8 +5285,18 @@ private:
             return;
         }
         slew_hold_.clear();  // landed: a frame with no GOTO (decision 0022 rules 2, 3)
+        const bool lands = goto_unlanded_locked();
         goto_running_ = false;
         judge_landing_locked(frame);  // a far miss stops the mount and gives up the restore (#2406)
+        finish_slew_tracking_in_frame_locked(frame);
+        // Not for a GOTO that failed, one that another motion runs over, or one an Alt/Az correction follows.
+        if (lands && !frame.status.is_slewing && bound_error_.empty() && !motion_error_ && !manual_axis_slewing_[0] &&
+            !manual_axis_slewing_[1] && !park_home_request_) {
+            settle_.landed(clock_.now());
+        }
+    }
+
+    void finish_slew_tracking_in_frame_locked(PolledFrame& frame) const {
         if ((!tracking_before_slew_ && !untrack_after_slew_) || manual_axis_slewing_[0] || manual_axis_slewing_[1] ||
             park_home_request_) {
             return;
@@ -5972,7 +6006,9 @@ private:
     std::optional<double> guide_rate_multiple_;
     int guide_rate_digit_read_ = -1;
     std::optional<RateWatch> rate_watch_;
-    std::atomic<int> slew_settle_time_seconds_{0};
+    // SlewSettleTime and the settle time after a coordinate slew lands (decision 0022 rule 6). The window is under
+    // mutex_.
+    mutable util::SlewSettle settle_;
 
     std::optional<double> pending_site_latitude_;
     std::optional<double> pending_site_longitude_;
