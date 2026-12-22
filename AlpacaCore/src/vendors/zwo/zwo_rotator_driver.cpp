@@ -16,6 +16,7 @@
 #include <alpacacore/util/link_epoch.h>
 #include <alpacacore/util/link_health.h>
 #include <alpacacore/util/logging.h>
+#include <alpacacore/util/pointing.h>
 #include <alpacacore/util/rotator_sync_offset_store.h>
 #include <alpacacore/util/stale_fault_loss.h>
 #include <alpacacore/util/task_clock.h>
@@ -328,26 +329,14 @@ public:
         // No refuse_if_faulted() here: this live read refuses a latched fault itself (a failed refill throws, a good
         // one clears the latch), so a relative move never reaches the SDK on a faulted link.
         double current = get_position();
-        double target = normalize_angle(current + position);
-        double mechanical_target = to_mechanical_angle(target);
-        with_io([&](int id) { sdk_.move_absolute(id, mechanical_target); });
-        status_cache_.invalidate();
-        std::lock_guard<std::mutex> lock(mutex_);
-        target_position_ = target;
-        has_target_position_ = true;
+        send_move_absolute(normalize_angle(current + position));
     }
 
     void move_absolute(double position) override {
         validate_angle(position);  // InvalidValue wins over NotConnected (driver-lifecycle.instructions.md)
         ensure_connected();
         refuse_if_faulted();
-        double target = normalize_angle(position);
-        double mechanical_target = to_mechanical_angle(target);
-        with_io([&](int id) { sdk_.move_absolute(id, mechanical_target); });
-        status_cache_.invalidate();
-        std::lock_guard<std::mutex> lock(mutex_);
-        target_position_ = target;
-        has_target_position_ = true;
+        send_move_absolute(normalize_angle(position));
     }
 
     void move_mechanical(double position) override {
@@ -355,7 +344,10 @@ public:
         ensure_connected();
         refuse_if_faulted();
         double mechanical_target = normalize_angle(position);
-        with_io([&](int id) { sdk_.move_mechanical(id, mechanical_target); });
+        with_io([&](int id) {
+            refuse_past_limit(mechanical_target);
+            sdk_.move_mechanical(id, mechanical_target);
+        });
         status_cache_.invalidate();
         // CAAGetDegree() returns the logical (reverse-applied) angle. When Reverse is
         // enabled, the logical angle for a given mechanical angle is 360 - mechanical.
@@ -374,7 +366,7 @@ public:
         double target = normalize_angle(position);
         const double new_offset = normalize_angle(target - mechanical);
         // Write sync_offset_ under the same mutex_ that every reader takes —
-        // the pre-lock write raced get_position()/to_mechanical_angle (M12).
+        // the pre-lock write raced get_position()/send_move_absolute() (M12).
         std::lock_guard<std::mutex> lock(mutex_);
         // IRotatorV4: the offset must persist. A Sync that cannot store it has
         // failed, so it throws and keeps the previous offset (decision 0008).
@@ -719,24 +711,45 @@ private:
         }
     }
 
-    double normalize_angle(double angle) const {
-        const double max_degree = max_degree_.load();
-        const double wrap = max_degree > 0.0 ? max_degree : 360.0;  // never 0 or below: NaN takes 360 too
-        double normalized = std::fmod(angle, wrap);
-        if (normalized < 0.0) {
-            normalized += wrap;
+    // Always modulo 360, whatever the rotator's limit: an angle past the limit is refused, never folded onto another.
+    static double normalize_angle(double angle) { return util::wrap_degrees(angle); }
+
+    // Caller holds io_mutex_, so neither Reverse nor the limit changes between this check and the move. The SDK takes
+    // 0 to MaxStep and names no way round the limit, so an angle past it is refused before anything moves.
+    void refuse_past_limit(double mechanical_angle) const {
+        // The SDK reports angles as float; this covers the rounding of a target at the limit itself.
+        constexpr double kLimitTolerance = 1e-4;
+        const double limit = max_degree_.load();
+        if (mechanical_angle > limit + kLimitTolerance) {
+            throw AlpacaException("Rotator target is past the rotator's limit: mechanical angle " +
+                                      std::to_string(mechanical_angle) + ", limit " + std::to_string(limit) +
+                                      " degrees",
+                                  AlpacaError::InvalidValue);
         }
-        // A tiny negative remainder plus wrap rounds to exactly wrap.
-        if (normalized >= wrap) {
-            normalized -= wrap;
-        }
-        return normalized;
     }
 
-    // Callers do NOT hold mutex_ (called before their SDK move + lock).
-    double to_mechanical_angle(double logical_angle) const {
+    // Moves to Position @p target (0 to below 360). Caller holds no driver lock.
+    void send_move_absolute(double target) {
+        with_io([&](int id) {
+            double sdk_angle = 0.0;
+            bool reversed = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                sdk_angle = normalize_angle(target - sync_offset_);
+                reversed = reverse_;
+            }
+            // While reversed the SDK's angle is 360 - mechanical. Both must be inside the limit.
+            // TODO(zwo): the header does not say which of the two CAAMoveTo limits while reversed; confirm on a rig.
+            refuse_past_limit(sdk_angle);
+            if (reversed) {
+                refuse_past_limit(normalize_angle(360.0 - sdk_angle));
+            }
+            sdk_.move_absolute(id, sdk_angle);
+        });
+        status_cache_.invalidate();
         std::lock_guard<std::mutex> lock(mutex_);
-        return normalize_angle(logical_angle - sync_offset_);
+        target_position_ = target;
+        has_target_position_ = true;
     }
 
     ZWOCAASDK& sdk_;
@@ -748,8 +761,7 @@ private:
     ZWOCAARotatorInfo rotator_info_;
     bool rotator_info_valid_;
     double min_degree_;
-    // Published at the end of connect, read lock-free by normalize_angle() from
-    // move()/move_absolute()/sync() before they take mutex_; atomic so the two never race.
+    // Above 0. Published at the end of connect and read by refuse_past_limit(), both under io_mutex_.
     std::atomic<double> max_degree_;
     double target_position_;
     bool has_target_position_;
