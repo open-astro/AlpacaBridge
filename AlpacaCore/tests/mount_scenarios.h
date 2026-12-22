@@ -42,6 +42,8 @@ enum class Scenario {
     AbortWhileParked,
     AbortDuringPark,
     LateReplyKeepsJog,
+    JogEndsGoTo,
+    CappedJogEndsGoTo,
 };
 
 /// A scenario a mount does not run, and why.
@@ -86,6 +88,23 @@ private:
     };
 
     static bool stopped(MountSequence& m) { return !MountSequence::moving(m.state()) && !m.driver().get_slewing(); }
+
+    /// Starts a GOTO and takes `axis` from it with a MoveAxis, which then runs through the next polls.
+    static void jog_out_of_goto(MountSequence& m, int axis) {
+        // Some mounts end an interrupted GOTO with Tracking off (iOptron), and then refuse the next one.
+        if (!m.driver().get_tracking()) m.call([&] { m.driver().set_tracking(true); });
+        m.go_to(m.state());
+        m.jog(axis);
+        m.poll();
+        REQUIRE(m.state().axis_moving[axis]);
+    }
+
+    /// The interrupted GOTO ends, stopped with the jog or at its target (a firmware may run it on under a jog), and the
+    /// driver sends no other. 20 s: past the 8 s Slewing hold and any landing check.
+    static void no_further_goto(MountSequence& m) {
+        REQUIRE(m.until([&] { return !m.state().slewing; }, std::chrono::minutes(3)));
+        REQUIRE_FALSE(m.until([&] { return m.state().slewing; }, std::chrono::seconds(20)));
+    }
 
     static std::vector<Entry> all() {
         return {
@@ -176,6 +195,28 @@ private:
                  m.run(0,
                        "MoveAxis axis=1\nPulseGuide direction=1 fault=cut\nPulseGuide direction=1\n"
                        "PulseGuide direction=0\nPulseGuide direction=1 fault=late");
+             }},
+            {Scenario::JogEndsGoTo, "A GOTO a MoveAxis interrupted sends no further GOTO after the jog's stop (#3903)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 for (int axis : {0, 1}) {
+                     CAPTURE(axis);
+                     jog_out_of_goto(m, axis);
+                     m.call([&] { m.driver().move_axis(axis, 0.0); });
+                     REQUIRE(m.until([&] { return !m.state().axis_moving[axis]; }));
+                     no_further_goto(m);
+                     REQUIRE(m.until([&] { return stopped(m); }));
+                 }
+             }},
+            {Scenario::CappedJogEndsGoTo,
+             "A GOTO a MoveAxis interrupted sends no further GOTO after the jog's time limit (#3903)",
+             [](MountSequence& m, const ScenarioTable&) {
+                 m.connect();
+                 m.driver().set_move_axis_time_limit(std::chrono::seconds(5));
+                 jog_out_of_goto(m, 0);
+                 // Slewing raises why the driver ended the jog, so only the mount's own state is read.
+                 REQUIRE(m.until([&] { return !m.state().axis_moving[0]; }));
+                 no_further_goto(m);
              }},
         };
     }
