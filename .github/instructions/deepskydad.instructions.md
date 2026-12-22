@@ -42,6 +42,8 @@ flap angle (270 closed, 0 open), `[GLBR]`/`[SLBRnnnn]` the brightness (0..4096),
   end. A stop elsewhere after the 3 s start grace, or a move still running after 90 s, is a failed move and reads
   `Error` until the next cover command or a reconnect (the ASCOM async FAQ). The FP2 flap takes 11 s each way on
   hardware, so the 90 s bound leaves a wide margin.
+  The poll that finds the flap still at the wanted end drops the target, so a later move from outside the driver reads
+  `Moving` and then its end, never `Error`.
 - `HaltCover` throws `MethodNotImplemented` once connected: INDI documents no stop command. The move stays reported
   ([decision 0030](../../docs/decisions/0030-cover-move-truth.md)).
 - `CalibratorOn(0)` is `Ready` at zero brightness and sends `[SLON0]` (the panel is dark) rather than an `[SLBR0000]`
