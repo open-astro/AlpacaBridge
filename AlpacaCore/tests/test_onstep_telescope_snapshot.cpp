@@ -396,13 +396,13 @@ TEST_CASE(
             std::atomic<bool>& held;
             ~Release() { held = false; }
         } release{held};
-        rig.mount->refuse_park = true;
+        rig.mount->refuse(":hP", "22#");  // mount still in motion
         rig.driver->park();
         REQUIRE(rig.mount->count(":hP#") == 1);
         REQUIRE(rig.driver->get_slewing());  // the Park is pending
         REQUIRE(rig.tick());
         CHECK(rig.mount->count(":Te#") == 0);
-        rig.mount->refuse_park = false;
+        rig.mount->unscript(":hP");
         held = false;
     }
 }
@@ -2386,11 +2386,7 @@ TEST_CASE("OnStepX rates - changing the TrackingRate zeroes non-zero offsets fir
 TEST_CASE("OnStepX rates - a refused rate offset throws with the :GE# reason", "[onstep][telescope][rates]") {
     Rig rig;
     connect_rates(rig, kSettableVersion);
-    {
-        std::lock_guard<std::mutex> lock(rig.mount->mutex);
-        rig.mount->sxt_reply = "0";
-        rig.mount->ge_code = "15#";
-    }
+    rig.mount->refuse(":SXT", "15#");
     for (const bool ra : {true, false}) {
         try {
             if (ra) {
@@ -3603,7 +3599,7 @@ TEST_CASE("OnStep rate offsets - a GOTO, Park or FindHome serves the frame until
         lands_on_measurement(rig, milliseconds(600));
     }
     SECTION("a Park the mount refuses while in motion") {
-        rig.mount->refuse_park = true;
+        rig.mount->refuse(":hP", "22#");  // mount still in motion
         rig.driver->park();  // pending: the body retries
         CHECK(rig.driver->get_declination() == same_position(frame));
     }
@@ -4958,7 +4954,7 @@ TEST_CASE("OnStep goto-safety - an untracked GOTO the firmware tracked is stoppe
         CHECK_FALSE(rig.driver->get_tracking());
     }
     SECTION("an Alt/Az slew whose :ST0# the mount refuses keeps reading tracking, and is not resent") {
-        rig.mount->refuse_tracking_stop = true;
+        rig.mount->refuse(":ST0#", "22#");  // any code: the driver does not read it here
         rig.driver->slew_to_alt_az_async(40.0, 0.0);
         const auto [ra, dec] = sent_target(rig);
         show(rig, "pEW180#");
@@ -5113,8 +5109,7 @@ TEST_CASE("OnStep Unpark - Tracking reads true at once on OnStepX", "[onstep][te
         const char* const ge = GENERATE("00#", "25#");
         connect_rates(rig);
         show(rig, "nNPEW180#");  // parked, tracking off
-        rig.mount->refuse_unpark = true;
-        rig.mount->ge_code = ge;
+        rig.mount->refuse(":hR", ge);
         REQUIRE_NOTHROW(rig.driver->unpark());
         CHECK(rig.mount->count(":hR#") == 1);
         CHECK(rig.driver->get_tracking());
@@ -5123,8 +5118,7 @@ TEST_CASE("OnStep Unpark - Tracking reads true at once on OnStepX", "[onstep][te
     SECTION("OnStepX answers 'not parked' (code 11): Tracking keeps the frame's value") {
         connect_rates(rig);
         show(rig, "nNpEW180#");  // not parked, tracking off
-        rig.mount->refuse_unpark = true;
-        rig.mount->ge_code = "11#";
+        rig.mount->refuse(":hR", "11#");
         CHECK_NOTHROW(rig.driver->unpark());
         CHECK(rig.mount->count(":hR#") == 1);
         CHECK_FALSE(rig.driver->get_tracking());
@@ -5152,7 +5146,7 @@ TEST_CASE("OnStep goto-safety - a refused tracking stop after a GOTO is raised t
     connect_rates(rig);
     show(rig, "nNpEW180#");  // Tracking off
     rig.mount->clear_log();
-    rig.mount->refuse_tracking_stop = true;
+    rig.mount->refuse(":ST0#", "22#");  // any code: the driver does not read it here
     const alpacacore::test::CaseLog log("OnStep");
     const auto slewing = [&] { return thrown_by([&] { (void)rig.driver->get_slewing(); }); };
     // An Alt/Az slew that lands with tracking on.
@@ -5706,11 +5700,7 @@ TEST_CASE("OnStep Telescope Driver - an already-parked answer reports a link los
           "[onstep][telescope][unit]") {
     Rig rig;
     connect_paused(rig);
-    rig.mount->refuse_park = true;  // :hP# answers 0
-    {
-        std::lock_guard<std::mutex> lock(rig.mount->mutex);
-        rig.mount->ge_code = "09#";  // already parked
-    }
+    rig.mount->refuse(":hP", "09#");  // already parked
     auto& server = rig.server;
     rig.mount->set_on_command([&server](const std::string& c) {
         if (c == ":GE#") server.hang_up_on(":GU#");  // the read after the answer meets a hangup
@@ -6120,11 +6110,7 @@ TEST_CASE("OnStep snapshot - a frame that shows tracking after a Park or FindHom
         rig.mount->set_on_command([&](const std::string& chunk) {
             if (chunk.rfind(":Q", 0) == 0) rig.mount->set_status("NpEW180#");  // stopped at once, still tracking
         });
-        {
-            std::lock_guard<std::mutex> lock(rig.mount->mutex);
-            rig.mount->ge_code = "02#";  // a refusal that is not "in motion": the body keeps it
-        }
-        rig.mount->refuse_park = true;
+        rig.mount->refuse(":hP", "02#");  // a refusal that is not "in motion": the body keeps it
         rig.driver->park();
         REQUIRE(alpacacore::test::wait_until(
             [&] { return thrown_by([&] { (void)rig.driver->get_slewing(); }).first != 0; }));
@@ -6134,7 +6120,7 @@ TEST_CASE("OnStep snapshot - a frame that shows tracking after a Park or FindHom
         show(rig, "NpEW180#");
         elapse(rig, seconds(1));
         CHECK(rig.mount->count(":ST0#") == 0);
-        rig.mount->refuse_park = false;
+        rig.mount->unscript(":hP");
     }
 }
 
@@ -6424,7 +6410,7 @@ TEST_CASE("OnStep Alt/Az correction - a refused :ST0# sends no correction",
           "[onstep][telescope][snapshot][altaz-correction]") {
     Rig rig;
     altaz_rig(rig);
-    rig.mount->refuse_tracking_stop = true;
+    rig.mount->refuse(":ST0#", "22#");  // any code: the driver does not read it here
     rig.driver->slew_to_alt_az_async(40.0, 0.0);
     land_first_goto(rig);
     CHECK(rig.mount->count(":ST0#") == 1);

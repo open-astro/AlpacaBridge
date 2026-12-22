@@ -13,6 +13,7 @@
 #include <alpacacore/vendor/onstep/onstep_telescope_driver.h>
 
 #include <memory>
+#include <string>
 
 #include "catch2_compat.h"
 #include "fake_onstep_mount.h"
@@ -60,4 +61,18 @@ TEST_CASE("OnStep - seeded commands keep the reported motion consistent with the
 
 TEST_CASE("OnStep - shared motion scenarios", "[onstep][telescope][unit][mount-scenarios]") {
     alpacacore::test::MountScenarios::run([] { return std::make_unique<WireSequence>(make_mount); }, {});
+}
+
+// No shared scenario reads a refusal's :GE# code: this one does, on the fake that replaces the code with every command.
+TEST_CASE("OnStep - SetPark of a parked mount throws with the mount's reason", "[onstep][telescope][unit]") {
+    struct OpenSequence : WireSequence {
+        using WireSequence::call;
+        using WireSequence::driver;
+        using WireSequence::WireSequence;
+    } m(make_mount);
+    m.run(0, "Park");
+    std::string message;
+    const int code = alpacacore::test::error_code_of([&] { m.call([&] { m.driver().set_park(); }); }, &message);
+    CHECK(code == alpacacore::AlpacaError::InvalidOperation);
+    CHECK(message.find("already parked") != std::string::npos);  // :GE# 09
 }

@@ -23,7 +23,9 @@
 //   - a numeric reply (:S.. setters, :MS#, :Te#, :ST.., :hP#, :hR#, :hQ#, :SXT..) is one bare digit with no '#';
 //   - a command the firmware does not answer (:Q#, :Qn#.., :Mn#.., :RA.#, :RE.#, :RS#, :Mg..#, :TQ#.., :hC#) gets no
 //     reply at all, as a stray reply would be read as the next exchange's answer;
-//   - a refused command keeps its code for :GE# (the :MS# digits are the codes 15 to 23 less 14).
+//   - every command replaces the code :GE# answers, :GE# included (ProcessCmds.cpp:156, af1d26bf): a refused one leaves
+//     its code (the :MS# digits are the codes 15 to 23 less 14), an accepted :hP# or :hR# 25 (CE_1,
+//     Park.command.cpp:18 and :31), any other 00.
 //
 // What the firmware does that this fake keeps (the fake stays the HARSHER of the two, decision 0015):
 //   - :MS# is refused with the firmware's digit: 1 below the horizon limit (0 degrees here), 4 parked, 5 a GOTO already
@@ -41,7 +43,9 @@
 //   - A stopped axis does not brake: the firmware keeps `g` set for about 0.4 s after a stop.
 //   - Pier flips are off: :GX96# and :GX94# give the unknown-command "0#", so CanSetPierSide is false and the pier
 //     side reported in :GU# is the hour-angle rule (T east, W west, o at home or parked).
-//   - Only a refused command sets a :GE# code; the limit-driven general error digit in :GU# stays 0.
+//   - A move or a pulse the mount ignores leaves :GE# 00, where the firmware leaves the refusal of its startAxis
+//     (Guide.command.cpp:37-74, af1d26bf); so do a setter that does not parse and an unknown command.
+//   - The limit-driven general error digit in :GU# stays 0.
 //   - A GOTO leaves the tracking state as it was (the firmware's behaviour at its end is not on rig evidence here).
 //
 // Every command is logged. The model owns time: a ConformU row runs it on the real clock, a unit case injects a clock
@@ -178,7 +182,8 @@ private:
         kBelowHorizon = 15,
         kSlewInPark = 18,  // "mount parked or parking"
         kGotoInProgress = 19,
-        kInMotion = 22
+        kInMotion = 22,
+        kTrue = 25  // CE_1, an accepted :hP# or :hR#
     };
 
     // ---- time: the model's clock, plus what a :SL#/:SC# write moved it by ----
@@ -241,12 +246,13 @@ private:
     // ---- the commands ----
 
     std::string numeric(bool ok, Error failure) {
-        last_error_ = ok ? kNone : failure;
+        if (!ok) last_error_ = failure;
         return ok ? "1" : "0";
     }
 
     std::string answer_locked(const std::string& command) {
         log_.push_back(command);
+        const int code_before = std::exchange(last_error_, kNone);  // this command's code from here on
         auto starts = [&](const char* prefix) { return command.rfind(prefix, 0) == 0; };
         const auto payload = [&](std::size_t skip) { return command.substr(skip, command.size() - skip - 1); };
 
@@ -254,7 +260,7 @@ private:
         if (command == ":GVN#") return version_ + "#";
         if (command == ":GXEE#") return "0";  // coordinates are not refracted
         if (command == ":GU#") return status_locked();
-        if (command == ":GE#") return two_digits(last_error_) + "#";
+        if (command == ":GE#") return two_digits(code_before) + "#";
         if (command == ":GRa#") return hms_precise(model_.ra_hours()) + "#";
         if (command == ":GDe#") return dms_precise(model_.dec_degrees()) + "#";
         if (command == ":GA#") return alpacacore::util::format_dms(model_.altitude_degrees(), 2, '*') + "#";
@@ -375,7 +381,6 @@ private:
             return "E4#";
         }
         model_.set_position(target_ra_, target_dec_);
-        last_error_ = kNone;
         return "N/A#";
     }
 
@@ -388,7 +393,6 @@ private:
         }
         if (moving_locked()) return refuse_goto(kInMotion, '8');
         if (model_.altitude_degrees_of(target_ra_, target_dec_) < 0.0) return refuse_goto(kBelowHorizon, '1');
-        last_error_ = kNone;
         (void)model_.goto_radec(target_ra_, target_dec_);
         park_pending_ = home_pending_ = false;
         return "0";
@@ -472,7 +476,8 @@ private:
         model_.park();
         park_pending_ = true;
         home_pending_ = false;
-        return numeric(true, kNone);
+        last_error_ = kTrue;
+        return "1";
     }
 
     // Park.cpp set(): no new park position while parked, during a GOTO or during a guide move (a pulse included).
@@ -484,7 +489,8 @@ private:
     std::string unpark_locked() {
         if (!model_.parked()) return numeric(false, kNotParked);
         model_.unpark();
-        return numeric(true, kNone);
+        last_error_ = kTrue;
+        return "1";
     }
 
     void home_locked() {
@@ -496,7 +502,6 @@ private:
             last_error_ = kInMotion;
             return;
         }
-        last_error_ = kNone;
         model_.go_home();
         home_pending_ = true;
         park_pending_ = false;
