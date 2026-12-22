@@ -159,10 +159,10 @@ struct Rig {
     // Every slot but the status poll, whose frame ages with the clock by design. A case that installs its own spawn
     // on one of these slots replaces this one there.
     void track_slots() {
-        for (const auto slot : {rainbow::SlotForTesting::Motion, rainbow::SlotForTesting::PulseRa,
-                                rainbow::SlotForTesting::PulseDec, rainbow::SlotForTesting::MoveAxisCap,
-                                rainbow::SlotForTesting::StopVerify, rainbow::SlotForTesting::ClockResync}) {
-            rainbow::set_slot_spawn_for_testing(*driver, slot, slots.spawn());
+        auto& seams = rainbow::seams_for_testing(*driver);
+        for (const auto* spawn : {&seams.motion_spawn, &seams.pulse_ra_spawn, &seams.pulse_dec_spawn,
+                                  &seams.move_axis_cap_spawn, &seams.stop_verify_spawn, &seams.clock_resync_spawn}) {
+            spawn->set(slots.spawn());
         }
     }
 

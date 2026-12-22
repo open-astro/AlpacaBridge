@@ -41,6 +41,7 @@
 #include <alpacacore/util/polled_state.h>
 #include <alpacacore/util/task_clock.h>
 #include <alpacacore/util/telescope_command_gate.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/util/utc_offset.h>
 #include <alpacacore/vendor/rainbowastro/rainbowastro_telescope_driver.h>
 #include <alpacacore/version.h>
@@ -367,10 +368,11 @@ class RainbowAstroTelescopeDriver final : public TelescopeDriver, protected Asyn
     // Decision 0016: getters never wait on device I/O. Locks, in this order (DESIGN A.5):
     //   MoveAxisCap start locks -> transition_mutex_ -> initiator_mutex_ | clock_write_mutex_ (never both)
     //   -> io_mutex_ (the per-link I/O lock) -> mutex_ (the state lock) -> leaves
-    // Leaves: firmware_mutex_, hook_mutex_, io_turn_mutex_, the wrapper's mailbox/info mutexes and loss latch, the
-    // PolledState mutexes and the AsyncOperation slot mutexes. Every exchange goes through Wire, which needs the I/O
-    // lock and drops mutex_ for the call (util::LockGate::exchange), so the wrapper's link mutex never nests with
-    // mutex_. The wrapper never calls into the driver: unsolicited frames wait in its mailbox (take_events()).
+    // Leaves: firmware_mutex_, the test hooks' own (util::TestHook), io_turn_mutex_, the wrapper's mailbox/info mutexes
+    // and loss latch, the PolledState mutexes and the AsyncOperation slot mutexes. Every exchange goes through Wire,
+    // which needs the I/O lock and drops mutex_ for the call (util::LockGate::exchange), so the wrapper's link mutex
+    // never nests with mutex_. The wrapper never calls into the driver: unsolicited frames wait in its mailbox
+    // (take_events()).
     //
     // Decision 0010: the polled getters and DeviceState read polled_ (util::PolledState). Its probe samples the mount
     // every second under the I/O lock and publishes the frame itself under mutex_. A getter takes mutex_ alone
@@ -394,6 +396,13 @@ public:
           site_elevation_m_(configured_site_elevation(options.site_elevation_m)) {
         wire_->set_task_clock(clock_);
         endpoint_text_ = configured_endpoint_text();
+        seams_.status_poll_spawn.bind(polled_);
+        seams_.motion_spawn.bind(motion_slot_);
+        seams_.pulse_ra_spawn.bind(pulse_slot_[0]);
+        seams_.pulse_dec_spawn.bind(pulse_slot_[1]);
+        seams_.move_axis_cap_spawn.bind(move_axis_cap_);
+        seams_.stop_verify_spawn.bind(stop_slot_);
+        seams_.clock_resync_spawn.bind(resync_slot_);
     }
 
     ~RainbowAstroTelescopeDriver() override {
@@ -870,7 +879,7 @@ private:
             return;
         }
         lock.unlock();
-        run_motion_hook("disconnect_before_pulse_turn_off");
+        seams_.motion("disconnect_before_pulse_turn_off");
         lock.lock();
         const Wire w = wire();
         for (std::size_t axis = 0; axis < 2; ++axis) {
@@ -1320,28 +1329,6 @@ private:
 
     static std::string endpoint_description(ConnectionType type, const std::string& endpoint) {
         return (type == ConnectionType::Network ? "WiFi " : "USB serial ") + endpoint;
-    }
-
-    void run_hook(const std::function<void()>& slot) const {
-        std::function<void()> hook;
-        {
-            const std::lock_guard<std::mutex> lock(hook_mutex_);
-            hook = slot;
-        }
-        if (hook) {
-            hook();
-        }
-    }
-
-    void run_motion_hook(const char* where) const {
-        std::function<void(const char*)> hook;
-        {
-            const std::lock_guard<std::mutex> lock(hook_mutex_);
-            hook = motion_hook_;
-        }
-        if (hook) {
-            hook(where);
-        }
     }
 
     // ── Status poll (DESIGN C.3, decision 0010) ────────────────────────────────────────────────────────────────
@@ -2635,7 +2622,7 @@ public:
         pulse_direction_[index] = dir;
         pulse_error_[index].reset();  // this pulse owns the axis's turn-off now
         io.unlock();
-        run_motion_hook("pulse_before_start");
+        seams_.motion("pulse_before_start");
         try {
             pulse_slot_[index].start([this, axis, claim, duration, tracking](util::OperationContext& ctx) {
                 run_pulse_body(ctx, axis, claim, duration, tracking);
@@ -3237,7 +3224,7 @@ private:
     // refused start stops the mount and publishes the AbortSlew state (decision 0006, start_slew_body pattern).
     // initiator_mutex_ stays held, so no other initiator's body can start between this claim and this start.
     void start_motion_body(ClientIo& io, const util::MotionClaim& claim, const MotionPlan& plan) {
-        run_motion_hook("goto_before_start");
+        seams_.motion("goto_before_start");
         try {
             motion_slot_.start([this, claim, plan](util::OperationContext& ctx) { run_motion_body(ctx, claim, plan); });
         } catch (const std::exception& e) {
@@ -3367,7 +3354,7 @@ private:
             return false;
         }
         note_driver_stop_verified();
-        run_motion_hook("park_after_pre_stop");
+        seams_.motion("park_after_pre_stop");
         return true;
     }
 
@@ -3422,7 +3409,7 @@ private:
             if (!ctx.wait_for(kMotionBodyPoll)) {
                 return;  // AbortSlew, Park over it, a disconnect: the canceller owns the mount
             }
-            run_motion_hook("goto_body_tick");
+            seams_.motion("goto_body_tick");
             const TickOutcome outcome = plan.family == MotionFamily::Home ? home_tick(ctx, claim, plan, progress)
                                                                           : goto_tick(ctx, claim, plan, progress);
             if (outcome.action == TickAction::Return) return;  // superseded or disconnected since the wait
@@ -3756,7 +3743,7 @@ private:
     // With no driver lock held, so the StateLock below cannot find this thread's lock table full (its only throw). A
     // start the slot refuses is logged: the stop went out, the check is the safety net.
     void start_stop_check(const StopCheck& check) noexcept {
-        run_motion_hook("abort_before_verify");
+        seams_.motion("abort_before_verify");
         try {
             stop_slot_.start([this, check](util::OperationContext& ctx) { run_stop_check(ctx, check); });
         } catch (const std::exception& e) {
@@ -3790,7 +3777,7 @@ private:
 
     std::optional<util::MotionStatusReading> read_check_status(const util::OperationContext& ctx,
                                                                const StopCheck& check) {
-        run_motion_hook("abort_read_status");
+        seams_.motion("abort_read_status");
         ClientIo io(*this);
         if (!owns_stop_check_locked(check, ctx)) return std::nullopt;
         return read_status_locked(check.who);
@@ -3828,7 +3815,7 @@ private:
                 return;
             }
             if (!verified) return;
-            run_motion_hook("stop_check_before_restore");
+            seams_.motion("stop_check_before_restore");
             ClientIo io(*this);
             if (!owns_stop_check_locked(check, ctx)) return;
             (void)restore_written_presets_locked();
@@ -4060,7 +4047,7 @@ private:
         }
         io.unlock();
         initiator.reset();
-        run_motion_hook("move_axis_cap_before_start");
+        seams_.motion("move_axis_cap_before_start");
         move_axis_cap_.start(ticket, move_axis_cap_body(axis, claim, ticket));  // a refused start stops and throws
         if (send_error) {
             std::rethrow_exception(send_error);
@@ -4236,7 +4223,7 @@ private:
     // On the cap's slot: a throw (a link lost at the Tracking restore) ends the body, which the slot logs.
     void keep_move_axis_cap_outcome(int axis, const util::MotionClaim& claim, const util::OperationContext& ctx,
                                     util::MoveAxisCap::Outcome outcome, const std::string& text) {
-        run_motion_hook("move_axis_cap_before_outcome");
+        seams_.motion("move_axis_cap_before_outcome");
         ClientIo io(*this);
         if (!jog_owned_locked(axis, claim, &ctx)) return;
         const auto index = static_cast<std::size_t>(axis);
@@ -4298,7 +4285,7 @@ private:
             if (!ctx.wait_for(std::chrono::milliseconds(duration_ms))) {
                 return;
             }
-            run_motion_hook("pulse_before_turn_off");
+            seams_.motion("pulse_before_turn_off");
             const auto ended_at = clock_.now();
             {
                 ClientIo io(*this);
@@ -4543,7 +4530,7 @@ private:
     // leaves the mount clock to the next host clock change or a client UTCDate write. A client UTCDate write since the
     // re-sync was decided wins: nothing is sent.
     void run_clock_resync(util::OperationContext& ctx, const std::string& why, std::uint64_t decided_at) {
-        run_hook(clock_resync_before_lock_hook_);  // test seam: no driver lock held
+        seams_.clock_resync_before_lock();  // test seam: no driver lock held
         if (!util::HostClockTrust::trusted()) {
             return;
         }
@@ -4602,31 +4589,8 @@ private:
 public:
     // ── Test seams (rainbowastro_telescope_driver.h) ───────────────────────────────────────────────────────────
 
-    void set_slot_spawn_for_testing(SlotForTesting slot, std::function<std::thread(std::function<void()>)> spawn) {
-        switch (slot) {
-            case SlotForTesting::StatusPoll:
-                polled_.set_spawn_for_testing(std::move(spawn));
-                break;
-            case SlotForTesting::Motion:
-                motion_slot_.set_spawn_for_testing(std::move(spawn));
-                break;
-            case SlotForTesting::PulseRa:
-                pulse_slot_[0].set_spawn_for_testing(std::move(spawn));
-                break;
-            case SlotForTesting::PulseDec:
-                pulse_slot_[1].set_spawn_for_testing(std::move(spawn));
-                break;
-            case SlotForTesting::MoveAxisCap:
-                move_axis_cap_.set_spawn_for_testing(spawn);
-                break;
-            case SlotForTesting::StopVerify:
-                stop_slot_.set_spawn_for_testing(std::move(spawn));
-                break;
-            case SlotForTesting::ClockResync:
-                resync_slot_.set_spawn_for_testing(std::move(spawn));
-                break;
-        }
-    }
+    // The hook and spawn seams, for seams_for_testing().
+    RainbowAstroTelescopeSeams& seams() { return seams_; }
 
     void set_status_poll_paused_for_testing(bool paused) {
         const bool was_paused = status_poll_paused_for_testing_.exchange(paused);
@@ -4645,16 +4609,6 @@ public:
         polled_.poll_now_for_testing();  // the module counts a failure and runs on_lost() as on the poll thread
         forced_poll_tick_ = -1;
         return published_connected_.load() && link_alive();
-    }
-
-    void set_motion_hook_for_testing(std::function<void(const char*)> hook) {
-        const std::lock_guard<std::mutex> lock(hook_mutex_);
-        motion_hook_ = std::move(hook);
-    }
-
-    void set_clock_resync_before_lock_hook_for_testing(std::function<void()> hook) {
-        const std::lock_guard<std::mutex> lock(hook_mutex_);
-        clock_resync_before_lock_hook_ = std::move(hook);
     }
 
     bool clock_resync_running_for_testing() const { return resync_slot_.running(); }
@@ -4696,7 +4650,6 @@ private:
     mutable std::mutex io_mutex_;
     mutable std::mutex mutex_;
     mutable std::mutex firmware_mutex_;  // leaf: firmware_text_, endpoint_text_
-    mutable std::mutex hook_mutex_;      // leaf: the test hooks
     mutable std::mutex io_turn_mutex_;   // leaf: the poll's and the writers' yield to a waiting client
     mutable std::condition_variable io_turn_cv_;
     util::LockGate lock_gate_{io_mutex_, mutex_, kLogTag};
@@ -4769,9 +4722,9 @@ private:
     std::atomic<int> next_poll_tick_{0};
     std::atomic<int> forced_poll_tick_{-1};
 
-    // Test hooks, under hook_mutex_.
-    std::function<void()> clock_resync_before_lock_hook_;
-    std::function<void(const char*)> motion_hook_;
+    // Test seams, the spawns bound in the constructor; empty in production. Declared before the slots, whose bodies run
+    // the hooks.
+    RainbowAstroTelescopeSeams seams_;
 
     util::HostClockWriteGate host_clock_gate_{kLogTag};
 
@@ -4879,11 +4832,8 @@ std::unique_ptr<TelescopeDriver> create_rainbowastro_telescope_auto(int device_n
 
 // ── Test seams ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-void set_slot_spawn_for_testing(TelescopeDriver& driver, SlotForTesting slot,
-                                std::function<std::thread(std::function<void()>)> spawn) {
-    if (auto* d = as_driver(driver)) {
-        d->set_slot_spawn_for_testing(slot, std::move(spawn));
-    }
+RainbowAstroTelescopeSeams& seams_for_testing(TelescopeDriver& driver) {
+    return dynamic_cast<RainbowAstroTelescopeDriver&>(driver).seams();
 }
 
 void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
@@ -4895,18 +4845,6 @@ void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused) {
 bool poll_status_tick_for_testing(TelescopeDriver& driver, int tick) {
     auto* d = as_driver(driver);
     return d != nullptr && d->poll_status_tick_for_testing(tick);
-}
-
-void set_motion_hook_for_testing(TelescopeDriver& driver, std::function<void(const char* where)> hook) {
-    if (auto* d = as_driver(driver)) {
-        d->set_motion_hook_for_testing(std::move(hook));
-    }
-}
-
-void set_clock_resync_before_lock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook) {
-    if (auto* d = as_driver(driver)) {
-        d->set_clock_resync_before_lock_hook_for_testing(std::move(hook));
-    }
 }
 
 bool clock_resync_running_for_testing(const TelescopeDriver& driver) {

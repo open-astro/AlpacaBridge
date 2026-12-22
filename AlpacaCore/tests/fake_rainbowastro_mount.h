@@ -1464,8 +1464,8 @@ private:
     int rate_code_ = 0;
     double preset_[4] = {0.8, 20.0, 100.0, 1500.0};  // :CU0=0.8 :CU1=0020 :CU2=0100 :CU3=1500 [H]
     std::vector<PresetWrite> preset_writes_;
-    int selected_slot_ = 3;  // Max until a :R<x># arrives (harsher: an unselected jog runs at the top speed)
-    int jog_dir_[2] = {0, 0};                // wire-signed: +1 :Me#/:Ms#, -1 :Mw#/:Mn#
+    int selected_slot_ = 3;    // Max until a :R<x># arrives (harsher: an unselected jog runs at the top speed)
+    int jog_dir_[2] = {0, 0};  // wire-signed: +1 :Me#/:Ms#, -1 :Mw#/:Mn#
     std::optional<int> pier_side_override_;  // set_pier_side_override()
     double cg3_offset_ = 0.0;
     double sync_cg3_shift_ = 0.0;

@@ -168,7 +168,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - no client motion starts while the co
     int move_code = 0;
     int pulse_code = 0;
     int slewing_code = 0;
-    rainbow::set_slot_spawn_for_testing(d, rainbow::SlotForTesting::StatusPoll, [&](std::function<void()> body) {
+    rainbow::seams_for_testing(d).status_poll_spawn.set([&](std::function<void()> body) {
         if (!probed.exchange(true)) {
             // Another client's thread, inside the connect's unlocked window.
             std::thread client([&] {
@@ -271,13 +271,13 @@ TEST_CASE("Rainbow Astro Telescope Driver - IsPulseGuiding is true from the mome
     TelescopeDriver& d = rig.d();
     rig.connect_paused();
     std::atomic<int> seen{-1};
-    rainbow::set_motion_hook_for_testing(d, [&](const char* where) {
+    rainbow::seams_for_testing(d).motion.set([&](const char* where) {
         if (std::string_view(where) == "pulse_before_start") {
             seen.store(d.get_is_pulse_guiding() ? 1 : 0);
         }
     });
     d.pulse_guide(0, 200);
-    rainbow::set_motion_hook_for_testing(d, {});
+    rainbow::seams_for_testing(d).motion.set({});
     CHECK(seen.load() == 1);
     REQUIRE(rig.step_until([&] { return !d.get_is_pulse_guiding(); }, 50ms));
     CHECK(rig.mount.protocol_violations().empty());

@@ -166,13 +166,13 @@ TEST_CASE("Rainbow Astro host clock - a client UTCDate write after the host cloc
     const auto client_utc =
         std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()) + std::chrono::hours(1);
     std::atomic<bool> wrote{false};
-    rainbow::set_clock_resync_before_lock_hook_for_testing(d, [&] {
+    rainbow::seams_for_testing(d).clock_resync_before_lock.set([&] {
         if (!wrote.exchange(true)) d.set_utc_date(client_utc);
     });
     alpacacore::util::HostClockTrust::mark_set("test step");
     d.on_host_clock_changed(kStepped);
     REQUIRE(resync_done(d));
-    rainbow::set_clock_resync_before_lock_hook_for_testing(d, {});
+    rainbow::seams_for_testing(d).clock_resync_before_lock.set({});
     CHECK(wrote.load());
     CHECK(rig.sent_exactly(":SL", 1));  // the client's alone
     const auto read = d.get_utc_date();
@@ -207,11 +207,10 @@ TEST_CASE("Rainbow Astro host clock - a re-sync that cannot start is logged", "[
     rig.connect_paused();
     const bool std_exception = GENERATE(true, false);
     CAPTURE(std_exception);
-    rainbow::set_slot_spawn_for_testing(d, rainbow::SlotForTesting::ClockResync,
-                                        [std_exception](std::function<void()>) -> std::thread {
-                                            if (std_exception) throw std::runtime_error("no thread");
-                                            throw 42;
-                                        });
+    rainbow::seams_for_testing(d).clock_resync_spawn.set([std_exception](std::function<void()>) -> std::thread {
+        if (std_exception) throw std::runtime_error("no thread");
+        throw 42;
+    });
     alpacacore::util::HostClockTrust::mark_set("test step");
     CHECK_NOTHROW(d.on_host_clock_changed(kStepped));
     CHECK_FALSE(rainbow::clock_resync_running_for_testing(d));
@@ -232,7 +231,7 @@ TEST_CASE("Rainbow Astro host clock - a re-sync that writes nothing", "[rainbowa
     SECTION("a Disconnect while the re-sync starts") {
         rig.connect_paused();
         expect_disconnector = true;
-        rainbow::set_clock_resync_before_lock_hook_for_testing(d, [&] {
+        rainbow::seams_for_testing(d).clock_resync_before_lock.set([&] {
             disconnector = std::thread([&] { d.set_connected(false); });
             disconnector_stored.store(true);
             (void)wait_until([&] { return !d.get_connected(); });
@@ -240,7 +239,7 @@ TEST_CASE("Rainbow Astro host clock - a re-sync that writes nothing", "[rainbowa
     }
     SECTION("a client command saw the link drop") {
         rig.connect_paused();
-        rainbow::set_clock_resync_before_lock_hook_for_testing(d, [&] {
+        rainbow::seams_for_testing(d).clock_resync_before_lock.set([&] {
             REQUIRE(rig.mount.drop_link());
             try {
                 d.set_tracking(true);

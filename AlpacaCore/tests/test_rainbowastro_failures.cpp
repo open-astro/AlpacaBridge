@@ -263,10 +263,9 @@ TEST_CASE("Rainbow Astro Telescope Driver - a status poll that does not start fa
           "[rainbowastro][telescope][unit]") {
     const alpacacore::test::CaseWatchdog watchdog(std::chrono::seconds(60));
     Rig rig;
-    rainbow::set_slot_spawn_for_testing(
-        rig.d(), rainbow::SlotForTesting::StatusPoll, [](std::function<void()>) -> std::thread {
-            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
-        });
+    rainbow::seams_for_testing(rig.d()).status_poll_spawn.set([](std::function<void()>) -> std::thread {
+        throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+    });
     CHECK(contains(error_text([&] { rig.d().set_connected(true); }), "the status poll did not start"));
     CHECK_FALSE(rig.d().get_connected());
 }
@@ -834,7 +833,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - an exception in a motion body is kep
     rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -50.0);
     REQUIRE(connect_paused_error(rig).empty());
     const bool standard = GENERATE(true, false);
-    rainbow::set_motion_hook_for_testing(d, [standard](const char* where) {
+    rainbow::seams_for_testing(d).motion.set([standard](const char* where) {
         if (std::string_view(where) == "goto_body_tick") {
             if (standard) {
                 throw std::runtime_error("injected");
@@ -844,7 +843,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - an exception in a motion body is kep
     });
     start_motion(rig, Motion::Goto);
     REQUIRE(step_parked(rig, [&] { return throws([&] { return d.get_slewing(); }); }, 250ms));
-    rainbow::set_motion_hook_for_testing(d, {});
+    rainbow::seams_for_testing(d).motion.set({});
     CHECK(alpaca_error_message([&] { (void)d.get_slewing(); }, AlpacaError::DriverException) ==
           (standard ? "SlewToCoordinatesAsync failed: injected" : "SlewToCoordinatesAsync failed"));
 }
@@ -860,7 +859,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a motion body that does not start st
     rig.mount.set_tracking(true);
     rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 23.0, 24.0), -50.0);
     REQUIRE(connect_paused_error(rig).empty());
-    rainbow::set_slot_spawn_for_testing(d, rainbow::SlotForTesting::Motion, [](std::function<void()>) -> std::thread {
+    rainbow::seams_for_testing(d).motion_spawn.set([](std::function<void()>) -> std::thread {
         throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
     });
     const auto [ra, dec] = rig.meridian_target(-55.0);
@@ -973,9 +972,8 @@ TEST_CASE("Rainbow Astro Telescope Driver - PulseGuide failures before the pulse
         const bool stop_fails = GENERATE(false, true);
         const int direction = GENERATE(2, 0);  // East (RA slot), North (Dec slot)
         CAPTURE(stop_fails, direction);
-        rainbow::set_slot_spawn_for_testing(
-            d, direction == 2 ? rainbow::SlotForTesting::PulseRa : rainbow::SlotForTesting::PulseDec,
-            [](std::function<void()>) -> std::thread { throw std::runtime_error("no thread"); });
+        (direction == 2 ? rainbow::seams_for_testing(d).pulse_ra_spawn : rainbow::seams_for_testing(d).pulse_dec_spawn)
+            .set([](std::function<void()>) -> std::thread { throw std::runtime_error("no thread"); });
         std::optional<FailingSends> failing;
         if (stop_fails) {
             failing.emplace(direction == 2 ? ":Qe#" : ":Qs#", 1);
@@ -1042,7 +1040,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a pulse's turn-off at Disconnect and
     SECTION("the destructor's Disconnect never throws") {
         d.pulse_guide(2, 5000);
         REQUIRE(rig.sent(":Me#"));
-        rainbow::set_motion_hook_for_testing(d, [](const char* where) {
+        rainbow::seams_for_testing(d).motion.set([](const char* where) {
             if (std::string_view(where) == "disconnect_before_pulse_turn_off") {
                 throw std::runtime_error("hook");
             }
@@ -1188,8 +1186,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - the MoveAxis cap", "[rainbowastro][t
     SECTION("the cap's slot does not start") {
         const bool stop_fails = GENERATE(false, true);
         CAPTURE(stop_fails);
-        rainbow::set_slot_spawn_for_testing(
-            d, rainbow::SlotForTesting::MoveAxisCap,
+        rainbow::seams_for_testing(d).move_axis_cap_spawn.set(
             [](std::function<void()>) -> std::thread { throw std::runtime_error("x"); });
         std::optional<FailingSends> failing;
         if (stop_fails) {
@@ -1314,8 +1311,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - the stop check after AbortSlew", "[r
     REQUIRE(rig.sent(":MS#"));
     CHECK(error_code_of([&] { d.set_park(); }) == AlpacaError::InvalidOperation);
     SECTION("the check's slot does not start") {
-        rainbow::set_slot_spawn_for_testing(
-            d, rainbow::SlotForTesting::StopVerify,
+        rainbow::seams_for_testing(d).stop_verify_spawn.set(
             [](std::function<void()>) -> std::thread { throw std::runtime_error("x"); });
         CHECK_NOTHROW(d.abort_slew());
         REQUIRE(rig.step_until([&] { return !d.get_slewing(); }, 250ms));
@@ -1734,7 +1730,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Park that an AbortSlew ends before
     rig.mount.set_position(std::fmod(rig.mount.motion().lst_hours() + 22.0, 24.0), -50.0);
     REQUIRE(connect_paused_error(rig).empty());
     std::atomic<bool> aborted{false};
-    rainbow::set_motion_hook_for_testing(d, [&](const char* where) {
+    rainbow::seams_for_testing(d).motion.set([&](const char* where) {
         // On the Park caller's thread, with no driver lock held: the Park is claimed, its body not started.
         if (std::string_view(where) == "goto_before_start" && !aborted.exchange(true)) {
             d.abort_slew();
@@ -1744,7 +1740,7 @@ TEST_CASE("Rainbow Astro Telescope Driver - a Park that an AbortSlew ends before
     REQUIRE(aborted.load());
     REQUIRE(rig.sent(":Q#"));
     REQUIRE(step_parked(rig, [&] { return !d.get_slewing(); }, 250ms));
-    rainbow::set_motion_hook_for_testing(d, {});
+    rainbow::seams_for_testing(d).motion.set({});
     CHECK_FALSE(throws([&] { return d.get_slewing(); }));
     CHECK_FALSE(d.get_at_park());
     rig.poll(1);  // a read after the body ended: a park slew it sent is in the log by now
@@ -1788,7 +1784,7 @@ TEST_CASE(
     }
     SECTION("an AbortSlew during the Park's pre-stop ends the Park before its slew") {
         std::atomic<bool> after_pre_stop{false};  // run_pre_stop() returned true: the Park went on past its stop
-        rainbow::set_motion_hook_for_testing(d, [&after_pre_stop](const char* where) {
+        rainbow::seams_for_testing(d).motion.set([&after_pre_stop](const char* where) {
             if (std::string_view(where) == "park_after_pre_stop") after_pre_stop = true;
         });
         d.park();
@@ -1800,7 +1796,7 @@ TEST_CASE(
         CHECK_FALSE(throws([&] { return d.get_slewing(); }));
         CHECK_FALSE(d.get_at_park());
         rig.poll(1);  // a read after the body ended: a park slew it sent is in the log by now
-        rainbow::set_motion_hook_for_testing(d, {});
+        rainbow::seams_for_testing(d).motion.set({});
         CHECK_FALSE(after_pre_stop.load());  // the unverified pre-stop ends the Park in run_pre_stop()
         CHECK(rig.mount.count(":Sa") == 0);
         CHECK(rig.mount.count(":MA#") == 0);

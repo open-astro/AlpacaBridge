@@ -26,6 +26,9 @@
 #include <alpacacore/vendor/rainbowastro/rainbowastro_protocol_wrapper.h>
 #include <alpacacore/vendor/rainbowastro/rainbowastro_telescope_driver.h>
 #include <alpacacore/version.h>
+#ifdef ALPACACORE_ENABLE_SYNSCAN
+#include <alpacacore/vendor/synscan/synscan_telescope_driver.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -39,6 +42,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -1793,3 +1797,15 @@ TEST_CASE("Rainbow Astro Telescope Driver - a link lost during a MoveAxis owes :
 }
 
 }  // namespace
+
+#ifdef ALPACACORE_ENABLE_SYNSCAN
+TEST_CASE("Rainbow Astro Telescope Driver - the test seams refuse another vendor's driver",
+          "[rainbowastro][telescope][unit][test-seams]") {
+    alpacacore::vendor::synscan::ConnectionInfo connection;
+    connection.type = alpacacore::vendor::synscan::ConnectionType::Serial;
+    connection.port_path = "/dev/null";
+    auto other = alpacacore::vendor::synscan::create_synscan_telescope(
+        0, connection, alpacacore::vendor::synscan::SynScanVersion::Auto);
+    CHECK_THROWS_AS(alpacacore::vendor::rainbowastro::seams_for_testing(*other), std::bad_cast);
+}
+#endif

@@ -19,15 +19,14 @@
 #include <alpacacore/telescope_driver.h>
 #include <alpacacore/util/connection_resolver.h>
 #include <alpacacore/util/task_clock.h>
+#include <alpacacore/util/test_seams.h>
 #include <alpacacore/vendor/rainbowastro/rainbowastro_protocol_wrapper.h>
 
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 
 namespace alpacacore::vendor::rainbowastro {
 
@@ -93,21 +92,40 @@ std::unique_ptr<TelescopeDriver> create_rainbowastro_telescope_auto(int device_n
                                                                     const TelescopeOptions& options = {},
                                                                     const catalog::AttachedDeviceRoots& roots = {});
 
-// ── Test seams. `driver` must come from the factories above; anything else is ignored (a bool seam returns false).
+// ── Test seams.
 
-/// Replaces the thread factory of one of the driver's slots, so a case can make a start fail or hold a body before
-/// it runs. Call only while no start of that slot is in flight.
-enum class SlotForTesting : std::uint8_t {
-    StatusPoll,
-    Motion,
-    PulseRa,
-    PulseDec,
-    MoveAxisCap,
-    StopVerify,
-    ClockResync
+/// The driver's callback hooks and spawn seams (util/test_seams.h): empty in production. An empty function clears a
+/// hook. Set a spawn only while no start of its slot is in flight, so a case can make a start fail or hold a body
+/// before it runs.
+struct RainbowAstroTelescopeSeams {
+    /// Runs with no driver lock held at named points of the motion paths, so a case can land a newer command in each
+    /// gap: "goto_before_start" (a GOTO, Park or FindHome is dispatched, its body not started), "goto_body_tick" (each
+    /// motion body poll), "pulse_before_start", "pulse_before_turn_off", "move_axis_cap_before_start",
+    /// "move_axis_cap_before_outcome", "abort_before_verify", "abort_read_status", "stop_check_before_restore" (a
+    /// verified stop about to restore presets and Tracking), "park_after_pre_stop", "disconnect_before_pulse_turn_off".
+    util::TestHook<void(const char* where)> motion;
+    /// Runs at the start of each host clock re-sync body, with no driver lock held.
+    util::TestHook<void()> clock_resync_before_lock;
+
+    /// The status poll.
+    util::TestSpawn status_poll_spawn;
+    /// The both-axes motion slot: GOTO, Alt/Az GOTO, Park, FindHome.
+    util::TestSpawn motion_spawn;
+    /// The pulse slot of each axis.
+    util::TestSpawn pulse_ra_spawn;
+    util::TestSpawn pulse_dec_spawn;
+    /// The MoveAxis cap's slots, both axes.
+    util::TestSpawn move_axis_cap_spawn;
+    /// The AbortSlew and Unpark stop check.
+    util::TestSpawn stop_verify_spawn;
+    /// The host clock re-sync.
+    util::TestSpawn clock_resync_spawn;
 };
-void set_slot_spawn_for_testing(TelescopeDriver& driver, SlotForTesting slot,
-                                std::function<std::thread(std::function<void()>)> spawn);
+
+/// The seams of a driver from the factories above, valid for its lifetime. Throws std::bad_cast on any other driver.
+RainbowAstroTelescopeSeams& seams_for_testing(TelescopeDriver& driver);
+
+// The free functions below ignore any driver not from the factories above (a bool one returns false).
 
 /// Stops the status poll and joins it (true), so it parks no waiter on a fake task clock and a connect does not start
 /// it, or lets it run again (false). Call with no driver call in flight on the calling thread.
@@ -116,16 +134,6 @@ void set_status_poll_paused_for_testing(TelescopeDriver& driver, bool paused);
 /// reads). False when the connection is gone or lost.
 bool poll_status_tick_for_testing(TelescopeDriver& driver, int tick);
 
-/// Runs with no driver lock held at named points of the motion paths, so a case can land a newer command in each
-/// gap: "goto_before_start" (a GOTO, Park or FindHome is dispatched, its body not started), "goto_body_tick" (each
-/// motion body poll), "pulse_before_start", "pulse_before_turn_off", "move_axis_cap_before_start",
-/// "move_axis_cap_before_outcome", "abort_before_verify", "abort_read_status", "stop_check_before_restore" (a verified
-/// stop about to restore presets and Tracking), "park_after_pre_stop", "disconnect_before_pulse_turn_off". Empty
-/// clears it.
-void set_motion_hook_for_testing(TelescopeDriver& driver, std::function<void(const char* where)> hook);
-
-/// Runs at the start of each host clock re-sync body, with no driver lock held. Empty clears it.
-void set_clock_resync_before_lock_hook_for_testing(TelescopeDriver& driver, std::function<void()> hook);
 /// True while the current re-sync body has not returned.
 bool clock_resync_running_for_testing(const TelescopeDriver& driver);
 /// How many client commands wait for the I/O lock now (counted while ClientIo::take() waits), so a case can release a
