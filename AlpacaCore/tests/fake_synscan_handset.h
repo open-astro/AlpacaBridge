@@ -224,10 +224,12 @@ public:
     std::atomic<Clock::rep> gate_h_entered{0};
     /// The w site read goes unanswered, so the driver has no site unless config or a client supplies one.
     std::atomic<bool> no_location{false};
-    /// While set, a w site read blocks on w_latch before it is answered.
+    /// While set, a w site read blocks on w_latch before it is answered. Once per handset: after w_latch.release() it
+    /// no longer holds.
     std::atomic<bool> w_hold{false};
     Latch w_latch;
-    /// The next p read blocks on p_latch before it is answered.
+    /// The next p read blocks on p_latch before it is answered. Once per handset: after p_latch.release() it no longer
+    /// holds.
     std::atomic<bool> p_hold{false};
     Latch p_latch;
     /// J answers a byte that is neither aligned nor not aligned.
@@ -368,6 +370,9 @@ private:
         }
         if (silent.load() || chunk.empty()) return "";
         record(chunk);
+        // Before the reply is chosen, so both modes hold.
+        if (chunk[0] == 'w' && w_hold.load()) w_latch.block();
+        if (chunk[0] == 'p' && p_hold.exchange(false)) p_latch.block();
         if (motion_) {
             if (auto reply = answer_modelled(chunk)) return *reply;
         }
@@ -381,7 +386,6 @@ private:
             case 'J':  // alignment complete: chr(1) or chr(0) & "#"
                 return j_garbled.load() ? "?#" : hc_wire::alignment_reply(aligned.load(), j_ascii.load());
             case 'p':  // pointing state: "E" or "W" & "#"
-                if (p_hold.exchange(false)) p_latch.block();
                 return std::string(1, pointing_state.load()) + "#";
             case 'e':
             case 'E':
@@ -496,7 +500,6 @@ private:
                 hold_for(gate_h_ms, &gate_h_entered, nullptr);
                 return "#";
             case 'w':  // site: eight binary bytes & "#" (0/0)
-                if (w_hold.load()) w_latch.block();
                 if (no_location.load()) return "";
                 return synscan_site_reply();
             case 'W':  // set site: "#"
