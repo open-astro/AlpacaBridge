@@ -189,7 +189,10 @@ operation. The body keeps its error, and the device's completion property (`IsMo
 `CoverState`/`CalibratorState`, `ImageReady`, `Slewing`, ...) raises it until the next command of that kind
 or a reconnect clears it. Never log the failure and report done, and never answer the property with a live
 read that invents a value. Clear the kept error in the connect/teardown path as well, and test each clear
-site on its own. Precedent: the QHY CFW3 `Position` (`move_failure_`), the Gemini flat panel.
+site on its own. Precedent: the QHY CFW3 `Position` (`move_failure_`), the Gemini flat panel. A pulse that
+stops short is a failed operation too: `IsPulseGuiding` raises it, and RightAscension and Declination leave out
+the part that was not sent. A Park or FindHome whose mount stops without reporting parked or home has failed:
+`Slewing` raises it once `util::kArrivalStatusGrace` passed with no such report (#3907).
 
 ### UniqueID is the router's stored ID (all drivers)
 
