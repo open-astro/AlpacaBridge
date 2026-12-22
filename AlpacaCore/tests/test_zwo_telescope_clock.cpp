@@ -1922,11 +1922,159 @@ TEST_CASE("ZWO hold window - a rejected GOTO leaves no slew window behind (#1834
     CHECK(rig.driver->get_at_home());
 }
 
-// A ":Mg" that fails to send starts no pulse; with nothing queued behind it, IsPulseGuiding is false at once rather
-// than for the pulse plus 500 ms.
-// Falsified by: zwo_telescope_driver.cpp release_failed_pulse_window(): removing the pulse.hold.arm(...) statement,
+namespace {
+
+// #3907: IsPulseGuiding raises a failed pulse, so what is left of the axis's pulse window shows in the poll, which
+// sends no ":GU#" while it is open and reads again at its next 50 ms check.
+bool polls_within(Rig& rig, std::chrono::milliseconds span) {
+    const int before = rig.mount.count(":GU");
+    rig.advance(span);
+    return rig.mount.count(":GU") > before;
+}
+
+void require_pulse_failure(Rig& rig) {
+    require_alpaca_error([&] { static_cast<void>(rig.driver->get_is_pulse_guiding()); }, AlpacaError::DriverException);
+}
+
+}  // namespace
+
+// #3907: a failed ":Mg" is not a completed pulse. IsPulseGuiding raises it until the next PulseGuide or a reconnect,
+// and RA and Dec include only the steps that went out.
+TEST_CASE("ZWO telescope clock - a failed :Mg is raised by IsPulseGuiding and leaves RA and Dec (#3907)",
+          "[zwo][telescope][unit][clock]") {
+    const int direction = GENERATE(0, 1, 2, 3);
+    const int failed_step = GENERATE(0, 1);  // of a 5000 ms pulse: 3000 ms, then 2000 ms
+    CAPTURE(direction, failed_step);
+    Rig rig;
+    std::atomic<int> sends{0};
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
+        if (name == ":Mg" && sends.fetch_add(1) == failed_step) throw injected_send_failure();
+    });
+    rig.connect();
+    rig.advance(250ms);
+    const double ra = rig.driver->get_right_ascension();
+    const double dec = rig.driver->get_declination();
+    const auto [ra_rate, dec_rate] = rig.driver->get_guide_rate();
+    const double rate = direction < 2 ? dec_rate : ra_rate;
+    rig.driver->pulse_guide(direction, 5000);
+    if (failed_step == 1) {
+        REQUIRE(rig.mount.wait_for_count(":Mg", 1, kReal));
+        rig.wait_for_blocked_caller();
+        CHECK(rig.driver->get_is_pulse_guiding());
+        rig.advance(3s);
+    }
+    REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the drain's hold after its last task
+    REQUIRE(sends.load() == failed_step + 1);
+    require_pulse_failure(rig);
+    const double moved = failed_step * 3.0 * rate * (direction == 1 || direction == 3 ? -1 : 1);
+    CHECK(rig.driver->get_declination() == Catch::Approx(dec + (direction < 2 ? moved : 0.0)).margin(1e-6));
+    CHECK(rig.driver->get_right_ascension() == Catch::Approx(ra + (direction < 2 ? 0.0 : moved / 15)).margin(1e-7));
+
+    SECTION("a refused PulseGuide keeps it and the next one clears it") {
+        for (int i = 0; i < 4; ++i) rig.advance(500ms);
+        require_alpaca_error([&] { rig.driver->pulse_guide(7, 100); }, AlpacaError::InvalidValue);
+        require_pulse_failure(rig);
+        rig.driver->pulse_guide(direction, 100);
+        CHECK(rig.driver->get_is_pulse_guiding());
+    }
+    SECTION("a redundant Connected=true keeps it") {
+        rig.driver->set_connected(true);
+        require_pulse_failure(rig);
+    }
+    SECTION("a reconnect clears it") {
+        rig.driver->set_connected(false);
+        rig.driver->set_connected(true);
+        CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    }
+}
+
+// #3907: a ":Mg" that fails after AbortSlew ended its pulse is no failure the client has to see.
+TEST_CASE("ZWO telescope clock - a :Mg that fails after AbortSlew ended the pulse keeps no error (#3907)",
+          "[zwo][telescope][unit][clock]") {
+    Rig rig;
+    alpacacore::test::Latch sending;
+    alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
+        if (name != ":Mg") return;
+        sending.block();
+        throw injected_send_failure();
+    });
+    rig.connect();
+    rig.driver->pulse_guide(0, 3000);
+    REQUIRE(sending.wait_entered(kReal));
+    // AbortSlew ends the pulse, then waits for the send in flight.
+    auto& abort = rig.call([&] { rig.driver->abort_slew(); });
+    REQUIRE(alpacacore::test::wait_until([&] { return !rig.driver->get_is_pulse_guiding(); }, kReal));
+    sending.release();
+    REQUIRE(ready(abort, kReal));
+    REQUIRE_NOTHROW(abort.get());
+    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+}
+
+// #3907: a FindHome whose mount stops with no Home flag did not arrive. The flag may come some polls after the stop,
+// so the operation runs on for a short time first.
+TEST_CASE("ZWO telescope clock - a FindHome that stops short is raised by Slewing (#3907)",
+          "[zwo][telescope][unit][clock][goto-safety]") {
+    Rig rig;
+    rig.connect();
+    rig.mount.set_slew_duration(60s);
+    rig.driver->find_home();
+    for (int i = 0; i < 24; ++i) rig.advance(250ms);  // past the 5 s window
+    CHECK(rig.driver->get_slewing());
+    rig.mount.override_reply(":GU", "nNG#");
+    const auto slewing_code = [&] {
+        return alpacacore::test::error_code_of([&] { static_cast<void>(rig.driver->get_slewing()); });
+    };
+
+    SECTION("the mount never reports home") {
+        for (int i = 0; i < 4; ++i) {
+            rig.advance(250ms);
+            REQUIRE(slewing_code() == 0);
+            CHECK(rig.driver->get_slewing());
+        }
+        for (int i = 0; i < 16; ++i) rig.advance(250ms);
+        CHECK(slewing_code() == AlpacaError::DriverException);
+        CHECK_FALSE(rig.driver->get_at_home());
+        CHECK(rig.mount.count(":Q") == 0);  // at rest: no stop
+        rig.driver->find_home();
+        CHECK(rig.driver->get_slewing());
+        rig.mount.override_reply(":GU", "nNHG#");
+        rig.advance(250ms);
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("a Park of a mount that is parked already clears the failure") {
+        for (int i = 0; i < 20; ++i) rig.advance(250ms);
+        REQUIRE(slewing_code() == AlpacaError::DriverException);
+        rig.mount.override_reply(":Gps", "2#");
+        rig.advance(250ms);
+        rig.driver->park();
+        CHECK(rig.mount.count(":hP") == 0);
+        CHECK(slewing_code() == 0);
+    }
+    SECTION("the mount reports home some polls later") {
+        for (int i = 0; i < 4; ++i) rig.advance(250ms);
+        rig.mount.override_reply(":GU", "nNHG#");
+        for (int i = 0; i < 20; ++i) rig.advance(250ms);
+        REQUIRE(slewing_code() == 0);
+        CHECK_FALSE(rig.driver->get_slewing());
+        CHECK(rig.driver->get_at_home());
+    }
+    SECTION("the mount moves on after a stopped status") {
+        for (int i = 0; i < 8; ++i) rig.advance(250ms);
+        rig.mount.override_reply(":GU", "nG#");
+        rig.advance(250ms);
+        rig.mount.override_reply(":GU", "nNG#");
+        for (int i = 0; i < 8; ++i) rig.advance(250ms);
+        REQUIRE(slewing_code() == 0);
+        CHECK(rig.driver->get_slewing());
+    }
+}
+
+// A ":Mg" that fails to send starts no pulse; with nothing queued behind it, its window ends at once rather than after
+// the pulse plus 500 ms.
+// Falsified by: zwo_telescope_driver.cpp fail_pulse(): removing the pulse.hold.arm(...) statement,
 // so the window armed for the 3000 ms pulse stays.
-TEST_CASE("ZWO hold window - a failed :Mg ends IsPulseGuiding at once (#1834)",
+TEST_CASE("ZWO hold window - a failed :Mg ends its pulse window at once (#1834)",
           "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;
     alpacacore::vendor::zwo::seams_for_testing(*rig.driver).goto_send.set([&](std::string_view name) {
@@ -1935,15 +2083,16 @@ TEST_CASE("ZWO hold window - a failed :Mg ends IsPulseGuiding at once (#1834)",
     rig.connect();
     rig.driver->pulse_guide(0, 3000);
     REQUIRE(rig.clock.wait_for_waiters(2, kReal));  // the poll loop and the drain's hold after its last task
-    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    require_pulse_failure(rig);
+    CHECK(polls_within(rig, 300ms));  // the next poll, 250 ms after the connect's
     CHECK(rig.mount.count(":Mg") == 0);
 }
 
 // One window covers an axis's queue (#2263: each axis has its own): a failed ":Mg" gives up only its own share. The
 // pulse queued behind it on that axis still owns the window (true while the drain reconciles, before the queued task
 // starts), and the window then ends at that pulse plus 500 ms, with no time counted for the failed 3000 ms pulse.
-// Falsified by: zwo_telescope_driver.cpp release_failed_pulse_window(): pulse.hold.clear() in place of the
-// pulse.hold.arm(...) that covers the queue, so IsPulseGuiding reads false while the queued pulse waits.
+// Falsified by: zwo_telescope_driver.cpp fail_pulse(): pulse.hold.clear() in place of the
+// pulse.hold.arm(...) that covers the queue, so the poll reads the mount while the queued pulse waits.
 TEST_CASE("ZWO hold window - a failed :Mg keeps the window for the pulse queued behind it (#1834)",
           "[zwo][telescope][unit][clock][hold-window]") {
     Rig rig;
@@ -1964,22 +2113,21 @@ TEST_CASE("ZWO hold window - a failed :Mg keeps the window for the pulse queued 
     rig.driver->pulse_guide(1, 1000);  // queued on the same axis before the first ":Mg" fails
     second_queued.set_value();
     const bool held = rig.mount.wait_until_held(kReal);
-    const bool guiding_while_queued = rig.driver->get_is_pulse_guiding();
     rig.mount.release();
     REQUIRE(held);
-    CHECK(guiding_while_queued);
     REQUIRE(rig.mount.wait_for_count(":Mg", 1, kReal));  // the queued pulse is sent
-    rig.advance(1499ms);
-    CHECK(rig.driver->get_is_pulse_guiding());
-    rig.advance(1ms);  // 1000 ms + 500 ms: the failed pulse counts for nothing
-    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    rig.wait_for_blocked_caller();
+    require_pulse_failure(rig);  // of the first pulse, while the queued one runs
+    CHECK_FALSE(polls_within(rig, 1499ms));
+    CHECK(polls_within(rig, 100ms));  // 1000 ms + 500 ms: the failed pulse counts for nothing
+    require_pulse_failure(rig);
     CHECK(rig.mount.count(":Mgn") == 0);
 }
 
 // A ":Mg" step that went out keeps its completion hold when a later ":Mg" fails: the second step of the same pulse,
 // or the first step of the pulse queued behind it (the pulse before it skipped its own hold because it was queued).
-// IsPulseGuiding stays true until the sent step's end plus 500 ms, not only until the failure.
-// Falsified by: zwo_telescope_driver.cpp release_failed_pulse_window(): arming to queue_until alone in place of
+// The window stays open until the sent step's end plus 500 ms, not only until the failure.
+// Falsified by: zwo_telescope_driver.cpp fail_pulse(): arming to queue_until alone in place of
 // std::max(queue_until, sent_until), so the window ends at the failure.
 TEST_CASE("ZWO hold window - a failed :Mg keeps the completion hold of the step sent before it (#1834)",
           "[zwo][telescope][unit][clock][hold-window]") {
@@ -2001,11 +2149,9 @@ TEST_CASE("ZWO hold window - a failed :Mg keeps the completion hold of the step 
     rig.wait_for_blocked_caller();
     rig.advance(sent_step);  // the drain wakes and the next ":Mg" fails
     REQUIRE(pulses_seen.load() == 2);
-    CHECK(rig.driver->get_is_pulse_guiding());
-    rig.advance(499ms);
-    CHECK(rig.driver->get_is_pulse_guiding());
-    rig.advance(1ms);  // the sent step's end plus 500 ms
-    CHECK_FALSE(rig.driver->get_is_pulse_guiding());
+    require_pulse_failure(rig);
+    CHECK_FALSE(polls_within(rig, 499ms));
+    CHECK(polls_within(rig, 100ms));  // the sent step's end plus 500 ms
     CHECK(rig.mount.count(":Mg") == 1);
 }
 
