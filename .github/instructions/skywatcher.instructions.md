@@ -167,7 +167,8 @@ datagrams before each send so replies cannot get off-by-one.
     the same way. The other axis's leg runs on until it lands or the jog ends (#3306), and `axis_busy_locked()`
     counts it, so a rate write there waits. The end of a Dec jog restarts the RA drive the goto had stopped
     (`ra_drive_missing_locked()`). The MoveAxis cap restores nothing: `Tracking` then reads false
-    (`note_ra_left_stopped_locked()`). A jog whose start is refused after it took the goto's axis stops both axes.
+    (`note_ra_left_stopped_locked()`). A jog whose start is refused after it took the goto's axis stops both axes;
+    an RA jog refused over plain tracking leaves RA stopped, and `Tracking` then reads false.
     An AutoHome checks its claim in `autohome_sleep()`: after a jog it waits for the jog to end, sends no further
     phase and fails with "FindHome failed". A FindHome body still dispatches its first move after a jog that came
     before it ran.
